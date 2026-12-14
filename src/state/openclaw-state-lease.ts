@@ -466,12 +466,13 @@ async function runStateLeaseOwnerInScope<T>(
               const execution = workerOperations;
               return workerStorage
                 .renew(execution, validated.leaseMs, validated.operationLabel, operationSignal)
-                .catch((error: unknown) => {
+                .catch(async (error: unknown) => {
                   execution.rethrowIfUncertain(error, undefined);
                   if (!isRetryableLeaseRenewalError(error)) {
                     throw error;
                   }
-                  return workerStorage.verify(execution, operationSignal);
+                  await workerStorage.verify(execution, operationSignal);
+                  return "retry" as const;
                 });
             },
             retainCleanup(heartbeatCleanup) {

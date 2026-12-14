@@ -211,7 +211,7 @@ export function startOpenClawStateLeaseHeartbeat(
     expiresAt: number;
     onLost: (error: Error) => void;
     expiryObservation?: BigInt64Array<SharedArrayBuffer>;
-    renewDuringStartup?: () => number | Promise<number>;
+    renewDuringStartup?: () => number | Promise<number | "retry">;
   },
 ) {
   const { startupContext } = params;
@@ -412,8 +412,12 @@ export function startOpenClawStateLeaseHeartbeat(
   );
   let startTimer = setTimeout(() => settleStartup("timeout"), startupTimeoutMs);
   const renewDuringStartup = params.renewDuringStartup;
-  const renewed = (expiresAt: number) => {
+  const renewed = (expiresAt: number | "retry") => {
     if (startupHandoff || Atomics.load(shared, state.status) !== state.starting) {
+      return;
+    }
+    if (expiresAt === "retry") {
+      startupRenewal = setTimeout(renewStartup, LEASE_CONTENTION_RETRY_MS);
       return;
     }
     if (!params.expiryObservation) {
