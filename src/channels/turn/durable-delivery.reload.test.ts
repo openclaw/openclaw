@@ -15,6 +15,7 @@ import {
   loadPendingDeliveries,
 } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { bindPluginRegistryGatewayOwner } from "../../plugins/registry-lifecycle.js";
 import {
@@ -156,13 +157,17 @@ describe("final delivery after plugin replacement", () => {
     vi.unstubAllEnvs();
   });
 
-  it.each([false, true])(
-    "keeps one replay owner when input adoption fails (saved=%s)",
-    async (saved) => {
+  it.each(["failed", "saved", "unknown"])(
+    "keeps one replay owner when input adoption fails (%s)",
+    async (stateOfInput) => {
+      const saved = stateOfInput === "saved";
       const { request, sendText, deliver } = await replacementFixture({ sameGeneration: true });
       const releaseDedupe = vi.fn();
       const lane: ReplyInputLane = { release: vi.fn(), isAdopted: () => saved, releaseDedupe };
-      const error = new Error("input completion failed");
+      const error =
+        stateOfInput === "unknown"
+          ? new SqliteWorkerError("input completion failed", "outcome-unknown")
+          : new Error("input completion failed");
       setReplyPayloadMetadata(request.payload, {
         queuedInput: { lane, adopt: vi.fn().mockRejectedValue(error) },
       });
@@ -171,8 +176,10 @@ describe("final delivery after plugin replacement", () => {
         error: { message: expect.stringContaining("input completion failed") },
       });
       expect(sendText).not.toHaveBeenCalled();
-      expect(await loadPendingDeliveries(state.tmpDir())).toHaveLength(saved ? 1 : 0);
-      expect(releaseDedupe).toHaveBeenCalledTimes(saved ? 0 : 1);
+      expect(await loadPendingDeliveries(state.tmpDir())).toHaveLength(
+        stateOfInput === "failed" ? 0 : 1,
+      );
+      expect(releaseDedupe).toHaveBeenCalledTimes(stateOfInput === "failed" ? 1 : 0);
       expect(lane.retry).toEqual(saved ? undefined : { error });
     },
   );

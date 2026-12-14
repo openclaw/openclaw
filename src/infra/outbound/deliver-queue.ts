@@ -13,6 +13,7 @@ import {
 import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
 import { runWithQuestionChannelDeliveries } from "../question-channel-runtime.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { throwIfAborted } from "./abort.js";
 import {
   resolveOutboundChannelMessageAdapter,
@@ -199,6 +200,7 @@ async function deliverWithProducerLease(
   auditStartedAt: number,
   producerClaimId: string | undefined,
   questionBinding: "captured" | "unbound",
+  onLeaseAcquired?: () => Promise<void>,
 ): Promise<OutboundDeliveryResult[]> {
   return await runWithQuestionChannelDeliveries(
     params.payloads.map(readAskUserQuestionId),
@@ -233,6 +235,9 @@ async function deliverWithProducerLease(
         ? AbortSignal.any([params.abortSignal, lease.signal])
         : lease.signal;
       try {
+        if (onLeaseAcquired) {
+          await onLeaseAcquired();
+        }
         return await deliverOutboundPayloadsWithQueueCleanup(
           { ...params, abortSignal },
           queueId,
@@ -580,13 +585,18 @@ async function runOutboundDeliveryWithQueue(
           queued?.created === true ? "captured" : "unbound",
         );
       }
-      if (queued?.created && payloads.length === 1 && payloads[0]) {
-        const input = getReplyPayloadMetadata(payloads[0])?.queuedInput;
+      const input =
+        queued?.created && payloads.length === 1 && payloads[0]
+          ? getReplyPayloadMetadata(payloads[0])?.queuedInput
+          : undefined;
+      const prepareAttempt = async () => {
         if (input) {
           try {
             await input.adopt();
           } catch (error) {
-            if (!input.lane.isAdopted()) {
+            if (hasSqliteWorkerOutcomeUnknown(error)) {
+              input.lane.retry = { error };
+            } else if (!input.lane.isAdopted()) {
               const release = await queueOwner?.retireUnsent();
               if (release) {
                 input.lane.releaseDedupe?.();
@@ -597,10 +607,6 @@ async function runOutboundDeliveryWithQueue(
             throw error;
           }
         }
-      }
-      const outcomes: OutboundPayloadDeliveryOutcome[] = [];
-      let finalError: Parameters<NonNullable<typeof claimedDeliveryParams.onError>> | undefined;
-      try {
         const reservation = await reserveDeliveryAttempt(
           queueId,
           maxAttempts,
@@ -610,6 +616,13 @@ async function runOutboundDeliveryWithQueue(
         );
         if (reservation.status === "exhausted") {
           throw new Error("delivery retry budget exhausted");
+        }
+      };
+      const outcomes: OutboundPayloadDeliveryOutcome[] = [];
+      let finalError: Parameters<NonNullable<typeof claimedDeliveryParams.onError>> | undefined;
+      try {
+        if (!input) {
+          await prepareAttempt();
         }
         const results = await deliverWithProducerLease(
           {
@@ -624,6 +637,7 @@ async function runOutboundDeliveryWithQueue(
           auditStartedAt,
           producerClaimId,
           queued?.created === true ? "captured" : "unbound",
+          input ? prepareAttempt : undefined,
         );
         for (const outcome of outcomes) {
           claimedDeliveryParams.onPayloadDeliveryOutcome?.(outcome);
