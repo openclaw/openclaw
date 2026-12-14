@@ -152,9 +152,11 @@ suite.define(() => {
           },
         ],
       });
-      await page.route("**/chat-notices-runtime-*.js*", (route) =>
-        route.abort("internetdisconnected"),
-      );
+      let blocked = false;
+      await page.route("**/chat-notices-runtime-*.js*", (route) => {
+        blocked = true;
+        return route.abort("internetdisconnected");
+      });
       await page.goto(suite.server.baseUrl + "chat/main");
       const bubble = page.locator(".chat-group.user .chat-bubble").first();
       await bubble.waitFor();
@@ -162,7 +164,8 @@ suite.define(() => {
       await input.press("ArrowUp");
       await gateway.waitForRequest("chat.message.get");
       const notice = page.locator(".chat-topbar-notices").getByRole("alert");
-      expect(await notice.innerText()).toBe("Couldn’t load your previous message.");
+      expect(await notice.textContent()).toBe("Couldn’t load your previous message.");
+      expect(blocked).toBe(true);
       const box = await notice.boundingBox();
       expect(box!.y + box!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
       await notice.getByRole("button", { name: "Dismiss error" }).click();
