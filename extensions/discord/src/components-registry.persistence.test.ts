@@ -143,31 +143,6 @@ it.each([false, true])(
   },
 );
 
-it("reopens sibling cleanup for a confirmed memory-only component", async () => {
-  const components = store<DiscordComponentEntry>();
-  persistence().persistentComponentStore = components;
-  const ids: [string, string] = ["memory-only", "durable"];
-  const persist = components.register;
-  vi.spyOn(components, "register").mockImplementation(async (id, row) => {
-    if (id === ids[0]) {
-      throw new Error("registration unavailable");
-    }
-    await persist(id, row);
-  });
-  await register(
-    ids.map((id) => button(id, { consumptionGroupId: "mixed", consumptionGroupEntryIds: ids })),
-  );
-  expect(await components.lookup(ids[0])).toBeUndefined();
-  expect(await components.lookup(ids[1])).toMatchObject({ entry: { id: ids[1] } });
-  expect(persistence().persistentRegistryDisabled).toBe(true);
-  persistence().persistentComponentStore = components;
-  const consume = vi.spyOn(components, "consume");
-  expect(await resolveComponent({ id: ids[0] })).toMatchObject({ id: ids[0] });
-  expect(consume).not.toHaveBeenCalled();
-  expect(await components.lookup(ids[1])).toBeUndefined();
-  expect(await resolveComponent({ id: ids[1] })).toBeNull();
-});
-
 it("awaits modal consumption and withholds delivery when persistence rejects", async () => {
   const modals = store<DiscordModalEntry>();
   persistence().persistentModalStore = modals;

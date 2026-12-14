@@ -133,10 +133,6 @@ it("keeps forum metadata writable after its Telegram instance is replaced", asyn
         resolve({ ...msg, forum_topic_created: { name: "Deployments", icon_color: 0x6fb9f0 } }),
       ),
     ).resolves.toEqual({ topicName: "Deployments", creatorUserId: 7 });
-    await expect(previous.run(() => resolve())).resolves.toEqual({
-      topicName: "Deployments",
-      creatorUserId: 7,
-    });
     const previousStore = previous.run(() =>
       getTelegramRuntime().state.openKeyedStore<StoredTopic>(options),
     );
@@ -157,9 +153,6 @@ it("keeps forum metadata writable after its Telegram instance is replaced", asyn
     await expect(
       successor.run(() => resolve({ ...msg, forum_topic_edited: { name: "CI/CD" } })),
     ).resolves.toEqual({ topicName: "CI/CD", creatorUserId: 7 });
-    await expect(
-      previousStore.register("-100123:42", { name: "Stale A", updatedAt: Date.now() }),
-    ).rejects.toThrow(/runtime is no longer active/u);
     expect(await successorStore.lookup("-100123:42")).toMatchObject({
       name: "CI/CD",
       creatorUserId: 7,

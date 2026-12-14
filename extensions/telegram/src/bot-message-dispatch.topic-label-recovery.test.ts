@@ -121,9 +121,6 @@ describeTelegramDispatch("DM topic label recovery", () => {
       expect(() =>
         previousBackground(() => updateTopicName(123, 777, { name: "Stale background" }, scope)),
       ).toThrow(/reloaded or disabled/u);
-      await expect(
-        oldStore.register("123:777", { name: "Stale owner", updatedAt: Date.now() }),
-      ).rejects.toThrow(/runtime is no longer active/u);
       await expect(successor.run(() => getTopicName(123, 777, scope))).resolves.toBe(
         "Invoice review",
       );

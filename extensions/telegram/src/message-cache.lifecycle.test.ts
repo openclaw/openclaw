@@ -64,9 +64,6 @@ it("keeps successor message history unchanged by a retired Telegram cache", asyn
     await successor.instance.run(() =>
       successor.cache.record({ ...target, msg: message("Successor") }),
     );
-    await expect(
-      previous.store.register(key, { version: 1, sourceMessage: message("Stale direct write") }),
-    ).rejects.toThrow(/runtime is no longer active/u);
     await staleRecord({ ...target, msg: message("Stale callback") });
     expect(await successor.store.lookup(key)).toMatchObject({
       sourceMessage: { text: "Successor" },

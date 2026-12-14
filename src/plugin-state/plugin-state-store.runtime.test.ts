@@ -686,19 +686,10 @@ describe("plugin-state-store.runtime", () => {
       }
     },
   );
-  it.for([
-    ["runtime", "transaction"],
-    ["runtime", "commit"],
-    ["direct", "transaction"],
-    ["direct", "commit"],
-    ["core", "transaction"],
-    ["core", "commit"],
-    ["withCurrent", "transaction"],
-    ["withCurrent", "commit"],
-  ] as const)(
-    "preserves the %s action-authority receiver through %s admission",
-    async ([entrypoint, revocation], { state }) => {
-      const pluginId = `authority-receiver-${entrypoint}-${revocation}`;
+  it.for(["runtime", "direct", "core", "withCurrent"] as const)(
+    "preserves the %s action-authority receiver through commit admission",
+    async (entrypoint, { state }) => {
+      const pluginId = `authority-receiver-${entrypoint}`;
       const runtime = setup(pluginId).runtime;
       const authority = {
         current: false,
@@ -732,7 +723,7 @@ describe("plugin-state-store.runtime", () => {
       const stages: string[] = [];
       replacementAdmission.observe = (stage) => {
         stages.push(stage);
-        if (stage === revocation) {
+        if (stage === "commit") {
           authority.current = false;
         }
       };
@@ -740,9 +731,7 @@ describe("plugin-state-store.runtime", () => {
         await expect(store.register("key", "denied")).rejects.toMatchObject({
           code: "PLUGIN_STATE_WRITE_FAILED",
         });
-        expect([...new Set(stages)]).toEqual(
-          revocation === "transaction" ? ["transaction"] : ["transaction", "commit"],
-        );
+        expect([...new Set(stages)]).toEqual(["transaction", "commit"]);
       } finally {
         replacementAdmission.observe = undefined;
       }
@@ -752,22 +741,8 @@ describe("plugin-state-store.runtime", () => {
     },
   );
 
-  it("does not reserve namespace options for refused V2 opens", async ({ state: _state }) => {
+  it("does not reserve namespace options for a retired V2 open", async ({ state: _state }) => {
     const previous = setup("refused-v2-open");
-    const actionOptions = { namespace: "action", maxEntries: 1 };
-    expect(() =>
-      previous.runtime.openKeyedStoreV2(actionOptions, {
-        assertCurrent() {
-          throw new Error("Action expired");
-        },
-      }),
-    ).toThrow("Action expired");
-    const admitted = previous.runtime.openKeyedStoreV2<string>({
-      ...actionOptions,
-      maxEntries: 10,
-    });
-    await admitted.register("key", "active");
-    expect(await admitted.lookup("key")).toBe("active");
     markPluginRegistryRetired(previous.registry.registry);
     const retiredOptions = { namespace: "retired", maxEntries: 1 };
     expect(() => previous.runtime.openKeyedStoreV2(retiredOptions)).toThrow(

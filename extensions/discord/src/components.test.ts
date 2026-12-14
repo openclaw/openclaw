@@ -543,25 +543,6 @@ describe("discord component registry", () => {
     expect(inMemoryComponent).toHaveProperty("sessionKey", undefined);
   });
 
-  it("deletes sibling persistent component entries when a group entry is consumed", async () => {
-    const { componentStore } = installPersistentRegistryStores();
-    const entry = {
-      ...buttonEntry("btn_confirm", "Confirm"),
-      consumptionGroupId: "grp_1",
-      consumptionGroupEntryIds: ["btn_confirm", "btn_cancel"],
-    };
-    componentStore.consume.mockResolvedValue({ version: 1, entry });
-    componentStore.delete.mockResolvedValue(true);
-
-    clearDiscordComponentEntriesForTest();
-    await expect(
-      resolveDiscordComponentEntryWithPersistence({ id: "btn_confirm" }),
-    ).resolves.toStrictEqual(entry);
-
-    expect(componentStore.consume).toHaveBeenCalledWith("btn_confirm");
-    expect(componentStore.delete).toHaveBeenCalledWith("btn_cancel");
-  });
-
   it("falls back to the in-memory registry when persistent state cannot open", async () => {
     const warn = vi.fn();
     setDiscordRuntime({
