@@ -8,6 +8,28 @@ import {
   mainStoreEntry,
 } from "./sessions-patch.test-support.js";
 
+test("does not save a new Ultrafast selection for a Fast-only Responses model", async () => {
+  const entry: ModelCatalogEntry = {
+    provider: "openai",
+    id: "speed-fixture",
+    name: "Speed fixture",
+    api: "openai-responses",
+    baseUrl: "https://api.openai.com/v1",
+    compat: { supportedServiceTiers: ["default", "priority"] },
+  };
+  const selectSpeed = (fastMode: true | "ultrafast") =>
+    projectSessionsPatchEntry({
+      cfg: { agents: { defaults: { model: "openai/speed-fixture" } } },
+      storeKey: MAIN_SESSION_KEY,
+      isLabelInUse: () => false,
+      preparedAgentRuntime: "openclaw",
+      patch: { key: MAIN_SESSION_KEY, fastMode },
+      loadGatewayModelCatalogSnapshot: async () => ({ entries: [entry], routeVariants: [entry] }),
+    });
+  expectPatchError(await selectSpeed("ultrafast"), "Ultrafast is not supported");
+  expect(expectPatchOk(await selectSpeed(true)).fastMode).toBe(true);
+});
+
 test.each([
   {
     level: "max",

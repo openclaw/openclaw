@@ -26,13 +26,14 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
       })
     : undefined;
   const fastAllowed = tierPolicy?.tiers.includes("priority") ?? true;
-  if (tierPolicy && (!tierPolicy.enforceDeclaredTiers || !fastAllowed)) {
+  const ultrafastAllowed = tierPolicy?.tiers.includes("ultrafast") ?? true;
+  if (tierPolicy && (!fastAllowed || !ultrafastAllowed)) {
     const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
     streamContext = {
       ...ctx,
       extraParams: {
         ...ctx.extraParams,
-        ...(tierPolicy.enforceDeclaredTiers && raw !== undefined
+        ...(tierPolicy.enforceDeclaredTiers && !fastAllowed && raw !== undefined
           ? {
               serviceTier:
                 ctx.extraParams?.serviceTier ?? ctx.extraParams?.service_tier ?? "default",
@@ -40,16 +41,10 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
           : {}),
         fastMode: () => {
           const requested = normalizeFastMode(typeof raw === "function" ? raw() : raw);
-          if (tierPolicy.enforceDeclaredTiers) {
-            return requested === true ? false : requested;
+          if (requested === "ultrafast" && !ultrafastAllowed) {
+            return fastAllowed;
           }
-          if (requested === undefined) {
-            return undefined;
-          }
-          if (!fastAllowed) {
-            return false;
-          }
-          return requested === "ultrafast" ? true : requested;
+          return requested === true && !fastAllowed ? false : requested;
         },
       },
     };

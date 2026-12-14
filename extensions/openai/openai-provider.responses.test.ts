@@ -194,7 +194,7 @@ describe("configured speed defaults", () => {
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
 
-  it("refuses a tier excluded by the selected model before sending a Responses request", async () => {
+  it("downgrades a speed preference but refuses an explicitly configured unsupported tier", async () => {
     const astra = {
       ...model,
       id: "fast-only-model",
@@ -215,15 +215,25 @@ describe("configured speed defaults", () => {
       });
       const before = params.length;
       const output = await stream(astra, { messages: [] }, { apiKey: "synthetic-test-key" });
-      expect((await output.result()).errorMessage).toContain("does not support Ultrafast");
-      expect(params).toHaveLength(before);
+      const result = await output.result();
+      if ("fastMode" in extraParams) {
+        expect(result.errorMessage).toBe("captured before sending");
+        expect(params.slice(before)).toMatchObject([{ service_tier: "priority" }]);
+      } else {
+        expect(result.errorMessage).toContain("does not support Ultrafast");
+        expect(params).toHaveLength(before);
+      }
     }
   });
 
   it.each([
     ["gpt-daybreak-blue-latest", ["default"], { serviceTier: "priority" }],
     ["gpt-daybreak-red-latest", ["default", "priority", "ultrafast"], { serviceTier: "priority" }],
-    ["gpt-daybreak-blue-latest", ["default", "priority", "ultrafast"], { fastMode: "ultrafast" }],
+    [
+      "gpt-daybreak-blue-latest",
+      ["default", "priority", "ultrafast"],
+      { serviceTier: "ultrafast" },
+    ],
   ] as const)(
     "rejects a paid speed outside either the alias or the account ceiling on %s",
     async (id, tiers, extraParams) => {
