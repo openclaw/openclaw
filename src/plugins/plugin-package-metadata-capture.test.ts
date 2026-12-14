@@ -112,7 +112,6 @@ describe("captured package lookup", () => {
   });
 
   it("resolves a file without visiting unrelated packages", () => {
-    // A large plugin closure: hundreds of packages, each also reachable through a dependency link.
     let rootReads = 0;
     const owners = Array.from({ length: 400 }, (_, index) => {
       const owner = capturedPackage(`fixture/package-${index}/node_modules/dependency-${index}`);

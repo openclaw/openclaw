@@ -25,7 +25,6 @@ export type LiveCredentialKind =
   | "live-device-key-changed";
 
 export type LiveAdmissionKind =
-  // Shared HTTP bearer authenticates a system actor, not an admitted operator.
   | "http-bearer"
   | "http-ocid"
   | "openai-compatible"
@@ -35,7 +34,6 @@ export type LiveAdmissionKind =
   | LiveCredentialKind
   | "live-remote-ingress"
   | "live-ingress"
-  // These are separate run/receipt capabilities, not operator admission.
   | "cron-standing-grant"
   | "cron-management-grant"
   | "cron-operator-source";

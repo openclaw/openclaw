@@ -56,7 +56,6 @@ export function createRealtimeBridgeTestHelpers(
     return { bridgeParams: bridgeParamsAt(index), session: result.value };
   };
   const lastRealtimeBridge = () => realtimeBridgeAt(createBridge.mock.calls.length - 1);
-  // Factory callbacks can fire before their mock result is available.
   const lastRealtimeBridgeParams = () => bridgeParamsAt(createBridge.mock.calls.length - 1);
   const sentUserMessages = (session?: typeof voiceTestMocks.realtimeSessionMock) => {
     const sessions = session

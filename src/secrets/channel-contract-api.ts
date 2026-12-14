@@ -1,4 +1,3 @@
-/** Loads channel secret contract APIs from bundled and external plugin artifacts. */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,10 +61,6 @@ function resolvePluginContractApiPath(record: PluginManifestRecord): string | nu
   if (cached !== undefined) {
     return cached?.modulePath ?? null;
   }
-  // Compiled npm-published plugins place their public artifacts under <rootDir>/dist/
-  // (per package.json `openclaw.runtimeExtensions`), while flat-layout plugins keep
-  // them at <rootDir>/. Search both, preferring dist/ when running from built openclaw
-  // artifacts and rootDir/ when running from source.
   const searchDirs = RUNNING_FROM_BUILT_ARTIFACT
     ? [path.join(rootDir, "dist"), rootDir]
     : [rootDir, path.join(rootDir, "dist")];
@@ -174,11 +169,9 @@ export function loadChannelSecretContractApi(
   params: ChannelSecretContractParams,
 ): BundledChannelSecretContractApi | undefined {
   const bundled = loadBundledChannelSecretContractApi(params.channelId);
-  // Runtime selection takes precedence over manifest fallback, including local overrides.
   return bundled || params.bundledOnly ? bundled : loadChannelSecretContractFromManifest(params);
 }
 
-/** Inspect the candidate inventory independently of the Gateway's live channel instances. */
 export async function inspectChannelSecretContractApi(
   params: Omit<ChannelSecretContractParams, "bundledOnly">,
 ) {
@@ -230,7 +223,6 @@ function loadChannelSecretContractFromManifest(
         return left.id.localeCompare(right.id);
       });
   } catch (error) {
-    // Catalog contracts are process-stable fallbacks when plugin metadata is unavailable.
     if (!inspect && officialFallback) {
       return officialFallback;
     }

@@ -42,7 +42,6 @@ function previousVersionState(hasLedger: boolean) {
   const filename = resolveOpenClawStateSqlitePath(env);
   fs.mkdirSync(path.dirname(filename), { recursive: true });
   const db = new DatabaseSync(filename);
-  // Stable fac4b318 (2026.9.2) tables; the serving owner must prevent runtime migrations.
   db.exec(fs.readFileSync(new URL("./fixtures/admission-state-fac4.sql", import.meta.url), "utf8"));
   db.exec("PRAGMA user_version=16");
   db.prepare("INSERT INTO schema_meta VALUES ('primary','global',16,NULL,'2026.9.2',1,1)").run();

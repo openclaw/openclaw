@@ -159,7 +159,6 @@ it.each(["previous-terminal", "identity-less"] as const)(
     expect(method).toBe("chat.history");
     expect(params).toHaveProperty("cursor", "cursor-custody-before");
     const live = await h.start("run-after-cursor-issuance");
-    // The Gateway samples run facts before awaiting its cursor worker.
     read.response.resolve(
       delta(
         sampled(

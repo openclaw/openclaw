@@ -52,7 +52,6 @@ suite.define(() => {
         await accentSection.locator(`[data-accent-preset="${preset}"]`).click();
         const request = await gateway.waitForRequest("users.prefs.set", { after });
         expect(request.params).toEqual({ entries: { "ui.accent": accent } });
-        // Profile reads must observe the commit before its successful reply.
         await gateway.setMethodResponse("users.prefs.get", {
           status: "ok",
           entries: accent === null ? {} : { "ui.accent": accent },

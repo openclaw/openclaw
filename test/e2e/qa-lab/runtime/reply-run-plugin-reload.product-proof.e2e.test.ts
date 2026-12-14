@@ -1,4 +1,3 @@
-// A queued backend replacement must preserve an admitted claude-cli reply.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -106,7 +105,6 @@ it.runIf(process.env.OPENCLAW_E2E_PLUGIN_RELOAD_PROOF === "1")(
     const fakeDir = fs.mkdtempSync(path.join(fakeRoot, "fake-claude-"));
     proof.cleanup(() => fs.rmSync(fakeDir, { recursive: true, force: true }));
     let patchPromise: Promise<PatchOutcome> | undefined;
-    // Join an interrupted RPC after Gateway shutdown closes its transport.
     proof.cleanup(async () => {
       await patchPromise;
     });
@@ -133,7 +131,6 @@ it.runIf(process.env.OPENCLAW_E2E_PLUGIN_RELOAD_PROOF === "1")(
     });
     const turnFinishedPath = path.join(fakeDir, "turn-finished.json");
     const releaseTurn = () => fs.writeFileSync(path.join(fakeDir, "turn-release"), "release");
-    // Release before the Gateway cleanup joins this admitted CLI turn.
     proof.cleanup(releaseTurn);
 
     try {

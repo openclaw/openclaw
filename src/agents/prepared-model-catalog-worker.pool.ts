@@ -1,4 +1,3 @@
-/** Builds model-catalog worker pools that report their first close to the pool owner. */
 import type { MessagePort } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { resolveStateDir } from "../config/state-dir.js";
@@ -15,6 +14,7 @@ import { WorkerTaskPool, WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { WorkerTaskInput, WorkerTaskOptions } from "../infra/worker-task-pool.types.js";
 import { createPluginCaptureOwner } from "../plugins/plugin-capture-native-resource.client.js";
 import type { PluginCaptureResourceRoot } from "../plugins/plugin-capture-native-resource.types.js";
+import { createPluginSourceAdmissionPublisher } from "../plugins/plugin-source-admission-store.js";
 import type {
   PreparedModelCatalogWorkerTask,
   PreparedModelWorkerResult,
@@ -32,20 +32,15 @@ export type PreparedModelCatalogWorkerData = {
 
 export const GATEWAY_CATALOG_WORKERS = resolveWorkerPoolSize("singleton");
 const CATALOG_WORKER_RETIREMENT_TIMEOUT_MS = 3_000;
-// Leave room for source loaders and overlapping generations without inheriting the host heap budget.
 const CATALOG_WORKER_HEAP_LIMITS = { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 32 };
 
-/**
- * Without crash restart, the pool closes itself when its worker fails, exits or times out, even
- * while no task is waiting. It reports its first close so the owner can tell that from its own.
- */
 export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogResult> {
+  readonly publishSourceAdmission: ReturnType<typeof createPluginSourceAdmissionPublisher>;
   private retiringReason?: Error;
   private retirement?: Promise<void>;
   private captures?: Awaited<ReturnType<typeof createPluginCaptureOwner>>;
   private preparingRoot?: Promise<void>;
   private releasingRoot?: Promise<void>;
-  // The pool's input factory settles before prepareWorker consumes this owned root.
   private sourceCapture!: PluginCaptureResourceRoot;
 
   constructor(
@@ -58,12 +53,9 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
       workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.preparedModelCatalog),
       workerOptions: { resourceLimits: CATALOG_WORKER_HEAP_LIMITS },
       workerClass: "singleton",
-      // Only the inventory owner can replace captured code; idle retirement or crash restart
-      // would import a different source generation into an existing publication.
       idleTimeoutMs: 0,
       restartOnError: false,
       prepareWorker: () => {
-        // Losing the live slot must never start another worker to run its predecessor's drain.
         if (this.retiringReason) {
           throw this.retiringReason;
         }
@@ -72,7 +64,6 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
         const watch = createDirectoryWatchChannel();
         return {
           releaseResources: () => {
-            // Bun does not always notify the peer port when the worker is terminated.
             watch.close();
             return this.releaseRoot();
           },
@@ -84,7 +75,6 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
               sourceCaptureManagedRoot: capture.managedRoot,
             } satisfies PreparedModelCatalogWorkerData,
             transferList: [watch.port],
-            // Establish state/config before imported modules observe process.env.
             env,
           },
         };
@@ -95,6 +85,7 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
         }
       },
     });
+    this.publishSourceAdmission = createPluginSourceAdmissionPublisher({ env });
   }
 
   override async run(
@@ -121,7 +112,6 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
         );
       })().catch((error: unknown) => {
         const failure = toErrorObject(error, "Catalog capture preparation failed");
-        // Closing joins this input preparation; report construction failure without self-await.
         void this.close(failure).catch(() => undefined);
         throw failure;
       }));
@@ -145,7 +135,6 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
   }
 
   private async drainAndClose(reason: Error): Promise<void> {
-    // A hung discovery may hold the serial slot. Its pool still owns the unconditional native stop.
     const deadline = AbortSignal.timeout(CATALOG_WORKER_RETIREMENT_TIMEOUT_MS);
     try {
       const receipt = await super.run("retire", { signal: deadline });

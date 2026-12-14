@@ -29,8 +29,6 @@ function spawnRoot(file: string, args: string[]) {
 }
 
 async function listProcesses(tempDir: string): Promise<number[]> {
-  // Stream and retain only owned fixtures: unrelated host command lines can
-  // exceed execFileSync's buffer and must not leak into a failed assertion.
   const child = spawn("ps", ["-axo", "pid=,command="], { stdio: ["ignore", "pipe", "ignore"] });
   const closed = once(child, "close");
   const rows: number[] = [];
@@ -114,11 +112,72 @@ describe.skipIf(process.platform === "win32")("Codex app-server process containm
       field === "startedAt"
         ? { ...identity, startedAt: "Mon Jan 1 00:00:00 2001" }
         : { ...identity, pgid: identity.pgid + 1 };
-    // PID reuse retires a stale row; group drift remains ambiguous and blocks startup.
     expect(await terminateCodexAppServerOrphan(stale)).toBe(field === "startedAt");
     expect(child).toMatchObject({ exitCode: null, signalCode: null });
     expect(process.kill(child.pid!, 0)).toBe(true);
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "stops an observed double-forked descendant after it is reparented to another owner",
+    async ({ signal }) => {
+      const fixturePath = path.join(tempDir, "reparent.mjs");
+      await fs.writeFile(
+        fixturePath,
+        `import { spawn } from "node:child_process";
+const role = process.argv[2];
+if (role === "root") {
+  spawn(process.execPath, [process.argv[1], "middle"], { stdio: ["ignore", "inherit", "inherit"] });
+  process.stdin.resume();
+} else if (role === "middle") {
+  const leaf = spawn(process.execPath, [process.argv[1], "leaf"], { detached: true, stdio: "ignore" });
+  leaf.once("spawn", () => console.log(process.pid, leaf.pid));
+} else {
+  setInterval(() => {}, 1000);
+}
+`,
+      );
+      const root = spawnRoot(fixturePath, ["root"]);
+      const closed = once(root, "close");
+      const [identities] = await withinTest(
+        awaitGateBeforeSettlement(fixtureReadiness(root, 1), closed, "Missing descendant PIDs"),
+        signal,
+      );
+      const [middle, leaf] = identities!.split(" ").map(Number);
+      const snapshot = processSnapshot.readCodexAppServerProcessSnapshot;
+      let reparented = false;
+      vi.spyOn(processSnapshot, "readCodexAppServerProcessSnapshot").mockImplementation(
+        async (deadline, selected, roots) => {
+          const rows = await snapshot(deadline, selected, roots);
+          if (!reparented && roots) {
+            expect(rows).toContainEqual(
+              expect.objectContaining({ pid: leaf, ppid: middle, pgid: leaf }),
+            );
+            process.kill(middle!, "SIGKILL");
+            await expect
+              .poll(async () => {
+                const current = await processSnapshot.readCodexAppServerProcess(leaf!, deadline!);
+                return current?.ppid !== middle && current?.pgid === leaf;
+              })
+              .toBe(true);
+            reparented = true;
+          }
+          return rows;
+        },
+      );
+      await expect(closeCodexAppServerTransportAndWait(root, closeOptions)).resolves.toEqual({
+        exited: true,
+        cleanup: "closed",
+      });
+      expect(reparented).toBe(true);
+      const survivor = await processSnapshot.readCodexAppServerProcess(
+        leaf!,
+        performance.now() + 1_000,
+      );
+      expect(survivor === undefined || processSnapshot.isDeadProcessState(survivor.state)).toBe(
+        true,
+      );
+    },
+  );
 
   it("reaps descendants in independent and root process groups before close returns", async ({
     signal,
@@ -295,8 +354,6 @@ process.stdin.on("end", () => process.exit(0));
       inspectionDeadline: number,
       pids?: readonly number[],
     ): Promise<PosixProcess[]> => {
-      // Identity faults exercise signalling; cleanup needs a separate OS
-      // observation. A queued kill alone must not certify an uninterruptible child.
       if (descendantSignalled && mode === "confirmation-timeout" && !confirmationStalled) {
         confirmationStalled = true;
         clockOffset += Math.max(1, inspectionDeadline - performance.now() + 1);
@@ -321,7 +378,6 @@ process.stdin.on("end", () => process.exit(0));
         !rootStopObserved &&
         rows.some((row) => row.pid === rootIdentity.pid && row.state === "T")
       ) {
-        // Do not let synthetic stopped rows outrun delivery of the real SIGSTOP.
         while (
           !(await actualProcess(rootIdentity.pid, inspectionDeadline))?.state.startsWith("T")
         ) {

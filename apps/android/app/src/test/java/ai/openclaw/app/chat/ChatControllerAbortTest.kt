@@ -118,6 +118,44 @@ class ChatControllerAbortTest {
     }
 
   @Test
+  fun stopUsesTheAdvertisedRunIdForAQueuedSwarmWorker() =
+    runTest {
+      val fixture = Fixture(this)
+      val key = "agent:research:subagent:collector"
+      var localStopsBeforeCollector = emptySet<String>()
+      fixture.gateway.respond("sessions.abort") {
+        localStopsBeforeCollector =
+          fixture.aborts
+            .map {
+              it.params
+                .getValue("runId")
+                .jsonPrimitive.content
+            }.toSet()
+        """{"ok":true,"status":"aborted","abortedRunId":"collector"}"""
+      }
+      fixture.start(this, key)
+      for ((state, id) in listOf("active" to "collector", "historical" to "follow-up")) {
+        fixture.controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"session":{"key":"$key","agentId":"research","swarmGroupId":"batch","subagentRunState":"$state","status":"queued","activeRunIds":["$id"]}}""",
+        )
+        fixture.controller.abort()
+        runCurrent()
+      }
+      assertEquals(setOf("run-first", "run-second"), localStopsBeforeCollector)
+      assertEquals(
+        "follow-up",
+        fixture.aborts
+          .last()
+          .params
+          .getValue("runId")
+          .jsonPrimitive.content,
+      )
+      val stop = fixture.gateway.calls.single { it.method == "sessions.abort" }
+      assertEquals(json.parseToJsonElement("""{"key":"$key","agentId":"research","runId":"collector"}"""), stop.paramsJson?.let(json::parseToJsonElement))
+    }
+
+  @Test
   fun navigationDuringStopDoesNotRetargetRemainingRequests() =
     runTest {
       val fixture = Fixture(this)

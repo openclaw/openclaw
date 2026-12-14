@@ -59,7 +59,6 @@ const itemMetadata = new Map<string, CodexItemMetadata>([
 ]);
 
 export function matchesCodexSnapshotTurn(item: CodexThreadItem, turnId: string): boolean {
-  // Missing turnId inherits the validated enclosing snapshot; explicit foreign IDs do not.
   const itemTurnId = readItemString(item, "turnId");
   return itemTurnId === undefined || itemTurnId === turnId;
 }
@@ -86,16 +85,12 @@ export function auditNativeToolTerminalStatus(item: CodexThreadItem): CodexNativ
     return "completed";
   }
   const status = itemStatuses.get(readItemString(item, "status") ?? "");
-  // A completed notification with a missing, active, or new status does not
-  // prove success. Preserve that ambiguity at the durable audit boundary.
   return status === undefined || status === "running" ? "unknown" : status;
 }
 
 export function auditNativeToolUnfinishedStatus(
   item: CodexThreadItem,
 ): CodexNativeToolUnfinishedStatus {
-  // Search and image generation publish explicit terminal states. An enclosing
-  // run outcome cannot substitute when that dependency-owned state is absent.
   return item.type === "webSearch" || item.type === "imageGeneration" ? "unknown" : "failed";
 }
 
@@ -143,8 +138,6 @@ export function isProjectedNativeToolItem(item: CodexThreadItem): boolean {
 
 export function isMutatingNativeToolItem(item: CodexThreadItem): boolean {
   if (item.type === "commandExecution") {
-    // Codex commandActions describe presentation, not safety. Upstream may
-    // classify mutating commands as read/search, so native commands fail closed.
     return true;
   }
   return (
@@ -160,7 +153,6 @@ export function shouldClearTerminalPresentationForNativeItem(item: CodexThreadIt
 }
 
 export function shouldAdvancePersistableAssistantBarrier(item: CodexThreadItem): boolean {
-  // Sleep ends the answer segment without mutating terminal presentation.
   return (
     shouldClearTerminalPresentationForNativeItem(item) ||
     item.type === "dynamicToolCall" ||
@@ -169,8 +161,6 @@ export function shouldAdvancePersistableAssistantBarrier(item: CodexThreadItem):
   );
 }
 
-// A terminal snapshot can replay an earlier input's suppressed coda after a
-// steer reopens projection. Suppression follows item identity, never its text.
 export function createAssistantItemSuppression(hasDeliveredFinal: () => boolean | undefined) {
   const suppressedIds = new Set<string>();
   return (itemId: string | undefined): boolean => {

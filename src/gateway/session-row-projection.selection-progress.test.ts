@@ -217,7 +217,6 @@ describe("automation bindings", () => {
   });
 });
 
-// Opaque ownership must be re-read after invalidation; otherwise selection spins in microtasks.
 it.each(["parent model change", "late cron registration"])(
   "settles selection of materialized opaque-ownership rows after %s",
   async (invalidation) => {
@@ -242,7 +241,6 @@ it.each(["parent model change", "late cron registration"])(
       vi.spyOn(membership, "createSessionMembershipProjection").mockImplementation(() => {
         const owner = createMembership();
         const prepare = owner.prepare;
-        // Bound preparation passes: microtask spins starve timer-based watchdogs.
         vi.spyOn(owner, "prepare").mockImplementation(() => {
           if (--preparationBudget < 0) {
             throw new Error("Selection preparation made no progress after 8 passes");

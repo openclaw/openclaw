@@ -5,8 +5,9 @@
 The sole approval gate is the normal GitHub Actions `npm-release` environment,
 reviewed by an eligible npm release manager. No Firebase service, chat/group
 approval, approval URL or manually supplied approver/time is required. Agents
-must not approve the environment using a human's token. Preparation and scoped
-dispatch do not require a separate chat decision.
+never approve a fast-track run's initial gate; other gates follow the
+[gate rule](../../release-openclaw-maintainer/SKILL.md#approve-workflow-gates-promptly).
+Preparation and scoped dispatch do not require a separate chat decision.
 
 Pass exception evidence with `--fast-track-request <packet.json>` to
 `pnpm release:publish-preflight`, forwarded as `fast_track_request`. Preserve
@@ -30,6 +31,7 @@ time. See the [release skill](../../release-openclaw-maintainer/SKILL.md#fast-tr
 
 - Notes committed before fresh full qualification: retain Code SHA as Release SHA, same successful parent/attempt, exact prepared bytes for candidate/publication checks. Required gates/final channel-specific SDK review still apply. Publishers consume sealed acknowledgement; candidate helper retains explicit argument when needed.
 - Notes changed afterward: commit selected entry/permitted record/index updates; optionally run helper with reuse on new Release SHA. Require `policy=split-changelog-release-v1`, `evidenceSha=<code-sha>`, complete `changedPaths`:
+  - The green Code parent must be a direct root (`.evidenceReuse == null`, `.directRoot == true`) and every child’s `sourceParentRunId` must equal that parent’s run ID. A waiver reseal or reuse parent cannot seed this policy. Per-child reuse is exact-target only.
   - Required `CHANGELOG/YYYY.M.PATCH.md`; optional `CHANGELOG.md` and `CHANGELOG/records/YYYY.M.PATCH.md` only.
   - Entry/record additions or modifications; index modifications only. Renames, deletions, other releases, or docs-source edits require fresh product qualification.
   - Historical root-only receipts retain `changelog-only-release-v1`. Reuse product matrix rather than dispatch child lanes; npm preflight/package/install acceptance still test exact Release SHA/new tarballs.

@@ -45,8 +45,6 @@ export async function responseBodyViaPlaywright(
       matched = true;
       page.off("response", handler);
       const source = currentBrowserObservationSource("response");
-      // Response headers arrive before the body completes. Keep the same
-      // deadline and cancellation owner until those bytes are available.
       const read = async () => {
         const check = opts.assertCurrentUrlAllowed;
         if (check) {
@@ -96,8 +94,6 @@ export async function responseBodyViaPlaywright(
 
   try {
     const { response, buffer } = await promise;
-    // Playwright exposes only a full-body Buffer. Bound the second allocation
-    // while preserving the existing response-prefix contract.
     const bodyText = new TextDecoder("utf-8").decode(buffer.subarray(0, maxBytes));
     const body = bodyText.length > maxChars ? truncateUtf16Safe(bodyText, maxChars) : bodyText;
     return {

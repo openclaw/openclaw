@@ -51,23 +51,14 @@ export class CodexAssistantProjection {
     { status: AnswerCandidateStatus; text: string }
   >();
   private visibleAnswerCandidateItemId: string | undefined;
-  // Codex emits each typed item completion before its matching raw response item.
-  // Pair by protocol order because contributors may rewrite only the typed text.
   private pendingRawCommentaryEchoes = 0;
-  // Raw lane re-emissions are the echo channel; typed agentMessage completions are deliberate
-  // finals (codex-rs userShell injects as user-role, never assistant). Filtering typed items
-  // would drop legitimate verbatim answers ("reply with exactly the command output").
   private readonly rawPromotedAssistantItemIds = new Set<string>();
   private readonly suppressItem = createAssistantItemSuppression(() => this.hasDeliveredFinal?.());
   private assistantStarted = false;
   private responseModel: string | undefined;
-  // Native handoffs retire earlier finals; terminal summaries contain only the last answer.
   private persistableAssistantBarrier = 0;
   private readonly rejectedDraftIds = new Set<string>();
-  // Stable partial answers survive native work, but not a completed transcript mirror.
   private persistedAssistantBarrier = 0;
-  // A completed answer mirrored before a steer is already durable. Do not
-  // replay it as the enclosing turn's terminal answer if Codex emits no coda.
   private persistedAssistantBoundary = false;
   private readonly steeringSegments = new CodexSteeringAssistantSegments();
 
@@ -98,7 +89,6 @@ export class CodexAssistantProjection {
     if (itemId !== this.pendingRawTerminalAssistantEchoItemId) {
       this.pendingRawTerminalAssistantEchoItemId = undefined;
     }
-    // Deltas carry no phase; item/started has already recorded it.
     const isCommentary = this.isCommentaryAssistantItem(itemId);
     const isAsync = this.isAsyncAssistantItem(itemId);
     const opensNewCandidate = delta && itemId !== this.latestTerminalAssistantCandidateItemId;
@@ -157,8 +147,6 @@ export class CodexAssistantProjection {
         ...(replaceable ? { replaceable: true as const } : {}),
       },
     });
-    // Legacy channel preview callbacks are append-oriented and do not all
-    // understand replacement snapshots.
     if (knownStableAnswer && !replaceable) {
       await this.params.onPartialReply?.(streamPayload);
     }
@@ -202,7 +190,6 @@ export class CodexAssistantProjection {
       item.text &&
       !this.assistantTextByItem.has(itemId)
     ) {
-      // Codex may seed visible text in item/started before sending further deltas.
       await this.handleAssistantDelta({ itemId, delta: item.text });
     }
   }
@@ -293,7 +280,6 @@ export class CodexAssistantProjection {
     }
     if (isPendingTerminalAssistantEcho) {
       this.pendingRawTerminalAssistantEchoItemId = undefined;
-      // Contributors may rewrite or erase typed text without changing its raw echo.
       return;
     }
     if (
@@ -326,7 +312,6 @@ export class CodexAssistantProjection {
     this.steeringSegments.recordCompletion(itemId);
     this.rememberAssistantItem(itemId);
     this.recordCompletedAssistantText(itemId, text);
-    // Empty raw finals prove an actual stop; retain that fact without publishing fake output.
     if (!text) {
       return;
     }
@@ -354,7 +339,6 @@ export class CodexAssistantProjection {
   }
 
   collectTerminalAssistantItemIds(): string[] {
-    // A settled terminal row supersedes orphan previews as well as selected items.
     return this.steeringSegments.collectOccurrenceIds(
       this.assistantItemOrder.filter(
         (itemId) => !this.isCommentaryAssistantItem(itemId) && !this.isAsyncAssistantItem(itemId),
@@ -437,8 +421,6 @@ export class CodexAssistantProjection {
       this.supersedeVisibleAnswerCandidate();
       return;
     }
-    // Native completion may replace a streamed item ID. Cutoffs already own durable
-    // prefixes; retire unmatched previews so they cannot replay beside the authoritative answer.
     for (const itemId of this.assistantItemOrder) {
       if (
         !this.steeringSegments.isCompleted(itemId) &&
@@ -447,7 +429,6 @@ export class CodexAssistantProjection {
           this.isCommentaryAssistantItem(itemId))
       ) {
         if (itemId === this.visibleAnswerCandidateItemId) {
-          // Activity needs the preview text to publish its superseded transition.
           this.supersedeVisibleAnswerCandidate();
         }
         this.assistantTextByItem.delete(itemId);
@@ -534,8 +515,6 @@ export class CodexAssistantProjection {
     ) {
       this.supersedeVisibleAnswerCandidate();
     }
-    // Completed text is authoritative even when it replaces rather than extends
-    // the streamed prefix. Never let a prepared preview mask its replacement.
     this.preparedStreams.delete(itemId);
     this.assistantTextByItem.set(itemId, text);
   }
@@ -563,8 +542,6 @@ export class CodexAssistantProjection {
     if (!this.steeringSegments.adoptCompletion(sourceId, item.id, item.text, sourceText)) {
       return;
     }
-    // A completion may replace the current uncompleted output ID. A separately
-    // started item owns its own text even when it happens to repeat this prefix.
     if (this.visibleAnswerCandidateItemId === sourceId) {
       this.supersedeVisibleAnswerCandidate();
     }
@@ -653,9 +630,6 @@ export class CodexAssistantProjection {
       this.emitAgentEvent({ stream: "assistant", data: cleared });
     }
     const progressText = params.text.trimEnd();
-    // Codex completes an item with the same text as its last delta. Channels
-    // need that boundary before their first notifying post, so agents must not
-    // collapse completion into a text-only duplicate or invent a timer instead.
     const previous = this.lastCommentaryProgressEventByItem.get(params.itemId);
     if (
       !progressText.trim() ||
@@ -684,7 +658,6 @@ export class CodexAssistantProjection {
       return;
     }
     const previous = this.lastAnswerCandidateEventByItem.get(itemId);
-    // The assistant stream owns growing text; snapshots belong to lifecycle boundaries.
     if (delta && (previous?.status === status || (!previous && !delta.trim()))) {
       return;
     }
@@ -713,7 +686,6 @@ export class CodexAssistantProjection {
         status,
         progressText: text,
         source: "codex-app-server",
-        // Activity consumes this event directly; channel progress must never render it.
         hideFromChannelProgress: true,
       },
     });
@@ -743,8 +715,6 @@ export class CodexAssistantProjection {
     if (!this.latestTerminalAssistantCandidateItemId) {
       return;
     }
-    // Preserve app-server ordering where an item already active at assistant
-    // completion reports its delayed completion afterward.
     if (itemId && this.terminalAssistantCandidateEarlierActiveItemIds.has(itemId)) {
       if (!options?.preserveEarlierActiveItem) {
         this.terminalAssistantCandidateEarlierActiveItemIds.delete(itemId);
@@ -759,9 +729,6 @@ export class CodexAssistantProjection {
   private collectPersistableAssistantTexts(minIndex: number): string[] {
     let texts: string[] = [];
     let replaceable = false;
-    // Walk time order. Unphased text replaces the current segment. Stable partial
-    // and final answers accumulate unless they follow a replacement. Native item identity,
-    // not text content, determines which answer survives.
     for (const [index, itemId] of this.assistantItemOrder.entries()) {
       const phase = this.assistantPhaseByItem.get(itemId);
       const cutoff = phase === "partial_answer" ? this.persistedAssistantBarrier : minIndex;

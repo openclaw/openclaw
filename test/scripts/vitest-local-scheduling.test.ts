@@ -49,7 +49,6 @@ it("sizes separately bundled project configs against one host reading", async ()
     vi.resetModules();
     const second = await import("../../scripts/lib/vitest-local-scheduling.mts");
     const after = second.resolveLocalVitestScheduling({});
-    // Guard against a vacuous pass: distinct instances, and the stub drives the reading.
     expect(second).not.toBe(first);
     expect(os.loadavg()[0]).toBe(64);
     expect(second.detectVitestHostInfo()).toMatchObject({

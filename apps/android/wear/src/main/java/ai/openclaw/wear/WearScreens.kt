@@ -1615,8 +1615,8 @@ private fun ConversationContextPicker(
 
 @Composable
 private fun selectedAgentName(snapshot: WearConversationSnapshot): String {
-  val agent = snapshot.agents.firstOrNull(WearAgent::selected) ?: snapshot.agents.firstOrNull()
-  return listOfNotNull(agent?.emoji?.takeIf(String::isNotBlank), agent?.name ?: stringResource(R.string.agent)).joinToString(" ")
+  val agent = snapshot.agents.firstOrNull { it.id == snapshot.activeAgentId }
+  return listOfNotNull(agent?.emoji?.takeIf(String::isNotBlank), agent?.name ?: snapshot.activeAgentId ?: stringResource(R.string.agent)).joinToString(" ")
 }
 
 @Composable
@@ -1706,7 +1706,7 @@ private fun ContextPickerOverlay(
               title = listOfNotNull(agent.emoji?.takeIf(String::isNotBlank), agent.name).joinToString(" "),
               detail = agent.id,
               status = null,
-              selected = agent.selected,
+              selected = agent.id == snapshot.activeAgentId,
               enabled = !actionBusy,
               onClick = { onSelectAgent(agent.id) },
             )

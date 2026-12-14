@@ -57,13 +57,11 @@ async function connectCall(
   const fixture = makeHandler({ ...options, call, createBridge });
   const connection = await openCall(call, fixture.handler);
   const request = await created.promise;
-  // Admission pauses socket reads; pong also proves its finally block resumed them.
   await flushCarrier(connection.ws);
   vi.useFakeTimers();
   return { ...fixture, ...connection, call, request, triggerGreeting };
 }
 async function flushCarrier(ws: WebSocket) {
-  // Media handlers are synchronous after admission; the following pong is a FIFO barrier.
   const pong = once(ws, "pong");
   ws.ping();
   await pong;
@@ -154,7 +152,6 @@ it("pauses speech-idle hang-up while an agent consult is in flight", async () =>
 });
 it("keeps the call alive while buffered assistant audio is still playing out", async () => {
   const { endCall, request } = await connectCall("CA-playout", { idleHangupMs: 1_000 });
-  // Three seconds of loud 8 kHz mu-law arrive at once; the pacer plays them out over time.
   request.onAudio(Buffer.alloc(24_000, Buffer.from([0x00, 0x80])));
   await vi.advanceTimersByTimeAsync(2_500);
   expect(endCall).not.toHaveBeenCalled();

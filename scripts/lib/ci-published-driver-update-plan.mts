@@ -34,7 +34,6 @@ export function shouldRunPublishedDriverUpdate(
       }) ?? false
     );
   }
-  // An unavailable diff must retain the cross-version boundary proof.
   if (!changedPaths?.length) {
     return true;
   }

@@ -8,16 +8,12 @@ import {
 import { createOpenClawIdAuthority } from "./authority.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 
-// Unlinking a claw from its own computer (OCF-281): members wiped, link cleared, Discovery told
-// now or as soon as it answers.
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// No relayUrl: remote access stays `unconfigured`, so no tunnel child starts in these tests.
 const config = { enabled: true, discoveryUrl: "https://discovery.example.test" };
 
-// A linked claw with one member who has two browsers, registered at Discovery.
 async function clawWithMember() {
   const claw = await linkedClaw();
   await claw.authority.recordDiscovery({ owner_account_id: "owner", published_binding_seq: 1 });
@@ -51,7 +47,6 @@ async function clawWithMember() {
   return { claw, service, effects, log, peers, binding: claw.authority.current()!.binding! };
 }
 
-// Discovery's unlink endpoint: answers with `respond` and records each ClawUnlink it gets.
 function discovery(respond: () => Response | Promise<Response>) {
   const received: SignedStatement<"ClawUnlink">[] = [];
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -115,15 +110,12 @@ describe("unlink", () => {
         removal: { devices: 3, connectionsClosed: 3 },
         discovery: "confirmed",
       });
-      // Discovery got one ClawUnlink for the binding it stores, signed by that binding's K_gw.
       expect(received).toHaveLength(1);
       expect(await verifyClawUnlink(received[0]!, binding.body)).toMatchObject({ ok: true });
-      // Every remote session closed; members' runs stopped.
       expect(effects.closeConnections).toHaveBeenCalledWith(
         expect.arrayContaining([...peers, claw.w1].map((key) => `conn-${key.slice(5, 9)}`)),
       );
       expect(effects.cancelRuns).toHaveBeenCalled();
-      // The link, binding and membership are gone; this computer starts over as a new claw.
       const record = claw.authority.current()!;
       expect(record).toMatchObject({ authority: null, binding: null, hostname: null });
       expect(record.claw_id).not.toBe(claw.clawId);
@@ -158,7 +150,6 @@ describe("unlink", () => {
         linked: false,
         pendingUnlinks: [{ hostname: "studio-k7x2q.claws.example.test" }],
       });
-      // A restart: a new service over the same stored record sends it at start.
       await service.stop();
       up = true;
       const restarted = serviceFor(createOpenClawIdAuthority(claw.store), config, claw.stateDir);
@@ -253,7 +244,6 @@ describe("unlink", () => {
       expect(fetch).not.toHaveBeenCalled();
       expect(claw.authority.current()?.pending_unlinks).toBeUndefined();
       expect(await service.linkSummary()).toEqual({ linked: false });
-      // Sent but unconfirmed: Discovery may hold the claw, so the unlink waits for it.
       expect(await next.service.unlink.run("local_operator", sent.clawId)).toMatchObject({
         ok: true,
         discovery: "pending",
@@ -283,7 +273,6 @@ describe("unlink", () => {
         registered = true;
         return Response.json({ owner_account_id: "owner" });
       }
-      // Discovery answers the unlink before the registration lands, then retires the claw.
       return url.pathname.endsWith("/unlink") && registered
         ? confirmed()
         : Response.json({ error: { code: "not_found", message: "x" } }, { status: 404 });
@@ -327,9 +316,7 @@ describe("unlink", () => {
     const claw = await linkedClaw();
     const { service } = serviceFor(claw.authority, racing);
     try {
-      // Without a link code nothing is registered, so the claw stays never registered.
       expect(await service.publish()).toMatchObject({ state: "needs_enrollment_code" });
-      // With one, an unlink while Discovery is still being asked stops the registration.
       const publishing = service.publish("ENROLL-CODE");
       await vi.waitFor(() => expect(paths).toHaveLength(2));
       delete racing.relayUrl;
@@ -429,7 +416,6 @@ describe("unlink", () => {
       await service.unlink.run("local_operator", claw.clawId);
       const pending = claw.authority.current()!.pending_unlinks!;
       await service.stop();
-      // A later link: a linked record that still carries the earlier pending unlink.
       const relinked = await linkedClaw();
       await relinked.store.write({ ...relinked.authority.current()!, pending_unlinks: pending });
       const next = serviceFor(createOpenClawIdAuthority(relinked.store), { enabled: true });
@@ -447,7 +433,6 @@ describe("unlink", () => {
     const { claw, service } = await clawWithMember();
     const fetch = vi.spyOn(globalThis, "fetch");
     const record = claw.authority.current()!;
-    // A move to new keys committed here (binding 2) that Discovery has not confirmed.
     await claw.store.write({
       ...record,
       binding: { ...record.binding!, body: { ...record.binding!.body, binding_seq: 2 } },

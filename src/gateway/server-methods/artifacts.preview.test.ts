@@ -56,7 +56,7 @@ it("returns bounded RPC image previews rather than inline originals when HTTP gr
     ];
     await appendTranscriptMessage(scope, { message: { role: "assistant", content: fixtures } });
     const context = await createHistoryReadContext();
-    const client = identifiedClient("viewer"); // Deliberately lacks an HTTP grant connection.
+    const client = identifiedClient("viewer");
     const invoke = async (
       method: "artifacts.list" | "artifacts.download",
       params: Record<string, unknown>,
@@ -122,7 +122,6 @@ it("returns bounded RPC image previews rather than inline originals when HTTP gr
       expect(invalid.mock.calls[0]?.[0]).toBe(false);
     }
 
-    // A source too large for an original inline frame must still be resized first.
     using budget = vi
       .spyOn(frameBudget, "resolveChatAttachmentFrameBudgetBytes")
       .mockReturnValue(512);

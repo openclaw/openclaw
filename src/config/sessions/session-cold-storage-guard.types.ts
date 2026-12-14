@@ -1,4 +1,3 @@
-import type { SessionGoalOperation } from "./goals-operations.types.js";
 import type { SessionTranscriptWriteScope } from "./session-accessor.types.js";
 import type { SessionSourcePredicate } from "./session-source-authority.js";
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
@@ -20,7 +19,6 @@ type SessionColdTurnGuard = {
     | "expectedSessionState"
     | "initialSessionEntry"
   >;
-  goalOperation?: SessionGoalOperation;
 };
 
 export type SessionColdLockedGuard = {

@@ -263,8 +263,6 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         account,
         target: preparedTarget.to,
       });
-      // Native delivery can race the model's message tool follow-up; register before
-      // the send awaits so the channel-local outbound filter can suppress duplicates.
       registerGoogleChatManualApprovalFollowupSuppression({
         approvalId: pendingPayload.approvalId,
         approvalKind: pendingPayload.approvalKind,

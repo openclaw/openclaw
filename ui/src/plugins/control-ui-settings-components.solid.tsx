@@ -16,10 +16,6 @@ import {
 import { listen } from "../lib/reactive/listener.ts";
 import { declaredPluginSetting } from "./plugin-setting-id.ts";
 
-/**
- * Host-drawn Settings components for one plugin view. `settings` is what the view's manifest
- * declares; a row naming any other setting ID throws before it renders.
- */
 export function createControlUiSettingsComponents(
   signal: AbortSignal,
   settings: PluginManifestControlUiSettingsView["settings"],
@@ -34,11 +30,9 @@ export function createControlUiSettingsComponents(
   ): ControlUiComponentHandle<P> {
     signal.throwIfAborted();
     admit?.(initial);
-    // Only rows name a setting, so only rows pass `admit`.
     if (admit) {
       container.classList.add("settings-row-mount");
     }
-    // The bridge applies imperative plugin updates to the host-owned visual root.
     const [state, setState] = createSignal({ value: initial }, { ownedWrite: true });
     const stop = render(() => view(() => state().value), container);
     let active = true;

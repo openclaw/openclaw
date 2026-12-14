@@ -299,7 +299,6 @@ describe("devices inventory rendering", () => {
   it.each(["gateway", "node:studio"])(
     "opens the recorded %s desktop environment in a focus window",
     async (environmentId) => {
-      // Settings routes hide the docked panel, so the row must open the standalone window.
       vi.mocked(openDesktopFocus).mockClear();
       const container = renderDevicesContainer({
         basePath: "/ui",
@@ -330,7 +329,6 @@ describe("devices inventory rendering", () => {
     });
     const row = getSettingsRow(container, "Studio");
     expect(row.querySelector(".device-entry__desktop")).toBeNull();
-    // Reads on a phone too, where a title would never show.
     expect(row.textContent).toContain("Desktop sharing");
     expect(row.textContent).toContain("pending desktop access request");
     expect(row.querySelector(".device-entry__facts")?.textContent).toContain("desktop.stream");
@@ -562,7 +560,6 @@ describe("devices inventory rendering", () => {
         .find((element) => element.textContent?.trim() === "Device software missing")
         ?.getAttribute("title"),
     ).toBe(missingDetail);
-    // A title never shows on a phone, so the open row says it too.
     expect(missing?.querySelector(".device-entry__facts")?.textContent).toContain(missingDetail);
   });
 
@@ -657,7 +654,6 @@ describe("devices inventory rendering", () => {
       "Couldn’t load device capacity. Try again.",
     );
     expect(row.querySelectorAll(".device-resource .session-context-meter--stale")).toHaveLength(3);
-    // Stale numbers say so once, and never count as live pressure on the closed row.
     expect(row.querySelectorAll(".device-resource__note")).toHaveLength(1);
     expect(row.querySelector(".device-resource__note")?.textContent).toContain("27d ago");
     expect(row.querySelectorAll(".capacity-meter-pips__pip--filled")).toHaveLength(0);
@@ -712,7 +708,6 @@ describe("devices inventory rendering", () => {
 
     const facts = expectDefined(section.querySelector(".device-entry__facts"), "device facts");
     expect(facts.querySelector("dd[title='device-1']")?.textContent).toContain("device-1");
-    // Tokens carry their role and scopes, so neither repeats as its own fact.
     expect(Array.from(facts.querySelectorAll("dt"), (label) => label.textContent)).not.toContain(
       "Scopes",
     );
@@ -728,7 +723,6 @@ describe("devices inventory rendering", () => {
     expect(revoked?.querySelector("details")?.textContent).toContain("node");
     expect(revoked?.querySelectorAll("button")).toHaveLength(1);
     findButton(section, "Rotate").click();
-    // The rotate callback carries the row label, so the outcome dialog can name it.
     expect(rotations).toEqual([{ deviceId: "device-1", name: "Device One", role: "operator" }]);
     findButton(section, "Revoke").click();
     expect(revocations).toEqual([{ deviceId: "device-1", name: "Device One", role: "operator" }]);

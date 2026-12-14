@@ -1,7 +1,6 @@
 import { nodeWakeStateByOwner, nodeWakeStateKey } from "./node-wake-state-store.js";
 import { runNodeWakeAttempt, runNodeWakeNudgeAttempt } from "./node-wake-state.js";
 
-/** Read-only test projection; callers cannot mutate lifecycle ownership. */
 export function getNodeWakeStateSnapshot(
   nodeId: string,
   pairingGeneration?: string,

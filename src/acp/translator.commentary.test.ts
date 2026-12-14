@@ -76,7 +76,6 @@ it("delivers the complete answer after two tool rounds", async () => {
     await h.chat(narration);
     await h.chat("", { replace: true });
     await h.preamble(`commentary-${round}`, narration);
-    // A completion echo must not retire another answer's baseline.
     await h.preamble(`commentary-${round}`, narration);
     await h.round(`read-${round}`);
     expected.push(narration, `read-${round}:in_progress`, `read-${round}:completed`);
@@ -139,6 +138,39 @@ it("delivers missed tool calls and results once before ending a reconnected prom
       update: expect.objectContaining({ toolCallId: "read", status: "failed", rawOutput: result }),
     }),
   );
+});
+
+it("restores a running tool from history when its events have left the live snapshot", async () => {
+  await h.tool("read", "start");
+  const content = [{ type: "text", text: "File contents" }];
+  const metadata = { runId: h.runId };
+  const later = {
+    ...metadata,
+    sessionKey: h.sessionKey,
+    stream: "tool",
+    data: { phase: "start", toolCallId: "later", name: "read" },
+  };
+  h.request.mockImplementation(async (method, params) => {
+    if (method !== "chat.history") {
+      return {};
+    }
+    return params?.limit === 1
+      ? { inFlightRun: { ...metadata, text: "", events: [later] } }
+      : {
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "toolCall", id: "read", name: "read" }],
+              __openclaw: metadata,
+            },
+            { role: "toolResult", toolCallId: "read", content, __openclaw: metadata },
+          ],
+        };
+  });
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await expect.poll(h.updates).toContain("read:completed");
+  await h.finish();
 });
 
 it.each([false, true])(
@@ -296,7 +328,6 @@ it("replays tools completed offline from committed history without duplicating l
         ],
       };
     }
-    // The entire turn settled before reconnect, so there is no in-flight snapshot.
     return {};
   });
   h.agent.handleGatewayDisconnect("closed");

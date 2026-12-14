@@ -12,10 +12,6 @@ const CONFIG_WRITE_SAFETY_REJECTION_MESSAGE =
 
 export type ConfigWriteRollbackStatus = "restored" | "not-restored" | "unknown";
 
-/**
- * Refuses a suspicious root-config replacement without exposing filesystem
- * paths or byte-level guard diagnostics through user-facing error surfaces.
- */
 export function createConfigWriteSafetyRejectionError(params: {
   reasons: readonly string[];
   rejectedPath?: string;
@@ -50,7 +46,6 @@ function formatPostCommitFailure(
     : `Config was written to ${configPath}, but post-write processing failed: ${reason}\n${recovery}`;
 }
 
-/** A completed file write must not be handled as a retryable pre-write refusal. */
 export class ConfigWritePostCommitError extends Error {
   readonly configPath: string;
   readonly rollbackStatus: ConfigWriteRollbackStatus;
@@ -107,10 +102,6 @@ export async function recoverConfigWriteFailure(params: {
   });
 }
 
-/**
- * Typed write refusal for a candidate that fails schema validation, so doctor
- * can render "config left unchanged" plus the offending paths instead of crashing.
- */
 export function createConfigValidationFailedError(issues: ConfigValidationIssue[]): Error {
   const issue = issues[0];
   return Object.assign(
@@ -126,17 +117,10 @@ export function isConfigValidationFailedError(
 }
 
 type ConfigIncludeOwnershipRefusal = {
-  /** Logical config path of the $include-owned value the write would flatten. */
   ownedConfigPath: string;
-  /** Authored `$include` target(s) at that path, when the root file names them. */
   includeTargets?: readonly string[];
 };
 
-/**
- * Typed write refusal for a candidate that would flatten an $include-owned value
- * into the root file, so doctor can record "config left unchanged" with the
- * owning path instead of surfacing a raw error after advertising the repair.
- */
 export function createConfigIncludeOwnershipError(refusal: ConfigIncludeOwnershipRefusal): Error {
   return Object.assign(
     new Error(

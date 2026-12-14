@@ -95,8 +95,6 @@ async function nativeProjectFingerprint(
       }
     }
   }
-  // Owner manifests, pnpm group metadata and active links track manager mutations.
-  // Rollback also tracks direct sibling entries, never payloads or shared stores.
   await visit(root, 0);
   return fingerprint;
 }
@@ -116,7 +114,6 @@ export function resolveNativeInstallSpecFromCwd(
   const localProtocol = /^(file:|git\+file:|link:)(.*)$/iu.exec(targetSpec);
   if (localProtocol) {
     const protocol = localProtocol[1] ?? "";
-    // Bun's link: names refer to its global link registry, not caller-relative directories.
     if (manager === "bun" && protocol.toLowerCase() === "link:") {
       return spec;
     }
@@ -142,7 +139,6 @@ export function resolveNativeInstallSpecFromCwd(
     /^(?:\.{1,2}|~)(?:[\\/]|$)/u.test(targetSpec) ||
     path.isAbsolute(targetSpec) ||
     path.win32.isAbsolute(targetSpec);
-  // Match the updater's explicit archive targets; bare .tar remains a registry name.
   if (
     !isPath &&
     (hasAlias || /[:@]/u.test(targetSpec) || !/\.(?:tgz|tar\.gz)$/iu.test(targetSpec))
@@ -153,12 +149,10 @@ export function resolveNativeInstallSpecFromCwd(
     isPath && !/^\.{1,2}(?:[\\/]|$)/u.test(targetSpec)
       ? targetSpec
       : paths.resolve(sourceCwd, targetSpec);
-  // Native pnpm needs a package name; source links must follow atomic file replacements.
   const protocol = manager === "bun" || /\.(?:tgz|tar\.gz|tar)$/iu.test(target) ? "file" : "link";
   return `${aliasPrefix}${protocol}:${target}`;
 }
 
-/** Stage a native global project without changing its live package, metadata, or launchers. */
 export async function prepareNativePackageStage(params: {
   installTarget: ResolvedGlobalInstallTarget;
   packageName: string;
@@ -193,16 +187,12 @@ export async function prepareNativePackageStage(params: {
   }
   const liveProjectRoot = await fs.realpath(ownerRoot);
   const fingerprint = await nativeProjectFingerprint(liveProjectRoot);
-  // pnpm cleans unreferenced children of its global layout. Keep both the stage and
-  // retained project backup outside that layout so validation cannot race its cleaner.
   const projectRoot = await fs.mkdtemp(
     path.join(
       path.dirname(liveProjectRoot),
       `.${path.basename(params.packageName)}-update-native-`,
     ),
   );
-  // A sibling project preserves the depth of relative file:/link: dependency specs.
-  // Its separate bin directory is disposable even after activation moves the project.
   let binDir: string | undefined;
   try {
     binDir = await fs.mkdtemp(`${projectRoot}.bin-`);
@@ -219,8 +209,6 @@ export async function prepareNativePackageStage(params: {
       installTarget.manager === "pnpm" &&
       path.basename(installTarget.globalRoot) === "node_modules"
     ) {
-      // pnpm 10 reuses its global project; pruning must not follow a copied store
-      // symlink into the serving generation. pnpm 11 creates a fresh package group.
       const privateStore = path.join(
         projectRoot,
         path.relative(ownerRoot, path.dirname(installTarget.globalRoot)),
@@ -235,14 +223,11 @@ export async function prepareNativePackageStage(params: {
       }
     }
     await relocateRuntimeTree(projectRoot, liveProjectRoot, projectRoot, relocations);
-    // pnpm 11 derives its destinations before reading environment config. Explicit
-    // CLI config selects the copied project and bin in both pnpm 10 and pnpm 11.
     const configArgs =
       installTarget.manager === "pnpm"
         ? [`--config.global-dir=${projectRoot}`, `--config.global-bin-dir=${binDir}`]
         : [];
     if (installTarget.manager === "pnpm") {
-      // pnpm 12 ignores the CLI bin override; its lower-case env key wins.
       env.pnpm_config_global_bin_dir = binDir;
       env.PNPM_CONFIG_GLOBAL_BIN_DIR = binDir;
     }
@@ -280,7 +265,6 @@ export async function prepareNativePackageStage(params: {
   }
 }
 
-/** Prepare copied paths for the live location after candidate validation, before service stop. */
 export async function finalizeNativePackageStage(
   stage: NativePackageStage,
   packageName: string,
@@ -294,7 +278,6 @@ export async function finalizeNativePackageStage(
     relocations,
   );
   const entries = await fs.readdir(stage.binDir, { withFileTypes: true });
-  // Only the launchers the swap publishes can strand the CLI; other shims stay staged.
   const published = new Set(
     resolvePackageUpdateLauncherNames(
       packageName,
@@ -314,8 +297,6 @@ export async function finalizeNativePackageStage(
     if (!published.has(entry.name)) {
       continue;
     }
-    // Activation moves the stage away; a launcher still naming it would leave no CLI.
-    // Refuse here, while the previous Gateway and launchers are untouched.
     const content = entry.isSymbolicLink()
       ? await fs.readlink(file)
       : await fs.readFile(file, "utf8");
@@ -327,8 +308,6 @@ export async function finalizeNativePackageStage(
       );
     }
   }
-  // Candidate installation rewrites shared locks and pnpm group links. Capture their
-  // finalized staged form, excluding the package payload that verification may repair.
   const fingerprint = await nativeProjectFingerprint(stage.projectRoot, packageName);
   return async () => {
     const current = await nativeProjectFingerprint(stage.liveProjectRoot, packageName);

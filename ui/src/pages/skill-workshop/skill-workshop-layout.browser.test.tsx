@@ -36,7 +36,6 @@ function workshopRequest(content: string, files = ["SKILL.md"]) {
 it("keeps the learning state off the hub tabs row in native embeds at phone width", async () => {
   const { page } = await import("vitest/browser");
   await page.viewport(390, 844);
-  // Native app embeds are the only hosts that keep the hub tabs on this page.
   vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
   const mounted = mountSolid(() => <SkillWorkshopPage />, {
     wrapper: createSolidApplicationContextProvider(
