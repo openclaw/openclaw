@@ -650,6 +650,12 @@ actor LocalFixtureChatStore {
               "official":false,"installed":false},
              {"type":"clawhub","kind":"plugin","id":"ch_slack","name":"Slack","official":true,"installed":true}]}]
             """#.utf8))
+            if ProcessInfo.processInfo.arguments.contains("--openclaw-clawhub-cards-only") {
+                historyWireMessages = try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
+                [{"role":"assistant","__openclaw":{"id":"plugin-cards-only"},"content":[
+                 {"type":"clawhub","kind":"plugin","id":"ch_github","name":"GitHub"}]}]
+                """#.utf8))
+            }
         }
         #endif
         if let tiles = try ResourceTileFixture.history() {

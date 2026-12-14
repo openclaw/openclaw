@@ -81,7 +81,7 @@ struct ChatPluginRecommendationTile: View {
             Text("This installs the plugin on your Gateway.")
         }
         .sheet(isPresented: self.$showsDetail) { self.detail }
-            .sheet(isPresented: self.$reviewsInPlugins) {
+            .sheet(isPresented: self.$reviewsInPlugins, onDismiss: self.refreshAfterReview) {
                 DashboardPageScreen(
                     path: "/plugins/" + self.id,
                     title: String(localized: "Plugins"),
@@ -156,13 +156,19 @@ struct ChatPluginRecommendationTile: View {
             guard !Task.isCancelled, source.connection.isCurrent() else { return }
             self.listing = listing
             self.failure = nil
-            let data = await source.artwork(listing)
+            let image = await source.artwork(listing)
             guard !Task.isCancelled, source.connection.isCurrent() else { return }
-            self.artwork = data.flatMap { UIImage(data: $0) }
+            self.artwork = image
         } catch {
             guard reportsFailure, !Task.isCancelled, source.connection.isCurrent() else { return }
             self.failure = error.localizedDescription
         }
+    }
+
+    /// The review may or may not have installed the plugin; ask the same Gateway again.
+    private func refreshAfterReview() {
+        guard let source, source.connection.isCurrent() else { return }
+        Task { await self.load(source, reportsFailure: false) }
     }
 
     private func install() async {

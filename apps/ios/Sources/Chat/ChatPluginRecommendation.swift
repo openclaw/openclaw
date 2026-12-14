@@ -2,6 +2,7 @@ import Foundation
 import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
+import UIKit
 
 struct ChatPluginListing: Decodable {
     struct Entry: Decodable {
@@ -100,7 +101,7 @@ struct ChatPluginListing: Decodable {
 @MainActor
 struct ChatPluginCatalogConnection {
     let connection: OpenClawSessionMenuConnection
-    let artwork: (ChatPluginListing) async -> Data?
+    let artwork: (ChatPluginListing) async -> UIImage?
 
     func listing(id: String) async throws -> ChatPluginListing {
         guard self.connection.allows("plugins.catalog.get", scope: "operator.read") else {
@@ -156,13 +157,16 @@ extension NodeAppModel {
             },
             request: { request in try await gateway.request(request, ifCurrentRoute: route) }))
         { listing in
+            // A source whose bytes don't decode falls through to the next one.
             switch listing.artwork {
             case let .installed(id, catalogURL):
-                if let data = await loader.pluginIcon(pluginID: id, route: route) { return data }
+                if let image = await loader.pluginIcon(pluginID: id, route: route).flatMap(UIImage.init(data:)) {
+                    return image
+                }
                 guard let catalogURL else { return nil }
-                return await loader.catalogIcon(catalogURL, route: route)
+                return await loader.catalogIcon(catalogURL, route: route).flatMap(UIImage.init(data:))
             case let .catalog(url):
-                return await loader.catalogIcon(url, route: route)
+                return await loader.catalogIcon(url, route: route).flatMap(UIImage.init(data:))
             case nil:
                 return nil
             }

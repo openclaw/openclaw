@@ -55,7 +55,7 @@ enum ChatPluginRecommendationFixture {
         return ChatPluginCatalogConnection(connection: access) { listing in
             // One listing has artwork and the others keep the neutral symbol.
             guard listing.plugin.id == "ch_slack" else { return nil }
-            return UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).pngData { context in
+            return UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { context in
                 OpenClawBrand.uiAccent.setFill()
                 context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
             }

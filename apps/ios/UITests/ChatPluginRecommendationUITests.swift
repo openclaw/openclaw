@@ -46,6 +46,12 @@ final class ChatPluginRecommendationUITests: XCTestCase {
         XCTAssertFalse(install.exists)
     }
 
+    func testReplyWithOnlyARecommendationShowsItsTile() {
+        let app = self.launch(readOnly: false, extra: ["--openclaw-clawhub-cards-only"])
+        XCTAssertTrue(app.buttons["chat-plugin-detail-ch_github"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["chat-plugin-install-ch_github"].waitForExistence(timeout: 5))
+    }
+
     func testReaderCanOpenDetailsWithoutAnInstallAction() {
         let app = self.launch(readOnly: true)
         let github = app.buttons["chat-plugin-detail-ch_github"]

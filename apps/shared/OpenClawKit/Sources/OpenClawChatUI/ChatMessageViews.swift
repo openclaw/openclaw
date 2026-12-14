@@ -918,7 +918,8 @@ extension ChatMessageBubble {
         guard !self.message.isToolResult else { return false }
         return !self.primaryText.isEmpty ||
             !self.inlineAttachments.isEmpty ||
-            !self.inlineWidgets.isEmpty
+            !self.inlineWidgets.isEmpty ||
+            self.message.hasRecommendation
     }
 
     private var toolActivityItems: [ChatToolActivityItem] {
