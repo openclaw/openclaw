@@ -408,6 +408,10 @@ export async function runReplyAgent(
         });
     let callerOwnedReplyOperation = providedReplyOperation;
     const pendingCompactionNotices: ReplyPayload[] = [];
+    const refreshQueuedMessage = Boolean(followupRun.turnAdoptionLifecycle?.queuedMessage);
+    if (refreshQueuedMessage) {
+      followupRun.prompt = params.commandBody;
+    }
     const preparation = await prepareReplyAgentTurn({
       queued: followupRun,
       defaults: {
@@ -573,6 +577,12 @@ export async function runReplyAgent(
       const executePrepared = () =>
         executePreparedReplyAgentRun({
           ...params,
+          ...(refreshQueuedMessage
+            ? {
+                commandBody: followupRun.prompt,
+                transcriptCommandBody: followupRun.transcriptPrompt ?? params.transcriptCommandBody,
+              }
+            : {}),
           activeSessionStore,
           admitUserTurn,
           recordPendingDelivery,

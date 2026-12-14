@@ -1,5 +1,11 @@
 import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
+import {
+  projectChannelCommandText,
+  trimChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { hasControlCommand } from "openclaw/plugin-sdk/command-detection";
+import { isAbortRequestText, isBtwRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
@@ -10,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
 import { isTelegramCloudApiRoot } from "./api-root.js";
@@ -37,14 +44,19 @@ import {
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   describeReplyTarget,
+  getTelegramTextParts,
   resolveTelegramMessageThreadSpec,
   resolveTelegramPrimaryMedia,
 } from "./bot/helpers.js";
+import { renderTelegramCommandSource } from "./bot/inbound-text-entities.js";
 import type { TelegramContext } from "./bot/types.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { selectTelegramSenderMediaMessageIds } from "./group-history-window.js";
 import type { TelegramCachedMessageNode, TelegramReplyChainEntry } from "./message-cache-codec.js";
-import type { TelegramResolvedMedia } from "./message-cache-persistence.js";
+import {
+  isTelegramMessageCacheSourceMessage,
+  type TelegramResolvedMedia,
+} from "./message-cache-persistence.js";
 import {
   claimTelegramMessageDispatchReplay,
   commitTelegramMessageDispatchReplay,
@@ -592,6 +604,77 @@ export function createTelegramMessagePipeline({
         }
         return media.length > 0 ? { media, promptContext: await buildPromptContext() } : undefined;
       };
+      const source = params.msg;
+      const commandOptions = { botUsername: params.ctx.me?.username };
+      const renderText = (message: Message) => {
+        const parts = getTelegramTextParts(message);
+        return trimChannelCommandSource(
+          renderTelegramCommandSource(parts.text, parts.entities, parts.commandSource?.ranges),
+        );
+      };
+      const isCommand = (message: Message) => {
+        const text = projectChannelCommandText(renderText(message));
+        return (
+          text.trimStart().startsWith("/") ||
+          hasControlCommand(text, runtimeCfg, commandOptions) ||
+          isAbortRequestText(text, commandOptions) ||
+          isBtwRequestText(text, commandOptions)
+        );
+      };
+      const original = renderText(source).text;
+      const media = resolveTelegramPrimaryMedia(source);
+      const queuedMessage =
+        spooledReplay &&
+        source.chat.type === "private" &&
+        source.from?.id != null &&
+        (source.text !== undefined || source.caption !== undefined) &&
+        !params.options.bufferedMessages?.length &&
+        !params.options.commandSource &&
+        !isCommand(source)
+          ? {
+              original,
+              read: async (signal: AbortSignal) => {
+                signal.throwIfAborted();
+                const cached = await getCachedMessage(source.chat.id, String(source.message_id));
+                const updates = (
+                  await Promise.all(
+                    ingressSpooledReplayParticipants.map((participant) =>
+                      participant.readLaneBacklogUpdates(),
+                    ),
+                  )
+                ).flat();
+                let latest = source;
+                for (const candidate of [
+                  cached?.sourceMessage,
+                  ...updates.map((update) => (isRecord(update) ? update.edited_message : undefined)),
+                ]) {
+                  if (
+                    !isTelegramMessageCacheSourceMessage(candidate) ||
+                    candidate.message_id !== source.message_id ||
+                    candidate.chat?.id !== source.chat.id ||
+                    candidate.chat.type !== source.chat.type ||
+                    candidate.from?.id !== source.from?.id ||
+                    candidate.sender_chat?.id !== source.sender_chat?.id ||
+                    candidate.message_thread_id !== source.message_thread_id ||
+                    candidate.direct_messages_topic?.topic_id !==
+                      source.direct_messages_topic?.topic_id ||
+                    candidate.date !== source.date ||
+                    candidate.edit_date === undefined ||
+                    candidate.edit_date < (latest.edit_date ?? 0)
+                  ) {
+                    continue;
+                  }
+                  latest = candidate;
+                }
+                signal.throwIfAborted();
+                const latestMedia = resolveTelegramPrimaryMedia(latest);
+                return latestMedia?.kind === media?.kind &&
+                  latestMedia?.fileRef.file_unique_id === media?.fileRef.file_unique_id
+                  ? renderText(latest).text
+                  : undefined;
+              },
+            }
+          : undefined;
       const result = await processMessage({
         ctx: params.ctx,
         allMedia: params.allMedia,
@@ -606,6 +689,7 @@ export function createTelegramMessagePipeline({
           onTurnDeferred: params.onTurnDeferred,
           spooledReplayAbortSignal: params.spooledReplayAbortSignal,
           spooledReplayParticipant: processingParticipant,
+          queuedMessage,
           finalizeSpooledReplayResult,
           completeSpooledReplayAfterIrrevocableAdoption: async () =>
             await finalizeSpooledReplayResult({ kind: "completed" }),

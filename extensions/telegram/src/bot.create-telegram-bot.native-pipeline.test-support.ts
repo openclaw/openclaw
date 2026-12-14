@@ -218,6 +218,7 @@ export async function admitSpooledUpdate(
 export async function admitSpooledUpdates(
   bot: Awaited<ReturnType<typeof createBot>>,
   updates: unknown[],
+  onAdmitted?: () => void,
 ) {
   const runtime = getTelegramRuntime();
   setTelegramRuntime({
@@ -240,6 +241,7 @@ export async function admitSpooledUpdates(
       for (const update of updates) {
         admissions.push(await monitor.admit(update));
       }
+      onAdmitted?.();
       await monitor.waitForIdle();
       await monitor.waitForDeferredClaims();
       return admissions;

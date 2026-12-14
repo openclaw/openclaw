@@ -179,6 +179,24 @@ it("refuses an unbound question without falling through to active-run queueing",
   }
 });
 
+it("refreshes an exclusive visible turn before the model request", async () => {
+  const testRun = createBaseRun({
+    followup: {
+      prompt: "OLD",
+      transcriptPrompt: "OLD",
+      summaryLine: "OLD",
+      turnAdoptionLifecycle: {
+        admission: "exclusive",
+        onAdopted: () => {},
+        queuedMessage: { original: "OLD", read: async () => "NEW" },
+      },
+    },
+    reply: { commandBody: "OLD", transcriptCommandBody: "OLD" },
+  });
+  await testRun.run();
+  expect(runEmbeddedAgentMock).toHaveBeenCalledWith(expect.objectContaining({ prompt: "NEW" }));
+});
+
 describe("runReplyAgent auto-compaction token update", () => {
   it.each([
     { preempted: false, retiredGateway: false },

@@ -5,6 +5,7 @@ import type {
   TelegramAccountConfig,
 } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCommandDispatch } from "openclaw/plugin-sdk/plugin-command-runtime";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import type {
   BuildTelegramMessageContextParams,
@@ -31,6 +32,7 @@ type TelegramMessageProcessorTurnContext = {
   telegramCfg: TelegramAccountConfig;
   onDispatchStart?: () => Promise<void> | void;
   onTurnDeferred?: () => void;
+  queuedMessage?: NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>["queuedMessage"];
   spooledReplayAbortSignal?: AbortSignal;
   spooledReplayParticipant?: TelegramSpooledReplayDeferredParticipant;
   finalizeSpooledReplayResult?: (

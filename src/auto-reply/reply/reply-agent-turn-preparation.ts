@@ -358,7 +358,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
         queuedSource && sourceBody ? queuedSource.prompt.length - sourceBody.length : 0;
       const recorder = queuedSource?.userTurnTranscriptRecorder;
       if (
-        kind === "queued_followup" &&
         queuedSource &&
         lifecycle?.admission === "exclusive" &&
         message &&

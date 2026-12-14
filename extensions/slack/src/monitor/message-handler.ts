@@ -110,6 +110,9 @@ function slackQueuedMessage(
     },
     original: agentText,
     async read(signal: AbortSignal) {
+      if (rows.length === 0) {
+        return undefined;
+      }
       const deadline = performance.now() + QUEUED_REFRESH_BUDGET_MS;
       const lookup = async <T>(read: () => Promise<T>) => {
         signal.throwIfAborted();

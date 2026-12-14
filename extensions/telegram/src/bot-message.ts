@@ -323,6 +323,7 @@ export const createTelegramMessageProcessor = (
             : AbortSignal.any(turnAbortSignals);
         const result = await runTelegramDispatch({
           admission: "exclusive",
+          queuedMessage: turnContext.queuedMessage,
           abortSignal: turnAbortSignal,
           onAdopted: async () => {
             if (adopted) {
