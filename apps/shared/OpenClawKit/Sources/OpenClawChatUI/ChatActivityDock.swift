@@ -97,6 +97,7 @@ struct ChatActivityDock: View {
                 : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap)
             .chatColumn(self.column)
             .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
+            .modifier(ChatModelSignInStrip(viewModel: self.viewModel))
             .onChange(of: self.viewModel.sessionKey) { _, _ in
                 self.viewModel.statusStrip.chatDidChange()
                 self.knownPullRequestStates = [:]

@@ -1469,22 +1469,31 @@ extension OpenClawChatView {
     }
 
     private var activeErrorText: String? {
+        #if os(iOS)
+        // A model that needs a sign-in is the status strip's, above the composer, not the chat's error.
+        let activeError = self.viewModel.errorText
+        #else
         let showsContextualSignIn = self.showsComposer && self.isDesktopLayout && self.composerChrome == .clean
         let activeError = showsContextualSignIn
             ? self.viewModel.errorText
             : self.viewModel.composerModelAvailabilityMessage ?? self.viewModel.errorText
+        #endif
         guard let error = ChatPayloadDecoding.trimmedNonEmptyString(activeError),
               self.showsDisconnectNotice || !chatErrorIsDisconnected(error)
         else { return nil }
         return error
     }
 
-    /// Where an app shows toasts (the iPhone), a failure is a toast and the banner keeps only the
-    /// model's standing sign-in problem, which the model chip (or the row standing in for it) acts on.
+    /// Where an app shows toasts (the iPhone), a failure is a toast and a model's standing sign-in problem
+    /// is in the status strip with Sign in, so the transcript has no banner.
     private var bannerText: String? {
         guard self.toastPresenter != nil else { return self.activeErrorText }
+        #if os(iOS)
+        return nil
+        #else
         let showsContextualSignIn = self.showsComposer && self.isDesktopLayout && self.composerChrome == .clean
         return showsContextualSignIn ? nil : self.viewModel.composerModelAvailabilityMessage
+        #endif
     }
 
     private func postErrorToast(_ errorText: String?, transcriptHasContent: Bool) {
