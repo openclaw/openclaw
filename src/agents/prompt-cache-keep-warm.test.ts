@@ -1937,18 +1937,23 @@ describe("keep-warm eligibility", () => {
                 .spyOn(SessionManager, "openAsync")
                 .mockRejectedValueOnce(new Error("receipt store unavailable"))
             : undefined;
-        const appendCustom = SessionManager.prototype.appendCustomEntryAsync;
+        const openManager = SessionManager.openAsync.bind(SessionManager);
         const receiptChange =
           "receiptNotifies" in row
-            ? vi
-                .spyOn(SessionManager.prototype, "appendCustomEntryAsync")
-                .mockImplementation(async function (this: SessionManager, ...args) {
-                  const id = await appendCustom.apply(this, args);
-                  if (args[0] === COMPACTION_ATTEMPT_CUSTOM_TYPE) {
-                    notifyReceipt?.();
-                  }
-                  return id;
-                })
+            ? vi.spyOn(SessionManager, "openAsync").mockImplementation(async (...args) => {
+                const manager = await openManager(...args);
+                const append = manager.appendCustomEntryAsync.bind(manager);
+                vi.spyOn(manager, "appendCustomEntryAsync").mockImplementation(
+                  async (...appendArgs) => {
+                    const id = await append(...appendArgs);
+                    if (appendArgs[0] === COMPACTION_ATTEMPT_CUSTOM_TYPE) {
+                      notifyReceipt?.();
+                    }
+                    return id;
+                  },
+                );
+                return manager;
+              })
             : undefined;
         await runPromptCacheKeepWarm(controller.signal);
         refusedReceipt?.mockRestore();

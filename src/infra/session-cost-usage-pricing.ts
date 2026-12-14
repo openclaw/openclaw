@@ -190,10 +190,7 @@ export const parseUsageCostTranscriptRecord = (
     return null;
   }
 
-  const usageRaw =
-    (message.usage as UsageLike | undefined) ??
-    (receipt?.usage as UsageLike | undefined) ??
-    (entry.usage as UsageLike | undefined);
+  const usageRaw = (message.usage ?? receipt?.usage ?? entry.usage) as UsageLike | undefined;
   const reported = usageRaw?.usageReport?.state === "unavailable" ? undefined : usageRaw;
   const usage = reported ? (normalizeUsage(reported) ?? undefined) : undefined;
 

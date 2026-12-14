@@ -1152,7 +1152,7 @@ describe("idle summary held by keep-warm", () => {
           event.type === "compaction_end" &&
           event.outcome.status === "failed" &&
           "reason" in event.outcome &&
-          /exceeds the foreground request budget/u.test(String(event.outcome.reason)),
+          /exceeds the foreground request budget/u.test(event.outcome.reason),
       ),
     ).toBe(true);
     expect(compactionEntries(manager)).toEqual([]);

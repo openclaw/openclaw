@@ -207,7 +207,7 @@ it("retains config and transcript wakes while an earlier keep-warm pass is still
 });
 
 it("keeps tracking a keep-warm pass's own writes after the sweep that started it ends", async () => {
-  const release = createDeferredCore<void>();
+  const release = createDeferredCore();
   const written = createDeferredCore<string>();
   mocks.keepWarm.mockImplementationOnce(async () => {
     await release.promise;
