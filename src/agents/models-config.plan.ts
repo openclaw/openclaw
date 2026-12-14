@@ -1,6 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -286,45 +285,22 @@ function stripBlankProviderBaseUrls(
   return mutated ? next : providers;
 }
 
-function withCustomContextWindows(
-  id: string,
-  provider: ProviderConfig,
-  previous: unknown,
-): ProviderConfig {
-  const eligible = servingContextDiscoveryModels(provider);
-  if (!eligible.length) {
+function withCustomContextWindows(id: string, provider: ProviderConfig): ProviderConfig {
+  const limits = capturedServingLimits(id);
+  if (!limits?.length) {
     return provider;
   }
   const route = { api: "openai-completions", baseUrl: provider.baseUrl };
-  const limits = capturedServingLimits(id);
   const windows = new Map<string, number>();
-  if (limits) {
-    for (const limit of limits) {
-      if (!windows.has(limit.id) && modelTransportRoutesPhysicallyMatch(route, limit)) {
-        windows.set(limit.id, limit.tokens);
-      }
-    }
-  } else if (
-    isRecord(previous) &&
-    previous.auth === "none" &&
-    previous.baseUrl &&
-    Array.isArray(previous.models)
-  ) {
-    for (const row of previous.models) {
-      if (!isRecord(row) || typeof row.id !== "string") {
-        continue;
-      }
-      const tokens = asPositiveSafeInteger(row.contextWindow);
-      const source = { api: row.api ?? previous.api, baseUrl: row.baseUrl ?? previous.baseUrl };
-      if (tokens && modelTransportRoutesPhysicallyMatch(source, route)) {
-        windows.set(row.id, tokens);
-      }
+  for (const limit of limits) {
+    if (!windows.has(limit.id) && modelTransportRoutesPhysicallyMatch(route, limit)) {
+      windows.set(limit.id, limit.tokens);
     }
   }
   if (!windows.size) {
     return provider;
   }
-  const targets = new Set(eligible);
+  const targets = new Set(servingContextDiscoveryModels(provider));
   return {
     ...provider,
     models: provider.models.map((model) => {
@@ -522,14 +498,10 @@ export async function planOpenClawModelsJson(params: {
     secretRefManagedProviders,
   });
   if (mode === "merge") {
-    const saved: Record<string, unknown> =
-      isRecord(params.existingParsed) && isRecord(params.existingParsed.providers)
-        ? normalizeProviderMapKeys(params.existingParsed.providers)
-        : {};
     for (const [id, declared] of Object.entries(splitRootProviders)) {
       const provider = rootProviders[id];
       if (provider && modelTransportRoutesPhysicallyMatch(declared, provider)) {
-        rootProviders[id] = withCustomContextWindows(id, provider, saved[id]);
+        rootProviders[id] = withCustomContextWindows(id, provider);
       }
     }
   }

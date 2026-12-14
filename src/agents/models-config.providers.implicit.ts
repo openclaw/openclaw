@@ -297,7 +297,6 @@ async function resolvePluginImplicitProviders(
             custom && outcomes[0]?.status === "ready"
               ? [provider.id]
               : Object.keys(acceptedProviders ?? {}),
-          custom ? provider.id : undefined,
         );
         return { provider, normalizedResult, includeProvider, outcomes };
       }),

@@ -192,6 +192,23 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
   }
 });
 
+it("drops a removed custom window when publishing without a listing", async () => {
+  const publish = async (contextWindow?: number) => {
+    const custom = {
+      ...native,
+      auth: "none" as const,
+      models: [modelDefinition("local", { contextWindow })],
+    };
+    await ensureModels(configForProviders({ custom }), agentDir, {
+      ...context(),
+      providerDiscoveryEntriesOnly: true,
+    });
+    return JSON.parse(await fs.readFile(rootPath, "utf8")).providers.custom.models[0];
+  };
+  expect(await publish(1_048_576)).toHaveProperty("contextWindow", 1_048_576);
+  expect(await publish()).not.toHaveProperty("contextWindow");
+});
+
 it("keeps an unselected plugin's discovered models during scoped offline refresh", async () => {
   const pinned = modelDefinition("pinned", {
     api: "openai-responses",
