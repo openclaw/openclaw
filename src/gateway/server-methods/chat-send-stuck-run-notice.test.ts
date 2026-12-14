@@ -1,9 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import type { executeAgentTurn } from "../../auto-reply/reply/agent-runner-execution.js";
-import { REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
 import { withFullRuntimeReplyConfig } from "../../auto-reply/reply/get-reply-fast-path.js";
 import { clearSessionQueues } from "../../auto-reply/reply/queue/cleanup.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -11,10 +10,12 @@ import { captureSessionTarget } from "../../sessions/session-controller.lifecycl
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
+import { startChatDispatch } from "./chat-send-agent-dispatch.js";
 import { loadRealChatDispatch } from "./chat-send-authority.test-support.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
 import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 
+vi.mock("./chat-send-agent-dispatch.js", { spy: true });
 installGatewayTestHooks();
 const createFixture = useBrowserFollowupFixture();
 const runtime = vi.hoisted(() => ({ execute: vi.fn<typeof executeAgentTurn>() }));
@@ -43,12 +44,13 @@ function queueConfig({ context }: Fixture, mode: QueueMode) {
   return config;
 }
 
-function chatText(fixture: Fixture) {
-  return vi
-    .mocked(fixture.context.broadcast)
-    .mock.calls.filter(([event]) => event === "chat")
-    .map(([, payload]) => JSON.stringify(payload))
-    .join(" ");
+function expectNoAnswerDelta({ context, params }: Fixture) {
+  const frames = vi
+    .mocked(context.broadcast)
+    .mock.calls.flatMap(([event, payload]) => (event === "chat" ? [payload] : []));
+  expect(frames).not.toContainEqual(
+    expect.objectContaining({ runId: params.idempotencyKey, state: "delta" }),
+  );
 }
 
 async function readQueuedPage({ client, context, params, scope }: Fixture) {
@@ -63,7 +65,11 @@ async function readQueuedPage({ client, context, params, scope }: Fixture) {
 
 async function sendBehindActiveRun(
   sessionKey: string,
-  { stuck, mode = "steer" }: { stuck: boolean; mode?: QueueMode },
+  {
+    stuck,
+    mode = "steer",
+    explicit = false,
+  }: { stuck: boolean; mode?: QueueMode; explicit?: boolean },
   signal: AbortSignal,
 ) {
   const fixture = await createFixture({ sessionKey, preserveContent: true });
@@ -74,19 +80,21 @@ async function sendBehindActiveRun(
   }
   const config = queueConfig(fixture, mode);
   fixture.params.idempotencyKey = `${sessionKey}-input`;
-  fixture.params.message = "Are you still there?";
+  fixture.params.message = explicit ? "/followup Are you still there?" : "Are you still there?";
   const dispatchActual = await loadRealChatDispatch();
-  const dispatched = createDeferred();
+  vi.mocked(startChatDispatch).mockClear();
   runtime.execute.mockReset();
   dispatchInboundMessageMock.mockImplementation(async (raw: unknown) =>
-    dispatchActual({ ...(raw as DispatchParams), cfg: config }).finally(() => dispatched.resolve()),
+    dispatchActual({ ...(raw as DispatchParams), cfg: config }),
   );
   const events: string[] = [];
   const stopEvents = onSessionLifecycleEvent((event) => {
     events.push(event.reason);
   });
   await fixture.send();
-  await withinTest(dispatched.promise, signal);
+  await vi.waitFor(() => expect(startChatDispatch).toHaveBeenCalledOnce());
+  const dispatch = expectDefined(vi.mocked(startChatDispatch).mock.results[0], "Gateway dispatch");
+  await withinTest(dispatch.value, signal);
   const cleanup = () => {
     stopEvents();
     operation.complete();
@@ -104,12 +112,16 @@ async function sendBehindActiveRun(
   return { fixture, cleanup, events, operation };
 }
 
-it.for(["steer", "followup"] as const)(
-  "marks the queued row and sends no answer delta behind a run whose cleanup is exhausted (%s mode)",
-  async (mode, { signal }) => {
+it.for([
+  { mode: "steer", explicit: false },
+  { mode: "followup", explicit: false },
+  { mode: "steer", explicit: true },
+] as const)(
+  "marks the stuck queued row without an answer delta ($mode, explicit=$explicit)",
+  async ({ mode, explicit }, { signal }) => {
     const { fixture, cleanup, events, operation } = await sendBehindActiveRun(
-      `agent:main:dashboard:stuck-run-notice-${mode}`,
-      { stuck: true, mode },
+      `agent:main:dashboard:stuck-run-notice-${mode}-${explicit}`,
+      { stuck: true, mode, explicit },
       signal,
     );
     try {
@@ -119,10 +131,7 @@ it.for(["steer", "followup"] as const)(
       expect(await readQueuedPage(fixture)).toHaveProperty("items.0.stuck", true);
       vi.mocked(operation.watchdog.isCleanupExhausted).mockReturnValue(false);
       expect(await readQueuedPage(fixture)).not.toHaveProperty("items.0.stuck");
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
-      expect(chatText(fixture)).not.toContain(
-        JSON.stringify(REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT).slice(1, -1),
-      );
+      expectNoAnswerDelta(fixture);
       expect(runtime.execute).not.toHaveBeenCalled();
     } finally {
       cleanup();
@@ -137,8 +146,7 @@ it("queues quietly behind a healthy run", async ({ signal }) => {
     signal,
   );
   try {
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    expect(chatText(fixture)).not.toContain("is stuck and could not be stopped");
+    expectNoAnswerDelta(fixture);
     expect(await readQueuedPage(fixture)).not.toHaveProperty("items.0.stuck");
     expect(events).not.toContain("agent.input.queue-status");
     expect(runtime.execute).not.toHaveBeenCalled();
