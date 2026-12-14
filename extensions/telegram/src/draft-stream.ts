@@ -156,7 +156,7 @@ export function createTelegramDraftStream(params: {
           params.warn?.(`telegram stream preview retry failed: ${formatErrorMessage(retryErr)}`);
         });
       },
-      Math.max(throttleMs, readTelegramRetryAfterMs(err) ?? 0),
+      readTelegramRetryAfterMs(err) ?? throttleMs,
     );
     previewRetryTimer.unref?.();
   };

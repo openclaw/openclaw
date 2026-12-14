@@ -202,11 +202,11 @@ type QueuedApiRequest<T> = {
 const TELEGRAM_GROUP_CALLS_PER_WINDOW = 20;
 const TELEGRAM_GROUP_PREVIEW_CALLS_PER_WINDOW = 15;
 const TELEGRAM_GROUP_WINDOW_MS = 60_000;
+const TELEGRAM_GROUP_PREVIEW_INTERVAL_MS =
+  TELEGRAM_GROUP_WINDOW_MS / TELEGRAM_GROUP_PREVIEW_CALLS_PER_WINDOW;
 
 export function resolveTelegramGroupPreviewIntervalMs(chatId: unknown): number | undefined {
-  return resolveGroupChatKey({ chat_id: chatId })
-    ? TELEGRAM_GROUP_WINDOW_MS / TELEGRAM_GROUP_PREVIEW_CALLS_PER_WINDOW
-    : undefined;
+  return resolveGroupChatKey({ chat_id: chatId }) ? TELEGRAM_GROUP_PREVIEW_INTERVAL_MS : undefined;
 }
 
 class RollingCallWindow {
@@ -240,6 +240,8 @@ class GroupRequestScheduler {
   private readonly lanes = new Map<string, Array<QueuedApiRequest<unknown>>>();
   private laneCursor = this.lanes.entries();
   private readonly window = new RollingCallWindow();
+  private readonly previewWaiters = new Map<string, number>();
+  private lastPreviewAtMs = Number.NEGATIVE_INFINITY;
   private readonly retirement = new AbortController();
   private wakeBlockedDrain: (() => void) | undefined;
   private pendingPriority = 0;
@@ -412,6 +414,27 @@ class GroupRequestScheduler {
     }
   }
 
+  private previewWaitMs(laneKey: string, nowMs: number): number {
+    for (const [lane, attemptedAtMs] of this.previewWaiters) {
+      if (attemptedAtMs + 2 * TELEGRAM_GROUP_PREVIEW_INTERVAL_MS <= nowMs) {
+        this.previewWaiters.delete(lane);
+      }
+    }
+    const [nextLane] = this.previewWaiters.keys();
+    const waitMs = Math.max(
+      this.window.waitMs(nowMs, TELEGRAM_GROUP_PREVIEW_CALLS_PER_WINDOW),
+      this.lastPreviewAtMs + TELEGRAM_GROUP_PREVIEW_INTERVAL_MS - nowMs,
+      nextLane === undefined || nextLane === laneKey ? 0 : TELEGRAM_GROUP_PREVIEW_INTERVAL_MS,
+    );
+    if (waitMs > 0) {
+      this.previewWaiters.set(laneKey, nowMs);
+      return waitMs;
+    }
+    this.previewWaiters.delete(laneKey);
+    this.lastPreviewAtMs = nowMs;
+    return 0;
+  }
+
   private takeNext(
     nowMs: number,
   ):
@@ -432,10 +455,9 @@ class GroupRequestScheduler {
         this.lanes.delete(laneKey);
         continue;
       }
-      const waitMs = this.window.waitMs(
-        nowMs,
-        request.skip ? TELEGRAM_GROUP_PREVIEW_CALLS_PER_WINDOW : TELEGRAM_GROUP_CALLS_PER_WINDOW,
-      );
+      const waitMs = request.skip
+        ? this.previewWaitMs(laneKey, nowMs)
+        : this.window.waitMs(nowMs, TELEGRAM_GROUP_CALLS_PER_WINDOW);
       if (waitMs <= 0 || request.skip) {
         queue.shift();
         return { request, waitMs };

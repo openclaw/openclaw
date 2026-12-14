@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
-import { Api } from "grammy";
+import { Api, GrammyError } from "grammy";
 import { createDeferred as deferred } from "openclaw/plugin-sdk/extension-shared";
 import { assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -277,31 +277,60 @@ it("ages a slow group send out of the budget a minute after it settles", async (
   expect(sent[20]!.at).toBeGreaterThanOrEqual(90_000);
 });
 
-it("skips previews past their share of the group budget and keeps room for replies", async () => {
+it("skips previews once the group budget is down to the reply reserve", async () => {
   vi.useFakeTimers();
   const { api, sent } = floodApi("budget-preview", () => response(success));
-  const previews = Array.from({ length: 20 }, (_, i) =>
-    runReplaceableTelegramRequest(() =>
-      api.editMessageText(-100123, (i % 2) + 1, `progress ${i}`),
-    ).catch((err: unknown) => err),
+  const edits = Array.from({ length: 15 }, (_, i) =>
+    api.editMessageText(-100123, 1, `progress ${i}`),
   );
-  finishClock(60_000, () => Promise.all(previews));
-  await tick(21_000);
-  const outcomes = await Promise.all(previews);
-  expect(outcomes.slice(0, 15)).toEqual(Array.from({ length: 15 }, () => true));
-  expect(outcomes.slice(15)).toEqual(
-    Array.from({ length: 5 }, () =>
-      expect.objectContaining({
-        error_code: 429,
-        description: expect.stringMatching(/group budget wait; replaceable update not sent\)$/),
-      }),
-    ),
-  );
+  finishClock(60_000, () => Promise.all(edits));
+  await tick(16_000);
+  await Promise.all(edits);
+  const preview = runReplaceableTelegramRequest(() => api.editMessageText(-100123, 2, "preview"));
+  await expect(preview).rejects.toMatchObject({
+    error_code: 429,
+    description: expect.stringMatching(/group budget wait; replaceable update not sent\)$/),
+  });
   expect(sent).toHaveLength(15);
   const reply = api.sendMessage(-100123, "final answer", { message_thread_id: 9 });
   await tick(1_000);
   await expect(reply).resolves.toBe(true);
   expect(sent.at(-1)).toMatchObject({ method: "sendMessage", text: "final answer" });
+});
+
+it("takes turns between topics for group previews at one every four seconds", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("preview-turns", () => response(success));
+  const preview = (messageId: number) =>
+    runReplaceableTelegramRequest(() =>
+      api.editMessageText(-100123, messageId, `topic ${messageId}`),
+    ).catch((err: unknown) => err);
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  const deadline = Date.now() + 18_000;
+  const busy = setInterval(() => void preview(1), 250);
+  const quiet = (async () => {
+    await sleep(1_000);
+    while (Date.now() < deadline) {
+      const outcome = await preview(2);
+      const retryAfter = outcome instanceof GrammyError ? outcome.parameters.retry_after : 4;
+      await sleep((retryAfter ?? 4) * 1_000);
+    }
+  })();
+  finishClock(30_000, () => quiet);
+  await tick(18_500);
+  clearInterval(busy);
+  expect(sent.map(({ text }) => text)).toEqual([
+    "topic 1",
+    "topic 1",
+    "topic 2",
+    "topic 1",
+    "topic 2",
+  ]);
+  const times = sent.map(({ at }) => at);
+  expect(times.slice(1).every((at, i) => at - times[i]! >= 4_000)).toBe(true);
 });
 
 it("rejects a group send waiting for the rolling budget when the token retires", async () => {
