@@ -360,6 +360,25 @@ describe("filtered sidebar session event refresh", () => {
     expect(keys()).not.toContain(stale);
   });
 
+  it("restores the paged Active list once when returning from All", async () => {
+    const { controller, list, selectStatusFilter } = await readyController(
+      "active",
+      pageSize * 2 + 1,
+      true,
+    );
+    await controller.loadMoreSidebarSessions();
+    await controller.loadMoreSidebarSessions();
+    selectStatusFilter("all");
+    await controller.refreshSidebarSessions();
+    list.mockClear();
+    selectStatusFilter("active");
+    await controller.refreshSidebarSessions();
+    expect(controller.sessionsResult?.nextOffset).toBe(pageSize * 2);
+    expect(list.mock.calls.flatMap(([q]) => (q?.excludeSubagentKeys ? [q.limit] : []))).toEqual([
+      pageSize * 2,
+    ]);
+  });
+
   it("replaces a retired continuation on the first click back in All", async () => {
     const { controller, list, selectStatusFilter } = await readyController(
       "all",

@@ -681,6 +681,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   }
 
   async refreshSidebarSessions(affectedAgentId?: string): Promise<void> {
+    const previous = this.sidebarContinuation;
     const query = this.bindSessionList();
     if (!query) {
       return rosterActivityStore(this.context).refresh();
@@ -692,7 +693,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const continuation = this.sidebarContinuation;
     await Promise.all([
       sessions.refreshList({ ...query, force: true }),
-      continuation && sessions.refreshList({ ...continuation.scope, force: true }),
+      continuation &&
+        sessions.refreshList({ ...continuation.scope, force: continuation === previous }),
     ]);
   }
 
