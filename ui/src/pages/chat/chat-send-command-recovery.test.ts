@@ -73,6 +73,7 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
     await handleSendChat(host);
     const cached = host.chatMessages;
     if (mode === "history first") {
+      expect(messagesOf(groupsOf(buildItems({ messages: cached })))).toEqual(cached);
       const earlier = {
         ...steer.items[0]!,
         id: "previous",

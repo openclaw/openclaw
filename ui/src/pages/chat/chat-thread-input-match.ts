@@ -11,6 +11,18 @@ export function sameEntries<T>(previous?: readonly T[], next?: readonly T[]): bo
   );
 }
 
+export function sameChatHistoryInput(
+  previous: BuildChatItemsProps,
+  next: BuildChatItemsProps,
+): boolean {
+  return (
+    previous.messages === next.messages &&
+    sameEntries(previous.pendingInputs, next.pendingInputs) &&
+    previous.workspaceSyncPendingRunIds === next.workspaceSyncPendingRunIds &&
+    previous.workerSetupPending === next.workerSetupPending
+  );
+}
+
 export function sameChatItemsStructuralInput(
   previous: BuildChatItemsProps,
   next: BuildChatItemsProps,
@@ -30,7 +42,7 @@ export function sameChatItemsStructuralInput(
     previous.compactionStatus === next.compactionStatus &&
     previous.locale === next.locale &&
     previous.projectAutomations === next.projectAutomations &&
-    previous.messages === next.messages &&
+    sameChatHistoryInput(previous, next) &&
     previous.toolMessages === next.toolMessages &&
     previous.guardianNotices === next.guardianNotices &&
     previous.streamSegments === next.streamSegments &&
@@ -49,10 +61,7 @@ export function sameChatItemsStructuralInput(
       true) &&
     previous.queue === next.queue &&
     previous.initialTurnId === next.initialTurnId &&
-    sameEntries(previous.pendingInputs, next.pendingInputs) &&
     previous.canResend === next.canResend &&
-    previous.workspaceSyncPendingRunIds === next.workspaceSyncPendingRunIds &&
-    previous.workerSetupPending === next.workerSetupPending &&
     previous.showToolCalls === next.showToolCalls &&
     previous.persistCommentary === next.persistCommentary &&
     previous.revealedMessageKeys === next.revealedMessageKeys &&

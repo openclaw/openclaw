@@ -27,7 +27,11 @@ import type { SystemEventRenderItem } from "./chat-system-event-grouping.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
 import { collectOwnedCanvasPreviews, stripOwnedCanvasShortcodes } from "./chat-thread-canvas.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
-import { sameChatItemsStructuralInput, sameEntries } from "./chat-thread-input-match.ts";
+import {
+  sameChatHistoryInput,
+  sameChatItemsStructuralInput,
+  sameEntries,
+} from "./chat-thread-input-match.ts";
 import type { ChatInputOrderState } from "./chat-thread-inputs.ts";
 import { sanitizeStreamText } from "./chat-thread-items.ts";
 import type { PrependFacts } from "./chat-thread-prepend.ts";
@@ -443,7 +447,7 @@ export function buildCachedChatItems(
   const facts: ChatItemsFacts = {
     firsts: new Map(),
     indexedDividers: [],
-    history: previous?.messages === input.messages ? cached.facts?.history : undefined,
+    history: previous && sameChatHistoryInput(previous, input) ? cached.facts?.history : undefined,
   };
   const items = prepended
     ? [
