@@ -72,7 +72,7 @@ it("caps returned and cached results when Exa exceeds the requested count", asyn
   });
 });
 
-it.each(["lite", "deep-lite", "fast", "instant", "deep-reasoning"])(
+it.each(["lite", "deep-lite", "neural", "fast", "instant", "deep-reasoning"])(
   "sends Exa search mode %s",
   async (type) => {
     respondWith([]);

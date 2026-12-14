@@ -3,6 +3,7 @@ export const EXA_SEARCH_TYPES = [
   "lite",
   "deep-lite",
   "deep",
+  "neural",
   "fast",
   "instant",
   "deep-reasoning",
