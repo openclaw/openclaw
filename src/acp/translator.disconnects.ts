@@ -1,6 +1,7 @@
 import type { GatewayClient } from "../gateway/client.js";
 import {
   activeReplyRunId,
+  isTerminalAgentWaitResult,
   type AcpAgentWaitResult,
   type AcpDisconnectContext,
   type AcpPendingPrompt,
@@ -201,14 +202,7 @@ export class AcpTranslatorDisconnects {
       if (result?.status === "pending") {
         void currentPending.confirmAcceptance?.();
       }
-      const disposition = result?.terminalReply?.disposition;
-      if (
-        result?.status === "ok" ||
-        result?.status === "error" ||
-        (result?.status === "timeout" &&
-          (disposition === "visible" ||
-            (result.endedAt !== undefined && (disposition !== undefined || deadlineExpired))))
-      ) {
+      if (isTerminalAgentWaitResult(result, deadlineExpired)) {
         await this.settleRecoveredPrompt(currentPending, result, disconnectContext);
         continue;
       }

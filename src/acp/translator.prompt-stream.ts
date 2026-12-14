@@ -27,6 +27,7 @@ import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disc
 import { prepareAcpPromptInput } from "./translator.prompt-input.js";
 import {
   activeReplyRunId,
+  isTerminalAgentWaitResult,
   type AcpAgentWaitResult,
   type AcpDisconnectContext,
   type AcpPendingApprovalRelay,
@@ -275,22 +276,21 @@ export class AcpTranslatorPromptStream {
         return;
       }
 
+      if (runId && state !== "delta") {
+        const followers = [...this.pendingPrompts.values()].filter(
+          (pending) => pending.replyRunId === runId && pending.sessionKey === sessionKey,
+        );
+        await Promise.all(
+          followers.map((pending) => this.settleFollowedRun(pending, state, payload)),
+        );
+      }
       const pending = this.findPendingBySessionKey(sessionKey, runId);
-      if (!pending) {
+      if (!pending || pending.replyRunId) {
         return;
       }
 
       if (runId && (state === "delta" || state === "final")) {
         void pending.confirmAcceptance?.();
-      }
-      if (pending.replyRunId && (state === "delta" || state === "final")) {
-        if (state === "final") {
-          await this.settleRecoveredPrompt(pending, {
-            status: "ok",
-            ...(typeof payload.stopReason === "string" ? { stopReason: payload.stopReason } : {}),
-          });
-        }
-        return;
       }
       if (state !== "delta" && pending.recoverToolResults) {
         await pending.recoverToolResults;
@@ -975,7 +975,7 @@ export class AcpTranslatorPromptStream {
         }
         await this.agentEvents.handleAgentEvent({
           sessionKey: pending.sessionKey,
-          runId: activeReplyRunId(pending),
+          runId: pending.idempotencyKey,
           stream: "tool",
           data,
         });
@@ -1018,10 +1018,32 @@ export class AcpTranslatorPromptStream {
       return;
     }
     if (
-      (result?.status === "ok" || result?.status === "error") &&
+      isTerminalAgentWaitResult(result, false) &&
       this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending
     ) {
       await this.settleRecoveredPrompt(pending, result);
+    }
+  }
+
+  private async settleFollowedRun(
+    pending: AcpPendingPrompt,
+    state: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const stopReason = typeof payload.stopReason === "string" ? payload.stopReason : undefined;
+    const interruption =
+      typeof payload.errorMessage === "string" ? payload.errorMessage : undefined;
+    if (state === "final") {
+      await this.settleRecoveredPrompt(pending, { status: "ok", stopReason });
+    } else if (state === "aborted") {
+      await this.finishPrompt(pending.sessionId, pending, "cancelled", { interruption });
+    } else if (state === "error") {
+      await this.finishPrompt(
+        pending.sessionId,
+        pending,
+        isTokenLimit(stopReason) ? "max_tokens" : "end_turn",
+        { interruption },
+      );
     }
   }
 
@@ -1107,7 +1129,7 @@ export class AcpTranslatorPromptStream {
       if (pending.sessionKey !== sessionKey) {
         continue;
       }
-      if (runId && activeReplyRunId(pending) !== runId) {
+      if (runId && pending.idempotencyKey !== runId) {
         continue;
       }
       return pending;
