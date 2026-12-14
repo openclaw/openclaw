@@ -128,7 +128,9 @@ suite.define(() => {
         confirmation.branch,
         width,
       );
-      const button = publicationAction(page, "Publish as @alice-tools");
+      const button = page
+        .locator("article.chat-pr[data-publication-task]")
+        .getByRole("button", { name: "Publish as @alice-tools", exact: true });
       await button.waitFor();
       expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
       expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
@@ -321,8 +323,8 @@ suite.define(() => {
       });
       const status = await gateway.waitForRequest("sessions.github.status");
       expect(status.params).toEqual({ ...target, requestId });
-      await openChatPublication(page);
-      const confirm = publicationAction(page, "Publish as @alice-tools");
+      const surface = await openChatPublication(page);
+      const confirm = publicationAction(surface, "Publish as @alice-tools");
       await confirm.waitFor();
 
       await confirm.click();
@@ -690,12 +692,15 @@ suite.define(() => {
         },
       },
     });
-    await page.getByRole("button", { name: "Confirm original publication" }).waitFor();
+    await page
+      .locator("article.chat-pr[data-publication-task]")
+      .getByRole("button", { name: "Publish as @alice-tools", exact: true })
+      .waitFor();
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
     await page.reload();
     await showPublicationBranch(gateway);
-    await openChatPublication(page);
+    const surface = await openChatPublication(page);
     const details = page.locator(".chat-pr__publication-outcome");
     await expectText(details, "Publish as @alice-tools");
     await expectText(details, "team/demo → main");
@@ -709,7 +714,7 @@ suite.define(() => {
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
 
-    await page.getByRole("button", { name: "Confirm original publication" }).click();
+    await publicationAction(surface, "Publish as @alice-tools").click();
     const confirmed = await gateway.waitForRequest("sessions.github.confirm");
     expect(confirmed.params).toEqual({
       sessionKey: "agent:main:main",
@@ -779,9 +784,7 @@ suite.define(() => {
     await gateway.waitForRequest("sessions.github.options", { after: previousOptions });
     await openPr.waitFor({ state: "hidden" });
     expect(await publicationAction(page, "Create PR").count()).toBe(0);
-    expect(await page.getByRole("button", { name: "Confirm original publication" }).count()).toBe(
-      0,
-    );
+    expect(await publicationAction(page, "Publish as @alice-tools").count()).toBe(0);
     expect(await publicationAction(page, "Publication account").count()).toBe(0);
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
