@@ -233,6 +233,11 @@ extension OpenClawChatViewModel {
             adopted.privateCommandRedactedContent = incoming.content
             adopted.content = existing.content
         }
+        #if os(iOS)
+        if existing.isInterruptedReply, incoming.role.lowercased() == "assistant" {
+            adopted.isOwnerAborted = true
+        }
+        #endif
         adopted.timestamp = incoming.timestamp ?? existing.timestamp
         adopted.transcriptMessageID = incoming.transcriptMessageID ?? existing.transcriptMessageID
         adopted.transcriptRunID = incoming.transcriptRunID ?? existing.transcriptRunID
@@ -1039,10 +1044,14 @@ extension OpenClawChatViewModel {
         if isCompletePage {
             // The cache store writes only gateway-derived rows. It filters
             // locally retained outbox bubbles until history proves their keys.
+            // A stop the Gateway has not saved stays in the open chat only.
             persistTranscriptToCache(
                 session: request.session,
-                messages: self.provisionalOlderHistoryIDs.isEmpty
-                    ? nextMessages : nextMessages.filter { !self.isProvisionalHistoryRow($0.id) },
+                messages: self.provisionalOlderHistoryIDs.isEmpty && self.provisionalFinalMessagesByID.isEmpty
+                    ? nextMessages : nextMessages.filter {
+                        !self.isProvisionalHistoryRow($0.id) &&
+                            !($0.isInterruptedReply && self.provisionalFinalMessagesByID[$0.id] != nil)
+                    },
                 canonicalMessageIdempotencyKeys: isDelta
                     ? self.canonicalDeltaKeys(in: nextMessages)
                     : Set(incoming.compactMap(\.idempotencyKey)))

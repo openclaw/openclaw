@@ -781,12 +781,13 @@ extension OpenClawChatViewModel {
             (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
         let content = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil } ??
             words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
-        let message = OpenClawChatMessage(
+        var message = OpenClawChatMessage(
             role: "assistant",
             content: content,
             timestamp: received?.timestamp ?? Date().timeIntervalSince1970 * 1000,
             transcriptRunID: run,
             stopReason: "aborted")
+        message.isOwnerAborted = true
         if let index = self.messages.lastIndex(where: { $0.isInterruptedReply && $0.workRunID == run }) {
             let existing = self.messages[index]
             if self.provisionalFinalMessagesByID[existing.id] != nil, !content.isEmpty,

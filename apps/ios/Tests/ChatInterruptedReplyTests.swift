@@ -4,8 +4,10 @@ import XCTest
 @MainActor
 final class ChatInterruptedReplyTests: XCTestCase {
     private struct Transport: OpenClawChatTransport {
-        func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-            .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
+        var history = #"{"sessionKey":"main","messages":[]}"#
+
+        func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
+            try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(self.history.utf8))
         }
 
         func sendMessage(
@@ -27,9 +29,30 @@ final class ChatInterruptedReplyTests: XCTestCase {
         }
     }
 
-    func testAbortKeepsStreamedWordsWhileHistoryCatchesUp() async throws {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
-        defer { model.detachTransport() }
+    private actor RecordingCache: OpenClawChatTranscriptCache {
+        private(set) var stored: [OpenClawChatMessage]?
+
+        func loadTranscript(sessionKey _: String) async -> [OpenClawChatMessage] {
+            []
+        }
+
+        func loadSessions() async -> [OpenClawChatSessionEntry] {
+            []
+        }
+
+        func storeSessions(_: [OpenClawChatSessionEntry]) async {}
+
+        func storeCanonicalTranscript(
+            sessionKey _: String,
+            agentID _: String?,
+            messages: [OpenClawChatMessage],
+            canonicalMessageIdempotencyKeys _: Set<String>) async
+        {
+            self.stored = messages
+        }
+    }
+
+    private func streamThenStop(_ model: OpenClawChatViewModel) async throws {
         let delta = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
         {"sessionKey":"main","runId":"r","state":"delta","message":{"role":"assistant","content":"First part"}}
         """#.utf8))
@@ -38,10 +61,18 @@ final class ChatInterruptedReplyTests: XCTestCase {
         let abort = OpenClawChatEventPayload(
             runId: "r", sessionKey: "main", state: "aborted", message: nil, errorMessage: nil)
         await model.handleTransportEvent(.chat(abort))?.value
+    }
+
+    func testAbortKeepsStreamedWordsWhileHistoryCatchesUp() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        try await self.streamThenStop(model)
         XCTAssertFalse(model.hasBlockingRunActivity)
         XCTAssertNil(model.errorText)
         XCTAssertEqual(model.transcriptMessages.map(\.rawText), ["First part"])
         XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).count, 1)
+        let abort = OpenClawChatEventPayload(
+            runId: "r", sessionKey: "main", state: "aborted", message: nil, errorMessage: nil)
         await model.handleTransportEvent(.chat(abort))?.value
         XCTAssertEqual(model.transcriptMessages.count, 1)
         let saved = try JSONDecoder().decode(OpenClawSessionMessageEventPayload.self, from: Data(#"""
@@ -55,19 +86,51 @@ final class ChatInterruptedReplyTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(model.transcriptMessages.first).isInterruptedReply)
     }
 
+    func testSavedRowWithoutAbortMarkerKeepsTheStopSeenLive() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        try await self.streamThenStop(model)
+        let saved = try JSONDecoder().decode(OpenClawSessionMessageEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","message":{"role":"assistant","content":"First part","stopReason":"aborted",
+         "__openclaw":{"runId":"r"}}}
+        """#.utf8))
+        let identity = model.transcriptMessages.first?.id
+        await model.handleTransportEvent(.sessionMessage(saved))?.value
+        XCTAssertEqual(model.transcriptMessages.map(\.id), try [XCTUnwrap(identity)])
+        XCTAssertTrue(try XCTUnwrap(model.transcriptMessages.first).isInterruptedReply)
+    }
+
+    func testUnsavedInterruptionStaysOutOfTheTranscriptCache() async throws {
+        let cache = RecordingCache()
+        let transport = Transport(history: #"""
+        {"sessionKey":"main","messages":[{"role":"user","content":"Run the tools","timestamp":1}]}
+        """#)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport, transcriptCache: cache)
+        defer { model.detachTransport() }
+        let abort = OpenClawChatEventPayload(
+            runId: "r", sessionKey: "main", state: "aborted", message: nil, errorMessage: nil)
+        await model.handleTransportEvent(.chat(abort))?.value
+        await model.pendingCacheWriteTask?.value
+        XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).count, 1)
+        let recorded = await cache.stored
+        let stored = try XCTUnwrap(recorded)
+        XCTAssertEqual(stored.map(\.rawText), ["Run the tools"])
+    }
+
     func testOnlyConfirmedInterruptionsAreVisibleWithoutText() {
         let options: OpenClawChatDisplayOptions = []
         for (role, reason, marked, truncated, expected) in [
-            ("assistant", "aborted", false, false, true), ("assistant", "cancelled", false, false, true),
-            ("assistant", "stop", true, false, true), ("assistant", "stop", false, false, false),
-            ("assistant", "length", false, true, false), ("assistant", "error", false, false, false),
-            ("assistant", "timeout", false, false, false), ("toolResult", "aborted", false, false, false),
+            ("assistant", "aborted", true, false, true), ("assistant", "stop", true, false, true),
+            ("assistant", "aborted", false, false, false), ("assistant", "cancelled", false, false, false),
+            ("assistant", "stop", false, false, false), ("assistant", "length", false, true, false),
+            ("assistant", "error", false, false, false), ("assistant", "timeout", false, false, false),
+            ("toolResult", "aborted", false, false, false),
         ] {
             var message = OpenClawChatMessage(
                 role: role, content: [], timestamp: nil, isTruncated: truncated, stopReason: reason)
             message.isOwnerAborted = marked
-            XCTAssertEqual(message.isInterruptedReply, expected, reason)
-            XCTAssertEqual(options.isMessageVisible(message, activeRunIDs: []), expected, reason)
+            XCTAssertEqual(message.isInterruptedReply, expected, "\(role) \(reason) \(marked)")
+            XCTAssertEqual(options.isMessageVisible(message, activeRunIDs: []), expected, "\(role) \(reason) \(marked)")
         }
     }
 }

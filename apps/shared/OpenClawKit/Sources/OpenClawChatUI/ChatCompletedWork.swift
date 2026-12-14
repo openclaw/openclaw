@@ -768,9 +768,9 @@ extension OpenClawChatMessage {
         return phase != "commentary" && (phase != nil || !self.stoppedForToolUse)
     }
 
+    /// A saved `aborted` stop reason alone is ambiguous: ACP and embedded runs store timeouts that way too.
     var isInterruptedReply: Bool {
-        self.role.lowercased() == "assistant" && (self.isOwnerAborted ||
-            ["aborted", "canceled", "cancelled"].contains(self.stopReason?.lowercased() ?? ""))
+        self.role.lowercased() == "assistant" && self.isOwnerAborted
     }
 
     /// The row that ended its run in failure: an error, or an interruption by its owner, a cancel,
