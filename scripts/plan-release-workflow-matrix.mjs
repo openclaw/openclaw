@@ -330,6 +330,8 @@ export function createReleaseCheckSelection(options = {}) {
     package_acceptance_scheduled:
       candidate && (selected("package") || selected("qualified-package")),
     qa_parity_scheduled: independent && selected("qa-parity"),
+    qa_google_plan_mock_scheduled:
+      independent && selected("qa-parity") && options.releaseProfile === "beta",
     qa_live_scheduled: independent && selected("qa-live"),
     docker_required: candidate && selected("live-e2e") && isBlank(options.repoLiveSuiteFilter),
   };

@@ -40,6 +40,7 @@ import {
   stageQaLiveApiKeyProfiles,
   stageQaLiveAnthropicSetupToken,
 } from "./providers/live-frontier/auth.js";
+import { writeQaAuthProfiles } from "./providers/shared/auth-store.js";
 import {
   applyQaMockAuthProfileConfig,
   buildQaMockProfileId,
@@ -91,6 +92,7 @@ export type QaGatewayChildParams = {
   allowUnhealthyStartup?: boolean;
   forwardHostHome?: boolean;
   mockAuthAgentIds?: readonly string[];
+  fixtureAuthProfiles?: Parameters<typeof writeQaAuthProfiles>[0]["profiles"];
   onListening?: (context: QaGatewayChildListeningContext) => Promise<void> | void;
   mutateConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
   runtimeEnvPatch?: NodeJS.ProcessEnv;
@@ -308,6 +310,13 @@ export async function prepareQaGatewayChild(
           providers: mockAuthProviders,
         });
       }
+    }
+    if (params.fixtureAuthProfiles) {
+      await writeQaAuthProfiles({
+        agentId: undefined,
+        profiles: params.fixtureAuthProfiles,
+        stateDir,
+      });
     }
     return params.mutateConfig ? params.mutateConfig(cfg) : cfg;
   };

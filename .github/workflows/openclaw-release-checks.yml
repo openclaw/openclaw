@@ -200,6 +200,7 @@ jobs:
       windows_node_scheduled: ${{ steps.inputs.outputs.windows_node_scheduled }}
       live_e2e_scheduled: ${{ steps.inputs.outputs.live_e2e_scheduled }}
       package_acceptance_scheduled: ${{ steps.inputs.outputs.package_acceptance_scheduled }}
+      qa_google_plan_mock_scheduled: ${{ steps.inputs.outputs.qa_google_plan_mock_scheduled }}
       qa_parity_scheduled: ${{ steps.inputs.outputs.qa_parity_scheduled }}
     steps:
       - name: Report release runner routing
@@ -620,12 +621,13 @@ jobs:
           while IFS='=' read -r key value; do
             printf -v "$key" '%s' "$value"
           done < <(RUN_RELEASE_SOAK="$run_release_soak" QA_FILTER_SEEN="$qa_filter_seen" \
-            REPO_LIVE_SUITE_FILTER="$repo_live_suite_filter" node --input-type=module <<'NODE'
+            REPO_LIVE_SUITE_FILTER="$repo_live_suite_filter" RESOLVED_RELEASE_PROFILE="$release_profile" node --input-type=module <<'NODE'
           import { createReleaseCheckSelection } from './workflow/scripts/plan-release-workflow-matrix.mjs';
           const selection = createReleaseCheckSelection({
             phase: process.env.RELEASE_PHASE_INPUT,
             rerunGroup: process.env.RELEASE_RERUN_GROUP_INPUT,
             runReleaseSoak: process.env.RUN_RELEASE_SOAK,
+            releaseProfile: process.env.RESOLVED_RELEASE_PROFILE,
             qaFilterSeen: process.env.QA_FILTER_SEEN,
             repoLiveSuiteFilter: process.env.REPO_LIVE_SUITE_FILTER,
           });
@@ -693,6 +695,7 @@ jobs:
             printf 'live_e2e_scheduled=%s\n' "$live_e2e_scheduled"
             printf 'package_acceptance_scheduled=%s\n' "$package_acceptance_scheduled"
             printf 'package_acceptance_lanes=%s\n' "$package_acceptance_lanes"
+            printf 'qa_google_plan_mock_scheduled=%s\n' "$qa_google_plan_mock_scheduled"
             printf 'qa_parity_scheduled=%s\n' "$qa_parity_scheduled"
           } >> "$GITHUB_OUTPUT"
 
@@ -1951,6 +1954,66 @@ jobs:
       OPENCLAW_QA_CONVEX_SITE_URL: ${{ secrets.OPENCLAW_QA_CONVEX_SITE_URL }}
       OPENCLAW_QA_CONVEX_SECRET_CI: ${{ secrets.OPENCLAW_QA_CONVEX_SECRET_CI }}
 
+  qa_google_plan_mock_release_checks:
+    name: Verify mock Google AI Ultra OAuth QA
+    needs: [resolve_target]
+    if: needs.resolve_target.outputs.qa_google_plan_mock_scheduled == 'true'
+    runs-on: *linux_runner_ubuntu
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      OPENCLAW_BUILD_PRIVATE_QA: "1"
+      OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1"
+    steps:
+      - name: Checkout frozen candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.resolve_target.outputs.revision }}
+          fetch-depth: 1
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          node-version: ${{ env.NODE_VERSION }}
+          install-bun: "true"
+      - name: Build private QA runtime
+        run: pnpm build qaRuntime
+      - name: Run Google plan mock scenario
+        id: google_plan_mock_suite
+        run: >-
+          pnpm openclaw qa suite --provider-mode mock-openai
+          --scenario google-ai-ultra-oauth-mock --concurrency 1
+          --output-dir .artifacts/qa-e2e/google-plan-mock
+      - name: Checkout trusted validator after candidate execution
+        if: always()
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          path: trusted-google-plan-validator
+          fetch-depth: 1
+          sparse-checkout: scripts/validate-google-plan-mock-qa.mjs
+          sparse-checkout-cone-mode: false
+      - name: Validate Google plan mock receipt
+        if: always()
+        env:
+          CANDIDATE_SUITE_OUTCOME: ${{ steps.google_plan_mock_suite.outcome }}
+          RELEASE_CHECK_TARGET_SHA: ${{ needs.resolve_target.outputs.revision }}
+        run: >-
+          node trusted-google-plan-validator/scripts/validate-google-plan-mock-qa.mjs
+          .artifacts/qa-e2e/google-plan-mock/qa-suite-summary.json
+          "$CANDIDATE_SUITE_OUTCOME" "$RELEASE_CHECK_TARGET_SHA"
+      - name: Upload Google plan mock receipt and QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-qa-google-plan-mock-${{ needs.resolve_target.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .artifacts/qa-e2e/google-plan-mock/
+          retention-days: 14
+          if-no-files-found: error
+
   qa_lab_parity_lane_release_checks:
     name: Run QA Lab parity lane (${{ matrix.lane }})
     needs: [resolve_target]
@@ -3161,6 +3224,7 @@ jobs:
       - live_repo_e2e_release_checks
       - docker_e2e_release_checks
       - package_acceptance_release_checks
+      - qa_google_plan_mock_release_checks
       - qa_lab_parity_lane_release_checks
       - maturity_scorecard_release_checks
       - qa_lab_parity_report_release_checks
@@ -3278,6 +3342,8 @@ jobs:
         env:
           RESOLVE_ADVISORY_EVIDENCE_OUTCOME: ${{ steps.resolve_advisory_evidence.outcome }}
           VALIDATE_ADVISORY_STATUSES_OUTCOME: ${{ steps.validate_advisory_statuses.outcome }}
+          QA_GOOGLE_PLAN_MOCK_SELECTED: ${{ needs.resolve_target.outputs.qa_google_plan_mock_scheduled }}
+          QA_GOOGLE_PLAN_MOCK_RESULT: ${{ needs.qa_google_plan_mock_release_checks.result }}
           RESOLVE_TARGET_RESULT: ${{ needs.resolve_target.result }}
           PREPARE_RELEASE_PACKAGE_RESULT: ${{ needs.prepare_release_package.result }}
           RESOLVE_WINDOWS_NODE_RELEASE_ARTIFACTS_RESULT: ${{ needs.resolve_windows_node_release_artifacts.result }}
@@ -3311,6 +3377,10 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
+          if [[ "${QA_GOOGLE_PLAN_MOCK_SELECTED:-false}" == "true" && "$QA_GOOGLE_PLAN_MOCK_RESULT" != "success" ]]; then
+            echo "::error::Required beta Google plan mock QA ended with $QA_GOOGLE_PLAN_MOCK_RESULT"
+            failed=1
+          fi
           release_check_items=("resolve_target=${RESOLVE_TARGET_RESULT}")
           if [[ "$RELEASE_PHASE" != "candidate" ]]; then
             release_check_items+=(
@@ -3482,6 +3552,7 @@ jobs:
       - docker_e2e_release_checks
       - package_acceptance_release_checks
       - maturity_scorecard_release_checks
+      - qa_google_plan_mock_release_checks
       - qa_lab_parity_lane_release_checks
       - qa_lab_parity_report_release_checks
       - qa_lab_runtime_pair_lane_release_checks

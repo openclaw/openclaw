@@ -9114,7 +9114,13 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(releaseChecksWorkflow).toContain(
       'codex_plugin_spec="npm:@openclaw/codex@${BASH_REMATCH[1]}"',
     );
-    expect(releaseChecksWorkflow.match(/run: pnpm build qaRuntime/gu)).toHaveLength(5);
+    expect(releaseChecksWorkflow.match(/run: pnpm build qaRuntime/gu)).toHaveLength(6);
+    expect(
+      workflowStep(
+        workflowJob(RELEASE_CHECKS_WORKFLOW, "qa_google_plan_mock_release_checks"),
+        "Build private QA runtime",
+      ).run,
+    ).toBe("pnpm build qaRuntime");
     const parityReportJob = workflowJob(
       RELEASE_CHECKS_WORKFLOW,
       "qa_lab_parity_report_release_checks",

@@ -1,0 +1,27 @@
+title: Google AI Ultra OAuth mock
+scenario:
+  id: google-ai-ultra-oauth-mock
+  surface: model-provider
+  coverage:
+    primary:
+      - agent-runtime.auth-setup-provider-auth
+  objective: Verify a real Gateway turn refreshes a saved Google plan OAuth credential and uses the per-user-quota Interactions route without live credentials.
+  successCriteria:
+    - The real Google plugin refreshes an expired synthetic profile with a DPoP proof.
+    - The Interactions request uses the refreshed bearer on the per-user-quota route, not an API key.
+    - The Gateway returns the fixture reply and the suite retains credential-free proof.
+  codeRefs:
+    - extensions/google/plan-oauth.ts
+    - extensions/google/transport-stream.ts
+    - test/e2e/qa-lab/runtime/google-ai-ultra-oauth-mock.ts
+  execution:
+    kind: script
+    parallelSafe: true
+    timeoutMs: 180000
+    path: test/e2e/qa-lab/runtime/google-ai-ultra-oauth-mock.ts
+    summary: Run with the mock-openai harness and exactly this scenario; no live key or account is used.
+    args:
+      - --artifact-base
+      - ${outputDir}
+    config:
+      requiredProviderMode: mock-openai

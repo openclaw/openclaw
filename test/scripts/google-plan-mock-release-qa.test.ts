@@ -1,0 +1,156 @@
+import { describe, expect, it, vi } from "vitest";
+import { createReleaseCheckSelection } from "../../scripts/plan-release-workflow-matrix.mjs";
+import { validateGooglePlanMockQa } from "../../scripts/validate-google-plan-mock-qa.mjs";
+import {
+  createGooglePlanFixtureFetch,
+  GOOGLE_PLAN_INTERACTIONS_URL,
+  GOOGLE_PLAN_TOKEN_URL,
+} from "../e2e/qa-lab/runtime/google-ai-ultra-oauth-mock-preload.mjs";
+import { readWorkflow } from "./ci-workflow.test-support.js";
+
+const scenarioId = "google-ai-ultra-oauth-mock";
+const sha = "a".repeat(40);
+const proof = {
+  candidateSha: sha,
+  scenarioId,
+  refreshRequests: 2,
+  planTurns: 1,
+  replyVerified: true,
+  unexpectedRequests: 0,
+};
+const summary = {
+  run: { status: "completed", providerMode: "mock-openai", scenarioIds: [scenarioId] },
+  scenarios: [{ status: "pass", evidenceOccurrenceId: "1a2b3c4d-1a2b-3c4d-5e6f-123456789abc" }],
+  counts: { total: 1, passed: 1, failed: 0, skipped: 0 },
+};
+
+describe("Google plan mock release QA", () => {
+  it.each([
+    ["beta", "independent", "all", true],
+    ["beta", "all", "qa-parity", true],
+    ["beta", "independent", "qa", true],
+    ["beta", "candidate", "all", false],
+    ["beta", "independent", "qa-live", false],
+    ["stable", "independent", "all", false],
+    ["full", "independent", "all", false],
+  ])("selects %s/%s/%s = %s", (releaseProfile, phase, rerunGroup, expected) => {
+    expect(
+      createReleaseCheckSelection({ releaseProfile, phase, rerunGroup })
+        .qa_google_plan_mock_scheduled,
+    ).toBe(expected);
+  });
+
+  it("seals the required job and checks its result outside the advisory path", () => {
+    const workflow = readWorkflow(".github/workflows/openclaw-release-checks.yml");
+    const id = "qa_google_plan_mock_release_checks";
+    expect(workflow.jobs?.[id]).toMatchObject({
+      needs: ["resolve_target"],
+      permissions: { contents: "read" },
+    });
+    expect(workflow.jobs?.summary?.needs).toContain(id);
+    expect(workflow.jobs?.seal_release_child_evidence?.needs).toContain(id);
+    const gate = workflow.jobs?.summary?.steps?.find(
+      (step) => step.name === "Verify release check results",
+    );
+    expect(gate?.run).toContain("Required beta Google plan mock QA ended with");
+    expect(gate?.env?.QA_GOOGLE_PLAN_MOCK_RESULT).toContain(id);
+  });
+
+  it("rejects a failed process, skipped scenario, or wrong candidate despite an otherwise valid receipt", () => {
+    expect(() => validateGooglePlanMockQa(summary, proof, "success", sha)).not.toThrow();
+    expect(() => validateGooglePlanMockQa(summary, proof, "failure", sha)).toThrow(
+      /did not succeed/u,
+    );
+    expect(() =>
+      validateGooglePlanMockQa(
+        { ...summary, scenarios: [{ status: "skip" }] },
+        proof,
+        "success",
+        sha,
+      ),
+    ).toThrow(/required scenario/u);
+    expect(() =>
+      validateGooglePlanMockQa(summary, { ...proof, candidateSha: "b".repeat(40) }, "success", sha),
+    ).toThrow(/another revision/u);
+    expect(() =>
+      validateGooglePlanMockQa(summary, { ...proof, unexpectedRequests: 1 }, "success", sha),
+    ).toThrow(/incomplete/u);
+  });
+});
+
+describe("Google plan QA process dispatch", () => {
+  const fixture = { origin: "http://127.0.0.1:9876", refreshToken: "mock-refresh-qa" };
+  const refreshForm = (refresh_token: string) =>
+    new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token,
+      client_id: "original-client",
+      client_secret: "original-secret",
+    });
+  it("does not dispatch real grants, arbitrary URLs, or a bearer not issued by the fixture refresh", async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const record = vi.fn();
+    const route = createGooglePlanFixtureFetch({ ...fixture, record, fetchImpl });
+    expect(() =>
+      createGooglePlanFixtureFetch({
+        ...fixture,
+        origin: "http://localhost:9876",
+        record,
+        fetchImpl,
+      }),
+    ).toThrow(/numeric loopback/u);
+    await expect(
+      route(GOOGLE_PLAN_TOKEN_URL, {
+        method: "POST",
+        headers: { dpop: "proof" },
+        body: refreshForm("real-token"),
+      }),
+    ).rejects.toThrow(/blocked/u);
+    await expect(
+      route(GOOGLE_PLAN_INTERACTIONS_URL, {
+        method: "POST",
+        headers: { authorization: "Bearer mock-access-unissued" },
+      }),
+    ).rejects.toThrow(/blocked/u);
+    await expect(
+      route("https://generativelanguage.googleapis.com/v1beta/interactions", { method: "POST" }),
+    ).rejects.toThrow(/blocked/u);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(record.mock.calls).toEqual([["unexpected"], ["unexpected"], ["unexpected"]]);
+  });
+  it("forwards only mock identity, scopes the fresh bearer and forbids redirects", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ access_token: "mock-access-qa" }))
+      .mockResolvedValueOnce(new Response("ok"));
+    const record = vi.fn();
+    const route = createGooglePlanFixtureFetch({ ...fixture, record, fetchImpl });
+    await route(GOOGLE_PLAN_TOKEN_URL, {
+      method: "POST",
+      headers: { dpop: "proof" },
+      body: refreshForm(fixture.refreshToken),
+    });
+    await route(GOOGLE_PLAN_INTERACTIONS_URL, {
+      method: "POST",
+      headers: { authorization: "Bearer mock-access-qa" },
+      body: "{}",
+    });
+    expect(
+      fetchImpl.mock.calls.map(([url, init]) => [
+        url instanceof URL ? url.href : url,
+        init?.redirect,
+      ]),
+    ).toEqual([
+      [fixture.origin + "/token", "error"],
+      [fixture.origin + "/v1beta/interactions:createPerUserQuota", "error"],
+    ]);
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toEqual(
+      new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: fixture.refreshToken,
+        client_id: "qa-google-plan-client",
+      }),
+    );
+    expect(record.mock.calls).toEqual([["refresh-ok"], ["plan-turn-ok"]]);
+  });
+});
