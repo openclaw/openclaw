@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { expectOversizedPromptRejected } from "./translator.bridge-test-helpers.js";
 import {
@@ -196,55 +196,7 @@ describe("acp final chat snapshots", () => {
     ).toEqual(["Steered answer"]);
   });
 
-  it("keeps a steered follow-up for reconnect when its history read disconnects", async () => {
-    const messages: Record<string, unknown>[] = [];
-    let disconnectOnHistory = false;
-    let consumingStatus = "timeout";
-    const scenario = createPromptScenario({
-      request: (method, params) => {
-        if (method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY) {
-          if (disconnectOnHistory) {
-            disconnectOnHistory = false;
-            scenario.agent.handleGatewayDisconnect("socket closed");
-            throw new Error("gateway closed (1006): socket closed");
-          }
-          return { sessionId: "session-id", messages };
-        }
-        return method === "agent.wait" && params?.runId === "run-a"
-          ? { status: consumingStatus }
-          : {};
-      },
-    });
-    const { chat, active, sessionUpdate } = scenario;
-    const { result, runId, settlement } = await active();
-    messages.push({
-      role: "user",
-      content: "hello",
-      __openclaw: { idempotencyKey: `${runId}:user`, steerTargetRunId: "run-a" },
-    });
-    await chat(runId);
-    disconnectOnHistory = true;
-    await chat("run-a", { message: { content: [{ type: "text", text: "Steered answer" }] } });
-    await nextEventLoopTurn();
-    expect(settlement).not.toHaveBeenCalled();
-    messages.push({
-      role: "assistant",
-      content: [{ type: "text", text: "Steered answer" }],
-      __openclaw: { runId: "run-a" },
-    });
-    consumingStatus = "ok";
-    scenario.agent.handleGatewayReconnect();
-    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
-    expect(
-      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
-          ? [update.content.text]
-          : [],
-      ),
-    ).toEqual(["Steered answer"]);
-  });
-
-  it("recovers a steered follow-up from history when the handoff probe fails", async () => {
+  it("keeps a steered follow-up registered when the handoff probe fails", async () => {
     const messages: Record<string, unknown>[] = [];
     const { chat, active, sessionUpdate } = createPromptScenario({
       request: (method, params) => {
@@ -252,26 +204,26 @@ describe("acp final chat snapshots", () => {
           return { sessionId: "session-id", messages };
         }
         if (method === "agent.wait" && params?.runId === "run-a") {
-          throw new Error("agent.wait timed out");
+          throw new Error("agent.wait failed");
         }
         return {};
       },
     });
     const { result, runId, settlement } = await active();
-    messages.push(
-      {
-        role: "user",
-        content: "hello",
-        __openclaw: { idempotencyKey: `${runId}:user`, steerTargetRunId: "run-a" },
-      },
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "Steered answer" }],
-        __openclaw: { runId: "run-a" },
-      },
-    );
+    messages.push({
+      role: "user",
+      content: "hello",
+      __openclaw: { idempotencyKey: `${runId}:user`, steerTargetRunId: "run-a" },
+    });
     await chat(runId);
-    await vi.waitFor(() => expect(settlement).toHaveBeenCalled(), { timeout: 1_000 });
+    await nextEventLoopTurn();
+    expect(settlement).not.toHaveBeenCalled();
+    messages.push({
+      role: "assistant",
+      content: [{ type: "text", text: "Steered answer" }],
+      __openclaw: { runId: "run-a" },
+    });
+    await chat("run-a", { message: { content: [{ type: "text", text: "Steered answer" }] } });
     await expect(result).resolves.toEqual({ stopReason: "end_turn" });
     expect(
       sessionUpdate.mock.calls.flatMap(([{ update }]) =>
