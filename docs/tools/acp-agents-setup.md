@@ -420,6 +420,9 @@ What this does:
 - Injects a built-in MCP server named `openclaw-tools` into ACPX session
   bootstrap.
 - Exposes selected built-in OpenClaw tools. The initial server exposes `cron`.
+- Applies the session agent's tool profile and `tools.allow`/`tools.deny`
+  (global and per-agent). A denial added while the session runs blocks the
+  next call.
 - Keeps core-tool exposure explicit and default-off.
 
 ### Runtime operation timeout configuration
