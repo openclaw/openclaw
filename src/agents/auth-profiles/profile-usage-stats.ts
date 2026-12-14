@@ -48,9 +48,13 @@ function readProviderReset(value: unknown): ProfileUsageStats["rateLimitReset"] 
   }
   const at = asDateTimestampMs(value.at);
   const model = normalizeOptionalString(value.model);
-  return at !== undefined && at > 0 && (value.model === undefined || model)
-    ? { at, model }
-    : undefined;
+  if (at === undefined || at <= 0 || (value.model !== undefined && !model)) {
+    return undefined;
+  }
+  const sharedUntil = asDateTimestampMs(value.sharedUntil);
+  return model && sharedUntil && sharedUntil > 0 && sharedUntil < at
+    ? { at, model, sharedUntil }
+    : { at, model };
 }
 
 export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undefined {

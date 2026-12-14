@@ -17,6 +17,7 @@ import {
   isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
   isProviderManagedCooldownReason,
+  releaseModelCooldown,
 } from "./usage-state.js";
 
 export type WhamCooldownProbeResult = {
@@ -127,14 +128,7 @@ export function reconcileWhamBlock(
     blockedScope: result.available ? undefined : stats.blockedScope,
     ...(stats.cooldownReason === "rate_limit" &&
     isBlockedWindowActiveForModel(stats, now, stats.cooldownModel ?? null)
-      ? {
-          cooldownUntil: undefined,
-          cooldownReason: undefined,
-          cooldownClassification: undefined,
-          cooldownModel: undefined,
-          rateLimitReset: undefined,
-          otherModelCooldowns: undefined,
-        }
+      ? releaseModelCooldown(stats, stats.blockedScope === "model" ? stats.blockedModel : undefined)
       : {}),
   };
 }
@@ -213,17 +207,6 @@ export function reduceAuthProfileFailure(
     retryAfterMs,
     sharedRateLimit: input.sharedRateLimit,
   });
-  const previous = existing.rateLimitReset;
-  if (
-    !computed.otherModelCooldowns &&
-    input.sharedRateLimit !== undefined &&
-    computed !== existing &&
-    computed.rateLimitReset?.model &&
-    (input.sharedRateLimit || (previous && !previous.model && previous.at > now)) &&
-    resolveUsageWindowUntil(now, retryAfterMs ?? 0) > now
-  ) {
-    return { ...computed, rateLimitReset: { at: computed.rateLimitReset.at } };
-  }
   return currentWhamResult
     ? applyWhamCooldownResult({ existing, computed, now, reason, whamResult: currentWhamResult })
     : computed;

@@ -34,7 +34,7 @@ import {
   withEnvOnlyAuthProfileStore,
 } from "./store.js";
 import type { AuthProfileStore } from "./types.js";
-import { isProfileInCooldown } from "./usage-state.js";
+import { getStoredRateLimitReset, isProfileInCooldown } from "./usage-state.js";
 import {
   markAuthProfileBlockedUntil,
   markAuthProfileFailure,
@@ -269,7 +269,7 @@ describe("inherited auth-profile usage persistence", () => {
       const stats = reloaded.usageStats![profileId]!;
       until = Math.max(until, stats.lastRateLimitAt! + retryAfterMs);
       expect(stats.cooldownUntil).toBe(until);
-      expect(stats.rateLimitReset).toEqual(shared ? { at: until } : { at: until, model: modelId });
+      expect(getStoredRateLimitReset(reloaded, [profileId], modelId).rateLimitResetAt).toBe(until);
       expect(isProfileInCooldown(reloaded, profileId, undefined, modelId)).toBe(true);
       expect(isProfileInCooldown(reloaded, profileId, undefined, "sibling")).toBe(false);
       const probe = prepareAuthProfileModelProbe({ ...target, store: reloaded });
@@ -311,11 +311,13 @@ describe("inherited auth-profile usage persistence", () => {
       }
       await record("checked", "429 Too many requests", 10_000);
       expect(isProfileInCooldown(check().authStore, profileId, undefined, "checked")).toBe(true);
-      await record("checked", "429 Too many requests", 120_000);
+      await record("checked", "429 Too many requests", 180_000);
+      await record("limited", "429 Too many requests", 120_000);
       const blocked = check();
       expect("settle" in blocked).toBe(false);
       vi.spyOn(Date, "now").mockReturnValue(sharedUntil);
       const allowed = check();
+      expect(isProfileInCooldown(allowed.authStore, profileId, undefined, "limited")).toBe(true);
       expect("settle" in allowed).toBe(true);
       expect(isProfileInCooldown(allowed.authStore, profileId, undefined, "checked")).toBe(false);
     },
@@ -459,6 +461,48 @@ describe("inherited auth-profile usage persistence", () => {
     expect(loadPersistedAuthProfileStore(mainAgentDir)?.profiles[PRIMARY_ID]).toBeDefined();
     expect(readUserModelAuthProfile(personalId)?.credential).toBeDefined();
   });
+
+  it.each(["first", "second"])(
+    "keeps sibling waits when a quota block replaces the %s model hold",
+    async (modelId) => {
+      const now = Date.now();
+      const sibling = modelId === "first" ? "second" : "first";
+      const siblingUntil = now + (sibling === "first" ? 120_000 : 60_000);
+      const store = createMainStore();
+      store.usageStats = {
+        [PRIMARY_ID]: {
+          cooldownModel: "first",
+          cooldownReason: "rate_limit",
+          cooldownUntil: now + 120_000,
+          rateLimitReset: { at: now + 120_000, model: "first" },
+          otherModelCooldowns: [{ model: "second", at: now + 60_000, reason: "timeout" }],
+        },
+      };
+      writeMainStore(store);
+      const target = {
+        store: ensureAuthProfileStore(childAgentDir),
+        profileId: PRIMARY_ID,
+        agentDir: childAgentDir,
+      };
+      await markAuthProfileBlockedUntil({
+        ...target,
+        blockedUntil: now + 30_000,
+        source: "codex_rate_limits",
+        modelId,
+      });
+      const read = () => loadPersistedAuthProfileStore(mainAgentDir)!;
+      const saved = read();
+      expect(isProfileInCooldown(saved, PRIMARY_ID, now, modelId)).toBe(true);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, now + 30_000, modelId)).toBe(false);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, siblingUntil - 1, sibling)).toBe(true);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, siblingUntil, sibling)).toBe(false);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, now, "healthy")).toBe(false);
+      await markAuthProfileSuccess({ ...target, provider: "openai", modelId: "healthy" });
+      const recovered = read();
+      expect(isProfileInCooldown(recovered, PRIMARY_ID, now, modelId)).toBe(true);
+      expect(isProfileInCooldown(recovered, PRIMARY_ID, now, sibling)).toBe(true);
+    },
+  );
 
   it("keeps an inherited primary blocked for the next child run", async () => {
     writeMainStore();

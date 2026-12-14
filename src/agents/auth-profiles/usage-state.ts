@@ -7,6 +7,7 @@ import type {
   AuthProfileStore,
   ModelCooldown,
   ProfileUsageStats,
+  ProviderRateLimitReset,
 } from "./types.js";
 
 const FAILURE_REASON_PRIORITY: AuthProfileFailureReason[] = [
@@ -76,7 +77,14 @@ function selectModelCooldown(stats: ProfileUsageStats, model?: string | null) {
   return match ? { ...stats, ...modelCooldownFields([match]) } : stats;
 }
 
-function releaseModelCooldown(stats: ProfileUsageStats, model: string) {
+export function sharedResetUntil(reset: ProviderRateLimitReset | undefined) {
+  return reset?.model ? reset.sharedUntil : reset?.at;
+}
+
+export function releaseModelCooldown(stats: ProfileUsageStats | undefined, model?: string) {
+  if (!stats || !model) {
+    return clearedCooldown;
+  }
   return modelCooldownFields(readModelCooldowns(stats).filter((limit) => limit.model !== model));
 }
 
@@ -89,6 +97,15 @@ export function resetAuthProfileFailureState(
     ...existing,
     errorCount: 0,
     ...clearedWindows,
+    ...(isBlockScopedToDifferentModel(existing, successfulModel)
+      ? {
+          blockedUntil: existing.blockedUntil,
+          blockedReason: existing.blockedReason,
+          blockedModel: existing.blockedModel,
+          blockedScope: existing.blockedScope,
+          blockedSource: existing.blockedSource,
+        }
+      : {}),
     failureCounts: undefined,
     lastRateLimitAt: undefined,
     ...(successfulModel && existing.cooldownModel && existing.cooldownModel !== successfulModel
@@ -207,10 +224,10 @@ export function projectVerifiedModelCooldownRecovery(
     stats?.cooldownReason !== "rate_limit" ||
     stats.cooldownModel !== modelId ||
     stats.cooldownClassification ||
-    (stats.rateLimitReset && stats.rateLimitReset.model !== modelId) ||
-    (original?.otherModelCooldowns &&
-      readModelCooldowns(original).some(
-        (entry) => entry.reset && !entry.reset.model && isActiveUnusableWindow(entry.reset.at, now),
+    (stats.rateLimitReset?.model && stats.rateLimitReset.model !== modelId) ||
+    (original &&
+      readModelCooldowns(original).some((entry) =>
+        isActiveUnusableWindow(sharedResetUntil(entry.reset), now),
       )) ||
     !isActiveUnusableWindow(stats.cooldownUntil, now) ||
     isBlockedWindowActiveForModel(stats, now, modelId) ||

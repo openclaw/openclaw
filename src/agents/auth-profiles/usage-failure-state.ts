@@ -7,6 +7,7 @@ import {
   resolveProfileUnusableUntil,
   readModelCooldowns,
   modelCooldownFields,
+  sharedResetUntil,
 } from "./usage-state.js";
 
 export function resolveUsageWindowUntil(now: number, durationMs: number): number {
@@ -102,14 +103,7 @@ function combineModelCooldowns(existing: ProfileUsageStats, now: number, incomin
   if (previous && incoming.reason !== "rate_limit") {
     next.push(previous);
   } else if (previous && incoming.reason === "rate_limit") {
-    const prior = previous.reset;
-    const reset = prior && prior.at > (incoming.reset?.at ?? 0) ? prior : incoming.reset;
-    const shared = (prior && !prior.model && prior.at > now) || !incoming.reset?.model;
-    next.push({
-      ...incoming,
-      at: Math.max(previous.at, incoming.at),
-      reset: shared && reset ? { at: reset.at } : reset,
-    });
+    next.push({ ...incoming, at: Math.max(previous.at, incoming.at) });
   } else {
     next.push(incoming);
   }
@@ -132,13 +126,28 @@ function computeRateLimitUsageStats(params: {
     ? (existing.cooldownUntil ?? 0)
     : 0;
   const model = params.modelId;
+  const prior =
+    activeUntil && model
+      ? readModelCooldowns(existing).find((entry) => entry.model === model)?.reset
+      : undefined;
+  const at = Math.max(providerUntil, prior?.at ?? 0);
+  const sharedUntil = Math.max(
+    sharedResetUntil(prior) ?? 0,
+    params.sharedRateLimit ? providerUntil : 0,
+  );
+  const reset =
+    !model || sharedUntil === at
+      ? { at }
+      : sharedUntil > now
+        ? { at, model, sharedUntil }
+        : { at, model };
   const windows =
     model &&
     combineModelCooldowns(existing, now, {
       model,
       reason: "rate_limit",
       at: providerUntil,
-      reset: params.sharedRateLimit ? { at: providerUntil } : { at: providerUntil, model },
+      reset,
     });
   if (windows) {
     return { ...existing, lastRateLimitAt: now, ...windows };
@@ -150,9 +159,9 @@ function computeRateLimitUsageStats(params: {
     cooldownUntil: Math.max(activeUntil, providerUntil),
     cooldownReason: "rate_limit",
     rateLimitReset:
-      activeUntil > providerUntil && existing.rateLimitReset?.at === activeUntil
+      !prior && activeUntil > providerUntil && existing.rateLimitReset?.at === activeUntil
         ? existing.rateLimitReset
-        : { at: providerUntil, model: params.modelId },
+        : reset,
     cooldownClassification: undefined,
     cooldownModel: resolveNextCooldownModel(existing, now, "rate_limit", params.modelId),
   };
