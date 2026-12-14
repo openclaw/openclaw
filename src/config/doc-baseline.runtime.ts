@@ -1,4 +1,3 @@
-/** Runtime facade used by docs baseline generation to keep imports narrow. */
 export { collectBundledChannelConfigsCore as collectBundledChannelConfigs } from "../plugins/bundled-channel-config-metadata.js";
 export { loadPluginManifestRegistryCore as loadPluginManifestRegistry } from "../plugins/manifest-registry.js";
 export {

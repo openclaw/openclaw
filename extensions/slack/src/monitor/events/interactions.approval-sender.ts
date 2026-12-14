@@ -8,8 +8,6 @@ export function resolveSlackPluginApprovalSender(params: {
   eventScope?: Pick<SlackEventScope, "teamId">;
   userId: string;
 }) {
-  // Carry the listener-validated team into Gateway custody. A bare Enterprise
-  // user ID would lose the configured workspace boundary after this callback.
   const senderId = formatSlackTarget({
     kind: "user",
     id: params.userId,

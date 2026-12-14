@@ -265,7 +265,6 @@ async function snapshotTree(root: string): Promise<Record<string, string>> {
   return tree;
 }
 
-// `doctor --lint --all` runs every detector against the user's real store.
 test("detection leaves an explicit dbPath byte-identical", async () => {
   await createLegacyTable(getDbPath(), [
     { id: "legacy-envelope", text: "Sender (untrusted metadata): Alex\nI prefer tea" },
@@ -314,7 +313,6 @@ test("deletes only structurally complete legacy envelope rows", async () => {
     stateMigrations[1],
     "memory-lancedb legacy envelope state migration",
   );
-  // Destructive cleanup must remain behind doctor --fix, never startup migration.
   expect(migration.doctorOnly).toBe(true);
   await expect(migration.detectLegacyState(params)).resolves.toEqual({
     preview: [

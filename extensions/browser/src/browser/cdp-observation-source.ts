@@ -2,8 +2,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { MAX_NETWORK_REQUESTS, type BrowserObservationSource } from "./pw-session-contracts.js";
 
-type ObservationKind = "console" | "error" | "dialog" | "request";
-type ObservationContext = { kind: ObservationKind; source?: BrowserObservationSource };
+type ObservationKind = "console" | "error" | "dialog" | "request" | "response";
+type ObservationContext = {
+  kind: ObservationKind;
+  source?: BrowserObservationSource;
+  responseSource?: BrowserObservationSource;
+};
 const observationContext = new AsyncLocalStorage<ObservationContext | undefined>();
 
 export function runWithBrowserObservationSource<T>(
@@ -15,7 +19,11 @@ export function runWithBrowserObservationSource<T>(
 
 export function currentBrowserObservationSource(kind: ObservationKind) {
   const context = observationContext.getStore();
-  return context?.kind === kind ? context.source : undefined;
+  return context?.kind === kind
+    ? context.source
+    : kind === "response"
+      ? context?.responseSource
+      : undefined;
 }
 
 function networkOrigin(url: string | undefined): string | undefined {
@@ -62,7 +70,6 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
   }
 }
 
-/** Source facts from the same ordered CDP stream that produces Playwright events. */
 export function createCdpObservationSources() {
   const pages = new Map<string, PageSources>();
   const sessions = new Map<string, SessionSources>();
@@ -100,9 +107,6 @@ export function createCdpObservationSources() {
       : loaderId && previous.loaderId === loaderId
         ? previous.source
         : undefined;
-    // A committed document keeps the complete network redirect chain when observed.
-    // Only the initial blank document has verified creator provenance from attach.
-    // A later opaque commit may have a different initiator than the previous document.
     const source =
       loaderId && page.loaders.has(loaderId)
         ? withOrigin(page.loaders.get(loaderId), origin)
@@ -204,7 +208,6 @@ export function createCdpObservationSources() {
         return undefined;
       }
       const page = session.page;
-      // Page.getFrameTree seeds documents already present when this transport attaches.
       const frameTree = asOptionalRecord(asOptionalRecord(message.result)?.frameTree);
       if (frameTree) {
         recordFrameTree(session, frameTree);
@@ -283,6 +286,8 @@ export function createCdpObservationSources() {
         const frameId = readStringField(params, "frameId");
         const requestId = readStringField(params, "requestId");
         const requestKey = requestId ? `${sessionId}:${requestId}` : undefined;
+        const responseSource =
+          params.redirectResponse && requestKey ? page.requests.get(requestKey) : undefined;
         let source: BrowserObservationSource | undefined;
         if (params.type === "Document") {
           const origin = networkOrigin(readStringField(asOptionalRecord(params.request), "url"));
@@ -303,7 +308,6 @@ export function createCdpObservationSources() {
           source = page.loaders.get(loaderId);
         }
         if (requestKey) {
-          // Browser diagnostics identify the request, not a particular redirect hop.
           const previous = page.requests.get(requestKey);
           const logSource = page.requests.has(requestKey)
             ? previous && source
@@ -312,7 +316,13 @@ export function createCdpObservationSources() {
             : source;
           remember(page.requests, requestKey, logSource);
         }
-        return { kind: "request", source };
+        return { kind: "request", source, ...(params.redirectResponse ? { responseSource } : {}) };
+      } else if (method === "Network.responseReceived") {
+        const requestId = readStringField(params, "requestId");
+        return {
+          kind: "response",
+          source: requestId ? page.requests.get(`${sessionId}:${requestId}`) : undefined,
+        };
       } else if (method === "Log.entryAdded") {
         const requestId = readStringField(asOptionalRecord(params.entry), "networkRequestId");
         return {

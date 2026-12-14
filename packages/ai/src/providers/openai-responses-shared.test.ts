@@ -91,6 +91,7 @@ function startLifecycle(
     buildParams: () => replayRequest([]),
     ...params,
     createClient: () => ({
+      baseURL: nativeOpenAIModel.baseUrl,
       responses: {
         create: (request, options) => {
           requests.push(structuredClone(request));
@@ -1073,7 +1074,6 @@ describe("processResponsesStream", () => {
         ],
         {
           observe(event) {
-            // The runner normalizes aliases on the shared partial before completion.
             if ("partial" in event && event.partial) {
               for (const block of event.partial.content) {
                 if (block.type === "toolCall" && block.name === "tool_call") {

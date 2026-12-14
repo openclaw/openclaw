@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { resolveNpmJsonString } from "./npm-json-output.mts";
 import { isRecord } from "./record-shared.mjs";
 import { buildReleasePublishDispatchCommand } from "./release-publish-preflight-interface.mts";
 import {
@@ -243,6 +244,7 @@ async function ensureFinalTag(ctx: ReleaseContext): Promise<void> {
     }
     return;
   }
+  await ctx.run("node", ["scripts/check-release-notes-range.mts", state.tag, sha, state.repo]);
   const tagged = await ctx.run(
     "git",
     ["tag", "-s", state.tag, sha, "-m", `OpenClaw ${state.release}`],
@@ -416,7 +418,6 @@ export async function publish(ctx: ReleaseContext): Promise<void> {
         ctx.log("publish", command);
       }
     }
-    // flip-github activates the release itself; keep Docker off the activation gate.
     inputs.delete("finalize_release_before_docker");
     const dispatched = await dispatchReleaseWorkflow(ctx, {
       phase: "publish",
@@ -462,7 +463,10 @@ export async function publish(ctx: ReleaseContext): Promise<void> {
         ["view", `openclaw@${state.release}`, "version", "--json", "--prefer-online"],
         { allowFailure: true, dryRunStdout: JSON.stringify(state.release) },
       );
-      if (npm.exitCode === 0 && parseJson(npm.stdout, "npm version") === state.release) {
+      if (
+        npm.exitCode === 0 &&
+        resolveNpmJsonString(parseJson(npm.stdout, "npm version")) === state.release
+      ) {
         state.publish.npmVisibleAt = new Date().toISOString();
         ctx.save();
         return true;

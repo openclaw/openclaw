@@ -133,7 +133,6 @@ describe("Anthropic cache checkpoint transport parity", () => {
       });
       const next = await capture(implementation, { messages });
       const paths = markerPaths(next);
-      // A large new user turn must not hide the last tool-result checkpoint.
       expect(paths).toContain("messages[2].content[0]");
       expect(paths).toContain("messages[3].content[20]");
       expect(paths).toHaveLength(4);

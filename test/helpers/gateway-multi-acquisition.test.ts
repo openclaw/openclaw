@@ -135,7 +135,6 @@ it.each(["none", "gateway", "both"] as const)(
     try {
       await import("../gateway.multi.e2e.test.js");
       await bodies.get(acquisitionName)!();
-      // The second body fails before spawning its scheduler but still owns a Gateway.
       passive = outcome(bodies.get(passiveName)!());
       await clientStarted.promise;
       expect(events).toEqual([]);
@@ -203,7 +202,6 @@ it.each(["server", "node"] as const)(
             },
           };
     const siblingAcquisition = sibling.promise.then(() => resource);
-    // Observe both promises before injecting rejection, even if the suite drops them.
     const acquisitions = Promise.allSettled([siblingAcquisition, failure.promise]);
     const servers = ["synthetic-a", "synthetic-b"].map((hookToken) =>
       gateway(owner, async () => {}, hookToken),
@@ -227,7 +225,6 @@ it.each(["server", "node"] as const)(
     let bodyResult: Promise<unknown> | undefined;
     let cleanupResult: Promise<unknown> | undefined;
     try {
-      // Exercise the real suite's acquisition ordering and teardown registry.
       await import("../gateway.multi.e2e.test.js");
       bodyResult = outcome(bodies.get(acquisitionName)!());
       await started.promise;
@@ -251,7 +248,6 @@ it.each(["server", "node"] as const)(
       expect(cleanupSettledBeforeLateAcquisition).toBe(false);
       expect(ownerJoinedAtCleanupSettlement).toBe(true);
     } finally {
-      // Retain native handles even if the actual suite loses its cleanup reference.
       sibling.resolve();
       failure.reject(acquisitionError);
       await acquisitions;

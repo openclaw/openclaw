@@ -130,7 +130,6 @@ describe("queued chat input withdrawal", () => {
     async ({ storage, method }) => {
       await using fixture = await startInput(storage);
       const { context, scope, active, runId } = fixture;
-      // Execution is paused by this fixture; cancellation releases that external I/O.
       active.input.abortSignal.addEventListener("abort", fixture.releaseDispatch, { once: true });
       const params = {
         ...(method === "chat.abort"
@@ -219,7 +218,6 @@ describe("queued chat input withdrawal", () => {
           detached.resolve();
           return undefined;
         });
-        // Release ingress only; the predecessor still owns the running turn.
         fixture.releaseDispatch();
         await detached.promise;
         expect(rpcSourceTesting.get(runId)).toBe(active);
@@ -252,7 +250,6 @@ describe("queued chat input withdrawal", () => {
       }
       await fixture.finishDispatch();
       const disposition = "cancelled";
-      // Accepted input stays queued for replay after a graceful restart.
       const pendingState = stopReason === "restart" ? "queued" : disposition;
       const prefix = "chat pending input aborted:";
       const logs = vi
@@ -370,7 +367,6 @@ describe("queued chat input withdrawal", () => {
             });
             void publication.catch(() => {});
             published.push(publication);
-            // Revoke at publication; awaiting the read would miss this synchronous race.
             if (afterRefusal === "retired" && !replacement) {
               rpcSourceTesting.delete(runId);
               const registration = registerChatAbortController({

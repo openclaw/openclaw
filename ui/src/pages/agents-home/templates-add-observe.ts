@@ -8,7 +8,6 @@ import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { CreationComposer } from "../new-session/creation-composer.ts";
 
-/** Observe only this Add. The composer registry aborts the observation when its scope retires. */
 export async function observeAdmittedTemplateAdd(
   gateway: ApplicationGateway,
   composer: CreationComposer,
@@ -47,8 +46,6 @@ export async function observeAdmittedTemplateAdd(
         show(t("templatesCatalog.setupRunning"));
         await sleepWithAbort(2_000, signal);
       } else {
-        // A missing/expired receipt is not a failed setup. Check again only on
-        // demand; this control has no path back to templates.add.apply.
         const check = Promise.withResolvers<void>();
         show(t("templatesCatalog.setupUnconfirmed"), check.resolve);
         await racePromiseWithAbortSignal(check.promise, signal);

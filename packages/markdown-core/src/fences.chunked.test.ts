@@ -1,4 +1,3 @@
-// A fence split across chunks must be classified like the one-shot scan of the whole text.
 import { describe, expect, it } from "vitest";
 import { parseFenceSpans, scanFenceSpans } from "./fences.js";
 
@@ -10,15 +9,9 @@ const splitAt = (text: string, cuts: readonly number[]): string[] => {
 type Scanned = ReturnType<typeof scanFenceSpans>;
 type ScanState = Parameters<typeof scanFenceSpans>[1];
 
-/** Same containment rule buildCodeSpanIndex uses: a span covers its own start offset. */
 const covers = (scanned: Scanned["spans"], index: number) =>
   scanned.some((span) => index >= span.start && index < span.end);
 
-/**
- * Compares every offset whose classification the next chunk cannot still change: complete lines,
- * and the whole last chunk. A trailing partial line is where a fence may still begin, so the
- * streaming scanner is allowed to be undecided there — the end state covers it instead.
- */
 function expectFenceChunkInvariant(text: string, cuts: readonly number[]) {
   const oneShot = parseFenceSpans(text);
   const chunks = splitAt(text, cuts);
@@ -50,7 +43,6 @@ const seeded = (seed: number) => {
 
 describe("scanFenceSpans chunk invariance", () => {
   it("keeps a fence whose indentation and marker are split across the boundary", () => {
-    // "a\n  ```\ncode\n```\n": the opener starts at offset 2, two spaces into the line.
     for (const cuts of [[3], [4], [5], [3, 4], [4, 5]]) {
       expectFenceChunkInvariant("a\n  ```\ncode\n```\n", cuts);
     }
@@ -63,7 +55,6 @@ describe("scanFenceSpans chunk invariance", () => {
   });
 
   it("closes a fence whose closing marker is split mid-run", () => {
-    // Without the carried run the fence stays open and swallows the trailing paragraph.
     expectFenceChunkInvariant("```\ncode\n```\ntail\n", [10]);
     expectFenceChunkInvariant("~~~\ncode\n~~~", [10]);
     expectFenceChunkInvariant("```\ncode\n```\ntail\n", [9, 11]);

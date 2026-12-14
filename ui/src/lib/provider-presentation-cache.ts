@@ -1,7 +1,6 @@
 import type { ModelCatalogResult } from "../api/types.ts";
 import { modelCatalogCache, type ModelCatalogClient } from "./model-catalog-cache.ts";
 
-/** Presentation derives from this connection's admitted catalog, never routing state. */
 export function readCachedProviderPresentation(
   client: ModelCatalogClient | null | undefined,
   provider: string,

@@ -78,6 +78,11 @@ enum ChatReplyQuote {
 }
 
 extension OpenClawChatViewModel {
+    func isLocalChatSend(_ messageID: UUID) -> Bool {
+        self.optimisticSendMessageID == messageID || self.outboxState(for: messageID) != nil ||
+            self.pendingLocalUserEchoMessageIDsByRunID.values.contains(messageID)
+    }
+
     public func clearReplyTarget() {
         self.replyTarget = nil
     }
@@ -85,12 +90,18 @@ extension OpenClawChatViewModel {
     func setReplyTarget(_ message: OpenClawChatMessage, assistantName: String?) {
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let name = assistantName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let fallbackLabel = role != "assistant" ? String(localized: "You")
+        let sender = message.chatSender
+        var fallbackLabel = role != "assistant" ? String(localized: "You")
             : name.isEmpty ? String(localized: "Assistant") : name
+        #if os(iOS)
+        if role == "user", sender == nil, !self.isLocalChatSend(message.id) {
+            fallbackLabel = ChatPeerAuthor.unattributed.name
+        }
+        #endif
         self.setReplyTarget(
             messageID: message.id,
             text: ChatMessageVisibleText.visibleText(in: message),
-            senderLabel: message.chatSender?.name ?? fallbackLabel,
+            senderLabel: sender?.name ?? fallbackLabel,
             sourceMessageID: message.transcriptMessageID)
     }
 
@@ -108,8 +119,12 @@ extension OpenClawChatViewModel {
     /// the quote was delivered with the submitted message, and web behaves the
     /// same (chat-send.ts clears chatReplyTarget on accept by messageId alone).
     /// Selection identity is already stricter: a re-selected target survives.
-    func consumeReplyTarget(_ target: OpenClawChatReplyTarget?) {
-        guard let target, self.replyTarget == target else { return }
-        self.replyTarget = nil
+    func consumeReplyTarget(_ target: OpenClawChatReplyTarget?, sessionKey: String) {
+        guard let target else { return }
+        if self.replyTarget == target {
+            self.replyTarget = nil
+        } else if self.savedReplyTargetsBySession[sessionKey] == target {
+            self.savedReplyTargetsBySession.removeValue(forKey: sessionKey)
+        }
     }
 }

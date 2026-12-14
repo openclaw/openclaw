@@ -1,6 +1,5 @@
-// Provider policy artifacts load eagerly; keep Claude identity and thinking
-// helpers on their leaf owners so policy resolution does not load transports.
 export {
+  rejectsClaudeAssistantPrefill,
   requiresClaudeMandatoryAdaptiveThinking,
   resolveClaudeFable5ModelIdentity,
   resolveClaudeHaiku55ModelIdentity,

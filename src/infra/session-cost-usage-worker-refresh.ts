@@ -1,7 +1,9 @@
 import fs from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay, setImmediate as yieldImmediate } from "node:timers/promises";
 import type { ModelCostConfig } from "@openclaw/llm-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import {
   openSessionArchiveDecodedStream,
@@ -15,11 +17,18 @@ import { withTranscriptSelectionScratch } from "../config/sessions/session-acces
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { iterateSessionColdRecords } from "../config/sessions/session-cold-storage-chunks.js";
 import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
-import { transcriptEventJsonSql } from "../config/sessions/transcript-payload.js";
+import {
+  MAX_COMPRESSED_EVENT_BYTES,
+  readTranscriptPayload,
+} from "../config/sessions/transcript-payload-read.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { sha256Base64Url } from "./crypto-digest.js";
 import { iterateSqliteQuerySync } from "./kysely-sync.js";
-import { parseUsageCostTranscriptRecord } from "./session-cost-usage-pricing.js";
+import { boundedUsagePayload, UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
+import {
+  parseUsageCostTranscriptRecord,
+  readLargeUsageCostTranscriptRecord,
+} from "./session-cost-usage-pricing.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
 import { createUsageRollupScan } from "./session-cost-usage-rollup-scan.js";
 import { appendSessionUsageRollupContribution } from "./session-cost-usage-rollup.js";
@@ -31,8 +40,17 @@ import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { readThreadDiskReadBytes } from "./thread-disk-io.js";
 
 const USAGE_READ_BYTES_PER_SECOND = 16 * 1024 * 1024;
+const USAGE_FIELD_PROJECTION_BYTES = 256 * 1024;
+const USAGE_LEGACY_RECORD_BYTES = 64 * 1024 * 1024;
+export const USAGE_REPLAY_BYTES = 16 * 1024 * 1024;
 
-/** Read bounded transcript pages and release native custody before pacing the next read. */
+type ConsumeUsageEvent = (
+  seq: number,
+  event: unknown,
+  usage?: ParsedTranscriptEntry | null,
+  anchorHash?: string,
+) => void;
+
 export function createUsageCostTranscriptReader(params: {
   target: (agentId: string, storePath: string) => UsageCostWorkerDatabase;
   readStore: <T>(agentId: string, storePath: string, read: () => T) => Promise<T>;
@@ -58,8 +76,6 @@ export function createUsageCostTranscriptReader(params: {
         : undefined;
     previousReadBytes = readBytes;
     if (!cooperativePacing || physicalBytes !== 0) {
-      // Keep the per-page timer and unknown-accounting fallback. Time still owed to
-      // an earlier resident payload cannot also pay for this page's physical reads.
       const pacedBytes =
         kind === "stats" && physicalBytes === 0 ? 0 : Math.max(bytes, physicalBytes ?? 0);
       const pacedStart = Math.max(startedAt, residentPayloadDue);
@@ -72,11 +88,8 @@ export function createUsageCostTranscriptReader(params: {
         yieldOptions,
       );
     } else if (kind === "stats") {
-      // Resident scalar reads have no byte budget due but still yield native custody.
       await yieldImmediate(undefined, yieldOptions);
     } else {
-      // Charge this page from its start, or the last unpaid deadline. Idle time cannot
-      // buy credit, and after yielding at most a sub-millisecond byte budget carries over.
       residentPayloadDue =
         Math.max(residentPayloadDue, startedAt) + (bytes / USAGE_READ_BYTES_PER_SECOND) * 1000;
       let waitMs = residentPayloadDue - performance.now();
@@ -92,7 +105,6 @@ export function createUsageCostTranscriptReader(params: {
     control.throwIfCancelled();
   };
   const settleReadPacing = async () => {
-    // Don't leave a final fractional budget unpaid when the refresh task yields its slot.
     let waitMs = residentPayloadDue - performance.now();
     while (waitMs > 0) {
       control.throwIfCancelled();
@@ -105,7 +117,7 @@ export function createUsageCostTranscriptReader(params: {
     marker: SqliteSessionFileMarker,
     afterSeq: number,
     throughSeq: number,
-    consume: (seq: number, event: unknown) => void,
+    consume: ConsumeUsageEvent,
   ): Promise<number> => {
     if (throughSeq <= afterSeq) {
       return afterSeq;
@@ -113,6 +125,16 @@ export function createUsageCostTranscriptReader(params: {
     const database = target(marker.agentId, marker.storePath);
     const startedAt = performance.now();
     let bytes = 0;
+    const append = (seq: number, json: string, size: number) => {
+      const rawAnchor = seq === throughSeq && size > USAGE_REPLAY_BYTES;
+      if (size > USAGE_FIELD_PROJECTION_BYTES && (seq !== throughSeq || rawAnchor)) {
+        const { event, usage } = readLargeUsageCostTranscriptRecord(json);
+        consume(seq, event, usage, rawAnchor ? sha256Base64Url(json) : undefined);
+      } else {
+        consume(seq, JSON.parse(json));
+      }
+      bytes += size;
+    };
     const resultSeq = await readStore(marker.agentId, marker.storePath, () => {
       const result = withOpenClawAgentDatabaseReadOnly(
         (opened) => {
@@ -123,7 +145,6 @@ export function createUsageCostTranscriptReader(params: {
                 return undefined;
               }
               let last = afterSeq;
-              // Exhaust every chunk before publishing; the decoder verifies totals at EOF.
               for (const record of iterateSessionColdRecords(opened.db, database.path, archive)) {
                 control.throwIfCancelled();
                 if (
@@ -131,8 +152,11 @@ export function createUsageCostTranscriptReader(params: {
                   record.row.seq > afterSeq &&
                   record.row.seq <= throughSeq
                 ) {
-                  bytes += Buffer.byteLength(record.row.event_json);
-                  consume(record.row.seq, JSON.parse(record.row.event_json));
+                  append(
+                    record.row.seq,
+                    record.row.event_json,
+                    Buffer.byteLength(record.row.event_json),
+                  );
                   last = record.row.seq;
                 }
               }
@@ -144,22 +168,46 @@ export function createUsageCostTranscriptReader(params: {
           }
           const query = getSessionKysely(opened.db)
             .selectFrom("transcript_events")
-            .select(["seq", transcriptEventJsonSql(opened.db).as("event_json")])
+            .select(["seq", "event_utf8_bytes"])
+            .select((eb) => {
+              const text = eb.fn<number>("octet_length", ["event_json"]);
+              const compressed = eb.fn<number>("length", ["event_zstd"]);
+              return [
+                boundedUsagePayload(eb.ref("event_json"), text, USAGE_LEGACY_RECORD_BYTES).as(
+                  "event_json",
+                ),
+                boundedUsagePayload(
+                  eb.ref("event_zstd"),
+                  compressed,
+                  MAX_COMPRESSED_EVENT_BYTES,
+                ).as("event_zstd"),
+                text.as("text_bytes"),
+                compressed.as("compressed_bytes"),
+              ];
+            })
             .where("session_id", "=", marker.sessionId)
             .where("seq", ">", afterSeq)
             .where("seq", "<=", throughSeq)
             .orderBy("seq", "asc")
             .limit(1_024);
           let lastSeq = afterSeq;
-          // Bound each hot page; the consumer retains only usage and navigation fields.
           for (const row of iterateSqliteQuerySync(opened.db, query)) {
-            const size = Buffer.byteLength(row.event_json);
-            if (lastSeq > afterSeq && bytes + size > 8 * 1024 * 1024) {
+            if (
+              row.text_bytes > USAGE_LEGACY_RECORD_BYTES ||
+              row.compressed_bytes > MAX_COMPRESSED_EVENT_BYTES
+            ) {
+              throw new UsageMemoryLimitError();
+            }
+            const size = row.event_utf8_bytes ?? row.text_bytes ?? 0;
+            const large = size > USAGE_REPLAY_BYTES;
+            if (!large && lastSeq > afterSeq && bytes + size > 8 * 1024 * 1024) {
               break;
             }
-            consume(row.seq, JSON.parse(row.event_json));
+            append(row.seq, readTranscriptPayload(row), size);
             lastSeq = row.seq;
-            bytes += size;
+            if (large) {
+              break;
+            }
           }
           return lastSeq;
         },
@@ -173,14 +221,17 @@ export function createUsageCostTranscriptReader(params: {
   return { readRows, yieldRead, settleReadPacing };
 }
 
-/** Reuse resolved model prices across the bounded pages of one worker operation. */
 export function createUsageCostWorkerPriceResolver(
   resolveMissing: (
     pairs: Array<{ provider?: string; model?: string }>,
   ) => Promise<Array<ModelCostConfig | undefined>>,
+  maxCachedPrices = Infinity,
 ) {
   const prices = new Map<string, ModelCostConfig | undefined>();
   return async (pairs: Array<{ provider?: string; model?: string }>) => {
+    if (prices.size + pairs.length > maxCachedPrices) {
+      prices.clear();
+    }
     const missing = new Map(
       pairs
         .filter((pair) => !prices.has(JSON.stringify(pair)))
@@ -203,10 +254,7 @@ async function readJsonlAnchorHash(filePath: string, offset: number): Promise<st
   if (length === 0) {
     return sha256Base64Url("");
   }
-  const handle = await fs.promises.open(filePath, "r").catch(() => null);
-  if (!handle) {
-    return undefined;
-  }
+  const handle = await fs.promises.open(filePath, "r");
   try {
     const buffer = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buffer, 0, length, start);
@@ -216,13 +264,9 @@ async function readJsonlAnchorHash(filePath: string, offset: number): Promise<st
   }
 }
 
-// A compressed archive can expand far past its stored size. Past this many bytes, an
-// archive record keeps its JSON structure but only the start of each long string, so
-// usage, cost, and tree fields survive while inlined media or tool output does not.
 const USAGE_COST_MAX_ARCHIVE_RECORD_BYTES = 32 * 1024 * 1024;
 const PRUNED_STRING_BYTES = 1024;
 
-/** Copies JSON bytes while truncating string values; state spans fragments. */
 function createJsonStringPruner() {
   const output: Buffer[] = [];
   let outputBytes = 0;
@@ -230,9 +274,7 @@ function createJsonStringPruner() {
   let stringBytes = 0;
   let escaped = false;
   let unicodeDigits = 0;
-  // An escape sequence is kept or dropped whole so the result stays valid JSON.
   let keepEscape = true;
-  // Copy kept runs: a view would keep its whole decoded chunk alive.
   const keepRun = (bytes: Buffer, start: number, end: number) => {
     if (end > start) {
       output.push(Buffer.from(bytes.subarray(start, end)));
@@ -291,20 +333,37 @@ function createJsonStringPruner() {
   };
 }
 
-function parseJsonlRecord(line: Buffer): Record<string, unknown> | undefined {
-  return safeParseJsonRecord(line.toString("utf8").trim());
+function parseJsonlRecord(line: Buffer): ParsedTranscriptEntry | null | undefined {
+  const json = line.toString("utf8").trim();
+  if (line.length > USAGE_FIELD_PROJECTION_BYTES) {
+    try {
+      const { event, usage } = readLargeUsageCostTranscriptRecord(json);
+      if (usage !== undefined) {
+        return usage;
+      }
+      return isRecord(event) ? parseUsageCostTranscriptRecord(event) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const record = safeParseJsonRecord(json);
+  return record && parseUsageCostTranscriptRecord(record);
 }
 
 async function scanJsonlRange(params: {
   filePath: string;
-  /** Compressed archives decode whole; their offsets count plaintext bytes. */
   archive: boolean;
   startOffset: number;
   endOffset: number;
   checkProgress?: () => void;
-  onRecord: (record: Record<string, unknown>) => void | Promise<void>;
+  onRecord: (record: ParsedTranscriptEntry) => void | Promise<void>;
 }): Promise<number> {
   if (params.endOffset <= params.startOffset) {
+    if (params.archive) {
+      throw Object.assign(new Error("Session archive has no compressed frame"), {
+        code: "Z_BUF_ERROR",
+      });
+    }
     return params.startOffset;
   }
   const stream = params.archive
@@ -313,12 +372,13 @@ async function scanJsonlRange(params: {
         start: params.startOffset,
         end: params.endOffset - 1,
       });
-  // Retain fragments until a line is complete; growing a contiguous carry buffer
-  // would repeatedly copy and rescan large transcript records.
   const lineChunks: Buffer[] = [];
   let lineBytes = 0;
   let pruner: ReturnType<typeof createJsonStringPruner> | undefined;
   const append = (fragment: Buffer) => {
+    if (!params.archive && lineBytes + fragment.length > USAGE_LEGACY_RECORD_BYTES) {
+      throw new UsageMemoryLimitError();
+    }
     if (
       !pruner &&
       params.archive &&
@@ -334,7 +394,6 @@ async function scanJsonlRange(params: {
     if (pruner) {
       pruner.push(fragment);
       if (pruner.bytes > USAGE_COST_MAX_ARCHIVE_RECORD_BYTES) {
-        // Structure alone past the bound cannot come from a transcript writer.
         throw Object.assign(
           new RangeError(`Session archive ${params.filePath} has a record too large to account`),
           { code: "ERR_BUFFER_TOO_LARGE" },
@@ -367,8 +426,8 @@ async function scanJsonlRange(params: {
       for (let newline = bytes.indexOf(10); newline >= 0; newline = bytes.indexOf(10, lineStart)) {
         append(bytes.subarray(lineStart, newline));
         const record = takeRecord();
-        if (record) {
-          const pending = params.onRecord(record);
+        if (record !== undefined) {
+          const pending = record && params.onRecord(record);
           if (pending) {
             await pending;
           }
@@ -383,8 +442,8 @@ async function scanJsonlRange(params: {
     }
     if (lineBytes > 0 || pruner) {
       const record = takeRecord();
-      if (record) {
-        const pending = params.onRecord(record);
+      if (record !== undefined) {
+        const pending = record && params.onRecord(record);
         if (pending) {
           await pending;
         }
@@ -410,16 +469,17 @@ type RollupScanInput = {
     marker: SqliteSessionFileMarker,
     afterSeq: number,
     throughSeq: number,
-    consume: (seq: number, event: unknown) => void,
+    consume: ConsumeUsageEvent,
   ) => Promise<number>;
   checkProgress?: () => void;
 };
 
-async function scanJsonlUsageRollup(params: RollupScanInput): Promise<UsageCostRollupEntry> {
+async function scanJsonlUsageRollup(
+  params: RollupScanInput,
+  database?: DatabaseSync,
+): Promise<UsageCostRollupEntry> {
   const previousCheckpoint =
     params.previous?.checkpoint.kind === "jsonl" ? params.previous.checkpoint : undefined;
-  // Archives are read from their durable source: freshness, identity, and the
-  // checkpoint all describe the compressed file, which is never appended to.
   const archive = params.file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX);
   const readPath = archive ? params.file.sourcePath : params.file.filePath;
   const identityMatches =
@@ -437,8 +497,8 @@ async function scanJsonlUsageRollup(params: RollupScanInput): Promise<UsageCostR
   );
   const startOffset = appendOnly ? (previousCheckpoint?.parsedOffset ?? 0) : 0;
   const scan = createUsageRollupScan({ ...params, appendOnly });
-  // Project each record to its compact usage entry before batching, so a batch never
-  // retains message bodies.
+  const fold =
+    database && createSqliteUsageQuarterFold(database, scan.rollup, params.checkProgress);
   let pendingEntries: ParsedTranscriptEntry[] = [];
   const scannedOffset = await scanJsonlRange({
     filePath: readPath,
@@ -446,20 +506,18 @@ async function scanJsonlUsageRollup(params: RollupScanInput): Promise<UsageCostR
     startOffset,
     endOffset: params.file.size,
     checkProgress: params.checkProgress,
-    onRecord: (record) => {
-      const entry = parseUsageCostTranscriptRecord(record);
-      if (entry) {
-        pendingEntries.push(entry);
-      }
+    onRecord: (entry) => {
+      pendingEntries.push(entry);
       if (pendingEntries.length === 128) {
         const batch = pendingEntries;
         pendingEntries = [];
-        return scan.addEntries(batch);
+        return scan.addEntries(batch, undefined, fold?.add);
       }
       return undefined;
     },
   });
-  await scan.addEntries(pendingEntries);
+  await scan.addEntries(pendingEntries, undefined, fold?.add);
+  fold?.finish();
   const processedOffset = archive ? params.file.size : scannedOffset;
   const postStats = await fs.promises.stat(readPath);
   if (
@@ -495,8 +553,6 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
   }
   const maxSeq = params.file.maxSeq ?? 0;
   const eventCount = params.file.eventCount ?? 0;
-  // The transcript owner changes this existing watermark on rewrites. Read it
-  // once, rather than rereading old payloads to guess whether the prefix survived.
   const generation = await params.readGeneration(scope);
   const previousCheckpoint =
     params.previous?.checkpoint.kind === "sqlite" ? params.previous.checkpoint : undefined;
@@ -508,7 +564,6 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
     previousCheckpoint.maxSeq < maxSeq &&
     previousCheckpoint.eventCount < eventCount,
   );
-  // Full scans start before seq 0: the session header carries the inherited-history marker.
   const afterSeq = appendCandidate ? (previousCheckpoint?.maxSeq ?? 0) : eventCount > 0 ? -1 : 0;
   return withTranscriptSelectionScratch(async (database) => {
     const selection = createSqliteUsageSelection(database, params.checkProgress);
@@ -517,12 +572,17 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
       let after = startSeq;
       while (after < endSeq) {
         params.checkProgress?.();
-        const lastSeq = await params.readRows(scope, after, endSeq, (seq, event) => {
-          selection.append(seq, event);
-          if (seq === maxSeq) {
-            anchorHash = sqliteCheckpointAnchorHash(event);
-          }
-        });
+        const lastSeq = await params.readRows(
+          scope,
+          after,
+          endSeq,
+          (seq, event, usage, rawAnchor) => {
+            selection.append(seq, event, usage);
+            if (seq === maxSeq) {
+              anchorHash = rawAnchor ?? sqliteCheckpointAnchorHash(event);
+            }
+          },
+        );
         params.checkProgress?.();
         if (lastSeq <= after) {
           throw new Error("SQLite transcript changed while scanning: " + params.file.filePath);
@@ -535,12 +595,11 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
       ? selection.continuation(previousCheckpoint?.visibleLeafId)
       : undefined;
     if (!continuation && afterSeq > 0) {
-      // Rewinds and branches need prefix navigation; the suffix is already staged.
       await readRange(-1, afterSeq);
     }
     const { entries, timing, visibleLeafId } = continuation
       ? { ...continuation, timing: undefined }
-      : selection.select();
+      : selection.select("rollup");
     const scan = createUsageRollupScan({ ...params, appendOnly: continuation !== undefined });
     const mode = params.sqliteRollup;
     if (mode.kind === "quarters") {
@@ -555,7 +614,6 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
         }
       });
     }
-    // A concurrent rewrite changes the generation and invalidates this derived checkpoint.
     return scan.finish({
       kind: "sqlite",
       maxSeq,
@@ -575,5 +633,7 @@ export async function scanUsageCostRollupInWorker(
   params.checkProgress?.();
   return params.file.kind === "sqlite"
     ? scanSqliteUsageRollup(params)
-    : scanJsonlUsageRollup(params);
+    : params.sqliteRollup.kind === "quarters"
+      ? withTranscriptSelectionScratch((db) => scanJsonlUsageRollup(params, db))
+      : scanJsonlUsageRollup(params);
 }

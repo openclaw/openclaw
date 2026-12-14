@@ -43,7 +43,6 @@ it.each([false, true])(
     }
     await vi.advanceTimersByTimeAsync(queued ? 1_200 : 3_200);
     const third = arrive({ index: 3 });
-    // Release before awaiting followers, including when the set incorrectly closed early.
     const delivery = await flush(held, queued ? 4_800 : 4_000);
     expect(delivery?.events).toEqual(["image-1", "image-2", "image-3"]);
     await expect(second).resolves.toBeNull();
@@ -52,7 +51,6 @@ it.each([false, true])(
 );
 
 it("keeps one order for a set LINE indexed only partly", async () => {
-  // Pairwise index/arrival ordering would be intransitive for a partly indexed set.
   const held = arrive({ index: 2, total: 3 });
   await vi.advanceTimersByTimeAsync(1);
   await expect(arrive({ total: 3 })).resolves.toBeNull();
@@ -66,7 +64,6 @@ it("keeps one order for a set LINE indexed only partly", async () => {
 });
 
 it("keeps two members of one group apart when LINE reuses a set id", async () => {
-  // A shared group lane must not admit a denied sender's images under its holder's authority.
   const group = "group:Cshared";
   const member = (sender: string, index: number) =>
     arrive({
@@ -134,7 +131,6 @@ it("lets an unrelated lane through while a set is still forming", async () => {
   const release = await buffer.enterLane("user:UOTHER");
   expect(buffer.isBusy("user:UOTHER")).toBe(true);
   release();
-  // Drain the queue's cleanup continuation before checking lane release.
   await vi.advanceTimersByTimeAsync(0);
   expect(buffer.isBusy("user:UOTHER")).toBe(false);
 

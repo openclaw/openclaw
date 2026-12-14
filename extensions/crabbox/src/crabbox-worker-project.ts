@@ -81,7 +81,6 @@ export async function prepareCrabboxWorkerRuntime(params: {
           ...params.context,
           phase: "node runtime preparation",
           deferCleanup: params.deferCleanup,
-          // Node clears its own environment; scrub must also inherit no shell credentials.
           setup: scrubScript
             ? `${setup.command}\nunset ${Object.keys(setup.forwardedEnv).join(" ")}\n${scrubScript}`
             : setup.command,
@@ -93,7 +92,6 @@ export async function prepareCrabboxWorkerRuntime(params: {
               : (params.preparationSignal ?? runtime.signal),
         });
       } catch (error) {
-        // The command owner stops on failure; callers must not stop the lease twice.
         params.onSetupFailure();
         throw error;
       }
@@ -114,7 +112,6 @@ type CrabboxProjectFilesOptions = {
   assertCurrent?: () => void;
 };
 
-/** Core owns Git contents; this adapter owns only the existing lease's transport. */
 export function prepareCrabboxProjectFiles(
   params: CrabboxProjectFilesOptions & { inspectPrepared: true },
 ): Promise<undefined>;

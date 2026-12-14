@@ -94,7 +94,7 @@ it.each(
         openclaw: { extensions: ["./entry.cjs"] },
       }),
       "openclaw.plugin.json": JSON.stringify({ id: "validation-non-error", configSchema: {} }),
-      "entry.cjs": `module.exports = function () { throw ${expression}; };\n`,
+      "entry.cjs": `throw ${expression};\n`,
     };
     for (const [name, contents] of Object.entries(files)) {
       fs.writeFileSync(path.join(rootDir, name), contents);

@@ -275,7 +275,6 @@ import {
 function numberedSpanId(index: number) {
   return (index + 0x1000).toString(16).padStart(16, "0");
 }
-// Longer than the default 30-minute background exec timeout.
 const LATE_CHILD_ELAPSED_MS = 30 * 60_000 + 1_000;
 const PROTO_KEY = "__proto__";
 const MAX_TEST_OTEL_CONTENT_ATTRIBUTE_CHARS = 128 * 1024;
@@ -936,15 +935,33 @@ describe("diagnostics-otel service", () => {
     }
   });
 
+  test("stops waiting for a provider that cannot finish its final export", async () => {
+    const { service, ctx } = await startServiceFixture(["traces", "metrics", "logs"]);
+    vi.useFakeTimers();
+    try {
+      meterProviderShutdown.mockReturnValueOnce(new Promise(() => {}));
+
+      const stopped = Promise.resolve(service.stop?.(ctx));
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      await expect(stopped).resolves.toBeUndefined();
+      expect(ctx.logger.warn).toHaveBeenCalledWith(
+        "diagnostics-otel: stopped waiting for the collector after 3000ms; unsent telemetry may be lost",
+      );
+      expect(logShutdown).toHaveBeenCalledOnce();
+      expect(traceProviderShutdown).toHaveBeenCalledOnce();
+      expect(unhandledRejectionHandlerState.getHandlers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("retires an exporter failure retained after shutdown rejects", async () => {
     const { events, unsubscribe } = captureExporterEvents();
     const { service, ctx } = await startServiceFixture(["traces"]);
     const health = getReportedExporterHealth(ctx);
     exporters.traces.shutdown.mockRejectedValueOnce(new TypeError("private shutdown details"));
     traceProviderShutdown.mockImplementationOnce(async () => {
-      // Emulate the real provider shutdown chain: the exporter health wrapper
-      // observes the failing exporter shutdown before the provider failure is
-      // reported, so the shutdown_failed route is retained, not dropped.
       const exporter = spanProcessorCtor.mock.calls.at(-1)?.[0] as
         | { shutdown(): Promise<void> }
         | undefined;
@@ -2256,7 +2273,6 @@ describe("diagnostics-otel service", () => {
       "gen_ai.conversation.id": "session-1",
       "openclaw.session.id": "session-1",
     });
-    // The session key is never exported, even with content capture on.
     expect(startedSpanOptions("openclaw.run")?.attributes).not.toMatchObject({
       "gen_ai.conversation.id": "agent:forge:main",
     });
@@ -2669,13 +2685,9 @@ describe("diagnostics-otel service", () => {
     },
   );
 
-  // Retained contexts outlive the turn, so this bound is what keeps a long-lived
-  // gateway from growing the map without limit.
   test("bounds retained run contexts by evicting the oldest completed runs", async () => {
     await startServiceFixture(["traces", "metrics"]);
 
-    // Each completed run retains its own span id plus its upstream alias, so
-    // this comfortably overflows the bound and evicts the earliest run.
     for (let index = 0; index < MAX_RETAINED_TRUSTED_SPAN_CONTEXTS; index += 1) {
       const runId = `run-${index}`;
       const runTrace = createTestTrace(numberedSpanId(index), SPAN_ID);
@@ -2715,8 +2727,6 @@ describe("diagnostics-otel service", () => {
     expect(telemetryState.tracer.startSpan).not.toHaveBeenCalled();
   });
 
-  // Exec spans used to always be roots, which stranded every shell command in its
-  // own single-span trace instead of nesting it under the run that spawned it.
   test("nests exec spans under the run when the trace context is OpenClaw-owned", async () => {
     await startServiceFixture(["traces", "metrics"]);
 
@@ -2729,7 +2739,6 @@ describe("diagnostics-otel service", () => {
       outcome: "completed",
       durationMs: 30,
       commandLength: 12,
-      // Exec carries the ambient run scope, so its own span id is the run's.
       trace: createTestTrace(CHILD_SPAN_ID, SPAN_ID),
     } as const;
 
@@ -2740,7 +2749,6 @@ describe("diagnostics-otel service", () => {
     const execParents = startedSpanParentContexts("openclaw.exec");
     expect(execParents[0]?.traceId).toBe(TRACE_ID);
     expect(execParents[0]?.spanId).toBe(runSpanContext.spanId);
-    // A plain untrusted emitter must not be able to inject a parent link.
     expect(execParents[1]).toBeUndefined();
   });
 
@@ -3087,8 +3095,6 @@ describe("diagnostics-otel service", () => {
   });
 
   test("keeps single oversized GenAI messages and tool definitions parseable", async () => {
-    // The 8,192-character candidate budget leaves an 8,178-character text prefix;
-    // place a surrogate pair across that boundary so serialized JSON must stay valid.
     const surrogateBoundaryPrefix = "x".repeat(8177);
     const attrs = await captureModelContent({
       inputMessages: [

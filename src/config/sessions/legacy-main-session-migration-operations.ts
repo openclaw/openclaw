@@ -122,7 +122,6 @@ function migrateClaimsInPlace(params: {
       const currentAliases = params.aliases.map((claim) =>
         readClaim(database, params.store, claim.key, params.canonicalKey),
       );
-      // Absence is part of the snapshot: owner preparation may let a new canonical row appear.
       const currentCanonical = readClaim(
         database,
         params.store,
@@ -248,7 +247,6 @@ async function deleteCopiedClaims(params: {
       if (readSqliteDatabaseWriteRevision(destinationReader.db) !== version) {
         throw changed();
       }
-      // Only settled in-process writes can certify reuse; no snapshot survives the assertion.
       verifiedVersion = version;
     };
     assertCopied();
@@ -390,8 +388,6 @@ export async function processIdenticalClaims(params: {
     };
   }
 
-  // The destination commit is durable before source cleanup. Every retry therefore sees either
-  // the original claim, an identical canonical claim, or both; no read-through fallback is needed.
   const changedSource = await deleteCopiedClaims({ ...params, receipt: canonical });
   if (changedSource) {
     return {

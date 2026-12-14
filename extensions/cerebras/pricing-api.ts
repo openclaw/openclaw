@@ -6,7 +6,6 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export function normalizeCerebrasModelPricing(value: unknown) {
   const pricing = asOptionalRecord(value);
-  // Native cache reads cost the regular input rate unless the feed supplies a tariff.
   return pricing
     ? normalizeOpenRouterModelPricing({
         ...pricing,

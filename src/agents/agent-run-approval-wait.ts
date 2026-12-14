@@ -17,8 +17,6 @@ export function observeAgentRunApprovalWait(params: {
   let unsubscribe = () => {};
   const state: AgentRunApprovalWait = {
     pending: false,
-    // Include an open interval so each exec/wait can take its own baseline;
-    // time spent parked before that call never becomes execution credit.
     get pausedMs() {
       return completedPausedMs + (state.pending ? performance.now() - pausedAtMs : 0);
     },
@@ -30,7 +28,6 @@ export function observeAgentRunApprovalWait(params: {
   if (!params.runId) {
     return state;
   }
-  // Lifecycle facts pause scheduling only; the original admitted run retains all authority.
   unsubscribe = onAgentEventForRun(params.runId, (event) => {
     if (
       event.stream !== "lifecycle" ||

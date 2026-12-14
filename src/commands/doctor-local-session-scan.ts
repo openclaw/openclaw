@@ -7,7 +7,6 @@ import { find as findWorkerPlacement } from "../gateway/worker-environments/plac
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
 
-/** Visit one agent's local sessions without creating an absent database or retaining its rows. */
 export function hasLocalDoctorSession(
   params: { cfg: OpenClawConfig; agentId: string; env?: NodeJS.ProcessEnv },
   matches: (row: { sessionKey: string; entry: SessionEntry }) => boolean,
@@ -35,7 +34,6 @@ export function hasLocalDoctorSession(
         !entry.incognito &&
         entry.archivedAt === undefined
       ) {
-        // The plugin needs routing and policy, not prompts, participants, or conversation data.
         matched =
           matches({
             sessionKey,
@@ -73,6 +71,5 @@ export function hasLocalDoctorSession(
       }),
     { env },
   );
-  // Fresh installs can have an agent store but no shared placement database yet.
   return found ?? scan(() => false);
 }

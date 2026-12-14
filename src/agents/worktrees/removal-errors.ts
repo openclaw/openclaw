@@ -48,7 +48,6 @@ export function isWorktreeRepositoryCorruptionError(error: unknown): boolean {
   return false;
 }
 
-/** Removal aborted because snapshot loss was not permitted. */
 export class WorktreeSnapshotError extends Error {
   readonly snapshotError: string;
   constructor(snapshotError: string, options?: ErrorOptions) {

@@ -4,7 +4,6 @@ type ConfigUiHintTags = {
   tags?: string[];
 };
 
-/** Config UI hint tag for URL-like values that may embed credentials or tokens. */
 export const SENSITIVE_URL_HINT_TAG = "url-secret";
 
 const SENSITIVE_URL_QUERY_PARAM_NAMES = new Set([
@@ -33,7 +32,6 @@ const SENSITIVE_URL_QUERY_PARAM_NAMES = new Set([
   "private_key",
   "credential",
   "authorization",
-  // Common signed/API gateway aliases that do not contain an existing secret-name marker.
   "sig",
   "x_api_key",
   "x_access_token",
@@ -81,21 +79,15 @@ const CREDENTIAL_METADATA_SEGMENT_WORDS = new Set([
 ]);
 // Align with FORM_BODY_KEY_SEPARATOR_RE: category-Lo Hangul fillers can splice sensitive names.
 const URL_QUERY_NAME_SEPARATOR_RE = /[\p{C}\p{Z}\u115F\u1160\u3164\uFFA0+]/gu;
-// Proxy and per-resource bearer URLs may prefix a token key or suffix it with a random hex id.
 const SUFFIXED_OR_SCOPED_TOKEN_QUERY_PARAM_RE = /(?:^|_)token(?:_[a-f0-9]{16,})?$/u;
 
-// Telegram bot credentials use `/bot<token>/...`; align this shape with logging/redact.ts.
 const TELEGRAM_BOT_TOKEN_PATH_RE = /\/bot\d{6,}(?::|%3[aA])[A-Za-z0-9_-]{20,}(?=\/|$)/giu;
-// Bound recursive decoding so hostile nested callbacks cannot grow work without limit.
 const MAX_NESTED_URL_REDACTION_DEPTH = 8;
 const URL_SCHEME_RE = /(?:^|[^a-z\d+.-])[a-z][a-z\d+.-]{0,31}:/iu;
 const SPECIAL_SCHEME_AUTHORITY_RE = /\b(?:https?|wss?|ftp):[\\/]{0,2}[^\\/?#\s]*/giu;
-// A scheme with no `@` left in its word matches the rest of that word, which is kept as is: no
-// later scheme there has an `@` either, and trying each of them would rescan the same tail.
 const SPECIAL_SCHEME_SPILLED_USERINFO_RE =
   /\b(?:https?|wss?|ftp):(?:[\\/]{0,2}[^\s]*@[^\\/?#\s]*|[^\s]*)/giu;
 const PROTOCOL_RELATIVE_AUTHORITY_RE = /[\\/]{2,}[^\\/?#\s]*/gu;
-// The dot is the first one past the leading character, so a failed host is not retried per dot.
 const DOTTED_HOST_PREFIX_RE = /^[^/?#\s][^/?#\s.]*\.[^/?#\s]+(?:[/?#]|$)/u;
 
 type UrlRedactionResult = { value: string; parsedWholeUrl: boolean };
@@ -255,21 +247,20 @@ export function isSensitiveUrlQueryParamName(name: string): boolean {
   );
 }
 
-/** True for config paths whose URL values may contain credentials or secret query params. */
 export function isSensitiveUrlConfigPath(path: string): boolean {
   return (
     path.endsWith(".baseUrl") ||
     path.endsWith(".httpUrl") ||
     path.endsWith(".cdpUrl") ||
     path.endsWith(".request.proxy.url") ||
+    /^channels\.[^.]+(?:\.accounts\.[^.]+)?\.proxy$/.test(path) ||
+    /(?:^|\.)tts(?:\.personas\.[^.]+)?\.providers\.[^.]+\.proxy$/.test(path) ||
+    /^talk\.providers\.[^.]+\.proxy$/.test(path) ||
     /^(?:nodeHost\.)?mcp\.servers\.(?:\*|[^.]+)\.url$/.test(path)
   );
 }
 
-/** True when a config UI hint explicitly marks a URL-like value as secret-bearing. */
 export function hasSensitiveUrlHintTag(hint: ConfigUiHintTags | undefined): boolean {
-  // Security recognition must not depend on presentation metadata rewriting
-  // an author's tag spelling before redaction and restoration consume it.
   return (
     hint?.tags?.some((tag) => normalizeLowercaseStringOrEmpty(tag) === SENSITIVE_URL_HINT_TAG) ===
     true
@@ -290,7 +281,6 @@ function redactDirectSensitiveUrl(value: string): string {
       parsed.password = parsed.password ? "***" : "";
       mutated = true;
     }
-    // Build the query once: `searchParams.set` per key reserializes the whole query each time.
     const seenSensitiveKeys = new Set<string>();
     let redactedQuery = false;
     const entries = Array.from(parsed.searchParams).flatMap(
@@ -299,7 +289,6 @@ function redactDirectSensitiveUrl(value: string): string {
           return [[key, entryValue]];
         }
         redactedQuery = true;
-        // Like `searchParams.set`: the first pair keeps its place, later pairs are removed.
         if (seenSensitiveKeys.has(key)) {
           return [];
         }
@@ -348,7 +337,6 @@ function redactQueryString(value: string, depth: number): string {
 }
 
 function redactUrlLikeFallback(value: string): string {
-  // A key with no `=` matches too and is kept as is, so no `?` inside it rescans the same key.
   const redactedFallback = redactEmbeddedUrlUserInfo(value).replace(
     /([?&])([^=&]+)(=[^&]*)?/g,
     (match, prefix: string, key: string, assignment?: string) =>
@@ -399,7 +387,6 @@ function redactEmbeddedUrlUserInfo(value: string): string {
       }
       const authorityPrefix = candidate.slice(authorityStart, absoluteReservedDelimiter);
       const possiblePort = candidate.slice(credentialSeparator + 1, absoluteReservedDelimiter);
-      // Keep unambiguous host:port and IPv6 authorities when later URL components contain `@`.
       if (/^\d+$/u.test(possiblePort) || /^\[[^\]]+\](?::\d+)?$/u.test(authorityPrefix)) {
         return candidate;
       }
@@ -410,8 +397,6 @@ function redactEmbeddedUrlUserInfo(value: string): string {
     );
 }
 
-// Returns the first `pattern` match at or after `start`, or -1. Callers only move `start` forward,
-// so a match stays the answer until they pass it and the text is scanned once overall.
 function createForwardSearch(value: string, pattern: RegExp): (start: number) => number {
   let found: number | undefined;
   return (start) => {
@@ -424,7 +409,6 @@ function createForwardSearch(value: string, pattern: RegExp): (start: number) =>
 }
 
 function hasUnresolvedEmbeddedUrlUserInfo(value: string): boolean {
-  // Candidates share the text that follows them, so each lookup resumes from the previous one.
   const findUserInfoEnd = createForwardSearch(value, /(?<!\*\*\*:\*\*\*)@/gu);
   const findAuthorityEnd = createForwardSearch(value, /[\\/?#]/gu);
   const findColon = createForwardSearch(value, /:/gu);
@@ -440,7 +424,6 @@ function hasUnresolvedEmbeddedUrlUserInfo(value: string): boolean {
     if (authorityEnd < 0 || userInfoEnd <= authorityEnd) {
       return true;
     }
-    // After the authority, only path text shaped like spilled userinfo remains ambiguous.
     if (value[authorityEnd] !== "/") {
       continue;
     }
@@ -484,7 +467,6 @@ function redactFragment(value: string, depth: number): string {
     return redactUrlLikeFallback(wholeUrl.value);
   }
 
-  // Query-only fragments do not have a leading `?`, so the URL-like fallback cannot see them.
   const firstQueryDelimiter = value.search(/[?&]/u);
   const firstEquals = value.indexOf("=");
   if (firstEquals >= 0 && (firstQueryDelimiter < 0 || firstEquals < firstQueryDelimiter)) {
@@ -536,7 +518,6 @@ function redactEncodedNestedUrlPath(value: string, depth: number): string {
   }
 
   const direct = redactSensitiveUrlLikeStringAtDepth(decoded, depth);
-  // Emit sanitized decoded secrets; unresolved decoded authorities fail closed.
   if (direct.value !== decoded || hasUnresolvedEmbeddedUrlUserInfo(decoded)) {
     return direct.value !== decoded ? direct.value : "***";
   }
@@ -563,7 +544,6 @@ function redactSensitiveUrlAtDepth(value: string, depth: number): UrlRedactionRe
       const originalPath = parsed.pathname;
       parsed.pathname = redactedNestedPath;
       if (parsed.pathname === originalPath) {
-        // Opaque/diagnostic schemes reject pathname assignment; use the whole-string scanner.
         return { value: directRedaction, parsedWholeUrl: false };
       }
       mutated = true;
@@ -633,7 +613,6 @@ function redactNestedUrlValue(value: string, depth: number): string {
   }
 
   const direct = redactSensitiveUrlLikeStringAtDepth(value, depth);
-  // A valid safe URL is terminal; decoding it again could reinterpret its encoded path or query.
   if (direct.value !== value) {
     return direct.value;
   }
@@ -658,12 +637,10 @@ function redactNestedUrlValue(value: string, depth: number): string {
   return redactedDecoded === decoded ? value : encodeURIComponent(redactedDecoded);
 }
 
-/** Redacts credentials and sensitive query params from URL values. */
 export function redactSensitiveUrl(value: string): string {
   return redactSensitiveUrlLikeStringAtDepth(value, 0).value;
 }
 
-/** Redacts sensitive URL-looking substrings even when the full value is not a valid URL. */
 export function redactSensitiveUrlLikeString(value: string): string {
   return redactSensitiveUrlLikeStringAtDepth(value, 0).value;
 }

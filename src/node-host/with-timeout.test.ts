@@ -1,4 +1,3 @@
-/** Tests node-host timeout handling, abort reasons, and cleanup behavior. */
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runAbortableTimeout } from "./with-timeout.js";
@@ -105,8 +104,6 @@ describe("runAbortableTimeout", () => {
       await vi.advanceTimersByTimeAsync(10);
       vi.setSystemTime(Date.now() + jumpMs);
       rearm();
-      // The 20ms ceiling fires on schedule. A wall-clock remaining would inflate the
-      // backward window to 30ms, and shrink the forward one to 2ms.
       await vi.advanceTimersByTimeAsync(9);
       expect(signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);

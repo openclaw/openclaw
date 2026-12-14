@@ -135,7 +135,6 @@ describe("resolveWorkerToolAuthority", () => {
     ],
   ])("preserves launch fingerprint bytes across JSON for %s policy", async (_name, overrides) => {
     const { exec } = await resolvedAuthority(overrides);
-    // The node supervisor fingerprints the projection before and after JSON transport.
     // oxlint-disable-next-line unicorn/prefer-structured-clone -- Exercise JSON transport, which omits undefined fields.
     expect(stableStringify(JSON.parse(JSON.stringify(exec)))).toBe(stableStringify(exec));
   });

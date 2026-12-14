@@ -69,7 +69,6 @@ describe("resolveSessionNavigation", () => {
   });
 
   it("hides cron sessions unless showCron opts in", () => {
-    // The automation toggle must reveal system-created cron rows without showSystem.
     const rows: GatewaySessionRow[] = [
       session("chat", { updatedAt: 300 }),
       session("cron:job", {
@@ -88,7 +87,6 @@ describe("resolveSessionNavigation", () => {
   });
 
   it("hides isolated heartbeat lanes unless showSystem opts in", () => {
-    // Classification comes from persisted provenance, not a matching key suffix.
     const heartbeatLane = session("main:heartbeat", {
       updatedAt: 200,
       classification: "heartbeat",

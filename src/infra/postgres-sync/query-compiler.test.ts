@@ -32,7 +32,6 @@ function expectQuery(
   expect([compiled.sql, compiled.parameters]).toEqual([expectedSql, parameters]);
 }
 
-// Live two-engine semantics and the selective index plan are covered by string-set.conformance.
 describe("PostgreSQL string-set compilation", () => {
   it("lowers positive membership without changing parameter positions or count", () => {
     const values = ["a\n", "λ🦞", "'); drop table items; --"];

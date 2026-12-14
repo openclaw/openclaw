@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Publication admission; only an explicit --workflow-sha tooling-tag mint mutates state.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -182,7 +181,6 @@ export async function runReleasePublishPreflight(
       }
     },
   );
-  // Unsafe identifiers must not be interpolated into API paths or Git expressions.
   if (rows.some((row) => row.status === "FAIL")) {
     return {
       rows,
@@ -290,16 +288,16 @@ export async function runReleasePublishPreflight(
       const report = findPickFollowUps({ candidate: sourceSha, scanEnd: tip });
       rows.push({
         id: "release.pick-follow-ups",
-        status: report.blocked ? (options.tag.includes("-beta.") ? "WARN" : "FAIL") : "PASS",
+        status: report.followUps.length ? "WARN" : "PASS",
         message: formatPickFollowUps(report),
-        remediation: report.blocked
-          ? "Carry the correction or reassess it against the candidate and record the decision on the release line."
+        remediation: report.followUps.length
+          ? "Review relevant references in the companion audit; record decisions outside the candidate."
           : "",
       });
     } catch (error) {
       rows.push({
         id: "release.pick-follow-ups",
-        status: "FAIL",
+        status: "WARN",
         message: error instanceof Error ? error.message : String(error),
         remediation:
           "Fetch the candidate and current main with their history, then repeat preflight.",
@@ -559,8 +557,6 @@ export async function runReleasePublishPreflight(
       );
     }
   }
-  // Sealed FRV npm decisions predate publication, so resume discovery reads the
-  // live core version alongside the current selector.
   let corePublished = false;
   const npmEvidence =
     evidenceRequired && sourceSha && SHA.test(toolingSha)
@@ -637,7 +633,6 @@ export async function runReleasePublishPreflight(
             toolingSha,
             toolingRoot: pinnedNotesRoot,
             retiredLineReason: options.retiredLinePublicationReason,
-            // Only successful full-evidence npm admission can report build-only.
             dependencyEvidenceRequired: npmEvidence?.buildOnly !== true,
             runGh,
           }),

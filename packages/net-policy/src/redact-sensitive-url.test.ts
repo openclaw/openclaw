@@ -109,6 +109,13 @@ it("recognizes config paths that may embed URL secrets", () => {
   expect(isSensitiveUrlConfigPath("nodeHost.mcp.servers.remote.url")).toBe(true);
   expect(isSensitiveUrlConfigPath("browser.cdpUrl")).toBe(true);
   expect(isSensitiveUrlConfigPath("browser.profiles.remote.cdpUrl")).toBe(true);
+  expect(isSensitiveUrlConfigPath("channels.telegram.accounts.*.proxy")).toBe(true);
+  expect(isSensitiveUrlConfigPath("tts.providers.microsoft.proxy")).toBe(true);
+  expect(
+    isSensitiveUrlConfigPath("channels.discord.voice.tts.personas.*.providers.microsoft.proxy"),
+  ).toBe(true);
+  expect(isSensitiveUrlConfigPath("proxy.proxy")).toBe(false);
+  expect(isSensitiveUrlConfigPath("models.providers.*.request.proxy")).toBe(false);
   expect(isSensitiveUrlConfigPath("gateway.remote.url")).toBe(false);
 });
 
@@ -281,7 +288,6 @@ it.each([
 function expectFastRedaction(redact: (value: string) => string, value: string, expected = value) {
   const started = performance.now();
   expect(redact(value)).toBe(expected);
-  // Repeating the scan per occurrence takes seconds here; one pass takes milliseconds.
   expect(performance.now() - started).toBeLessThan(1_000);
 }
 

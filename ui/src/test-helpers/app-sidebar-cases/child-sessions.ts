@@ -97,7 +97,7 @@ describe("AppSidebar agent chip", () => {
       source: "sidebar",
       ifRowsRevision: "",
       spawnedBy: "agent:main:parent",
-      limit: 100,
+      limit: 10_000,
       includeGlobal: false,
       includeUnknown: false,
       configuredAgentsOnly: true,

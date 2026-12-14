@@ -51,7 +51,6 @@ import type {
   UserModelAuthProfile,
 } from "./types.js";
 
-/** Decode worker-read facts with the same store/state coercion as synchronous reads. */
 export function loadPersistedAuthProfileStoreFromRows(
   rows: AuthProfileRowRead,
   databasePath: string,
@@ -82,7 +81,6 @@ function isInspection(value: unknown): value is PersistedAuthProfileStoreInspect
   );
 }
 
-/** Captured read authority survives all awaits until the runtime composition releases it. */
 export async function prepareAgentAuthProfileRowsRead(options: {
   databasePath: string;
   databaseIdentity?: DatabasePathIdentity;
@@ -128,7 +126,6 @@ export async function prepareAgentAuthProfileRowsRead(options: {
             ),
           )
       : undefined;
-  // Discovered candidates pin the read to their captured physical file.
   const uncached =
     options.databaseIdentity !== undefined ||
     isArtifactPreservingStateRead() ||
@@ -156,11 +153,9 @@ export async function prepareAgentAuthProfileRowsRead(options: {
     }
     captured.value.admission.assertCurrent();
     captured.value.maintenanceScope?.assertAdmission();
-    // Captured absence stays empty; a first session may create the file without replacing a read source.
     if (identity?.key.startsWith("file:")) {
       fileState?.assertCurrent();
     }
-    // Cached rows still borrow this read's revocable authority through host composition.
     if (!closed) {
       register();
     }
@@ -246,7 +241,6 @@ export async function prepareAgentAuthProfileRowsRead(options: {
     }
     return { store: rows.store, state: rows.state, cacheable: rows.cacheable };
   };
-  // Discovery belongs to the same read lifetime as the eventual known agent.
   if (options.agentId === undefined) {
     try {
       unregisterCandidate = registerOpenClawAgentDatabaseReadCandidateResource({
@@ -428,7 +422,6 @@ function decodeAuthProfileReadRows(value: unknown): AuthProfileRowRead {
   return { store: value.store, state: value.state, cacheable: value.cacheable };
 }
 
-/** Shared auth reads reuse the canonical actor and never request a writable open. */
 export async function readSharedAuthProfileRows(
   context: OpenClawStateWorkerContext,
   artifactPreserving = isArtifactPreservingStateRead(),
@@ -463,7 +456,6 @@ export async function readSharedAuthProfileRows(
     .read();
 }
 
-/** One current worker read for all captured sources, without borrowing cached credential rows. */
 export async function readAuthProfileSources(
   context: OpenClawStateWorkerContext,
   sources: AuthProfileReadSource[],
@@ -532,7 +524,6 @@ export async function readAuthProfileSources(
   return rows;
 }
 
-/** Read one selected account on the canonical actor; redaction remains caller-owned. */
 export async function readUserModelAuthProfileAsync(
   authProfileId: string,
   context: OpenClawStateWorkerContext,
@@ -553,7 +544,6 @@ export async function readUserModelAuthProfileAsync(
   return profile;
 }
 
-/** Read links and their selected credentials with one shared-reader freshness probe. */
 export async function readPersonalCatalogProfiles(
   selection: PersonalCatalogSelection,
   context: OpenClawStateWorkerContext,

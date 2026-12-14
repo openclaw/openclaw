@@ -231,7 +231,6 @@ it("preserves remote failures through Tool Search while validating successful re
   });
   await expect(runtime.callValue("sessions_send", {})).resolves.toEqual(result.details);
 
-  // An error-shaped success is still a contract violation, not an explicit failure.
   client.invokeGatewayTool.mockResolvedValueOnce(
     response({ content: [], details: { status: "error", error: message } }, "malformed-success"),
   );

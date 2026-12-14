@@ -172,6 +172,39 @@ Port `0` in `redirectUrl` asks for a free port; read the bound redirect from the
 returned `redirectUrl` and use it in both the authorization URL and the token
 exchange.
 
+## Report sign-in failures
+
+Name what went wrong with a `ProviderAuthFailure` from
+`openclaw/plugin-sdk/provider-auth` instead of free-form `Error` text. Core owns
+what the user does next: every reason maps to one recovery (`retry`, `restart`,
+`fix-paste`, `open-settings`, `wait`, or `admin`), and surfaces such as the
+Control UI read `failure.recovery` to pick their single action. Plugins never
+choose the recovery.
+
+```ts
+throw new ProviderAuthFailure("device_code_denied");
+throw new ProviderAuthFailure("refresh_rejected", {
+  providerDetail: binding.error,
+  retryAfterMs: 30_000,
+});
+```
+
+Valid reasons: `consent_denied`, `admin_blocked`, `device_code_expired`,
+`device_code_denied`, `paste_wrong_attempt`, `paste_sign_in_page`,
+`paste_no_code`, `callback_port_busy`, `secure_origin_unavailable`,
+`relay_denied`, `grant_rejected`, `client_misconfigured`, `scope_missing`,
+`network`, `provider_unavailable`, `rate_limited`, `timed_out`,
+`host_network_blocked`, `refresh_rejected`, `account_unavailable`.
+
+`providerDetail` is one bounded provider-worded sentence with no commands;
+without it the message falls back to core's sentence for the reason.
+`retryAfterMs` carries a provider-supplied wait hint. For redirect, callback, or
+paste failures that only expose an RFC 6749 `error=` value, map them with
+`providerAuthFailureFromOAuthError` rather than inventing a reason. Plugins
+published against an SDK without this class may throw a plain `Error` named
+`ProviderAuthFailure` with the same fields; core reads those by shape through
+the `cause` chain.
+
 ## Declare physical credential ownership
 
 Normal providers use agent-scoped profiles and configured provider credentials by

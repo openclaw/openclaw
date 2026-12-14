@@ -32,8 +32,6 @@ vi.mock("../../config/io.js", async (importOriginal) => ({
   readConfigFileSnapshotForWrite: configWriteMocks.readConfigFileSnapshotForWrite,
 }));
 
-// This suite owns config patch/merge behavior, while plugin validation is covered by
-// config.plugin-validation.test.ts and validation.channel-metadata.test.ts.
 vi.mock("../../config/validation.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../config/validation.js")>();
   const resolveValidationParams = (
@@ -58,8 +56,6 @@ vi.mock("../../config/validation.js", async (importOriginal) => {
   };
 });
 
-// Secret materialization has dedicated runtime suites; keep these handler tests on
-// their config-write boundary instead of loading every provider and plugin artifact.
 vi.mock("../../secrets/runtime.js", () => ({
   prepareSecretsRuntimeSnapshot: vi.fn(async ({ config }: { config: OpenClawConfig }) => ({
     config,
@@ -318,7 +314,6 @@ it("acknowledges a CLI-routed config.patch accepted for restart like the offline
       reply: replyWithBillingRouteWarnings(respond, []),
     }),
   );
-  // `openclaw config set` connects as the CLI; Control UI and RPC callers keep the error above.
   const { harness, operation } = startConfigWrite(
     "config.patch",
     { raw: { hooks: { enabled: true } }, baseHash: "base-hash" },
@@ -574,7 +569,6 @@ it("uses write-snapshot policies before merging manifest-backed model IDs", asyn
 });
 
 const billingWarning = "Billing route changed for agents.defaults.subagents.model (agent main).";
-// Commits through the real billing-aware reply so each handler branch shows what it sends.
 const mockBillingCommit = (extra: Record<string, unknown> = {}) =>
   configWriteMocks.commitGatewayConfigWrite.mockImplementationOnce(
     async ({ respond }: { respond?: RespondFn }) => ({

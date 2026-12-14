@@ -52,13 +52,6 @@ export function splitSecretValueForMask(token: string) {
   };
 }
 
-export function splitFormAwareCredentialValue(token: string): { secret: string; suffix: string } {
-  const pairBoundary = token.search(/&[A-Za-z_][A-Za-z0-9_.-]*=/u);
-  return pairBoundary < 0
-    ? { secret: token, suffix: "" }
-    : { secret: token.slice(0, pairBoundary), suffix: token.slice(pairBoundary) };
-}
-
 export function maskSecretValue(token: string): string {
   const { maskable, suffix } = splitSecretValueForMask(token);
   return `${maskToken(maskable)}${suffix}`;

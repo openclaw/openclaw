@@ -27,7 +27,6 @@ export function hasRuntimeHealthEntriesToClear(
   return findRuntimeHealthClearKeys(store, params).length > 0;
 }
 
-/** The caller owns the transaction spanning current-row selection and deletion. */
 export function clearRuntimeHealthEntries(
   store: PluginStateDatabase,
   params: RuntimeHealthClearParams,

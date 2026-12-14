@@ -56,7 +56,6 @@ export function stateEnv(root: string) {
   return { OPENCLAW_STATE_DIR: join(root, "state") };
 }
 
-/** Legacy rows remain readable even though one-way Add no longer writes them. */
 export function seedLegacyTemplateInstall(
   plan: TemplateAddPlan,
   options: OpenClawStateDatabaseOptions,

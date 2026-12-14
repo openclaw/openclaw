@@ -32,7 +32,6 @@ describe("Gateway fixture config publication", () => {
     ]);
     return Promise.all(
       [...directories].map(async (directory) => {
-        // These fixture-owned parents must stay private across atomic publication.
         await fs.chmod(directory, 0o700);
         const { dev, ino } = await fs.stat(directory);
         return { directory, dev, ino };
@@ -69,8 +68,6 @@ describe("Gateway fixture config publication", () => {
           boundary === "reply preparation"
             ? prepareGatewayReplyRuntimeForTest({ force: true })
             : listAgents();
-        // Real maintenance/finalizer callbacks can read config while admission
-        // yields for imports or model preparation, before the RPC is sent.
         const duringAdmission = actual.getRuntimeConfig();
         await admission;
         const expectedAgents = agentId ? ["main", agentId] : ["main"];
@@ -106,7 +103,6 @@ describe("Gateway fixture config publication", () => {
     await expectPrivateConfigDirectories(directories);
     const workspace = path.join(path.dirname(configPath), "fixture-workspace");
     const secondary = { name: "Fixture secondary", workspace };
-    // Publication must not inject main, even after deletion leaves a sole fixture agent.
     const entries: NonNullable<AgentsConfig["entries"]> = { primary: { workspace }, secondary };
     testState.agentsConfig = { ownership: "explicit", entries };
     testState.agentConfig = { timeoutSeconds: 45 };
@@ -137,7 +133,6 @@ describe("Gateway fixture config publication", () => {
       { primary: { workspace }, secondary: { name: "Fixture secondary", workspace } },
       45,
     );
-    // Entries can alias the published snapshot; the copied default must also refresh.
     secondary.name = "Updated fixture";
     testState.agentConfig.timeoutSeconds = 60;
     await expectPublished(
