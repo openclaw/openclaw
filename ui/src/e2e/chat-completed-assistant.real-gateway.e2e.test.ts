@@ -190,8 +190,11 @@ suite.define(() => {
           expect(await composer.inputValue()).toBe(draft);
           await composer.fill("Keep editing offline.");
           expect(await composer.inputValue()).toBe("Keep editing offline.");
+          const originalComposer = await composer.elementHandle();
           await dismiss.click();
           await notice.waitFor({ state: "detached" });
+          expect(await originalComposer!.evaluate((input) => input.isConnected)).toBe(true);
+          expect(await composer.inputValue()).toBe("Keep editing offline.");
           expect(downloads).toEqual([]);
         } finally {
           await client.stopAndWait();
