@@ -7,6 +7,8 @@ import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
 import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { computeNextProfileUsageStats } from "./auth-profiles/usage-failure-state.js";
+import * as usageState from "./auth-profiles/usage-state.js";
 import {
   getSoonestCooldownExpiry,
   isProfileInCooldown,
@@ -149,10 +151,65 @@ afterEach(() => {
   resetLogger();
   sessionSuspensionMocks.suspendSession.mockClear();
   sessionSuspensionMocks.runWithDeferredSessionSuspension.mockClear();
+  getExpiry.mockReset();
   vi.restoreAllMocks();
 });
 
 describe("runWithModelFallback probe logic", () => {
+  it("reserves the fallback probe for the limited model after a sibling becomes unavailable", async () => {
+    const now = Date.now();
+    const missing = "claude-opus-4-6";
+    const limited = "claude-sonnet-4-5";
+    const first = computeNextProfileUsageStats({
+      existing: {},
+      now,
+      modelId: missing,
+      reason: "rate_limit",
+      retryAfterMs: 60_000,
+    });
+    const both = computeNextProfileUsageStats({
+      existing: first,
+      now,
+      modelId: limited,
+      reason: "rate_limit",
+      retryAfterMs: 10_000,
+    });
+    const updated = computeNextProfileUsageStats({
+      existing: both,
+      now,
+      modelId: missing,
+      reason: "model_not_found",
+    });
+    expect(updated.cooldownUntil).toBe(now + 60_000);
+    expect(updated.rateLimitReset).toEqual(first.rateLimitReset);
+    vi.mocked(ensureAuthProfileStore).mockReturnValue({
+      version: 1,
+      profiles: {
+        "anthropic-profile-1": { type: "api_key", provider: "anthropic", key: "fixture-key" },
+      },
+      usageStats: { "anthropic-profile-1": updated },
+    });
+    inCooldown.mockImplementation(usageState.isProfileInCooldown);
+    unavailableReason.mockImplementation(usageState.resolveProfilesUnavailableReason);
+    getExpiry.mockImplementation(usageState.getSoonestCooldownExpiry);
+    const run = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Request timed out"))
+      .mockResolvedValueOnce("recovered");
+    const result = await runPrimary(run, {
+      cfg: createModelFallbackConfig("openai/gpt-4.1-mini", [
+        `anthropic/${missing}`,
+        `anthropic/${limited}`,
+      ]),
+    });
+    expect(result.result).toBe("recovered");
+    expect(run.mock.calls[1]).toMatchObject([
+      "anthropic",
+      "claude-sonnet-4-5",
+      { allowTransientCooldownProbe: true },
+    ]);
+  });
+
   it("distinguishes a local skip from its retained timeout failure", async () => {
     getExpiry.mockReturnValue(NOW + 30 * 60 * 1000);
     unavailableReason.mockReturnValue("timeout");

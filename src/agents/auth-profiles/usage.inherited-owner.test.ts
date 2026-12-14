@@ -328,6 +328,48 @@ describe("inherited auth-profile usage persistence", () => {
     expect(readUserModelAuthProfile(personalId)?.credential).toBeDefined();
   });
 
+  it.each(["first", "second"])(
+    "keeps sibling waits when a quota block replaces the %s model hold",
+    async (modelId) => {
+      const now = Date.now();
+      const sibling = modelId === "first" ? "second" : "first";
+      const siblingUntil = now + (sibling === "first" ? 120_000 : 60_000);
+      const store = createMainStore();
+      store.usageStats = {
+        [PRIMARY_ID]: {
+          cooldownModel: "first",
+          cooldownReason: "rate_limit",
+          cooldownUntil: now + 120_000,
+          rateLimitReset: { at: now + 120_000, model: "first" },
+          otherModelCooldowns: [{ model: "second", at: now + 60_000, reason: "timeout" }],
+        },
+      };
+      writeMainStore(store);
+      const target = {
+        store: ensureAuthProfileStore(childAgentDir),
+        profileId: PRIMARY_ID,
+        agentDir: childAgentDir,
+      };
+      await markAuthProfileBlockedUntil({
+        ...target,
+        blockedUntil: now + 30_000,
+        source: "codex_rate_limits",
+        modelId,
+      });
+      const read = () => loadPersistedAuthProfileStore(mainAgentDir)!;
+      const saved = read();
+      expect(isProfileInCooldown(saved, PRIMARY_ID, now, modelId)).toBe(true);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, now + 30_000, modelId)).toBe(false);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, siblingUntil - 1, sibling)).toBe(true);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, siblingUntil, sibling)).toBe(false);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, now, "healthy")).toBe(false);
+      await markAuthProfileSuccess({ ...target, provider: "openai", modelId: "healthy" });
+      const recovered = read();
+      expect(isProfileInCooldown(recovered, PRIMARY_ID, now, modelId)).toBe(true);
+      expect(isProfileInCooldown(recovered, PRIMARY_ID, now, sibling)).toBe(true);
+    },
+  );
+
   it("keeps an inherited primary blocked for the next child run", async () => {
     writeMainStore();
     const localCooldownUntil = Date.now() + 30 * 60 * 1000;

@@ -4,6 +4,7 @@ import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-m
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createAuthProfileUsageStore as makeStore } from "./credential-fixtures.test-support.js";
 import type { ProfileUsageStats as Stats } from "./types.js";
+import { computeNextProfileUsageStats } from "./usage-failure-state.js";
 import {
   clearExpiredCooldowns,
   resetAuthProfileFailureState,
@@ -185,6 +186,64 @@ it("excludes sibling models from model_not_found expiry (#116464)", () => {
     getSoonestCooldownExpiry(store, [copilot], { now, forModel });
   expect(expiry(sonnet)).toBe(until);
   expect(expiry("gpt-4.1")).toBeNull();
+});
+
+it.each([false, true])(
+  "keeps provider holds after all models report missing (overlap: %s)",
+  (overlap) => {
+    let stats: Stats = {};
+    const fail = (modelId: string, retryAfterMs?: number) => {
+      stats = computeNextProfileUsageStats({
+        existing: stats,
+        now,
+        modelId,
+        reason: retryAfterMs ? "rate_limit" : "model_not_found",
+        retryAfterMs,
+      });
+    };
+    fail("a", 120_000);
+    if (overlap) {
+      fail("b", 60_000);
+    }
+    fail("a");
+    if (overlap) {
+      fail("b");
+    }
+    fail("c");
+    expect(resolveProfileUnusableUntil(stats, "a")).toBe(now + 120_000);
+    expect(resolveProfileUnusableUntil(stats, "b")).toBe(overlap ? now + 60_000 : null);
+    expect(resolveProfileUnusableUntil(stats, "c")).toBe(now + (overlap ? 300_000 : 60_000));
+    expect(resolveProfileUnusableUntil(stats, "healthy")).toBeNull();
+  },
+);
+
+it("keeps active timeouts scoped after the last rate limit expires", () => {
+  const first = computeNextProfileUsageStats({
+    existing: {},
+    now,
+    reason: "rate_limit",
+    modelId: "a",
+    retryAfterMs: 1_000,
+  });
+  const store = makeStore({
+    [anthropic]: computeNextProfileUsageStats({
+      existing: first,
+      now,
+      reason: "timeout",
+      modelId: "b",
+    }),
+  });
+  clearExpiredCooldowns(store, now + 1_000);
+  const next = computeNextProfileUsageStats({
+    existing: store.usageStats![anthropic]!,
+    now: now + 1_001,
+    reason: "timeout",
+    modelId: "c",
+  });
+  expect(resolveProfileUnusableUntil(next, "healthy")).toBeNull();
+  expect(resolveProfileUnusableUntil(next, "a")).toBeNull();
+  expect(resolveProfileUnusableUntil(next, "b")).toBe(now + 30_000);
+  expect(resolveProfileUnusableUntil(next, "c")).toBe(now + 61_001);
 });
 
 const reasonCase = (

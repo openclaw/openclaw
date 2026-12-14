@@ -108,6 +108,15 @@ export type AuthProfileCooldownClassification = "wham_token_expired" | "wham_acc
 export type AuthProfileBlockedReason = "subscription_limit";
 export type AuthProfileBlockedSource = "codex_rate_limits" | "wham";
 
+export type ProviderRateLimitReset = { at: number; model?: string; sharedUntil?: number };
+
+export type ModelCooldown = {
+  model: string;
+  at: number;
+  reason: "rate_limit" | "timeout" | "model_not_found";
+  reset?: ProviderRateLimitReset;
+};
+
 /** Per-profile usage statistics for round-robin and cooldown tracking */
 export type ProfileUsageStats = {
   lastUsed?: number;
@@ -120,6 +129,8 @@ export type ProfileUsageStats = {
   cooldownReason?: AuthProfileFailureReason;
   cooldownClassification?: AuthProfileCooldownClassification;
   cooldownModel?: string;
+  rateLimitReset?: ProviderRateLimitReset;
+  otherModelCooldowns?: ModelCooldown[];
   disabledUntil?: number;
   disabledReason?: AuthProfileFailureReason;
   /** Counts only locally timed failures; provider timing alone bounds rate limits. */
