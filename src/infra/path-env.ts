@@ -92,13 +92,13 @@ function resolveMiseDataDir(params: { homeDir: string; platform: NodeJS.Platform
   return path.join(params.homeDir, ".local", "share", "mise");
 }
 
-function isolateGatewayCli(existingPathParts: ReadonlySet<string>, execDir: string) {
+function isolateGatewayCli(existingPathParts: ReadonlySet<string>, fallbackPath: string) {
   try {
     const cli = resolveExecutableFromPathEnv("openclaw", [...existingPathParts], process.env, {
       cwd: tryProcessCwd(),
       useCache: false,
     });
-    if (!cli || path.dirname(cli) === execDir) {
+    if (!cli || path.dirname(cli) === path.dirname(process.execPath)) {
       return undefined;
     }
     const configured = os.tmpdir();
@@ -117,8 +117,9 @@ function isolateGatewayCli(existingPathParts: ReadonlySet<string>, execDir: stri
     });
     const script = `#!/bin/sh
 cli=${shellEscape(cli)}
-[ -f "$cli" ] && [ -x "$cli" ] || cli=${shellEscape(path.join(execDir, "openclaw"))}
-exec "$cli" "$@"
+if [ -f "$cli" ] && [ -x "$cli" ]; then exec "$cli" "$@"; fi
+PATH=${shellEscape(fallbackPath)}
+exec openclaw "$@"
 `;
     fs.writeFileSync(shim, script, { flag: "wx", mode: 0o500 });
     fs.chmodSync(directory, 0o500);
@@ -129,12 +130,10 @@ exec "$cli" "$@"
   }
 }
 
-function candidateBinDirs(
-  existingPathParts: ReadonlySet<string>,
-  macGateway: boolean,
-): {
+function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
   prepend: string[];
   append: string[];
+  siblingCli: boolean;
 } {
   const execPath = process.execPath;
   const cwd = tryProcessCwd();
@@ -146,12 +145,6 @@ function candidateBinDirs(
 
   const execDir = path.dirname(execPath);
   const siblingCli = canAccessSync(path.join(execDir, "openclaw"), fs.constants.X_OK);
-  if (siblingCli && macGateway) {
-    const cliDir = isolateGatewayCli(existingPathParts, execDir);
-    if (cliDir) {
-      prepend.push(cliDir);
-    }
-  }
   if (siblingCli || canAccessSync(execPath, fs.constants.X_OK)) {
     prepend.push(execDir);
   }
@@ -226,6 +219,7 @@ function candidateBinDirs(
   });
 
   return {
+    siblingCli,
     prepend: prepend.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
     append: [
       ...append.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
@@ -249,7 +243,7 @@ export function ensureOpenClawCliOnPath() {
   const existingPathParts = new Set(
     macGateway ? existing.filter(Boolean) : normalizeStringEntries(existing),
   );
-  const { prepend, append } = candidateBinDirs(existingPathParts, macGateway);
+  const { prepend, append, siblingCli } = candidateBinDirs(existingPathParts);
   if (prepend.length === 0 && append.length === 0) {
     return;
   }
@@ -260,6 +254,7 @@ export function ensureOpenClawCliOnPath() {
     ...normalizeStringEntries(append),
   ]).join(path.delimiter);
   if (merged) {
-    process.env.PATH = merged;
+    const cliDir = macGateway && siblingCli && isolateGatewayCli(existingPathParts, merged);
+    process.env.PATH = cliDir ? `${cliDir}${path.delimiter}${merged}` : merged;
   }
 }

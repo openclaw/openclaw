@@ -42,6 +42,7 @@ export function mergeServicePath(
   existingPath: string | undefined,
   tmpDir: string | undefined,
   platform: NodeJS.Platform,
+  appBinDir?: string,
 ): string | undefined {
   const segments: string[] = [];
   const seen = new Set<string>();
@@ -94,7 +95,7 @@ export function mergeServicePath(
       return;
     }
     for (const segment of value.split(path.delimiter)) {
-      const dir = platform === "darwin" ? segment : segment.trim();
+      const dir = appBinDir ? segment : segment.trim();
       const candidate = options?.preserve ? normalizePreservedPathSegment(dir) : dir;
       if (!candidate || seen.has(candidate)) {
         continue;
@@ -117,7 +118,7 @@ export function mergeServicePath(
   if (platform === "darwin") {
     const rank = new Map<string, number>();
     for (const segment of existingPath?.split(path.delimiter) ?? []) {
-      const key = normalizeOrderEntry(segment);
+      const key = normalizeOrderEntry(appBinDir ? segment : segment.trim());
       if (!rank.has(key)) {
         rank.set(key, rank.size);
       }

@@ -262,13 +262,15 @@ describe("resolveDaemonServicePathDirs", () => {
           const preferred = path.join(dir, "openclaw");
           fs.writeFileSync(preferred, script, { mode: 0o755 });
           fs.writeFileSync(path.join(dir, "cli label"), "custom");
-          const PATH = `${dir}:${runtimeBin}:/usr/bin:/bin`;
+          const PATH = `${dir}:${runtimeBin}:${bin}:/usr/bin:/bin`;
           withEnv({ PATH, OPENCLAW_PATH_BOOTSTRAPPED: undefined }, () => {
             ensureOpenClawCliOnPath();
             const run = () => spawnSync("openclaw", ["cli label"], { encoding: "utf8" }).stdout;
             expect(run()).toBe("custom");
             fs.unlinkSync(preferred);
             expect(run()).toBe("runtime-sibling\n");
+            fs.unlinkSync(path.join(runtimeBin, "openclaw"));
+            expect(run()).toBe(profile);
           });
         },
       );
