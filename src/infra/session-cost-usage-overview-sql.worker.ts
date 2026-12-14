@@ -568,7 +568,7 @@ function readUsageOverviewSqlInDatabase(
     ? []
     : Array.from(rowKeys.keys())
         .filter((rowId) => !dropped.has(rowId))
-        .sort((left, right) => (rowKeys[left]! < rowKeys[right]! ? 1 : -1))
+        .toSorted((left, right) => (rowKeys[left]! < rowKeys[right]! ? 1 : -1))
         .map((rowId, tie) => `${rowId}:${tie}`);
   const entries = (values: readonly string[]) =>
     sqliteStringSetEntries(encodeSqliteStringSet(values));
