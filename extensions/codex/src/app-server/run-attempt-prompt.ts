@@ -638,6 +638,8 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     });
   };
   await rotateStartupBindingForProjectedTurn();
+  let instructionSources: CodexAppServerThreadLifecycleBinding["preparedInstructionSources"];
+  let instructionWorkspace = appServer.remoteWorkspaceRoot;
   let nativeModelContext: CodexNativeModelContext | undefined;
   const buildSystemPromptReport = (omitWorkspaceReferences = false) =>
     buildCodexSystemPromptReport({
@@ -652,6 +654,13 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       tools: toolBridge.availableSpecs,
       sourceTools: toolBridge.availableTools,
       nativeModelContext,
+      instructionSources,
+      remoteWorkspace: instructionWorkspace
+        ? {
+            localWorkspaceRoot: connection.resolvedWorkspace,
+            remoteWorkspaceRoot: instructionWorkspace,
+          }
+        : undefined,
     });
   const systemPromptReport = buildSystemPromptReport();
   let workspaceReferencesIncluded = true;
@@ -680,6 +689,8 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     },
     adoptThreadBaseInstructions: (thread: CodexAppServerThreadLifecycleBinding) => {
       reportedOpenClawBaseInstructions = thread.preparedOpenClawBaseInstructions;
+      instructionSources = thread.preparedInstructionSources;
+      instructionWorkspace = sandbox?.enabled ? thread.cwd : appServer.remoteWorkspaceRoot;
       baseInDeveloperCarrier = hasAuthoredCodexBaseInstructions({
         nativeConfig: thread.preparedEffectiveConfig,
       });

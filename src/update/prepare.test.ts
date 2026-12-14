@@ -21,6 +21,7 @@ import {
 } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
+import * as processExec from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
@@ -187,6 +188,7 @@ process.exit(result.status ?? 1);
     vi.stubEnv("GIT_COMMIT", "");
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const commands = vi.spyOn(processExec, "runCommandWithTimeout");
     try {
       openOpenClawStateDatabase({ env: process.env });
       await runReleaseUpdateCli({
@@ -202,6 +204,9 @@ process.exit(result.status ?? 1);
         endedAtMs: expect.any(Number),
       });
       expect(lastRun?.steps.find(({ step }) => step === "prepare:build")?.status).toBe("failed");
+      const argv = commands.mock.calls.map(([command]) => command.join(" "));
+      expect(argv.filter((command) => command.endsWith(":package.json"))).toHaveLength(1);
+      expect(argv.filter((command) => command.includes("--batch-check"))).toEqual([]);
       const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail;
       expect(detail).toContain("fixture build failed");
       expect(detail).not.toContain("\x1b");
@@ -450,11 +455,22 @@ if (args[0] === 'pack') {
   if ('devDependencies' in manifest || 'workspaces' in manifest || 'prepare' in manifest.scripts) process.exit(10);
   if (fs.existsSync('pnpm-workspace.yaml')) process.exit(13);
   if (manifest.dependencies['fixture-runtime'] !== ${JSON.stringify(`file:${stock}`)} || manifest.scripts.postinstall !== 'node production.mjs') process.exit(11);
-  require('node:child_process').execFileSync(process.execPath, ['production.mjs']);
+  require('node:child_process').execFileSync('node', ['production.mjs'], { stdio: 'inherit' });
 }
 `;
       await executable("npm", installScript);
-      const runner = runtime === "bun" ? await executable("bun", installScript) : node;
+      let runner = node;
+      if (runtime === "bun") {
+        const bunBin = path.join(root, "bun-bin");
+        await fs.mkdir(bunBin);
+        runner = path.join(bunBin, "bun");
+        await fs.rename(await executable("bun", installScript), runner);
+        await fs.writeFile(
+          path.join(bunBin, "node"),
+          `#!${node}\nconsole.error("The Bun lifecycle used the unsupported Node");\nprocess.exit(1);\n`,
+          { mode: 0o755 },
+        );
+      }
       if (source === "override") {
         vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", `file:${archive}`);
       }
@@ -1070,7 +1086,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         runningRoot: target.checkout,
-        target: { kind: "git", ...target, version: "2026.11.21" },
+        target: await resolveTarget({ kind: "git", channel: "dev", checkout: target.checkout }),
         prefix: root,
         node,
       }),

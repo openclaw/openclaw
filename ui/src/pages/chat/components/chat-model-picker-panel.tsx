@@ -1,10 +1,12 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Errored, For, onSettled, Show, useContext } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
 import { providerDisplayLabel as defaultProviderLabel } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
+import { i18n } from "../../../i18n/index.ts";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
 import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
+import { showToast } from "../../../lib/toast.ts";
 import {
   ChatModelAccountOptions,
   ChatModelAccountSectionView,
@@ -126,7 +128,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         selectedModelValue: selectedModelValue(),
         selectedAgentRuntime: selectedAgentRuntime(),
       },
-      { keys: favorites.keys(), opening: opening() },
+      { keys: favorites.keys(), savedKeys: favorites.snapshot().keys, opening: opening() },
       modelOrder(),
     ),
   );
@@ -524,6 +526,20 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           : undefined
       }
     >
+      <Show when={(search?.open() ?? true) && favorites.error()} keyed>
+        {(failure) => {
+          onSettled(() => {
+            const notice = new AbortController();
+            showToast({
+              message: i18n.t(`chat.modelFavorites.${failure.kind}`),
+              severity: failure.kind === "savedNotRefreshed" ? "warning" : "error",
+              signal: notice.signal,
+            });
+            return () => notice.abort();
+          });
+          return null;
+        }}
+      </Show>
       <Show when={prefetchAccounts()} keyed>
         {(prefetch) => {
           onSettled(() => prefetch());
@@ -564,21 +580,29 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                 }
                 onKeyDown={handleModelSearchKeydown}
               />
+              <Show when={favorites.snapshot().error}>
+                <button
+                  type="button"
+                  class="chat-controls__model-catalog-action"
+                  onClick={(event) => {
+                    chatModelSearchState(event.currentTarget)?.input?.focus({
+                      preventScroll: true,
+                    });
+                    favorites.retry();
+                  }}
+                >
+                  {t("common.retry")}
+                </button>
+              </Show>
+              <small
+                class={["muted", { "sr-only": !favorites.saving() }]}
+                role="status"
+                style={{ "white-space": "nowrap" }}
+              >
+                {favorites.saving() ? t("chat.modelFavorites.saving") : ""}
+              </small>
             </div>
           ) : undefined}
-          <Show when={favorites.snapshot().error}>
-            <div role="alert">
-              {favorites.snapshot().error}
-              <button type="button" onClick={() => favorites.retry()}>
-                {t("common.retry")}
-              </button>
-            </div>
-          </Show>
-          <Show when={!favorites.saving()}>
-            <Errored fallback={(error) => <div role="alert">{String(error())}</div>}>
-              {favorites.outcome()}
-            </Errored>
-          </Show>
           {!showBrowser() ? <CatalogStatus /> : undefined}
           {showBrowser() ? (
             <>

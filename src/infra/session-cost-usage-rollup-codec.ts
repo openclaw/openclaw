@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../config/sessions/transcript-file-names.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { SessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
@@ -344,6 +345,19 @@ export function decodeUsageCostRollup(
   }
 }
 
+export function matchesUsageJsonlCheckpoint(
+  checkpoint: Extract<UsageCostFreshnessCheckpoint, { kind: "jsonl" }>,
+  file: UsageCostTranscriptFile,
+): boolean {
+  return (
+    file.kind === "jsonl" &&
+    checkpoint.observedSize === file.size &&
+    checkpoint.observedMtimeMs === file.mtimeMs &&
+    checkpoint.device === file.device &&
+    checkpoint.inode === file.inode
+  );
+}
+
 export function isUsageCostRollupFresh(params: {
   checkpoint: UsageCostFreshnessCheckpoint | undefined;
   file: UsageCostTranscriptFile;
@@ -355,10 +369,8 @@ export function isUsageCostRollupFresh(params: {
   if (checkpoint.kind === "jsonl") {
     return (
       !checkpoint.undecodable &&
-      checkpoint.observedSize === params.file.size &&
-      checkpoint.observedMtimeMs === params.file.mtimeMs &&
-      checkpoint.device === params.file.device &&
-      checkpoint.inode === params.file.inode
+      !(params.file.size === 0 && params.file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) &&
+      matchesUsageJsonlCheckpoint(checkpoint, params.file)
     );
   }
   return (

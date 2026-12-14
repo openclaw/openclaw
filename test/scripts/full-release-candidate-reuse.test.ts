@@ -139,8 +139,6 @@ function constituentArtifactReader(manifest: CandidateConstituentSource) {
 
 async function fixture(now = NOW) {
   const manifest = fullReleaseCandidateManifestFixture();
-  // Pure tests use NOW; CLI cases pass real time without freezing discovery deadlines.
-  // Set every expiry before sealing the manifest into the archive and its digest.
   const expiresAt = new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString();
   manifest.package.artifact.expiresAt = expiresAt;
   manifest.prepublishPluginRegistry.artifact.expiresAt = expiresAt;
@@ -490,7 +488,6 @@ describe("full release candidate discovery CLI", () => {
         .filter((line) => line.includes("actions/runs/"));
       expect(candidateCalls).toEqual(
         [80, 81, 82, 83, 84].flatMap((runId) =>
-          // A 5xx at 100 rereads the complete listing once at 50, without a same-size retry.
           [`api repos/${REPOSITORY}/actions/runs/${runId}`].concat(
             (largePage502 ? [100, 50] : [100]).map(
               (perPage) =>
