@@ -3120,7 +3120,7 @@ protect_git_gateway_rollback() {
     done < <(
         if [[ -s "${gateway_status_before:-}" ]]; then
             launcher="$(/usr/bin/plutil -extract service.layout.entrypoint raw -o - "$gateway_status_before" 2>/dev/null || true)"
-            if [[ "$launcher" == */git-install/openclaw/dist/* || "$launcher" == */git-install/lib/node_modules/openclaw/dist/* ]]; then
+            if [[ "$launcher" == */git-install/openclaw-launcher.mjs || "$launcher" == */git-install/openclaw/dist/* || "$launcher" == */git-install/lib/node_modules/openclaw/dist/* ]]; then
                 printf '%s\0' "${launcher%/git-install/*}/git-install/openclaw-launcher.mjs"
             fi
         fi
@@ -4014,6 +4014,7 @@ function runtime() {
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
   if (service?.targetRole === "diagnostic-only") return "unknown";
+  if (method === "git" && typeof service?.loaded !== "boolean") return "unverified";
   let root = service?.layout?.packageRootReal;
   const entry = service?.layout?.entrypoint;
   if (!root && method === "git" && state === "stopped" && entry?.endsWith("/git-install/openclaw-launcher.mjs")) {
@@ -4021,6 +4022,7 @@ function runtime() {
     const slot = prefix + "/openclaw";
     root = fs.realpathSync(fs.existsSync(slot) ? slot : prefix + "/lib/node_modules/openclaw");
   }
+  if (method === "git" && state === "stopped" && service?.command && !root) return "missing-root";
   if (root === installRoot) return state;
   if (method !== "git" || state !== "stopped" || !/\/git-install\/releases\/[^/]+\/(?:lib\/node_modules\/)?openclaw$/.test(root)) return "unknown";
   const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
@@ -4028,7 +4030,7 @@ function runtime() {
     {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
   return commonDir(root) === commonDir(installRoot) ? "stopped " + root : "unknown";
 }
-try { console.log(runtime()); } catch { console.log("unknown"); }
+try { console.log(runtime()); } catch { console.log(process.argv[2] === "git" ? "unverified" : "unknown"); }
 ' "${2:-}" "${3:-}"
 }
 
@@ -4057,8 +4059,12 @@ prepare_stopped_git_gateway() {
     local owner="$checkout" entry="src/update/git-reinstall.ts"
     if [[ ! -f "$owner/$entry" ]]; then
         selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git < "$current")"
-        [[ "$selection" == "stopped "* ]] || return 0
-        owner="${selection#stopped }"
+        case "$selection" in
+            "stopped "*) owner="${selection#stopped }" ;;
+            unverified) ui_error "Could not check which release the saved Gateway will start. Run openclaw gateway status --deep, then retry."; return 1 ;;
+            missing-root) ui_error "Could not find the release directory for the saved Gateway. Run openclaw gateway status --deep and check the saved command before retrying."; return 1 ;;
+            *) return 0 ;;
+        esac
     fi
     if [[ -f "$owner/$entry" ]]; then
         selection="$(cd "$owner/src/update" && "$node" --import tsx/esm "$owner/$entry" \
@@ -4082,7 +4088,7 @@ prepare_stopped_git_gateway() {
             }
             const build = root => read(path.join(root, "dist/build-info.json"));
             const selected = build(owner)?.commit;
-            function matches() {
+            async function matches() {
                 const trial = read(path.join(prefix, "releases/.trial"));
                 if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") return selected === revision;
                 if (!trial.buildId || !trial.target) return false;
@@ -4093,7 +4099,14 @@ prepare_stopped_git_gateway() {
                     const expected = trial.pending ? trial.previous : trial.target;
                     if (trial.restoring || trial.attempts >= 2 || path.resolve(base, link) !== path.resolve(base, expected)) return false;
                 } else if (trial.phase !== "pending") return false;
-                const next = build(path.resolve(base, trial.target));
+                const target = path.resolve(base, trial.target);
+                if (!fs.existsSync(target) || !fs.realpathSync(target).startsWith(path.join(prefix, "releases") + path.sep)) return false;
+                if (trial.phase === "pending") {
+                    const { pathToFileURL } = await import("node:url");
+                    const { isManagedReleaseLauncher } = await import(pathToFileURL(path.join(owner, "src/update/launcher.ts")));
+                    if (isManagedReleaseLauncher && !await isManagedReleaseLauncher(fs.realpathSync(entry), env)) return false;
+                }
+                const next = build(target);
                 return next?.commit === revision && next.buildId === trial.buildId;
             }
             await import("tsx/esm");
@@ -4132,12 +4145,12 @@ prepare_stopped_git_gateway() {
                 console.error("The saved Gateway cannot run this checkout with " + runtime + ". Update its runtime and rerun the installer.");
                 process.exit(1);
             }
-            if (!matches()) {
+            if (!(await matches())) {
                 if (!selected || revision.startsWith(selected)) process.exit(1);
                 const run = spawnSync(runtime,
                     [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"],
                     {cwd, env, stdio:["ignore",2,2]});
-                if (run.status !== 0 || !matches()) process.exit(1);
+                if (run.status !== 0 || !(await matches())) process.exit(1);
             }
             console.log("prepared");
         ' "$owner" "$revision" "${owner%/releases/*}" "$current" "$invocation_dir")"; then
