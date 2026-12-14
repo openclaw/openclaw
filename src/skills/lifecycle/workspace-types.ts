@@ -1,3 +1,4 @@
+import type { SkillsConfig } from "../../config/types.skills.js";
 import type { ArchiveLogger } from "../../infra/archive.js";
 import type { ClawHubDownloadResult } from "../../infra/clawhub-artifacts.js";
 import type {
@@ -9,7 +10,6 @@ import type {
   PluginHookSkillArtifact,
   PluginHookSkillChangedEvent,
 } from "../../plugins/hook-skill.types.js";
-import type { ResolvedSkillDiscoveryLimits } from "../loading/workspace-skill-sources.types.js";
 import type { SkillInstallSpec, SkillsInstallPreferences } from "../types.js";
 import type { SkillInstallResult } from "./install-types.js";
 import type { ClawHubSkillFileState } from "./skill-tree-digest.js";
@@ -185,7 +185,7 @@ export type WorkspaceSkillLifecycle = {
   }) => Promise<SkillInstallResult>;
   applyExtractedSkillRoot: (
     params: SkillRootInstallFiles & {
-      discoveryLimits?: ResolvedSkillDiscoveryLimits;
+      discoveryLimits?: SkillsConfig["limits"];
       changes?: {
         source: PluginHookSkillChangedEvent["source"];
         sourceVersion?: string;

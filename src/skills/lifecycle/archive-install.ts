@@ -7,6 +7,7 @@ import {
   WorkspaceAccessUnavailableError,
 } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SkillsConfig } from "../../config/types.skills.js";
 import type { ArchiveLogger } from "../../infra/archive.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -22,10 +23,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { evaluateSkillInstallPolicy } from "../../plugins/install-security-scan.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
 import type { InstallPolicyOrigin, InstallPolicySource } from "../../security/install-policy.js";
-import {
-  resolveSkillDiscoveryLimits,
-  type ResolvedSkillDiscoveryLimits,
-} from "../loading/skill-root-discovery.js";
+import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
 import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { resolveWorkspaceSkillInstallDir } from "./install-paths.js";
 import {
@@ -82,7 +80,8 @@ async function hasSkillArchiveRoot(
 
 async function normalizeClawHubInstructions(
   stageDir: string,
-  limits?: ResolvedSkillDiscoveryLimits,
+  groupName: string,
+  limits?: SkillsConfig["limits"],
 ) {
   const entries = await fs.readdir(stageDir, { withFileTypes: true });
   if (entries.some((entry) => entry.isFile() && entry.name === "SKILL.md")) {
@@ -94,6 +93,7 @@ async function normalizeClawHubInstructions(
     !(await pathExists(canonical)) &&
     loadSkillRootRecords({
       dir: stageDir,
+      groupName,
       source: "openclaw-workspace",
       config: { skills: { limits } },
     }).length > 0
@@ -338,7 +338,7 @@ export async function applyExtractedSkillRoot(
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
       afterCopy: isClawHub
-        ? (stageDir) => normalizeClawHubInstructions(stageDir, params.discoveryLimits)
+        ? (stageDir) => normalizeClawHubInstructions(stageDir, params.slug, params.discoveryLimits)
         : undefined,
       beforePersistentApply: params.beforePersistentApply,
       authorizeMutation: params.authorizeMutation,

@@ -369,10 +369,11 @@ export function discoverSkillCandidates(params: {
   limits: ResolvedSkillDiscoveryLimits;
   allowedSymlinkTargetRealPaths: readonly string[];
   terminal?: true;
+  groupName?: string;
   acceptDirectChild?: (rootDir: string, skillDir: string) => boolean;
   onDiagnostic?: SkillDiscoveryReporter;
 }) {
-  const { acceptDirectChild } = params;
+  const { acceptDirectChild, groupName } = params;
   const rootDir = path.resolve(params.dir);
   let rootRealPath: string;
   try {
@@ -391,7 +392,8 @@ export function discoverSkillCandidates(params: {
       rootIsSkill: true,
     };
   }
-  const rootIsContainer = params.source === "openclaw-workshop" || Boolean(acceptDirectChild);
+  const rootIsContainer =
+    params.source === "openclaw-workshop" || Boolean(acceptDirectChild || groupName);
   const baseDir = rootIsContainer
     ? rootDir
     : resolveNestedSkillsRoot(params.dir, params.limits.maxCandidatesPerRoot);
@@ -491,12 +493,14 @@ export function discoverSkillCandidates(params: {
       ...(nestedDir ? { maxGroupedSkillScanDepth: MAX_GROUPED_SKILL_SCAN_DEPTH } : {}),
     });
   };
-  const childDirScan = listChildDirectories(baseDir, {
-    budget: discoveryBudget,
-    followSymlinks: !acceptDirectChild,
-    maxCandidateDirs: maxCandidatesPerRoot,
-    onDiagnostic: params.onDiagnostic,
-  });
+  const childDirScan = groupName
+    ? { dirs: [groupName], scannedEntryCount: 0, truncated: false }
+    : listChildDirectories(baseDir, {
+        budget: discoveryBudget,
+        followSymlinks: !acceptDirectChild,
+        maxCandidateDirs: maxCandidatesPerRoot,
+        onDiagnostic: params.onDiagnostic,
+      });
   const childDirs = childDirScan.dirs.toSorted();
   const limitedChildren =
     maxSkillsLoadedPerSource === 0 ? [] : childDirs.slice(0, maxCandidatesPerRoot);
@@ -513,11 +517,14 @@ export function discoverSkillCandidates(params: {
 
   const skillCandidates: CandidateSkillDir[] = [];
   const scanQueue: Array<{ skillDir: string; name: string; depth: number }> = limitedChildren.map(
-    (name) => ({
-      skillDir: path.join(baseDir, name),
-      name,
-      depth: name === "skills" && !hasSkillFileCandidate(path.join(baseDir, name)) ? 0 : 1,
-    }),
+    (name) => {
+      const skillDir = groupName ? baseDir : path.join(baseDir, name);
+      return {
+        skillDir,
+        name,
+        depth: name === "skills" && !hasSkillFileCandidate(skillDir) ? 0 : 1,
+      };
+    },
   );
 
   for (const candidate of scanQueue) {
