@@ -690,10 +690,10 @@ async function removeWorkspaceEntries(
     for (const { legacyLabel, stateLabel, legacyPlan, statePlan } of metadata) {
       if (legacyPlan) {
         const legacyCleanup = await attempt(legacyLabel, () =>
-          removeLegacyWorkspaceStateForReset(
-            legacyPlan,
-            opts?.dryRun ? { dryRun: true } : undefined,
-          ),
+          removeLegacyWorkspaceStateForReset(legacyPlan, {
+            dryRun: opts?.dryRun,
+            assertCurrent: lock?.assertCurrent,
+          }),
         );
         if (legacyCleanup) {
           if (opts?.dryRun) {

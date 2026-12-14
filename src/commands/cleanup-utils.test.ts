@@ -762,6 +762,31 @@ describe("cleanup path removals", () => {
     await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("retains legacy markers when cleanup ownership expires after workspace removal", async () => {
+    const fixture = await cleanupFixture();
+    const workspace = path.join(fixture.tmpRoot, "workspace");
+    const marker = `${workspace}.attested`;
+    await fs.mkdir(workspace);
+    await fs.writeFile(marker, "openclaw-workspace-attestation:v1\n");
+    const rm = fs.rm;
+    vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
+      await rm(target, options);
+      if (target === workspace) {
+        const { stateLockPath } = gatewayLocks.resolveGatewayLockPaths(fixture.env);
+        await rm(stateLockPath, { force: true });
+      }
+    });
+
+    const failures = await removeWorkspaceDirs([workspace], fixture.runtime, {
+      retainedState: fixture,
+    });
+
+    expect(failures.join("\n")).toContain("no longer current");
+    await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(marker, "utf8")).toBe("openclaw-workspace-attestation:v1\n");
+    expect(await fs.readFile(fixture.configPath, "utf8")).toBe("{}");
+  });
+
   it.runIf(process.platform !== "win32").each([false, true])(
     "removes a selected link and its separately selected child (child first: %s)",
     async (childFirst) => {
