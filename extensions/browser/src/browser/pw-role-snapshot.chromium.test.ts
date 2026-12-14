@@ -548,7 +548,12 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
         const session = await page.context().newCDPSession(page);
         const nativeSend = session.send.bind(session);
         try {
-          for (const failure of [undefined, "DOM.resolveNode", "Runtime.callFunctionOn"]) {
+          for (const failure of [
+            undefined,
+            "DOM.describeNode",
+            "DOM.resolveNode",
+            "Runtime.callFunctionOn",
+          ]) {
             await page.setContent(
               '<input type=email value="visible@example.test"><input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN"></button>',
             );

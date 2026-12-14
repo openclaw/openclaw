@@ -89,7 +89,7 @@ describe("redactSensitiveAXNodeValues", () => {
     };
     const send = (async (method: string, params?: { backendNodeId?: number }) => {
       if (method === "DOM.resolveNode") {
-        return { object: { objectId: "input" } };
+        return elements[params?.backendNodeId ?? 0] ? { object: { objectId: "input" } } : {};
       }
       if (method === "Runtime.callFunctionOn") {
         return {
@@ -128,7 +128,7 @@ describe("redactSensitiveAXNodeValues", () => {
       axNode("otp", "spinbutton", { name: "Code", value: "123456", backendDOMNodeId: 4 }),
       axNode("notes", "textbox", { name: "Notes", value: "pw", backendDOMNodeId: 5 }),
       axNode("detached", "searchbox", { name: "Search", value: "Email", backendDOMNodeId: 9 }),
-      axNode("unbacked", "combobox", { name: "Pick", value: "orphan" }),
+      axNode("unbacked", "combobox", { name: "Pick", value: "orphan", childIds: ["lost"] }),
       {
         ...axNode("lost", "textbox", { name: "654321", value: "654321", backendDOMNodeId: 11 }),
         description: { value: "Code 654321" },
@@ -142,6 +142,7 @@ describe("redactSensitiveAXNodeValues", () => {
     expect(nodes.find((node) => node.nodeId === "lost")?.description?.value).toBe(
       REDACTED_FIELD_VALUE,
     );
+    expect(nodes.find((node) => node.nodeId === "sibling")?.name?.value).toBe(REDACTED_FIELD_VALUE);
     expect(nodes.map((node) => [node.name?.value, node.value?.value])).toEqual([
       [REDACTED_FIELD_VALUE, "a@example.test"],
       [REDACTED_FIELD_VALUE, undefined],

@@ -122,6 +122,7 @@ export class SensitiveSnapshotValues {
     }
     this.add(live);
     this.add(rendered);
+    return Boolean(String(rendered ?? "").trim() || live);
   }
 
   addObservedValue(value: string | null) {
@@ -288,15 +289,7 @@ export function findSnapshotFields<
   return fields;
 }
 
-export function redactSnapshotFieldValue(
-  field: SnapshotValueNode,
-  sensitive: SensitiveSnapshotValues,
-  descriptor: FieldDescriptor | null = null,
-): void {
-  sensitive.addField(field, descriptor);
-  if (!String(field.value ?? "").trim() && !descriptor?.value) {
-    return;
-  }
+export function redactSnapshotFieldValue(field: SnapshotValueNode): void {
   const pending = [field];
   const seen = new Set<SnapshotValueNode>();
   for (let node = pending.pop(); node; node = pending.pop()) {
@@ -326,10 +319,7 @@ async function describeFieldViaCdp(
     node?: { nodeName?: string; attributes?: string[] };
   } | null;
   const node = described?.node;
-  if (!node?.nodeName) {
-    return null;
-  }
-  const attributes = node.attributes ?? [];
+  const attributes = node?.attributes ?? [];
   const attribute = (name: string) => {
     for (let index = 0; index + 1 < attributes.length; index += 2) {
       if (attributes[index]!.toLowerCase() === name) {
@@ -339,12 +329,14 @@ async function describeFieldViaCdp(
     return undefined;
   };
   const marked = attribute(SNAPSHOT_FIELD_POLICY.passwordMarker) !== undefined;
-  const field = {
-    tagName: node.nodeName,
-    type: marked ? "password" : attribute("type"),
-    autocomplete: attribute("autocomplete"),
-  };
-  if (field.tagName.toLowerCase() !== "input" || !isSensitiveFieldDescriptor(field)) {
+  const field = node?.nodeName
+    ? {
+        tagName: node.nodeName,
+        type: marked ? "password" : attribute("type"),
+        autocomplete: attribute("autocomplete"),
+      }
+    : null;
+  if (field && (field.tagName.toLowerCase() !== "input" || !isSensitiveFieldDescriptor(field))) {
     return field;
   }
   const resolved = asOptionalRecord(
@@ -362,13 +354,13 @@ async function describeFieldViaCdp(
       );
       const observed = parseFieldDescriptor(asOptionalRecord(reply?.result)?.value);
       if (observed) {
-        return { ...field, value: observed.value };
+        return field ? { ...field, value: observed.value } : observed;
       }
     } finally {
       await send("Runtime.releaseObject", { objectId }).catch(() => {});
     }
   }
-  if (!marked && field.type?.toLowerCase() === "password") {
+  if (!marked && field?.type?.toLowerCase() === "password") {
     unmarkedPasswords.push(backendNodeId);
   }
   return field;
@@ -380,6 +372,7 @@ export async function collectSensitiveAXFields(
   sensitive: SensitiveSnapshotValues,
 ): Promise<void> {
   const unmarkedPasswords: number[] = [];
+  const fieldsToMask: RawAXNode[] = [];
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const redact = (node: RawAXNode) => {
     const pending = [node];
@@ -420,14 +413,17 @@ export async function collectSensitiveAXFields(
           const value = axValue(node.value);
           const caption = node.name?.sources?.find((source) => source.attribute === "value");
           sensitive.add(axValue(caption?.value));
-          sensitive.addField({ role: axValue(node.role), name: axValue(node.name), value }, field);
-          if (!value && !field?.value) {
-            return;
+          if (
+            sensitive.addField({ role: axValue(node.role), name: axValue(node.name), value }, field)
+          ) {
+            fieldsToMask.push(node);
           }
-          redact(node);
         }
       }),
   );
+  for (const node of fieldsToMask) {
+    redact(node);
+  }
   if (unmarkedPasswords.length) {
     await send("DOM.getDocument", { depth: 0 }).catch(() => null);
     const pushed = asOptionalRecord(

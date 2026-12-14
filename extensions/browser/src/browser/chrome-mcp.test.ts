@@ -533,6 +533,13 @@ describe("chrome MCP page parsing", () => {
             { id: "caption", role: "button", name: "SECRET-PIN" },
             { id: "copy", role: "StaticText", name: "Copy SECRET-PIN" },
             { id: "code", role: "StaticText", name: "Copy 654321" },
+            {
+              id: "selector",
+              role: "combobox",
+              value: "Normal",
+              children: [{ id: "option", role: "option", name: "987654", value: "987654" }],
+            },
+            { id: "other", role: "StaticText", name: "Copy 987654" },
           ),
         ),
       evaluate_script: () => textResult("element no longer exists", true),
@@ -540,7 +547,7 @@ describe("chrome MCP page parsing", () => {
 
     const root = await takeChromeMcpSnapshot(targets[0]!);
     expect(root.children?.[0]?.value).toBe(REDACTED_FIELD_VALUE);
-    expect(JSON.stringify(root)).not.toMatch(/SECRET-PIN|654321/);
+    expect(JSON.stringify(root)).not.toMatch(/SECRET-PIN|654321|987654/);
   });
 
   it("isolates one stale field in a large snapshot and stops on abort", async () => {

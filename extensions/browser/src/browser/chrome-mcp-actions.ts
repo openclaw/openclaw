@@ -32,6 +32,7 @@ import { resolveStrictExistingUploadPaths } from "./paths.js";
 import {
   SNAPSHOT_FIELD_EXPRESSION,
   SensitiveSnapshotValues,
+  type FieldDescriptor,
   findSnapshotFields,
   isSensitiveFieldDescriptor,
   redactSnapshotLabels,
@@ -49,17 +50,23 @@ async function redactChromeMcpSensitiveFieldValues(
   const deadline =
     performance.now() + (timeoutMs && timeoutMs > 0 ? timeoutMs : DEFAULT_REQUEST_TIMEOUT_MSEC);
   let retries = 32;
+  const fieldsToMask: ChromeMcpSnapshotNode[] = [];
+  const collect = (node: ChromeMcpSnapshotNode, descriptor: FieldDescriptor | null = null) => {
+    if (sensitive.addField(node, descriptor)) {
+      fieldsToMask.push(node);
+    }
+  };
   const groups = new Map<string, Array<{ node: ChromeMcpSnapshotNode; uid: string }>>();
   for (const node of findSnapshotFields(root)) {
     const ref = node.id;
     if (!ref) {
-      redactSnapshotFieldValue(node, sensitive);
+      collect(node);
       continue;
     }
     const binding = resolveChromeMcpSnapshotRef(target.session, targetId, ref);
     const documentUid = binding.documentUid;
     if (!documentUid) {
-      redactSnapshotFieldValue(node, sensitive);
+      collect(node);
       continue;
     }
     const group = groups.get(documentUid) ?? [];
@@ -113,9 +120,12 @@ async function redactChromeMcpSensitiveFieldValues(
     for (const [index, { node }] of group.entries()) {
       const descriptor = parseFieldDescriptor(descriptors[index]);
       if (!descriptor || isSensitiveFieldDescriptor(descriptor)) {
-        redactSnapshotFieldValue(node, sensitive, descriptor);
+        collect(node, descriptor);
       }
     }
+  }
+  for (const field of fieldsToMask) {
+    redactSnapshotFieldValue(field);
   }
   redactSnapshotLabels(
     [root],
