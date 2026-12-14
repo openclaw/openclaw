@@ -229,7 +229,7 @@ async function run(source) {
     "src/config/sessions/session-store-path.ts",
   );
   const report = {
-    revision: values.expect === "fails" ? pinnedMain : pinnedCandidate,
+    revision: values["source-head"],
     transportHead: git(source, "HEAD"),
     tree: git(source, "HEAD^{tree}"),
     workloadSha256: hash(readFileSync(script)),
