@@ -385,33 +385,31 @@ it("edits the requester’s personal automations from any conversation without b
         },
         ownerId ? { createdActor: { type: "human", source: "profile", id: ownerId } } : {},
       );
+    const adminUpdate = (
+      id: string,
+      patch: Record<string, unknown>,
+      expectedConfigRevision?: string,
+    ) =>
+      dispatchGatewayRequestInProcess(
+        "cron.update",
+        { id, patch, expectedConfigRevision },
+        {
+          client: administrator,
+          context: fixture.context,
+          hasCurrentClientAuthority: adminCapture.isCurrent,
+        },
+      );
     const unsealed = await legacyWatch(alice);
     for (const patch of [
       { description: "Administrator metadata save" },
       { name: unsealed.name, payload: unsealed.payload },
     ]) {
-      await dispatchGatewayRequestInProcess(
-        "cron.update",
-        { id: unsealed.id, patch },
-        {
-          client: administrator,
-          context: fixture.context,
-          hasCurrentClientAuthority: adminCapture.isCurrent,
-        },
-      );
+      await adminUpdate(unsealed.id, patch);
       expect((await cronService.readJob(unsealed.id))?.operatorSource).toBeUndefined();
     }
     const legacy = expectDefined(await cronService.readJob(unsealed.id), "legacy watch");
     const enable = (job: typeof legacy, patch: Record<string, unknown>) =>
-      dispatchGatewayRequestInProcess(
-        "cron.update",
-        { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(job), patch },
-        {
-          client: administrator,
-          context: fixture.context,
-          hasCurrentClientAuthority: adminCapture.isCurrent,
-        },
-      );
+      adminUpdate(job.id, patch, resolveCronJobConfigRevision(job));
     const before = await fixture.read();
     expect(legacy.ownerProfileId).toBe(alice);
     for (const patch of [
@@ -445,15 +443,7 @@ it("edits the requester’s personal automations from any conversation without b
       { description: "Administrator metadata save" },
       { name: original.name, payload: original.payload },
     ]) {
-      await dispatchGatewayRequestInProcess(
-        "cron.update",
-        { id: original.id, patch },
-        {
-          client: administrator,
-          context: fixture.context,
-          hasCurrentClientAuthority: adminCapture.isCurrent,
-        },
-      );
+      await adminUpdate(original.id, patch);
       expect((await cronService.readJob(original.id))?.operatorSource).toEqual(
         original.operatorSource,
       );
@@ -902,32 +892,22 @@ it.each([false, true])("reauthorizes a held parent (legacySource=%s)", async (le
   const recipient = clientFor(bob);
   const capture = captureGatewayDeviceRevocation(fixture.context, { role: "operator" }, () => true);
   try {
+    const save = (current: typeof bound, patch: Record<string, unknown>) =>
+      dispatchGatewayRequestInProcess(
+        "cron.update",
+        { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(current), patch },
+        {
+          client: recipient,
+          context: fixture.context,
+          hasCurrentClientAuthority: capture.isCurrent,
+        },
+      );
     const before = expectDefined(await cronService.readJob(job.id), "held before metadata edit");
-    await dispatchGatewayRequestInProcess(
-      "cron.update",
-      {
-        id: job.id,
-        expectedConfigRevision: resolveCronJobConfigRevision(before),
-        patch: { displayName: "Recipient label" },
-      },
-      { client: recipient, context: fixture.context, hasCurrentClientAuthority: capture.isCurrent },
-    );
+    await save(before, { displayName: "Recipient label" });
     const held = expectDefined(await cronService.readJob(job.id), "held after metadata edit");
     expect(held).toMatchObject({ displayName: "Recipient label", ownerTransferPending: true });
     expect(held.operatorSource).toEqual(before.operatorSource);
-    await dispatchGatewayRequestInProcess(
-      "cron.update",
-      {
-        id: job.id,
-        expectedConfigRevision: resolveCronJobConfigRevision(held),
-        patch: { name: bound.name, payload: bound.payload },
-      },
-      {
-        client: recipient,
-        context: fixture.context,
-        hasCurrentClientAuthority: capture.isCurrent,
-      },
-    );
+    await save(held, { name: bound.name, payload: bound.payload });
   } finally {
     capture.release();
   }

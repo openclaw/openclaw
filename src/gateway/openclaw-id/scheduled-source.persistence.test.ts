@@ -38,6 +38,7 @@ import {
   pairedOperator,
   persistDevices,
   recoveryFixture,
+  type RecoveryFixture,
 } from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { createReadService } from "../server-methods/cron-read.test-support.js";
@@ -764,6 +765,64 @@ it.each([false, true])(
   },
 );
 
+function storedCron(
+  stateDir: string,
+  context: ReturnType<typeof createContext>,
+  resolveDefaultAgentId?: () => string,
+) {
+  const scheduler = createTestGatewayScheduler();
+  const storePath = path.join(stateDir, "cron", "jobs.json");
+  const cron = new CronService({
+    storePath,
+    scheduler,
+    cronEnabled: false,
+    ...(resolveDefaultAgentId ? { resolveDefaultAgentId } : { defaultAgentId: "main" }),
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+    enqueueSystemEvent() {},
+    runIsolatedAgentJob: async () => ({ status: "ok" }),
+  });
+  context.cron = cron;
+  return { cron, scheduler, storePath };
+}
+
+function pairedJob(
+  cron: CronService,
+  snapshot: RecoveryFixture["snapshot"],
+  payload: CronPayload,
+  enabled: boolean,
+  sourceRunId = "paired-work",
+) {
+  return cron.add(
+    {
+      name: "Paired work",
+      enabled,
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload,
+      delivery: { mode: "none" },
+    },
+    {
+      createdActor: { type: "human", source: "profile", id: snapshot.profileId },
+      operatorSource: { version: 1, kind: "gateway", agentId: "main", sourceRunId, snapshot },
+    },
+  );
+}
+
+function jobEditor(
+  context: ReturnType<typeof createContext>,
+  client: ReturnType<typeof createOperatorClient>,
+  id: string,
+  hasCurrentClientAuthority: () => boolean,
+) {
+  return (patch: CronJobPatch, expectedConfigRevision?: string) =>
+    dispatchGatewayRequestInProcess<{ configRevision: string }>(
+      "cron.update",
+      { id, patch, expectedConfigRevision },
+      { client, context, hasCurrentClientAuthority },
+    );
+}
+
 it("preserves command access on metadata edits and rejects revoked rescheduling", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     setRuntimeConfigSnapshot({});
@@ -787,70 +846,31 @@ it("preserves command access on metadata edits and rejects revoked rescheduling"
       };
     }
     persistDevices(stateDir, [firstDevice, secondDevice], "both");
-    const scheduler = createTestGatewayScheduler();
-    const storePath = path.join(stateDir, "cron", "jobs.json");
-    const cron = new CronService({
-      storePath,
-      scheduler,
-      cronEnabled: false,
-      defaultAgentId: "main",
-      log: { debug() {}, info() {}, warn() {}, error() {} },
-      enqueueSystemEvent() {},
-      runIsolatedAgentJob: async () => ({ status: "ok" }),
-    });
-    context.cron = cron;
+    const { cron, scheduler, storePath } = storedCron(stateDir, context);
     const capture = captureGatewayDeviceRevocation(
       context,
       { deviceId: secondDevice.deviceId, role: "operator" },
       () => true,
     );
-    const rpc = (method: string, params: unknown) =>
-      dispatchGatewayRequestInProcess(method, params, {
-        client: second.client,
-        context,
-        hasCurrentClientAuthority: capture.isCurrent,
-      });
-    const add = (payload: CronPayload, source: typeof first, enabled: boolean) =>
-      cron.add(
-        {
-          name: "Paired work",
-          enabled,
-          schedule: { kind: "every", everyMs: 3_600_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload,
-          delivery: { mode: "none" },
-        },
-        {
-          createdActor: { type: "human", source: "profile", id: profile.id },
-          operatorSource: {
-            version: 1,
-            kind: "gateway",
-            agentId: "main",
-            sourceRunId: "paired-work",
-            snapshot: source.snapshot,
-          },
-        },
-      );
     try {
-      const command = await add({ kind: "command", argv: ["fixture-command"] }, second, false);
-      const commandEdit = (patch: CronJobPatch) =>
-        dispatchGatewayRequestInProcess(
-          "cron.update",
-          { id: command.id, patch },
-          { client: limited.client, context, hasCurrentClientAuthority: capture.isCurrent },
-        );
+      const command = await pairedJob(
+        cron,
+        second.snapshot,
+        { kind: "command", argv: ["fixture-command"] },
+        false,
+      );
+      const commandEdit = jobEditor(context, limited.client, command.id, capture.isCurrent);
       await expect(commandEdit({ enabled: true, name: command.name })).rejects.toThrow(
         /requires operator.write/i,
       );
       await commandEdit({ description: "Notes only" });
       const noted = expectDefined(await cron.readJob(command.id), "command after notes");
       expect(noted.operatorSource).toEqual(command.operatorSource);
-      await rpc("cron.update", {
-        id: command.id,
-        expectedConfigRevision: resolveCronJobConfigRevision(noted),
-        patch: { name: command.name, enabled: true, sessionTarget: "isolated", wakeMode: "now" },
-      });
+      const save = jobEditor(context, second.client, command.id, capture.isCurrent);
+      await save(
+        { name: command.name, enabled: true, sessionTarget: "isolated", wakeMode: "now" },
+        resolveCronJobConfigRevision(noted),
+      );
       const resumed = expectDefined(await cron.readJob(command.id), "resumed command");
       expect(resumed.enabled).toBe(true);
       const restored = await restoreCronOperatorSource({
@@ -860,13 +880,14 @@ it("preserves command access on metadata edits and rejects revoked rescheduling"
         sourceGuard() {},
       });
       expectDefined(restored, "resumed command authority").release();
-      const job = await add(
+      const job = await pairedJob(
+        cron,
+        first.snapshot,
         { kind: "agentTurn", message: "Original", toolsAllow: [] },
-        first,
         true,
       );
-      const update = (patch: unknown) => rpc("cron.update", { id: job.id, patch });
-      const schedule = { kind: "every", everyMs: 7_200_000 };
+      const update = jobEditor(context, second.client, job.id, capture.isCurrent);
+      const schedule = { kind: "every", everyMs: 7_200_000 } as const;
       await expect(update({ schedule })).resolves.toMatchObject({ enabled: true, schedule });
       const saved = expectDefined(await cron.readJob(job.id), "active paired job");
       expect(saved.operatorSource?.source).toEqual(job.operatorSource?.source);
@@ -940,39 +961,14 @@ it("keeps an unchanged Save bound to the original ordinary pairing", async () =>
       operatorAccessAuthority: null,
     };
     persistDevices(stateDir, [firstDevice, secondDevice], "both");
-    const scheduler = createTestGatewayScheduler();
-    const storePath = path.join(stateDir, "cron", "jobs.json");
-    const cron = new CronService({
-      storePath,
-      scheduler,
-      cronEnabled: false,
-      defaultAgentId: "main",
-      log: { debug() {}, info() {}, warn() {}, error() {} },
-      enqueueSystemEvent() {},
-      runIsolatedAgentJob: async () => ({ status: "ok" }),
-    });
-    context.cron = cron;
+    const { cron, scheduler, storePath } = storedCron(stateDir, context);
     try {
-      const job = await cron.add(
-        {
-          name: "Paired work",
-          enabled: false,
-          schedule: { kind: "every", everyMs: 3_600_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: { kind: "agentTurn", message: "Original", toolsAllow: [] },
-          delivery: { mode: "none" },
-        },
-        {
-          createdActor: { type: "human", source: "profile", id: profile.id },
-          operatorSource: {
-            version: 1,
-            kind: "gateway",
-            agentId: "main",
-            sourceRunId: "first-pairing",
-            snapshot: first.snapshot,
-          },
-        },
+      const job = await pairedJob(
+        cron,
+        first.snapshot,
+        { kind: "agentTurn", message: "Original", toolsAllow: [] },
+        false,
+        "first-pairing",
       );
       const capture = captureGatewayDeviceRevocation(
         context,
@@ -980,12 +976,7 @@ it("keeps an unchanged Save bound to the original ordinary pairing", async () =>
         () => true,
       );
       try {
-        const update = (patch: CronJobPatch, expectedConfigRevision?: string) =>
-          dispatchGatewayRequestInProcess(
-            "cron.update",
-            { id: job.id, patch, expectedConfigRevision },
-            { client: second.client, context, hasCurrentClientAuthority: capture.isCurrent },
-          );
+        const update = jobEditor(context, second.client, job.id, capture.isCurrent);
         const unchanged = { name: job.name, payload: job.payload };
         await update(unchanged, resolveCronJobConfigRevision(job));
         const saved = expectDefined(await cron.readJob(job.id), "unchanged paired job");
@@ -1052,17 +1043,7 @@ it.each(["agentTurn", "script", "parent"] as const)(
         sharedGeneration: "old",
         scopes: ["operator.write"],
       });
-      const scheduler = createTestGatewayScheduler();
-      const cron = new CronService({
-        storePath: path.join(stateDir, "cron", "jobs.json"),
-        scheduler,
-        cronEnabled: false,
-        defaultAgentId: "main",
-        log: { debug() {}, info() {}, warn() {}, error() {} },
-        enqueueSystemEvent() {},
-        runIsolatedAgentJob: async () => ({ status: "ok" }),
-      });
-      context.cron = cron;
+      const { cron, scheduler } = storedCron(stateDir, context);
       try {
         const payload =
           kind === "script"
@@ -1128,15 +1109,8 @@ it.each(["agentTurn", "script", "parent"] as const)(
             () => true,
           );
           try {
-            await dispatchGatewayRequestInProcess(
-              "cron.update",
-              { id: job.id, patch: { description: "Unchanged parent custody" } },
-              {
-                client: old.client,
-                context,
-                hasCurrentClientAuthority: custodyCapture.isCurrent,
-              },
-            );
+            const update = jobEditor(context, old.client, job.id, custodyCapture.isCurrent);
+            await update({ description: "Unchanged parent custody" });
           } finally {
             custodyCapture.release();
           }
@@ -1160,38 +1134,21 @@ it.each(["agentTurn", "script", "parent"] as const)(
         );
         const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
         try {
+          const update = jobEditor(context, fresh.client, job.id, capture.isCurrent);
           const paused = await cron.readJob(job.id);
-          await expect(
-            dispatchGatewayRequestInProcess(
-              "cron.update",
-              { id: job.id, patch: { enabled: true } },
-              { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
-            ),
-          ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
+          await expect(update({ enabled: true })).rejects.toMatchObject({
+            details: { code: "automation-edit-sign-in" },
+          });
           expect(await cron.readJob(job.id)).toEqual(paused);
-          await dispatchGatewayRequestInProcess(
-            "cron.update",
-            { id: job.id, patch: { enabled: false } },
-            { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
-          );
+          await update({ enabled: false });
           expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
-          const reviewed = await dispatchGatewayRequestInProcess<{ configRevision: string }>(
-            "cron.update",
-            { id: job.id, patch: { description: "Notes only" } },
-            { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
-          );
+          const reviewed = await update({ description: "Notes only" });
           expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
-          await dispatchGatewayRequestInProcess(
-            "cron.update",
-            {
-              id: job.id,
-              expectedConfigRevision: reviewed.configRevision,
-              patch:
-                kind === "script"
-                  ? { name: job.name, sessionTarget: job.sessionTarget, wakeMode: job.wakeMode }
-                  : { name: job.name, payload },
-            },
-            { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
+          await update(
+            kind === "script"
+              ? { name: job.name, sessionTarget: job.sessionTarget, wakeMode: job.wakeMode }
+              : { name: job.name, payload },
+            reviewed.configRevision,
           );
         } finally {
           capture.release();
@@ -1251,17 +1208,7 @@ it("pauses an unpinned job after the default agent changes without renewing its 
     const context = createContext();
     const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
     const owner = await recoveryFixture(stateDir, profile.id, { context });
-    const scheduler = createTestGatewayScheduler();
-    const cron = new CronService({
-      storePath: path.join(stateDir, "cron", "jobs.json"),
-      scheduler,
-      cronEnabled: false,
-      resolveDefaultAgentId: () => agentId,
-      log: { debug() {}, info() {}, warn() {}, error() {} },
-      enqueueSystemEvent() {},
-      runIsolatedAgentJob: async () => ({ status: "ok" }),
-    });
-    context.cron = cron;
+    const { cron, scheduler } = storedCron(stateDir, context, () => agentId);
     try {
       const job = await cron.add(
         {
@@ -1283,12 +1230,7 @@ it("pauses an unpinned job after the default agent changes without renewing its 
         },
       );
       agentId = "ops";
-      const update = (patch: CronJobPatch) =>
-        dispatchGatewayRequestInProcess(
-          "cron.update",
-          { id: job.id, patch },
-          { client: owner.client, context, hasCurrentClientAuthority: () => true },
-        );
+      const update = jobEditor(context, owner.client, job.id, () => true);
       for (const patch of [{ description: "Notes" }, { displayName: "Label" }]) {
         await expect.soft(update(patch)).resolves.toMatchObject(patch);
         expect.soft(await cron.readJob(job.id)).toMatchObject({
