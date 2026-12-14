@@ -99,7 +99,8 @@ than rebuilding it from earlier `tool` events. The matching
 `phase: "approval-resolved"` event carries only `approvalId` and `toolCallId`.
 With `payload: "metadata"`, strings longer than 256 characters, including long
 commands, are dropped. Gateway clients subscribed in narration mode receive the
-wait without `command`, just as they receive tool events without arguments.
+wait and the `approval` stream's `requested` event without `command`, just as
+they receive tool events without arguments.
 
 ## Reply session initialization conflicts
 
