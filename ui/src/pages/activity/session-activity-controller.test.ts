@@ -56,6 +56,25 @@ function setupPage(visibilityState: DocumentVisibilityState = "visible") {
   };
 }
 
+it("keeps only the resolved person across superseded period reads", async () => {
+  const filters = { personId: "a1b2c3d41234", time: "7d" as const, query: "design" };
+  const id = "a1b2c3d4-1234-4567-89ab-0123456789ab";
+  request.mockResolvedValueOnce(sessionActivityListing([active], { involvingProfileId: id }));
+  await controller.load(client, filters);
+  request.mockReturnValueOnce(held.promise);
+  const older = controller.load(client, { ...filters, time: "15d" });
+  expect(controller.resolvedPersonId).toBe(id);
+  expect(controller.result).toBeUndefined();
+  request.mockResolvedValueOnce(sessionActivityListing([], { involvingProfileId: id }));
+  await controller.load(client, { ...filters, time: "90d" });
+  held.resolve(sessionActivityListing([active], { involvingProfileId: "obsolete" }));
+  await older;
+  expect(controller.resolvedPersonId).toBe(id);
+  expect(controller.result?.sessions).toEqual([]);
+  void controller.load(client, { ...filters, personId: "other" });
+  expect(controller.resolvedPersonId).toBeUndefined();
+});
+
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
   const filters = { personId: "former", time: "7d" as const, query: "" };
   const initial = sessionActivityListing([active], {
