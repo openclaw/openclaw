@@ -515,9 +515,9 @@ describe("frozen admission entry", () => {
     },
   );
 
-  it.each([{ scenarios: "base acpx-openclaw-tools-bridge", allow: false, supported: true }])(
+  it.each([{ scenarios: "base acpx-openclaw-tools-bridge", allow: false }])(
     "preserves inert-only survivor coverage for $scenarios with omissions $allow",
-    ({ scenarios, allow, supported }) => {
+    ({ scenarios, allow }) => {
       const catalog = [
         "base",
         "feishu-channel",
@@ -548,20 +548,7 @@ describe("frozen admission entry", () => {
         },
         { allowFrozenTargetScenarioOmissions: allow },
       );
-      if (!allow) {
-        expectRejected(result, "require authorized scenario omissions");
-        return;
-      }
-      expect(result.status, result.stderr).toBe(0);
-      const record = JSON.parse(result.stdout);
-      expect(record.docker).toEqual({
-        lanes: supported ? ["published-upgrade-survivor-2026.6.11"] : [],
-        omitted: ["published-upgrade-survivor-2026.6.11-acpx-openclaw-tools-bridge"],
-        status: supported ? "ADMITTED" : "NOT RUN",
-      });
-      expect(record.contracts.map((contract: { consumer: string }) => contract.consumer)).toEqual(
-        supported ? ["upgrade-survivor"] : [],
-      );
+      expectRejected(result, "require authorized scenario omissions");
     },
   );
 
