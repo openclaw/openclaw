@@ -44,6 +44,7 @@ import {
   setActivePluginRegistry,
 } from "../../plugin-sdk/plugin-test-runtime.js";
 import { createReplyDispatcher, dispatchInboundMessage } from "../../plugin-sdk/reply-runtime.js";
+import { createLegacyPluginSdkReplyDispatch } from "../../plugins/legacy-sdk-reply-dispatch.js";
 import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
@@ -844,7 +845,7 @@ it.each(loopbackOwnerScenarios)(
         );
         gateway.resolveGatewayContext = () => gateway;
         gateway.channelAdmissionAudit = audit;
-        const sdkHost = new LegacyPluginSdkResourceHost();
+        const sdkHost = new LegacyPluginSdkResourceHost(createLegacyPluginSdkReplyDispatch());
         bindLegacyPluginSdkResourceHost(gateway.resolveGatewayContext, sdkHost);
         const outcomes: Array<{ sessionKey: string; outcome: string }> = [];
         const details: string[] = [];
