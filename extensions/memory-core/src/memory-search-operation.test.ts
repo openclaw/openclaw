@@ -10,6 +10,9 @@ import {
 import {
   createPluginRecord,
   disposePluginRegistryInstances,
+  getActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
@@ -45,6 +48,8 @@ it("makes routed CLI recalls available to dreaming in the requested agent worksp
     record: createPluginRecord({ id: "memory-core", kind: "memory", memorySlotSelected: true }),
     register: plugin.register,
   });
+  const previousRegistry = getActivePluginRegistry();
+  setActivePluginRegistry(registry.registry);
   resetMemoryCoreDreamingStateForTests();
   const runtime = registry.registry.memoryCapabilities[0]?.capability.runtime;
   assert(typeof runtime?.searchForCli === "function");
@@ -76,6 +81,7 @@ it("makes routed CLI recalls available to dreaming in the requested agent worksp
         assertCurrent() {},
       });
       expect(result.results).toEqual([hit]);
+      expect(result.warning).toBeUndefined();
     }
     expect(search).toHaveBeenLastCalledWith("which canary", {
       sessionKey: "agent:qa:cli:direct:memory-search",
@@ -91,6 +97,11 @@ it("makes routed CLI recalls available to dreaming in the requested agent worksp
       await rankShortTermPromotionCandidates({ workspaceDir: otherWorkspace, ...thresholds }),
     ).toEqual([]);
   } finally {
+    if (previousRegistry) {
+      setActivePluginRegistry(previousRegistry);
+    } else {
+      resetPluginRuntimeStateForTest();
+    }
     await disposePluginRegistryInstances(registry.registry);
   }
 });
