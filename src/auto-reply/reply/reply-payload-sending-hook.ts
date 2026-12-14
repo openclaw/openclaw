@@ -48,7 +48,11 @@ export async function runReplyPayloadSendingHook(
     return null;
   }
   const payload = copyReplyPayloadMetadata(params.payload, result?.payload ?? params.payload);
-  if (params.kind === "block" && originalText !== payload.text && hasOutboundMedia(payload)) {
+  if (
+    params.kind === "block" &&
+    originalText !== payload.text &&
+    (!payload.text?.trim() || hasOutboundMedia(payload))
+  ) {
     setReplyPayloadMetadata(payload, { blockTextBeforeHook: originalText ?? "" });
   }
   if (params.kind === "block" && getReplyPayloadMetadata(payload)?.replyMediaSelectionChanged) {

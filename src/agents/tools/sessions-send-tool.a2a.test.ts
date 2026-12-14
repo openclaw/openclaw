@@ -314,6 +314,41 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
+  it.each(["confirmed", "vetoed", "file"])("keeps later occurrences aligned (%s)", async (mode) => {
+    const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+    const veto = { status: "rejected" as const };
+    const repeated = { text: "", mediaUrls: [file] };
+    await runFlow({
+      ...topic,
+      reply: {
+        ...(mode === "file"
+          ? { status: "ok" as const, terminalReply: { disposition: "empty" as const } }
+          : visibleReply("alpha beta")),
+        finalParts:
+          mode === "file"
+            ? [repeated, { ...repeated, delivery: sent }]
+            : [{ text: "alpha" }, { text: "beta" }],
+        streamedParts:
+          mode === "file"
+            ? [
+                { sourceText: "", mediaUrls: [file], delivery: veto },
+                { sourceText: "", mediaUrls: [file], delivery: sent },
+              ]
+            : [
+                {
+                  sourceText:
+                    mode === "confirmed" ? "beta" : { length: 4, digest: sha256Hex("beta") },
+                  mediaUrls: [],
+                  delivery: mode === "confirmed" ? sent : veto,
+                },
+              ],
+      },
+    });
+    expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject([
+      mode === "file" ? { mediaUrls: [file] } : { message: "alpha" },
+    ]);
+  });
+
   it.each(["split", "revised"])(
     "subtracts a confirmed stream prefix from %s finals",
     async (mode) => {

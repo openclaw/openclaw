@@ -58,11 +58,10 @@ function createRetainedAnswer() {
     const { text, mediaUrls, hasText } = resolveSendableOutboundReplyParts(payload);
     let part: FollowupReplyPart | FollowupStreamedPart;
     if (kind === "block") {
-      const original =
-        metadata?.blockSourceText ?? metadata?.blockTextBeforeHook ?? sourceText ?? text;
+      const original = metadata?.blockSourceText ?? metadata?.blockTextBeforeHook ?? text;
       const removed = !hasText && metadata?.blockTextBeforeHook !== undefined;
       part = {
-        sourceText: removed ? suppressedText(original) : hasText || sourceText ? original : "",
+        sourceText: removed ? suppressedText(original) : hasText ? original : "",
         ...(removed || (hasText && original !== text) ? { approvedText: removed ? "" : text } : {}),
         audioAsVoice: payload.audioAsVoice,
         sourceMediaUrls: metadata?.blockMediaBeforeHook,
@@ -93,10 +92,8 @@ function createRetainedAnswer() {
   const onReplyPayloadSuppressed = (
     payload: ReplyPayload,
     { kind }: { kind: RouteReplyParams["replyKind"] },
-    _reason: unknown,
-    blockText?: string,
   ) => {
-    record(payload, kind, blockText)?.({ status: "rejected" });
+    record(payload, kind)?.({ status: "rejected" });
   };
   return { finalParts, streamedParts, record, onReplyPayloadSuppressed };
 }

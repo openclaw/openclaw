@@ -28,7 +28,6 @@ export type ReplyPayloadSuppressedObserver = (
   payload: ReplyPayload,
   info: Parameters<ReplyDispatchBeforeDeliver>[1],
   reason: "cancelled_by_reply_payload_sending_hook" | "empty_after_reply_payload_sending_hook",
-  blockText?: string,
 ) => void | Promise<void>;
 
 type PayloadSendingHookResult = {
@@ -50,7 +49,6 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
     const deliveryContext = group?.ctx ?? finalized;
     const deliveryHookContext = group ? deriveInboundMessageHookContext(group.ctx) : hookCtx;
     const runId = group ? group.runState.runId : runState.runId;
-    const blockText = info.kind === "block" ? payload.text : undefined;
     const hookedPayload = await runReplyPayloadSendingHook({
       payload,
       kind: info.kind,
@@ -61,16 +59,11 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
       context: { ...toPluginMessageContext(deliveryHookContext), runId },
     });
     if (!hookedPayload) {
-      await onSuppressed?.(payload, info, "cancelled_by_reply_payload_sending_hook", blockText);
+      await onSuppressed?.(payload, info, "cancelled_by_reply_payload_sending_hook");
       return null;
     }
     if (!hasOutboundReplyContent(hookedPayload)) {
-      await onSuppressed?.(
-        hookedPayload,
-        info,
-        "empty_after_reply_payload_sending_hook",
-        blockText,
-      );
+      await onSuppressed?.(hookedPayload, info, "empty_after_reply_payload_sending_hook");
       return null;
     }
     return hookedPayload;

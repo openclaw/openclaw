@@ -84,6 +84,12 @@ function remainingStreamText(
   const start = last.assistantMessageStartIndex ?? last.assistantMessageIndex;
   const spans = texts.map((text) => text.match(/\s*\S/gu) ?? []);
   const chars: string[] = spans.flat();
+  const boundaries: number[] = [];
+  let position = 0;
+  for (const span of spans) {
+    boundaries.push(position);
+    position += span.length;
+  }
   let offset = 0;
   let limitToMatched = streamedOnly;
   for (const block of blocks) {
@@ -95,18 +101,29 @@ function remainingStreamText(
         ? block.sourceText.replace(/\s+/gu, "")
         : block.sourceText;
     const approved = approvedCaption(block);
-    const matches = (value: typeof source) => {
-      const end = offset + (typeof value === "string" ? Array.from(value).length : value.length);
-      const candidate = chars.slice(offset, end).join("").replace(/\s+/gu, "");
+    const matches = (value: typeof source, from: number) => {
+      const end = from + (typeof value === "string" ? Array.from(value).length : value.length);
+      const candidate = chars.slice(from, end).join("").replace(/\s+/gu, "");
       return (
         typeof value === "string" ? candidate === value : sha256Hex(candidate) === value.digest
       )
         ? end
         : undefined;
     };
-    const sourceEnd = matches(source);
-    const approvedEnd = approved ? matches(approved.replace(/\s+/gu, "")) : undefined;
-    const end = sourceEnd === undefined ? approvedEnd : Math.max(sourceEnd, approvedEnd ?? 0);
+    const rewritten = approved?.replace(/\s+/gu, "");
+    let end: number | undefined;
+    for (const from of [offset, ...boundaries]) {
+      if (from < offset) {
+        continue;
+      }
+      const sourceEnd = matches(source, from);
+      const approvedEnd = rewritten ? matches(rewritten, from) : undefined;
+      end = sourceEnd === undefined ? approvedEnd : Math.max(sourceEnd, approvedEnd ?? 0);
+      if (end !== undefined) {
+        offset = from;
+        break;
+      }
+    }
     if (end === undefined) {
       if (fallback && (block.delivery?.status === "rejected" || block.approvedText === "")) {
         limitToMatched = true;
@@ -125,12 +142,9 @@ function remainingStreamText(
     }
     offset = end;
   }
-  let position = 0;
-  const missing = spans.map((span) => {
-    const from = position;
-    position += span.length;
+  const missing = boundaries.map((from, index) => {
     return chars
-      .slice(from, limitToMatched ? offset : position)
+      .slice(from, limitToMatched ? offset : boundaries[index + 1])
       .join("")
       .trim();
   });
@@ -189,16 +203,14 @@ function resolveSelfReplyParts(
     streamedOnly,
     !finals.length || streamedOnly,
   );
-  const listed = new Map<string, { url: string; covered: boolean }[]>();
+  const listed = new Map<string, ({ url: string; covered: boolean } | undefined)[]>();
   const finalFiles = parts.map((part) =>
     part.mediaUrls?.map((url, index) => {
       const outcome = replyPartOutcome(part.delivery, target, index);
-      if (outcome === "rejected") {
-        return undefined;
-      }
       const key = normalizeMediaReferenceForComparison(url);
       const files = listed.get(key) ?? [];
-      const occurrence = { url, covered: outcome === "covered" };
+      const occurrence =
+        outcome === "rejected" ? undefined : { url, covered: outcome === "covered" };
       files.push(occurrence);
       listed.set(key, files);
       return occurrence;
@@ -208,10 +220,10 @@ function resolveSelfReplyParts(
   for (const block of blocks) {
     const mediaUrls = block.mediaUrls.filter((url, index) => {
       const outcome = replyPartOutcome(block.delivery, target, index);
+      const occurrence = listed.get(normalizeMediaReferenceForComparison(url))?.shift();
       if (outcome === "rejected") {
         return false;
       }
-      const occurrence = listed.get(normalizeMediaReferenceForComparison(url))?.shift();
       if (occurrence) {
         occurrence.covered ||= outcome === "covered";
         return false;
