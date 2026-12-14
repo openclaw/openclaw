@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -11,7 +12,11 @@ import {
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
-import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import {
   createOpenClawTestState,
@@ -90,6 +95,47 @@ it("archives by default after 30 days, respects opt-out, and restores history", 
   expect(readSessionColdTranscript(defaultFixture.database(), historicalId)).toBeDefined();
   await restoreSessionColdTranscript(defaultFixture.scope);
   expect(defaultFixture.snapshot()).toEqual(old);
+});
+
+it("skips empty archive dispatches and archives later writes after reopening the same store", async () => {
+  const storePath = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+  const { db } = openOpenClawAgentDatabase({ agentId: "main", path: storePath });
+  db.exec("VACUUM");
+  expect(db.prepare("PRAGMA freelist_count").get()).toEqual({ freelist_count: 0 });
+  for (const table of ["transcript_events", "session_transcript_cold_archives"]) {
+    expect(db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()).toBeUndefined();
+  }
+  await closeOpenClawAgentDatabaseByPathAsync(storePath);
+
+  const post = vi.spyOn(Worker.prototype, "postMessage");
+  const isPrepare = (message: unknown) =>
+    typeof message === "object" &&
+    message !== null &&
+    "operation" in message &&
+    message.operation === "cold-prepare";
+  const prepares = () => post.mock.calls.filter(([message]) => isPrepare(message)).length;
+  const config = maintenanceConfig(storePath);
+  const emptyDispatches: number[] = [];
+  for (let sweep = 0; sweep < 5; sweep++) {
+    const before = prepares();
+    await expect(maintain(config)).resolves.toEqual({
+      archivedTranscripts: 0,
+      externalizedTranscripts: 0,
+    });
+    emptyDispatches.push(prepares() - before);
+  }
+
+  const written = await createSessionColdStorageFixture(storePath);
+  await closeOpenClawAgentDatabaseByPathAsync(storePath);
+  const before = prepares();
+  await expect(maintain(config)).resolves.toEqual({
+    archivedTranscripts: 1,
+    externalizedTranscripts: 0,
+  });
+  expect(prepares() - before).toBe(1);
+  await restoreSessionColdTranscript(written.scope);
+  expect(written.snapshot()).toEqual(written.original);
+  expect(emptyDispatches).toEqual([0, 0, 0, 0, 0]);
 });
 
 function delayPreparation() {
