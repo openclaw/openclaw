@@ -173,12 +173,13 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
     if (node.localName === "mspace") {
       return !hidden && Number.parseFloat(node.getAttribute("width") ?? "") > 0 ? " " : "";
     }
-    const separator =
-      node.localName === "mfrac" || node.localName === "mroot" || node.localName === "mtable"
-        ? "￼"
-        : /^(?:msub|msup|msubsup|munder|mover|munderover|mtr)$/u.test(node.localName)
-          ? " "
-          : "";
+    const separator = /^(?:mfrac|mroot|mtable|msubsup|munder|mover|munderover)$/u.test(
+      node.localName,
+    )
+      ? "￼"
+      : /^(?:msub|msup|mtr)$/u.test(node.localName)
+        ? " "
+        : "";
     const text = Array.from(node.childNodes, (child) => read(child, hidden)).join(separator);
     if (hidden) {
       return text;

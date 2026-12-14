@@ -354,6 +354,24 @@ describe("Control UI lazy LaTeX rendering", () => {
     ).toBe("a,b");
   });
 
+  it.each([String.raw`\[\sum_{25}^{\text{ms}}\]`, String.raw`\(\sum\limits_{25}^{\text{ms}}\)`])(
+    "does not match across vertically stacked limits: %s",
+    async (equation) => {
+      const source = { role: "assistant", content: equation };
+      const content = equation + "\n\n" + String.raw`\(25\text{ ms}\)`;
+      const host = mount(content);
+      await typeset(host);
+      const search = compileTranscriptSearch("25 ms");
+      expect(search.matches!(source)).toBe(false);
+      for (const label of ["25", "ms", String.raw`\sum`]) {
+        expect(compileTranscriptSearch(label).matches!(source)).toBe(true);
+      }
+      expect(search.matches!({ ...source, content })).toBe(true);
+      const range = search.highlightMatcher!.firstMatch(host)!.range;
+      expect(host.querySelectorAll(leafTag)[1]!.contains(range.startContainer)).toBe(true);
+    },
+  );
+
   it("finds and highlights a visible phrase across equation markup", async () => {
     await loadMarkdownMath();
     for (const [source, command] of [
