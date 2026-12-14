@@ -161,17 +161,15 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
   if (mathml?.firstElementChild?.localName !== "math") {
     return undefined;
   }
-  const read = (node: Node, hidden = false): string => {
+  const read = (node: Node, inheritedHidden = false): string => {
     if (node instanceof Text) {
-      return hidden ? "" : node.data;
+      return inheritedHidden ? "" : node.data;
     }
     if (!(node instanceof Element) || node.localName === "mphantom") {
       return "";
     }
     const color = node.getAttribute("mathcolor");
-    if (color) {
-      hidden = isTransparentMarkdownMathColor(color);
-    }
+    const hidden = color ? isTransparentMarkdownMathColor(color) : inheritedHidden;
     if (node.localName === "mspace") {
       return !hidden && Number.parseFloat(node.getAttribute("width") ?? "") > 0 ? " " : "";
     }
