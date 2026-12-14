@@ -44,7 +44,6 @@ import {
   createSuccessfulProcessExit,
   supervisorSpawnMock,
 } from "./execute.test-support.js";
-import type { CliModelRequestPayload } from "./model-request-hook.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
   resetCliRunnerPrepareTestDeps,
@@ -221,11 +220,10 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   const manager = SessionManager.inMemory(dir);
   const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
   const saved = await saveMediaBuffer(png, "image/png");
-  const append = (text: string, id: string, senderName?: string) => {
+  const append = (text: string, id: string) => {
     const message = {
       ...makeUserMessage(text, 1),
       __openclaw: {
-        senderName,
         media: [{ kind: "image", url: `media://inbound/${id}` }],
         mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
       },
@@ -262,7 +260,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     { type: "image", data: png.toString("base64"), mimeType: "image/png" },
   ]);
   expect(selected.openClawHistoryPrompt).toMatch(
-    /User: Earlier text only\.[\s\S]*User: \[Image message 1\]/u,
+    /User: Earlier text only\.[\s\S]*User: \[Image attachment\]/u,
   );
   await expect(
     prepare({ sessionId, version: 1, state: "known", authFingerprint: "a".repeat(64) }),
@@ -299,9 +297,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   expect(sent.map((input) => input.useResume)).toEqual([true, false, true]);
 
   await fs.promises.unlink(saved.path);
-  const unavailable = (await prepare()).resumeContext;
-  expect(unavailable).toContain('"images":[1]');
-  expect(unavailable).toContain("[Some requester images could not be included.]");
+  expect((await prepare()).resumeContext).toBe("[Some requester images could not be included.]");
 
   const screenshot = createNoisyPngBuffer(880, 880);
   const fitsWithoutHistory = createNoisyPngBuffer(895, 889);
@@ -337,36 +333,6 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     expect(inspect.mock.lastCall?.[0]).toMatchObject({ images: fresh?.forkInputImages });
     expect(modelRequest.mock.lastCall?.[0]).toMatchObject({ requestKind: "side_question" });
   }
-  await append("Design for Ada", (await saveMediaBuffer(png, "image/png")).id, "Morgan");
-  modelRequest.mockImplementationOnce(({ payload }: { payload: CliModelRequestPayload }) => ({
-    payload: {
-      ...payload,
-      prompt: payload.prompt.replace("Ada", "[redacted]"),
-      prependContext: payload.prependContext?.replace("Ada", "[redacted]"),
-    },
-  }));
-  await runPreparedCliAgent(await prepare());
-  const edited = sent.at(-1);
-  expect(
-    edited?.images?.map(({ data }) => data),
-    "caption-only edit keeps the selected PNG",
-  ).toEqual([png.toString("base64")]);
-  expect(edited?.prompt).toContain("Design for [redacted]");
-  expect(edited?.prompt, "selected screenshot retains its sender").toContain('"name":"Morgan"');
-  expect(edited?.promptContext?.prependContext).not.toContain("Design for Ada");
-  expect(edited?.promptContext?.appendContext).toContain("Attached screenshots in order: 1.");
-  modelRequest.mockImplementationOnce(({ payload }: { payload: CliModelRequestPayload }) => ({
-    payload: { prompt: payload.prompt.replace("Ada", "[redacted]") },
-  }));
-  await runPreparedCliAgent(await prepare());
-  expect(sent.at(-1)?.prompt).toContain("Design for [redacted]");
-  expect(sent.at(-1)?.images?.length ?? 0).toBe(0);
-  await append("x".repeat(300_000) + "Final row", saved.id);
-  expect((await prepare()).openClawHistoryPrompt).toContain("Final row");
-  await recover();
-  expect(sent.at(-1)?.promptContext?.appendContext).toContain(
-    "Attached screenshots in order: none. Other numbered screenshots are unavailable.",
-  );
 });
 
 it.each([

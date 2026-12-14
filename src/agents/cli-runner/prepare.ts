@@ -1566,7 +1566,6 @@ async function prepareCliRunContextWithinReadFence(
     const historyInput = shouldPrepareOpenClawHistoryPrompt
       ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],
-          retryCaptions: sessionPromptContext?.retryCaptions,
           prompt: historyPromptCurrentTurn,
           maxHistoryChars: autoReseedHistoryChars,
           workspaceDir,
@@ -1745,6 +1744,7 @@ async function prepareCliRunContextWithinReadFence(
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       resumeContext: sessionPromptContext?.resumeContext,
+      freshForkImageContext: sessionPromptContext?.freshForkImageContext,
       forkReplay: sessionPromptContext?.forkReplay,
       forkImages: sessionPromptContext?.forkImages,
       forkImageSources: sessionPromptContext?.forkImageSources,
