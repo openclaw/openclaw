@@ -456,6 +456,10 @@ describe("preparing the selected Git release", () => {
       expect.objectContaining({ runId: trial.runId, status: "running" }),
     );
     expect((await getUpdateRunAsync(trial.runId))?.status).toBe("running");
+    const marker = path.join(fixture.checkout, ".git", "openclaw-launcher");
+    expect((await fs.readFile(marker, "utf8")).trim()).toBe(
+      path.join(fixture.prefix, "openclaw-launcher.mjs"),
+    );
     const entry = path.resolve(fixture.prefix, trial.target, "dist", "index.js");
     expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe(fixture.targetSha);
     await settleTrialHistory(
@@ -924,8 +928,15 @@ describe("preparing the selected Git release", () => {
         }
         expect(await readTrial()).toBeNull();
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
+        expect((await prepare()).status).toBe("pending");
+        const prior = await readTrial();
+        assert(prior);
         vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(failAfterWrite);
         expect((await prepare()).status).toBe("failed");
+        expect(await getUpdateRunAsync(prior.runId)).toMatchObject({
+          status: "failed",
+          reason: "interrupted",
+        });
         expect(await readTrial()).toMatchObject({ phase: "pending" });
       }
       const pinFromCheckout = async (json = true) => {

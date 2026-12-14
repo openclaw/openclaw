@@ -692,6 +692,7 @@ export async function prepareUpdate(params: {
         },
       });
       await (fallback || verifyServingRelease(serving));
+      let syncFailed = false;
       try {
         await createTrialPending(
           {
@@ -713,18 +714,9 @@ export async function prepareUpdate(params: {
             "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.";
           return await fail("update-failed", message, formatUncaughtError(error));
         }
-        undoPinChannel = undefined;
-        if (
+        syncFailed =
           !firstSwitch &&
-          (!legacyPin || (await syncTrial(prefix).catch(() => null))?.status !== "synced")
-        ) {
-          const message =
-            "The update is queued but saving it could not be confirmed. No restart was requested. Run `openclaw update status` before restarting.";
-          const step = { step: "trial-sync", status: "failed", detail: message } as const;
-          const saved = await recordStep(step).catch(() => undefined);
-          const queued = saved ?? { ...record, steps: [...record.steps, step] };
-          return { status: "failed", reason: "update-failed", message, record: queued };
-        }
+          (!legacyPin || (await syncTrial(prefix).catch(() => null))?.status !== "synced");
       }
       undoPinChannel = undefined;
       if (checkout && legacyPin) {
@@ -736,7 +728,15 @@ export async function prepareUpdate(params: {
         });
       }
       if (superseded) {
-        await interruptSuperseded(superseded);
+        await interruptSuperseded(superseded).catch(console.warn);
+      }
+      if (syncFailed) {
+        const message =
+          "The update is queued but saving it could not be confirmed. No restart was requested. Run `openclaw update status` before restarting.";
+        const step = { step: "trial-sync", status: "failed", detail: message } as const;
+        const saved = await recordStep(step).catch(() => undefined);
+        const queued = saved ?? { ...record, steps: [...record.steps, step] };
+        return { status: "failed", reason: "update-failed", message, record: queued };
       }
       return firstSwitch ? { status: "pending", record } : { status: "pending" };
     } catch (error) {

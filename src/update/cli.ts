@@ -414,12 +414,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           }
           await saveChannel();
         });
-    const syncFailure = pendingSyncFailure(record);
-    if (syncFailure) {
-      process.exitCode = 1;
-      return opts.json ? defaultRuntime.writeJson(record) : defaultRuntime.error(syncFailure);
-    }
-    if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
+    const restartLocally = prepareLocally && opts.restart && !pendingSyncFailure(record);
+    if (restartLocally && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(pin && channel);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
@@ -458,6 +454,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
   }
+  const syncFailure = pendingSyncFailure(record);
   if (opts.json) {
     defaultRuntime.writeJson(
       record ?? { status: "unknown", ...(request?.runId ? { runId: request.runId } : {}) },
@@ -469,25 +466,27 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
-    const overrideWarning = record.steps.find(
-      (step) => step.step === "local-overrides" && step.status === "failed",
-    )?.detail;
-    if (overrideWarning) {
-      defaultRuntime.error(overrideWarning);
+    for (const { step, status, detail } of record.steps) {
+      if (status === "failed" && detail && (step === "local-overrides" || step === "trial-sync")) {
+        defaultRuntime.error(detail);
+      }
     }
-    const service =
-      followedActivation || expiredBeforeRestart
-        ? undefined
-        : await readGatewayServiceState(resolveGatewayService(), { env: process.env }).catch(
-            () => undefined,
-          );
-    const noService = service?.installed === false && service.loadState.status === "not-loaded";
     const forwarding = record.steps.find((step) => step.step === "checkout-forwarding")?.detail;
-    const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
-    defaultRuntime.log(
-      (forwarding &&
-        `${forwarding} Start the Gateway with ${quote === quotePowerShellArg ? "& " : ""}${quote(process.execPath)} ${quote(path.join(resolvePrefix(), "openclaw-launcher.mjs"))} gateway run`) ||
-        (noService
+    if (forwarding) {
+      const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
+      defaultRuntime.log(
+        `${forwarding} Start the Gateway with ${quote === quotePowerShellArg ? "& " : ""}${quote(process.execPath)} ${quote(path.join(resolvePrefix(), "openclaw-launcher.mjs"))} gateway run`,
+      );
+    } else if (!syncFailure) {
+      const service =
+        followedActivation || expiredBeforeRestart
+          ? undefined
+          : await readGatewayServiceState(resolveGatewayService(), { env: process.env }).catch(
+              () => undefined,
+            );
+      const noService = service?.installed === false && service.loadState.status === "not-loaded";
+      defaultRuntime.log(
+        noService
           ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatCliCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
           : !opts.restart
             ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
@@ -495,8 +494,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
               ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
               : expiredBeforeRestart
                 ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
-                : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result."),
-    );
+                : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+      );
+    }
   } else {
     const summary = renderUpdateRunSummary(record);
     if (record.status === "failed" || record.status === "rolled-back") {
@@ -546,7 +546,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   process.exitCode =
     record?.status === "succeeded" ||
     (record?.status === "skipped" && record.reason !== "downgrade-confirmation-required") ||
-    isPendingActivation(record)
+    (isPendingActivation(record) && !syncFailure)
       ? 0
       : 1;
 }
@@ -777,6 +777,7 @@ function isPendingActivation(record: UpdateRunRecord | undefined) {
 
 function pendingSyncFailure(record: UpdateRunRecord | undefined) {
   return (
-    isPendingActivation(record) && record?.steps.find((step) => step.step === "trial-sync")?.detail
+    isPendingActivation(record) &&
+    record?.steps.some((step) => step.step === "trial-sync" && step.status === "failed")
   );
 }
