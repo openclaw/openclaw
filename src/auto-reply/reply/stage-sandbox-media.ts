@@ -158,11 +158,12 @@ async function stageSandboxMediaIntoWorkspace(
     abortSignal,
     assertCurrent: assertInputCurrent,
   };
-  const agentId = resolveSessionAgentId({ sessionKey, config: cfg, agentId: params.agentId });
+  const agentId =
+    params.preparedBridge || forceRemoteCache
+      ? undefined
+      : resolveSessionAgentId({ sessionKey, config: cfg, agentId: params.agentId });
   const sshSandbox =
-    !params.preparedBridge &&
-    !forceRemoteCache &&
-    resolveSandboxConfigForAgent(cfg, agentId).backend === "ssh"
+    agentId !== undefined && resolveSandboxConfigForAgent(cfg, agentId).backend === "ssh"
       ? await resolveSandboxContext(sandboxParams)
       : null;
   using sandboxLifetime = { [Symbol.dispose]: () => sshSandbox?.[Symbol.dispose]?.() };
@@ -437,7 +438,7 @@ async function stageSandboxMediaIntoWorkspace(
     )
   ) {
     throw new Error(
-      "Failed to prepare attachments in the agent workspace. Retry the message; if it persists, ask the gateway operator to check the workspace.",
+      "Failed to prepare attachments. Retry the message. If the problem persists, ask the gateway operator to check attachment storage.",
     );
   }
   if (unavailable.size > 0) {

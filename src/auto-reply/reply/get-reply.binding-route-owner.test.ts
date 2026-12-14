@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { hashTextSha256 } from "../../agents/sandbox/hash.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -389,11 +390,16 @@ it.each([
     expect.objectContaining({ text: "work prepared" }),
   ]);
   expect(runEmbeddedAgent).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ agentId: "work", sessionKey: target ?? sessionKey }),
+    expect.objectContaining({
+      agentId: "work",
+      sessionKey: target ?? sessionKey,
+      workspaceDir: state.path("work-workspace"),
+    }),
   );
+  const owner = hashTextSha256(JSON.stringify(["work", target ?? sessionKey]));
   expect(ctx.media?.[0]).toMatchObject({
     staged: true,
-    workspaceDir: state.path("work-workspace"),
+    workspaceDir: state.statePath("media", "session-inputs", owner),
   });
   expect(await fs.readFile(expectDefined(ctx.media?.[0]?.path, "staged attachment"), "utf8")).toBe(
     bytes,
