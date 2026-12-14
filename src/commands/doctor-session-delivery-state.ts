@@ -248,12 +248,13 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
 }
 
 export async function repairCanonicalSessionEntries(
-  params: SessionEntryRepairParams & { apply: boolean },
+  params: SessionEntryRepairParams & { apply: boolean; assertCurrent?: () => void },
 ) {
+  params.assertCurrent?.();
   const plan = await prepareSessionEntryRepairs({ ...params, source: "canonical" });
   return {
     found: plan.found,
-    repaired: params.apply ? await plan.apply() : 0,
+    repaired: params.apply ? await plan.apply(params.assertCurrent) : 0,
     scannedStores: plan.scannedStores,
   };
 }
