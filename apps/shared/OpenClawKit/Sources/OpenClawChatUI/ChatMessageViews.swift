@@ -196,7 +196,8 @@ extension ChatColumnLayout {
 /// What the transcript attaches to a user bubble: its long-press menu, its reactions pill, and
 /// where it is on its way to the Gateway.
 struct ChatUserBubbleAccessories {
-    let menu: () -> AnyView
+    let confirmRewind: @MainActor () -> Void
+    let menu: (Binding<Bool>) -> AnyView
     let reactions: () -> AnyView?
     var send: ChatUserSendPresentation?
 }
@@ -254,7 +255,7 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
                     drop: drop,
                     pill: isReady ? self.pill : .zero,
                     mirrored: self.peer != nil))
-            .chatActionContextMenu { self.accessories.menu() }
+            .modifier(ChatUserBubbleMenu(accessories: self.accessories))
             .padding(edge, -reach)
             .padding(.bottom, -drop)
             .onChange(of: reactions != nil) { _, hasReactions in
@@ -262,6 +263,26 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
                     self.bubbleWidth = 0
                     self.pill = .zero
                 }
+            }
+    }
+}
+
+private struct ChatUserBubbleMenu: ViewModifier {
+    let accessories: ChatUserBubbleAccessories
+    @State private var isConfirmingRewind = false
+
+    func body(content: Content) -> some View {
+        content
+            .chatActionContextMenu { self.accessories.menu(self.$isConfirmingRewind) }
+            .confirmationDialog(
+                "Rewind to before this message?",
+                isPresented: self.$isConfirmingRewind,
+                titleVisibility: .visible)
+            {
+                Button("Rewind", role: .destructive, action: self.accessories.confirmRewind)
+            } message: {
+                Text("It returns to the composer. Later messages leave this chat.")
+                    .font(OpenClawChatTypography.body)
             }
     }
 }
@@ -1030,7 +1051,7 @@ extension ChatMessageBubble {
             if hasBubble {
                 group
                     .contentShape(.contextMenuPreview, shape)
-                    .chatActionContextMenu { accessories.menu() }
+                    .modifier(ChatUserBubbleMenu(accessories: accessories))
             } else {
                 ChatUserBubbleDecorations(bubble: group, shape: shape, accessories: accessories)
             }

@@ -1536,6 +1536,51 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "chat-dark-soft-bottom-edge")
     }
 
+    func testRewindRequiresConfirmationAndCancelKeepsDraft() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-reaction-tool-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let message = app.staticTexts["Great"]
+        let input = self.chatMessageInput(in: app)
+        let confirm = app.buttons["Rewind"]
+        let toast = app.staticTexts["Toast.Text"]
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        input.tap()
+        input.typeText("Keep this draft")
+
+        func requestRewind() {
+            message.press(forDuration: 0.8)
+            let rewind = app.buttons["Rewind to Here"]
+            XCTAssertTrue(rewind.waitForExistence(timeout: 3))
+            rewind.tap()
+        }
+
+        requestRewind()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+        self.attachScreenshot(named: "rewind-request")
+        XCTAssertFalse(toast.exists)
+        // A popover drops its Cancel button. Its Rewind button sits at the edge facing the message,
+        // so a tap on the far side of the message lands outside it.
+        if app.buttons["Cancel"].exists {
+            app.buttons["Cancel"].tap()
+        } else {
+            let opensAbove = confirm.frame.midY < message.frame.midY
+            let y = opensAbove ? message.frame.maxY + 48 : message.frame.minY - 48
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 12, dy: y)).tap()
+        }
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(toast.exists)
+        XCTAssertEqual(input.value as? String, "Keep this draft")
+        XCTAssertTrue(app.staticTexts["React to my message with an emoji"].exists)
+
+        requestRewind()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+        confirm.tap()
+        XCTAssertTrue(
+            toast.waitForExistence(timeout: 3),
+            "Only confirmation should reach the unsupported demo transport")
+        XCTAssertEqual(toast.label, "Couldn’t go back to this message.")
+    }
+
     func testSavedPromptReactionsAndQuickPalette() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone message reaction proof only")
         let prompt = "Check the release status and prepare the next steps."
