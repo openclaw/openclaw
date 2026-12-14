@@ -33,6 +33,48 @@ type Options = Omit<GatewayRequestHandlerOptions, "params"> & {
     { action: "refresh_base" | "inspect_pr" | "prepare_pr" | "create_issue" }
   >;
 };
+const COAUTHOR_TRAILER = /^Co-authored-by:\s*([^<>\r\n]+?)\s*<([^<>\s]+@[^<>\s]+)>$/iu;
+const GITHUB_APP_BOT_EMAIL = /^(?:\d+\+)?[^@\s]*\[bot\]@users\.noreply\.github\.com$/iu;
+
+/** Human commit authors and terminal Co-authored-by trailers, minus bots and the publisher. */
+function sourceCommitCredit(commits: unknown, publisherAccountId: number): string[] {
+  if (!Array.isArray(commits)) {
+    throw new Error("GitHub PR commits are unavailable; retry merge.");
+  }
+  const publisherEmail = new RegExp(`^${publisherAccountId}\\+`, "u");
+  return commits.filter(isRecord).flatMap((entry) => {
+    const credit: string[] = [];
+    const author = entry.author;
+    if (
+      isRecord(author) &&
+      author.type === "User" &&
+      typeof author.login === "string" &&
+      typeof author.id === "number" &&
+      author.id !== publisherAccountId
+    ) {
+      credit.push(
+        `Co-authored-by: ${author.login} <${author.id}+${author.login}@users.noreply.github.com>`,
+      );
+    }
+    const message =
+      isRecord(entry.commit) && typeof entry.commit.message === "string"
+        ? entry.commit.message
+        : "";
+    for (const line of message
+      .trimEnd()
+      .split(/\r?\n[ \t]*\r?\n/u)
+      .at(-1)
+      ?.split(/\r?\n/u) ?? []) {
+      const match = COAUTHOR_TRAILER.exec(line.trim());
+      const email = match?.[2];
+      if (match && email && !GITHUB_APP_BOT_EMAIL.test(email) && !publisherEmail.test(email)) {
+        credit.push(`Co-authored-by: ${match[1]} <${email}>`);
+      }
+    }
+    return credit;
+  });
+}
+
 function assertPreservedPublicationFooter(before: string, after: string) {
   const start = before.search(
     /\n\n(?:Requested by [^\r\n]* via OpenClaw(?:\n|$)|## Worked on by\n\n|<!-- openclaw-publication:)/u,
@@ -393,6 +435,29 @@ export async function performSessionGitHubAction(options: Options): Promise<void
           excludeAccountId: identity.account.accountId,
         })
       : undefined;
+  // An explicit squash message replaces GitHub's default body, which carries every
+  // published commit's credit. Keep that credit beside this session's participants.
+  let squashCredit: string[] = [];
+  if (attribution?.attribution) {
+    const result = await runPublicationCommand(
+      githubPublicationApiArgs(`${endpoint}/commits?per_page=100`, "GET", host),
+      { env: identity.env, beforeRun: assertCurrent },
+    );
+    assertCurrent();
+    if (result.code !== 0) {
+      throw new Error(
+        "GitHub PR commits are unavailable; check the publisher's repository access and retry merge.",
+      );
+    }
+    const seen = new Set<string>();
+    squashCredit = [
+      ...attribution.attribution.trailers,
+      ...sourceCommitCredit(JSON.parse(result.stdout.toString("utf8")), identity.account.accountId),
+    ].filter((line) => {
+      const email = /<([^<>]+)>$/u.exec(line)?.[1]?.toLowerCase();
+      return email !== undefined && !seen.has(email) && Boolean(seen.add(email));
+    });
+  }
   if (binding && attribution) {
     const current = await read();
     assertHead(current);
@@ -473,9 +538,7 @@ export async function performSessionGitHubAction(options: Options): Promise<void
                         ...(params.action === "merge" && params.mergeMethod === "squash"
                           ? { commit_title: before.title }
                           : {}),
-                        ...(attribution?.attribution?.trailers.length
-                          ? { commit_message: attribution.attribution.trailers.join("\n") }
-                          : {}),
+                        ...(squashCredit.length ? { commit_message: squashCredit.join("\n") } : {}),
                       },
         ),
       },
