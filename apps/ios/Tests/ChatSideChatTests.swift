@@ -9,10 +9,11 @@ struct ChatSideChatTests {
             isSaved: true,
             hasInfoPage: true,
             hasContextUsage: false,
-            canArchive: false,
+            canArchive: true,
             canShare: true,
             canSideChat: true)
         #expect(saved.first == [.newChat, .sideChat, .share])
+        #expect(saved.last == [.archive])
         let draft = ChatActionsMenu.sections(
             isMainChat: false,
             isSaved: false,
@@ -55,5 +56,31 @@ struct ChatSideChatTests {
         transcript.receiveHistory([earlier, recent, newer])
         #expect(transcript.history == .loaded)
         #expect(transcript.exchanges == [earlier, recent, newer])
+    }
+
+    @MainActor
+    @Test func `a reopened timeout recovers only a new answer to the failed question`() {
+        let transcript = ChatSideChatTranscript()
+        let previous = ChatSideChatExchange(question: "When?", answer: "Yesterday", ts: 1)
+        transcript.receiveHistory([previous])
+        transcript.receiveFailure(previous.question, message: "Timed out", after: previous.ts)
+        #expect(transcript.history == .reconciling)
+        #expect(!transcript.canSend)
+        let other = ChatSideChatExchange(question: "Where?", answer: "Here", ts: 2)
+        transcript.receiveHistory([previous, other])
+        #expect(transcript.history == .loaded)
+        #expect(transcript.failed?.question == previous.question)
+        #expect(transcript.canSend)
+
+        transcript.refreshFailedQuestion()
+        #expect(transcript.history == .reconciling)
+        transcript.history = .failed
+        #expect(!transcript.canSend)
+        transcript.history = .loading
+        let saved = ChatSideChatExchange(question: previous.question, answer: "Now", ts: 3)
+        transcript.receiveHistory([previous, other, saved])
+        #expect(transcript.failed == nil)
+        #expect(transcript.history == .loaded)
+        #expect(transcript.exchanges == [previous, other, saved])
     }
 }

@@ -117,18 +117,36 @@ struct ChatSideChatDraft {
 @Observable
 final class ChatSideChatTranscript {
     enum History {
-        case loading, failed, loaded
+        case loading, reconciling, failed, loaded
     }
 
     var history = History.loading
     private(set) var exchanges: [ChatSideChatExchange] = []
 
     private(set) var pending: String?
-    private(set) var failed: (question: String, message: String)?
+    private(set) var failed: (question: String, message: String, after: Int)?
+
+    var canSend: Bool {
+        self.pending == nil && (self.failed == nil || self.history == .loaded)
+    }
+
+    func receiveFailure(_ question: String, message: String, after: Int) {
+        self.failed = (question, message, after)
+        self.refreshFailedQuestion()
+    }
+
+    func refreshFailedQuestion() {
+        if self.failed != nil { self.history = .reconciling }
+    }
 
     func receiveHistory(_ history: [ChatSideChatExchange]) {
         var ids = Set<String>()
         self.exchanges = (history + self.exchanges).filter { ids.insert($0.id).inserted }.sorted { $0.ts < $1.ts }
+        if let failed = self.failed,
+           self.exchanges.contains(where: { $0.question == failed.question && $0.ts > failed.after })
+        {
+            self.failed = nil
+        }
         self.history = .loaded
     }
 
@@ -139,7 +157,10 @@ final class ChatSideChatTranscript {
     }
 
     func send(_ question: String, using client: ChatSideChatClient) {
-        guard self.pending == nil else { return }
+        guard self.canSend else { return }
+        let after = self.history == .loaded
+            ? (self.exchanges.last?.ts ?? 0)
+            : Int(Date.now.timeIntervalSince1970 * 1000)
         self.failed = nil
         self.pending = question
         Task {
@@ -147,7 +168,7 @@ final class ChatSideChatTranscript {
                 let exchange = try await client.ask(question)
                 self.receiveAnswer(exchange)
             } catch {
-                self.failed = (question, ChatSideChatClient.failure(error))
+                self.receiveFailure(question, message: ChatSideChatClient.failure(error), after: after)
             }
             self.pending = nil
         }
@@ -189,13 +210,14 @@ struct ChatSideChatSheet: View {
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-side-chat-sheet")
         .task(id: self.transcript.history) {
-            guard self.transcript.history == .loading else { return }
+            let history = self.transcript.history
+            guard history == .loading || history == .reconciling else { return }
             do {
                 let earlier = try await self.client.history()
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, history == self.transcript.history else { return }
                 self.transcript.receiveHistory(earlier)
             } catch {
-                if !Task.isCancelled { self.transcript.history = .failed }
+                if !Task.isCancelled, history == self.transcript.history { self.transcript.history = .failed }
             }
         }
     }
@@ -204,12 +226,8 @@ struct ChatSideChatSheet: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if self.transcript.history == .failed {
-                        self.failure(String(localized: "Couldn’t load side chat history")) {
-                            self.transcript.history = .loading
-                        }
-                    } else if self.transcript.history == .loading, self.transcript.pending == nil,
-                              self.transcript.failed == nil, self.transcript.exchanges.isEmpty
+                    if self.transcript.history == .loading, self.transcript.pending == nil,
+                       self.transcript.failed == nil, self.transcript.exchanges.isEmpty
                     {
                         OpenClawChatWorkingLine()
                     }
@@ -223,7 +241,16 @@ struct ChatSideChatSheet: View {
                     }
                     if let failed = self.transcript.failed {
                         self.question(failed.question)
-                        self.failure(failed.message) { self.transcript.send(failed.question, using: self.client) }
+                        if self.transcript.history == .loaded {
+                            self.failure(failed.message) { self.transcript.send(failed.question, using: self.client) }
+                        } else if self.transcript.history != .failed {
+                            OpenClawChatWorkingLine()
+                        }
+                    }
+                    if self.transcript.history == .failed {
+                        self.failure(String(localized: "Couldn’t load side chat history")) {
+                            self.transcript.history = .loading
+                        }
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -277,7 +304,7 @@ struct ChatSideChatSheet: View {
             OpenClawChatQuestionComposer(
                 text: self.$draft,
                 placeholder: String(localized: "Ask about this chat"),
-                canSend: self.transcript.pending == nil && draft.canSend)
+                canSend: self.transcript.canSend && draft.canSend)
             {
                 self.draft = ""
                 self.transcript.send(draft.question, using: self.client)

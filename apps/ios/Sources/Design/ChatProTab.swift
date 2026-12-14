@@ -58,6 +58,7 @@ struct ChatProTab: View {
                     (visit.transcript.pending != nil || visit.transcript.failed != nil)
             }
             if let unfinished = self.sideChatVisits[model.currentSessionTarget] {
+                unfinished.transcript.refreshFailedQuestion()
                 self.sideChat = unfinished
                 return
             }
