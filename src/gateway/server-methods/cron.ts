@@ -496,6 +496,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         (authenticatedSave && needsReview) ||
         (sealed && replacesToolCap && (currentJob.runtimeAuthority || runtimeAuthority)),
       );
+      const participantControl =
+        controlOnly && !replacesToolCap && sealed?.source.snapshot.participationCeiling;
       const legacyActivation =
         !sealed && !currentJob.ownerTransferPending && patch.enabled === true;
       if (!takingOwnership && currentJob.ownerProfileId === nextJob.ownerProfileId) {
@@ -505,7 +507,9 @@ export const cronHandlers: GatewayRequestHandlers = {
           }
         } else if (
           !authenticatedSave &&
-          ((dashboard && (needsReview || controlOnly)) || (staleDefinition && controlOnly))
+          ((dashboard && (needsReview || controlOnly)) ||
+            (staleDefinition && controlOnly) ||
+            participantControl)
         ) {
           keepExecutionSource = true;
         }

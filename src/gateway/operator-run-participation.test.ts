@@ -184,10 +184,11 @@ const verifyParticipantAutomationRenewal = (enabled: boolean) =>
           client: GatewayClient,
           patch: Record<string, unknown>,
           expectedConfigRevision?: string,
+          origin: "dashboard" | "rpc" = "dashboard",
         ) => {
           client.internal = {
             ...client.internal,
-            authenticatedControlUi: true,
+            authenticatedControlUi: origin === "dashboard" ? true : undefined,
             operatorAccessAuthority: null,
           };
           const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
@@ -209,6 +210,19 @@ const verifyParticipantAutomationRenewal = (enabled: boolean) =>
           expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
           await expect(restore()).rejects.toThrow();
         }
+        const schedule = { kind: "every", everyMs: 7_200_000 };
+        const reschedule = update(fresh.client, { schedule }, undefined, "rpc");
+        if (enabled) {
+          await expect(reschedule).rejects.toMatchObject({
+            details: { code: "automation-edit-sign-in" },
+          });
+        } else {
+          await expect(reschedule).resolves.toMatchObject({ schedule });
+        }
+        expect((await cron.readJob(job.id))?.operatorSource?.source).toEqual(
+          job.operatorSource?.source,
+        );
+        await expect(restore()).rejects.toMatchObject({ cause: { refusal: "sign-in-ended" } });
         const edit = async (client: GatewayClient) => {
           const current = expectDefined(await cron.readJob(job.id), "reviewed work");
           return update(
