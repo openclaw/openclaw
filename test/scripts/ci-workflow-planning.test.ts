@@ -9166,6 +9166,13 @@ describe("ci workflow guards", () => {
 
   it.each([
     ["apps/android/app/src/main/java/ai/openclaw/app/MainActivity.kt", true],
+    ["apps/android/app/src/play/java/ai/openclaw/app/Play.kt", true],
+    ["apps/android/app/src/debug/java/ai/openclaw/app/ScreenshotFixtures.kt", true],
+    ["apps/android/wear/src/main/java/ai/openclaw/wear/MainActivity.kt", true],
+    ["apps/android/wear-shared/src/main/java/ai/openclaw/wear/State.kt", true],
+    ["apps/android/gradle/libs.versions.toml", true],
+    ["apps/android/app/build.gradle.kts", true],
+    ["apps/android/fastlane/Fastfile", true],
     ["scripts/android-screenshots.sh", true],
     ["scripts/android-sips-linux.sh", true],
     [".github/actions/setup-android-toolchain/action.yml", true],
@@ -9180,6 +9187,7 @@ describe("ci workflow guards", () => {
     ["package.json", true],
     ["pnpm-lock.yaml", true],
     ["apps/android/app/src/test/java/ai/openclaw/app/StateTest.kt", false],
+    ["apps/android/wear/src/test/java/ai/openclaw/wear/StateTest.kt", false],
     ["apps/android/benchmark/build.gradle.kts", false],
     ["apps/android/fastlane/metadata/android/en-US/full_description.txt", false],
     ["apps/android/README.md", false],

@@ -135,7 +135,11 @@ it("admits qualified companions only alongside a Markdown source", () => {
 it("admits regular production companions but keeps helpers, fixtures and missing inputs conservative", () => {
   const { cwd, select } = fixture();
   const companions = ["src/runtime.ts", "extensions/example/src/runtime.ts"];
-  const excluded = ["src/test-utils/runtime.ts", "packages/example/vitest.config.ts"];
+  const excluded = [
+    "src/test-utils/runtime.ts",
+    "src/runtime.test-support.ts",
+    "packages/example/vitest.config.ts",
+  ];
   for (const file of [...companions, ...excluded]) {
     fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
     fs.writeFileSync(path.join(cwd, file), "export const value = 1;");
