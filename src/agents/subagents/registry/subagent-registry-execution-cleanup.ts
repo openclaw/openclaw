@@ -47,6 +47,7 @@ import {
   getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
   isSameSubagentTask,
+  latestSubagentRun,
 } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isYieldedSubagentRun } from "./subagent-run-liveness.js";
 
@@ -278,10 +279,29 @@ export function settlePendingSubagentProcessTask(session: ProcessSession) {
   }
   runInDetachedAsyncContext(() => {
     void pendingTask
-      .then((taskRunId) =>
+      .then((confirmedTask) =>
         runWithGatewayDetachedWorkContinuation(async () => {
+          const { sessionKey, agentId } = session;
+          const currentTask = () =>
+            confirmedTask && sessionKey
+              ? latestSubagentRun(getSubagentRunsForChildSession(sessionKey, agentId), (run) =>
+                  isSameSubagentTask(run, { runId: confirmedTask }),
+                )
+              : undefined;
+          const owner = currentTask();
+          const canAttach =
+            owner &&
+            (owner.spawnMode !== "session" ||
+              !canInspectEndedTask(owner) ||
+              (await recordedCompletionBinding(owner)) === false);
+          const taskRunId = canAttach ? confirmedTask : undefined;
           if (taskRunId) {
-            await session.durable?.setTaskRunId?.(taskRunId);
+            await session.durable?.setTaskRunId?.(taskRunId).catch((error: unknown) => {
+              log.warn("failed to persist a subagent command's task owner", {
+                sessionKey: session.sessionKey,
+                error,
+              });
+            });
             session.startedByTaskRunId = taskRunId;
           }
           delete session.pendingSubagentTask;
@@ -291,11 +311,9 @@ export function settlePendingSubagentProcessTask(session: ProcessSession) {
               delete member.pendingSubagentTask;
             }
           }
-          if (taskRunId && session.sessionKey && session.agentId) {
-            reconcileRestoredSubagentProcesses(taskRunId, {
-              sessionKey: session.sessionKey,
-              agentId: session.agentId,
-            });
+          const current = taskRunId ? currentTask() : undefined;
+          if (current && canInspectEndedTask(current)) {
+            await finishEndedSubagentTask(current, recordedCompletionBinding(current));
           }
         }, "subagents:late-task-process-owner"),
       )
@@ -349,6 +367,10 @@ const boundAtCompletion = new WeakMap<
   object,
   { pending: Promise<boolean | undefined>; bound?: boolean }
 >();
+
+function recordedCompletionBinding(entry: SubagentRunRecord) {
+  return boundAtCompletion.get(getSubagentRunRuntimeKey(entry))?.pending;
+}
 
 function readCompletionBinding(entry: SubagentRunRecord) {
   const key = getSubagentRunRuntimeKey(entry);
@@ -464,24 +486,44 @@ export function reconcileRestoredSubagentProcesses(
   });
 }
 
+async function finishEndedSubagentTask(
+  run: SubagentRunRecord,
+  binding: Promise<boolean | undefined> | undefined,
+) {
+  const { childSessionKey, childAgentId } = run;
+  const taskRunId = run.taskRunId ?? run.runId;
+  const bound = await binding;
+  if (!canInspectEndedTask(run) || taskIsLive(taskRunId, childSessionKey, childAgentId)) {
+    return;
+  }
+  if (bound) {
+    await releaseBoundCommands(taskRunId, childSessionKey);
+    return;
+  }
+  const ended = endedSubagentTask(run);
+  if (ended) {
+    await stopTaskProcesses(ended.taskRunId, childSessionKey, childAgentId, ended.matches);
+  }
+}
+
 export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | undefined }) {
   for (const runId of event.runIds ?? []) {
     const run = subagentRuns.get(runId);
     if (!run || !canInspectEndedTask(run)) {
       continue;
     }
-    const { childSessionKey, childAgentId } = run;
-    void runWithGatewayDetachedWorkContinuation(async () => {
-      if (run.spawnMode === "session" && (await readCompletionBinding(run)) === true) {
-        await releaseBoundCommands(run.taskRunId ?? run.runId, childSessionKey);
-        return;
-      }
-      const ended = endedSubagentTask(run);
-      if (ended) {
-        await stopTaskProcesses(ended.taskRunId, childSessionKey, childAgentId, ended.matches);
-      }
-    }, "subagents:task-end-processes").catch((error: unknown) => {
-      log.warn("failed to stop an ended subagent's processes", { childSessionKey, error });
+    void runWithGatewayDetachedWorkContinuation(
+      () =>
+        finishEndedSubagentTask(
+          run,
+          run.spawnMode === "session" ? readCompletionBinding(run) : undefined,
+        ),
+      "subagents:task-end-processes",
+    ).catch((error: unknown) => {
+      log.warn("failed to stop an ended subagent's processes", {
+        childSessionKey: run.childSessionKey,
+        error,
+      });
     });
   }
 }
