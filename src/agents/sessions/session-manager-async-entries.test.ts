@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { serialize } from "node:v8";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -607,5 +608,94 @@ it("preserves budgeted split-turn eligibility for large single-turn sessions in 
     });
     expect(smallPrepared.status).toBe("preflight");
     expect(smallPrepared.reason).toBe("Nothing to compact (session too small)");
+
+    const wsTarget = sessionScope(storePath, "workspace-keep-budget");
+    const wsEntry = { sessionId: wsTarget.sessionId, updatedAt: 1 };
+    await replaceSessionEntry(wsTarget, wsEntry);
+    const wsManager = await SessionManager.openAsync(wsTarget, state.workspaceDir);
+    await wsManager.appendMessageAsync(makeUserMessage("Run the read tool and summarize.", 1));
+    await wsManager.appendMessageAsync({
+      role: "assistant",
+      content: [{ type: "toolCall", id: "call_ws_sqlite", name: "read", arguments: {} }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "fixture",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "toolUse",
+      timestamp: 2,
+    });
+    await wsManager.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "call_ws_sqlite",
+      toolName: "read",
+      content: [{ type: "text", text: "x".repeat(12_000) }],
+      isError: false,
+      timestamp: 3,
+    });
+    await wsManager.appendMessageAsync({
+      role: "assistant",
+      content: [{ type: "text", text: "Done." }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "fixture",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: 4,
+    });
+
+    const { prepareGatewaySessionCompaction } =
+      await import("../../gateway/server-methods/sessions-compaction-runner.js");
+    const cfg = {
+      agents: {
+        defaults: {
+          model: { primary: "fixture/model" },
+          workspace: state.workspaceDir,
+        },
+      },
+    };
+    const beforeWorkspaceSetting = await prepareGatewaySessionCompaction({
+      agentId: wsTarget.agentId,
+      cfg,
+      entry: wsEntry,
+      sessionId: wsTarget.sessionId,
+      sessionKey: wsTarget.sessionKey,
+      sessionStoreKey: wsTarget.sessionKey,
+      storePath: wsTarget.storePath,
+    });
+    expect(beforeWorkspaceSetting.reason).toBe("Nothing to compact (session too small)");
+
+    await fs.mkdir(path.join(state.workspaceDir, ".openclaw"), { recursive: true });
+    await fs.writeFile(
+      path.join(state.workspaceDir, ".openclaw", "settings.json"),
+      JSON.stringify({ compaction: { keepRecentTokens: 1_000 } }),
+      "utf8",
+    );
+    const { clearPreparedEmbeddedAgentSettings } = await import("../agent-project-settings.js");
+    clearPreparedEmbeddedAgentSettings([wsTarget.sessionId]);
+
+    const afterWorkspaceSetting = await prepareGatewaySessionCompaction({
+      agentId: wsTarget.agentId,
+      cfg,
+      entry: wsEntry,
+      sessionId: wsTarget.sessionId,
+      sessionKey: wsTarget.sessionKey,
+      sessionStoreKey: wsTarget.sessionKey,
+      storePath: wsTarget.storePath,
+    });
+    expect(afterWorkspaceSetting.reason).toBeUndefined();
   });
 });

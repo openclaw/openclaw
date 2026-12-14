@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
@@ -701,4 +704,112 @@ it("preserves budgeted split-turn eligibility for large single-turn sessions in 
     });
     expect(prepared.reason).toBe("Nothing to compact (session too small)");
   });
+
+  const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-mem-keep-"));
+  try {
+    const workspaceBudgetTurn = await fixture("compaction-workspace-budget", "main", [
+      message("u1", null, "user", "Run the read tool and summarize."),
+      {
+        type: "message" as const,
+        id: "a-call",
+        parentId: "u1",
+        timestamp: "2026-10-11T00:00:01.000Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call_mem_ws", name: "read", arguments: {} }],
+          api: "openai-responses",
+          provider: "openai",
+          model: "fixture",
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "toolUse",
+          timestamp: 1_000,
+        },
+      },
+      {
+        type: "message" as const,
+        id: "t-res",
+        parentId: "a-call",
+        timestamp: "2026-10-11T00:00:02.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call_mem_ws",
+          toolName: "read",
+          content: [{ type: "text", text: "x".repeat(12_000) }],
+          isError: false,
+          timestamp: 2_000,
+        },
+      },
+      {
+        type: "message" as const,
+        id: "a-final",
+        parentId: "t-res",
+        timestamp: "2026-10-11T00:00:03.000Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Done." }],
+          api: "openai-responses",
+          provider: "openai",
+          model: "fixture",
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "stop",
+          timestamp: 3_000,
+        },
+      },
+    ]);
+    await runWithSessionActorStorage(workspaceBudgetTurn.binding, async () => {
+      const entry = workspaceBudgetTurn.actor.storage!.readCurrent(
+        { type: "session.entry.read", input: {} },
+        authority,
+      )!;
+      const cfg = {
+        agents: {
+          defaults: {
+            model: { primary: "fixture/model" },
+            workspace: workspaceDir,
+          },
+        },
+      };
+      const beforeWorkspaceSetting = await prepareGatewaySessionCompaction({
+        ...workspaceBudgetTurn.scope,
+        cfg,
+        sessionStoreKey: workspaceBudgetTurn.scope.sessionKey,
+        entry,
+      });
+      expect(beforeWorkspaceSetting.reason).toBe("Nothing to compact (session too small)");
+
+      await fs.mkdir(path.join(workspaceDir, ".openclaw"), { recursive: true });
+      await fs.writeFile(
+        path.join(workspaceDir, ".openclaw", "settings.json"),
+        JSON.stringify({ compaction: { keepRecentTokens: 1_000 } }),
+        "utf8",
+      );
+      const { clearPreparedEmbeddedAgentSettings } =
+        await import("../../agents/agent-project-settings.js");
+      clearPreparedEmbeddedAgentSettings([workspaceBudgetTurn.scope.sessionId]);
+
+      const afterWorkspaceSetting = await prepareGatewaySessionCompaction({
+        ...workspaceBudgetTurn.scope,
+        cfg,
+        sessionStoreKey: workspaceBudgetTurn.scope.sessionKey,
+        entry,
+      });
+      expect(afterWorkspaceSetting.reason).toBeUndefined();
+    });
+  } finally {
+    await fs.rm(workspaceDir, { recursive: true, force: true });
+  }
 });
