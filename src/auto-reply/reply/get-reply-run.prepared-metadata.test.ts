@@ -38,10 +38,10 @@ vi.mock("./get-reply-run-execute.js", () => ({
   executePreparedReplyRun: mocks.execute,
 }));
 
-it("keeps the admitted Gateway generation active through a different reply workspace", async () => {
+it.each([false, true])("keeps the admitted generation with native ownership=%s", async (native) => {
   setCurrentPluginMetadataSnapshot(undefined);
   vi.clearAllMocks();
-  const config = {};
+  const config = native ? { agents: { defaults: { modelProfile: "openclaw/openai-gpt-5" } } } : {};
   const workspaceDir = "/tmp/openclaw-reply-workspace";
   const gatewayWorkspaceDir = "/tmp/openclaw-configured-workspace";
   const agent = { agentId: "main", agentDir: "/tmp/openclaw-reply-agent" };
@@ -72,7 +72,7 @@ it("keeps the admitted Gateway generation active through a different reply works
   mocks.prepareContext.mockImplementation(async (params) => ({
     kind: "ready",
     params,
-    thinkingRuntime: "openclaw",
+    thinkingRuntime: native ? "codex" : "openclaw",
     workspaceDir,
   }));
   mocks.acquireRuntime.mockImplementation(async (_input, options) => ({
@@ -98,8 +98,12 @@ it("keeps the admitted Gateway generation active through a different reply works
   };
   mocks.prepareAdmission.mockImplementation((context) => {
     const selected = context.params.preparedModelProfile;
-    expect(selected).not.toBe(previousProfile);
-    expect(selected.policy.resolveModelProfileClasses).toBe(resolveModelProfileClasses);
+    if (native) {
+      expect(selected).toBeUndefined();
+    } else {
+      expect(selected).not.toBe(previousProfile);
+      expect(selected.policy.resolveModelProfileClasses).toBe(resolveModelProfileClasses);
+    }
     return inSelectedScope({ kind: "ready" });
   });
   mocks.execute.mockImplementation(() => inSelectedScope({ text: "ok" }));
@@ -114,6 +118,18 @@ it("keeps the admitted Gateway generation active through a different reply works
       runPreparedReply(
         baseParams({
           cfg: config,
+          provider: "anthropic",
+          model: "claude-opus-4-1",
+          ...(native
+            ? {
+                sessionEntry: {
+                  sessionId: "native-session",
+                  updatedAt: 1,
+                  agentHarnessId: "codex",
+                  modelSelectionLocked: true,
+                },
+              }
+            : {}),
           sessionCtx: {},
           ctx: {},
           agentId: agent.agentId,
@@ -127,7 +143,7 @@ it("keeps the admitted Gateway generation active through a different reply works
   await expect(run()).resolves.toEqual({ text: "ok" });
   expect(mocks.acquireRuntime.mock.calls[0]?.[0].allowGatewaySubagentBinding).toBe(true);
   expect(mocks.prepareAdmission).toHaveBeenCalled();
-  expect(resolveModelProfileClasses).toHaveBeenCalledOnce();
+  expect(resolveModelProfileClasses).toHaveBeenCalledTimes(native ? 0 : 1);
   expect(release).toHaveBeenCalledOnce();
   expect(getCurrentPluginMetadataSnapshot({ config, workspaceDir })).toBeUndefined();
   expect(getPluginRuntimeGenerationRegistry()).toBeUndefined();
