@@ -97,6 +97,7 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
         let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 280, height: 180)
+        window.overrideUserInterfaceStyle = .light
         let controller = UIHostingController(rootView: root)
         controller.safeAreaRegions = []
         window.rootViewController = controller
