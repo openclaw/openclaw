@@ -848,12 +848,13 @@ it("waits for a concurrently admitted manual run before admitting runOnExit", as
       commitGuard: () => {},
       onReserved: () => {},
     });
-    await withinTest(firstRunStarted.promise, signal);
-    releaseFirstRun.resolve();
-    const [manualResult, onExitResult] = await withinTest(
-      Promise.all([manualPromise, onExitPromise]),
+    const runs = Promise.all([manualPromise, onExitPromise]);
+    await withinTest(
+      awaitGateBeforeSettlement(firstRunStarted.promise, runs, "cron runs ended before start"),
       signal,
     );
+    releaseFirstRun.resolve();
+    const [manualResult, onExitResult] = await withinTest(runs, signal);
     expect(manualResult).toEqual({ ok: true, ran: true });
     expect(onExitResult).toEqual({ ok: true, ran: true });
     expect(runCommandJob).toHaveBeenCalledTimes(2);
