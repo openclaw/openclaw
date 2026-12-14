@@ -35,7 +35,7 @@ export function shouldForwardModelCommandToServer(rawArgs: string): boolean {
 
 export function resolveUsageCostArgument(args?: string) {
   const value = args?.trim().toLowerCase();
-  return value === "cost" || value === "costs" ? value : undefined;
+  return value?.startsWith("cost") ? value : undefined;
 }
 
 type BuiltinCommandArgument = NonNullable<ChatCommandDefinition["args"]>[number];

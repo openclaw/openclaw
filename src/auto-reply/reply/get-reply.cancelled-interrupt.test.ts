@@ -104,11 +104,11 @@ it("settles the session read without releasing input after the aggregate fails",
   expect(events).toEqual(["settled"]);
 });
 
-it("keeps the plural cost report in turn order", async () => {
+it.each(["costs", "cost today"])("keeps /usage %s in turn order", async (arg) => {
   const { cfg } = await setupReply("followup");
   const release = vi.fn();
   const turnAdoptionLifecycle = { onAdopted: vi.fn(), ...bindReplyInputLane(release, () => false) };
-  const reply = await getSdkReply(sdkMessage("/usage costs"), { turnAdoptionLifecycle }, cfg);
+  const reply = await getSdkReply(sdkMessage(`/usage ${arg}`), { turnAdoptionLifecycle }, cfg);
   expect(Array.isArray(reply) ? reply[0]?.text : reply?.text).toContain("Usage cost");
   expect(release).not.toHaveBeenCalled();
 });
