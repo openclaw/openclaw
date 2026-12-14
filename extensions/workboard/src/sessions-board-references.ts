@@ -2,6 +2,7 @@ import type {
   WorkboardSessionFacts,
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
+import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { OpenClawPluginApi } from "../api.js";
 
@@ -22,13 +23,19 @@ export async function filterReadableSessionFacts(
   canRead?: SessionReferenceReader,
   options?: { includeUnavailable?: true },
 ): Promise<SelectedSessionFacts[]> {
-  const readable: SelectedSessionFacts[] = [];
-  for (const row of sessions) {
-    if ((options?.includeUnavailable || !row.unavailable) && (!canRead || (await canRead(row)))) {
-      readable.push(row);
-    }
+  const candidates = sessions.filter((row) => options?.includeUnavailable || !row.unavailable);
+  if (!canRead) {
+    return candidates;
   }
-  return readable;
+  const { results, hasError, firstError } = await runTasksWithConcurrency({
+    tasks: candidates.map((row) => async () => canRead(row)),
+    limit: 8,
+    errorMode: "stop",
+  });
+  if (hasError) {
+    throw firstError;
+  }
+  return candidates.filter((_row, index) => results[index]);
 }
 
 export const SESSION_REFERENCE_FIELDS = ["includeSessionKeys", "hiddenSessionKeys"] as const;
