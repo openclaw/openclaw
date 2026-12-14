@@ -71,7 +71,7 @@ export function createIMessageGroupHistory() {
       if (!sender || row.sender !== sender || !row.parts) {
         continue;
       }
-      const part = row.parts.find((item) => item.id === message.id && item.guid === message.guid);
+      const part = row.parts.find((p) => p.id === message.id && p.guid === message.guid);
       if (part) {
         part.text = message.text.trim();
         const text = combineIMessagePayloads(row.parts).text;
