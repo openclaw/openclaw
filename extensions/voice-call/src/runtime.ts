@@ -381,6 +381,7 @@ export async function createVoiceCallRuntime(params: {
               sessionKey,
               messageProvider: "voice",
               senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
+              senderIsOwner: false,
               lane: "voice",
               runIdPrefix: `voice-realtime-consult:${callId}`,
               args,

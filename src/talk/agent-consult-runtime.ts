@@ -335,7 +335,7 @@ async function runRealtimeVoiceAgentConsult(
       import("../gateway/operator-admission.js"),
     ]);
   const senderIsOwner =
-    params.senderIsOwner === true ||
+    params.senderIsOwner ??
     readIngressSenderAdmission(params.cfg, {
       messageChannel: params.messageProvider,
       senderId: params.senderId,
