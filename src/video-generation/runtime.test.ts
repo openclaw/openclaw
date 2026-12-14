@@ -125,6 +125,29 @@ it("uses a provider URL when the same video asset has an empty buffer", async ()
   });
 });
 
+it("projects each input image role in request order to model capability lookup", async () => {
+  const contexts: unknown[] = [];
+  const requests = useCapturingProvider({
+    capabilities: { imageToVideo: { enabled: true, maxInputImages: 3 } },
+    resolveModelCapabilities(ctx) {
+      contexts.push(ctx);
+      return undefined;
+    },
+  });
+  const images = [
+    { url: "https://example.com/first.png", role: "first_frame" },
+    { url: "https://example.com/untagged.png" },
+    { url: "https://example.com/reference.png", role: "reference_image" },
+  ];
+
+  await runGenerateVideo({ inputImages: images });
+
+  expect(contexts).toEqual([
+    expect.objectContaining({ inputImageRoles: ["first_frame", undefined, "reference_image"] }),
+  ]);
+  expect(requests[0]?.inputImages).toEqual(images);
+});
+
 it("overlays selected-model capabilities before option guards and normalization", async () => {
   let seenCapabilityLookupTimeoutMs: number | undefined;
   const requests = useCapturingProvider({

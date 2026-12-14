@@ -280,7 +280,7 @@ describe("openrouter video generation provider", () => {
     const model = "test/one-frame";
     mockCatalog([{ id: model, supported_frame_images: ["first_frame"] }]);
     const provider = buildOpenRouterVideoGenerationProvider();
-    const limit = async (inputImageRoles: string[]) => {
+    const limit = async (inputImageRoles?: Array<string | undefined>) => {
       const capabilities = await provider.resolveModelCapabilities?.({
         provider: "openrouter",
         model,
@@ -293,6 +293,8 @@ describe("openrouter video generation provider", () => {
     expect(await limit(["reference_image", "reference_image"])).toBeGreaterThanOrEqual(2);
     expect(await limit(["first_frame", "reference_image"])).toBe(1);
     expect(await limit(["first_frame", "last_frame"])).toBe(1);
+    expect(await limit(["reference_image", undefined])).toBe(1);
+    expect(await limit()).toBe(1);
   });
 
   it("does not cache malformed catalog envelopes", async () => {
