@@ -112,6 +112,75 @@ function resolveDocumentBase(document: Document, pageUrl: string): void {
   }
 }
 
+const HEADING_SELECTOR = "h1, h2, h3, h4, h5, h6";
+const LISTING_MIN_ENTRIES = 3;
+const LISTING_MAX_ENTRY_DEPTH = 4;
+const LISTING_MIN_PLAIN_TEXT_CHARS = 3;
+// A modifier of 1 turns off Readability's two link-density removals (link density is at
+// most 1). Readability 0.6.0 reads the option, but its index.d.ts lists it only after
+// 0.6.0; a variable, unlike an object literal, may carry the extra key past the type, and
+// the default `debug` value gives the weak options type a key in common.
+const LISTING_READABILITY_OPTIONS = { debug: false, linkDensityModifier: 1 };
+
+function normalizedTextLength(node: Node): number {
+  return (node.textContent ?? "").replace(/\s+/g, " ").trim().length;
+}
+
+function linkedTextLength(node: Element): number {
+  let total = 0;
+  for (const anchor of node.querySelectorAll("a")) {
+    total += normalizedTextLength(anchor);
+  }
+  return total;
+}
+
+// The smallest block around a heading that is wholly link text and that also has
+// plain text of its own (showtimes, a price, a date): one entry of a listing.
+function findListingEntry(heading: Element): Element | null {
+  const headingText = normalizedTextLength(heading);
+  const linked = heading.closest("a") ? headingText : linkedTextLength(heading);
+  if (headingText === 0 || linked < headingText) {
+    return null;
+  }
+  let entry = heading.parentElement;
+  for (let depth = 0; entry && depth < LISTING_MAX_ENTRY_DEPTH; depth += 1) {
+    const tag = entry.tagName.toLowerCase();
+    if (tag === "body" || tag === "html" || !entry.parentElement) {
+      return null;
+    }
+    const plain = normalizedTextLength(entry) - linkedTextLength(entry);
+    if (plain >= LISTING_MIN_PLAIN_TEXT_CHARS) {
+      return entry;
+    }
+    entry = entry.parentElement;
+  }
+  return null;
+}
+
+// True when a page lists several sibling entries of the same shape, each with a
+// fully linked heading and plain text under it. Only then is the link-density
+// cleanup relaxed, so an ordinary article keeps it and drops a linked promo card.
+function hasLinkedListingEntries(document: Document): boolean {
+  const counts = new Map<Element, Map<string, Set<Element>>>();
+  for (const heading of document.querySelectorAll(HEADING_SELECTOR)) {
+    const entry = findListingEntry(heading);
+    const parent = entry?.parentElement;
+    if (!entry || !parent) {
+      continue;
+    }
+    const shape = `${entry.tagName}.${entry.getAttribute("class") ?? ""}`;
+    const byShape = counts.get(parent) ?? new Map<string, Set<Element>>();
+    const entries = byShape.get(shape) ?? new Set<Element>();
+    entries.add(entry);
+    byShape.set(shape, entries);
+    counts.set(parent, byShape);
+    if (entries.size >= LISTING_MIN_ENTRIES) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function extractReadabilityContent(
   request: WebContentExtractionRequest,
 ): Promise<WebContentExtractionResult | null> {
@@ -126,18 +195,10 @@ export async function extractReadabilityContent(
     const [{ Readability }, { parseHTML }] = await loadReadabilityDeps();
     const { document } = parseHTML(cleanHtml, { location: { href: request.url } });
     resolveDocumentBase(document, request.url);
-    // Listing pages (films, events, products) title each entry with a linked
-    // heading. Readability's conditional cleanup drops a block whose text is
-    // mostly link text (over 0.2, or 0.5 for a well-scored class), so those
-    // titles go while the times or prices under them stay, and the agent reads
-    // a schedule with no names. Link density is at most 1, so a modifier of 1
-    // turns off only those two removals; every other cleanup still runs.
-    // Readability 0.6.0 reads this option, but its index.d.ts lists it only
-    // after 0.6.0, so the type adds it here.
-    const options: NonNullable<ConstructorParameters<typeof Readability<string>>[1]> & {
-      linkDensityModifier: number;
-    } = { linkDensityModifier: 1 };
-    const reader = new Readability(document, options);
+    const reader = new Readability(
+      document,
+      hasLinkedListingEntries(document) ? LISTING_READABILITY_OPTIONS : {},
+    );
     const parsed = reader.parse();
     if (!parsed) {
       return null;

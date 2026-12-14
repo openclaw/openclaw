@@ -31,6 +31,21 @@ const LISTING_HTML =
   ).join("") +
   "</div></article></main></body></html>";
 
+const PROSE = [
+  "The survey crew walked the ridge at first light and logged every marker they passed, noting the condition of each post and the state of the trail beneath it before moving on to the next stretch.",
+  "By mid morning the group had reached the lower meadow, where the grass was still wet and the streams ran high, and they paused to compare their observations with the notes left by the previous group.",
+  "At noon the wind shifted and the clouds swept inland, so the team shortened the afternoon route and turned back along the river, recording the water level at each of the three crossings.",
+  "They reached the trailhead before dusk, copied the daily readings into the shared log, and agreed to repeat the same loop next month so that the two sets of figures can be compared directly.",
+];
+const PROMO_TITLE = "Subscribe for weekend updates";
+// An ordinary article with a linked promo card between two paragraphs: a linked image
+// and a fully linked heading, both pointing at /weekend, and no sibling entries.
+const ARTICLE_WITH_PROMO_HTML =
+  '<!doctype html><html><head><title>Ridge survey</title></head><body><nav><a href="/">Home</a></nav><main><article><h1>Ridge survey</h1>' +
+  `<p>${PROSE[0]}</p><p>${PROSE[1]}</p>` +
+  `<div><a href="/weekend"><img src="/promo.jpg" alt=""></a><h4><a href="/weekend">${PROMO_TITLE}</a></h4></div>` +
+  `<p>${PROSE[2]}</p><p>${PROSE[3]}</p></article></main></body></html>`;
+
 async function extractArticle(html: string, extractMode: "text" | "markdown" = "text") {
   const result = await createReadabilityWebContentExtractor().extract({
     html,
@@ -116,6 +131,29 @@ describe("web readability extractor", () => {
     }
     expect(extracted.text.split(SHOWTIMES)).toHaveLength(FILMS.length + 1);
     expect(extracted.text).toContain("independent and classic films");
+  });
+
+  it("keeps the linked titles of a flat listing page", async () => {
+    const html = LISTING_HTML.replace(
+      /<div class="film"><div class="film__head">.*?<h4>(.*?)<\/h4><\/div><div class="film__times">(.*?)<\/div><\/div>/g,
+      '<div class="film"><h4>$1</h4>$2</div>',
+    );
+    expect(html).not.toBe(LISTING_HTML);
+    const extracted = await extractArticle(html, "markdown");
+    for (const film of FILMS) {
+      expect(extracted.text).toContain(film);
+    }
+  });
+
+  it("still drops a linked promo card from an ordinary article", async () => {
+    for (const mode of ["text", "markdown"] as const) {
+      const extracted = await extractArticle(ARTICLE_WITH_PROMO_HTML, mode);
+      for (const paragraph of PROSE) {
+        expect(extracted.text).toContain(paragraph);
+      }
+      expect(extracted.text).not.toContain(PROMO_TITLE);
+      expect(extracted.text).not.toContain("/weekend");
+    }
   });
 
   it("does not count void tags toward the nesting limit", async () => {
