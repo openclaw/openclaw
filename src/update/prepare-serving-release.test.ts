@@ -947,10 +947,12 @@ describe("preparing the selected Git release", () => {
             expect.objectContaining({
               step: "checkout-forwarding",
               status: "failed",
-              detail: expect.stringContaining(path.join(fixture.prefix, "openclaw-launcher.mjs")),
+              detail: expect.stringContaining("Update queued; checkout attachment failed"),
             }),
           );
-          expect(messages).toHaveBeenCalledWith(expect.stringContaining("gateway run"));
+          expect(messages).toHaveBeenCalledWith(
+            expect.stringContaining(path.join(fixture.prefix, "openclaw-launcher.mjs")),
+          );
           expect(messages).not.toHaveBeenCalledWith(
             expect.stringContaining("with openclaw gateway run"),
           );

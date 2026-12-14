@@ -482,8 +482,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
             () => undefined,
           );
     const noService = service?.installed === false && service.loadState.status === "not-loaded";
+    const forwarding = record.steps.find((step) => step.step === "checkout-forwarding")?.detail;
+    const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
     defaultRuntime.log(
-      record.steps.find((step) => step.step === "checkout-forwarding")?.detail ||
+      (forwarding &&
+        `${forwarding} Start the Gateway with ${quote === quotePowerShellArg ? "& " : ""}${quote(process.execPath)} ${quote(path.join(resolvePrefix(), "openclaw-launcher.mjs"))} gateway run`) ||
         (noService
           ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatCliCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
           : !opts.restart

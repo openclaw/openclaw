@@ -3,7 +3,6 @@ import path from "node:path";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
-import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import {
   assertGlobalUpdateOwner,
   requestUpdateDowngradeConfirmation,
@@ -676,8 +675,9 @@ export async function prepareUpdate(params: {
       if (checkout && !legacyPin) {
         await markForwarding(checkout, launcher, prefix);
       }
-      const detail = warnings.join("\n");
-      await (detail && recordStep({ step: "service-definition", status: "completed", detail }));
+      const warning = warnings.join("\n");
+      await (warning &&
+        recordStep({ step: "service-definition", status: "completed", detail: warning }));
       if (servingVersion && (compareSemverStrings(servingVersion, prepared.version) ?? 0) > 0) {
         const schemas = parsePackageOpenClawSchemaVersions(
           JSON.parse(await fs.readFile(path.join(releaseRoot, "package.json"), "utf8")),
@@ -737,10 +737,8 @@ export async function prepareUpdate(params: {
       }
       undoPinChannel = undefined;
       if (checkout && legacyPin) {
-        const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
         await markForwarding(checkout, launcher, prefix).catch((error: unknown) => {
-          const command = `${quote === quotePowerShellArg ? "& " : ""}${quote(node)} ${quote(launcher)} gateway run`;
-          const detail = `Update queued; checkout attachment failed: ${formatErrorMessage(error)}. Start the Gateway with ${command}`;
+          const detail = `Update queued; checkout attachment failed: ${formatErrorMessage(error)}.`;
           return recordStep({ step: "checkout-forwarding", status: "failed", detail }).catch(
             console.warn,
           );
