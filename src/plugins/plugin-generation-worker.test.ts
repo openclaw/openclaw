@@ -419,6 +419,9 @@ it("releases worker custody when the last native staging reader blocks cleanup",
       const fixture = createFixture(state.path("installed"), false);
       await withPrepared(prepare(fixture), () => undefined);
       const [root] = nativeAdmissionStateFor(cache).roots;
+      if (!root) {
+        throw new Error("Expected an idle native capture after worker preparation");
+      }
       const instance = path.dirname(path.dirname(root.directory));
       const unlock = acquireSqliteStagingToken(instance, "read");
       try {
