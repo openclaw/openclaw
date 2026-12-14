@@ -290,6 +290,35 @@ describe("transcript input order", () => {
       ).toEqual(expected);
     }
   });
+
+  it.each([true, false])(
+    "keeps streamed text above a waiting correction (original visible: %s)",
+    (visible) => {
+      const original = nativeMessage("user", "Draft", 1, { idempotencyKey: "run:user", seq: 1 });
+      const correction = nativeMessage("user", "Change", 3, {
+        idempotencyKey: "change:user",
+        steerTargetRunId: "run",
+        kind: "pending-send",
+        state: "sending",
+      });
+      const input = createInput({
+        runId: "run",
+        stream: "Draft so far",
+        messages: visible ? [original, correction] : [correction],
+      });
+      const rows = () => visibleRows(input, buildCachedChatItems);
+      const expected = [...(visible ? ["Draft"] : []), "Draft so far", "Change"];
+      expect(rows()).toEqual(expected);
+      input.pendingInputs = [
+        {
+          ...pendingText("Change", 3, { runId: "change" }),
+          steerNow: { status: "blocked", tools: [] },
+        },
+      ];
+      expect(rows()).toEqual(expected);
+    },
+  );
+
   it("keeps accepted steers at their transcript positions between same-run answers", () => {
     const messages = [
       { role: "user", content: "Original", __openclaw: { idempotencyKey: "run:user", seq: 1 } },

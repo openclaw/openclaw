@@ -10,6 +10,7 @@ import {
   hasRenderableNormalizedMessage,
   insertChatItemsByTimestamp,
   queuedSendThreadMessage,
+  readPendingSendStatus,
 } from "./chat-thread-items.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
@@ -224,8 +225,21 @@ export function placeChatInputs(
         : index;
     pendingKeys.add(block.items[0]!.key);
   }
-  orderState.keys = items
-    .filter((item) => item.kind !== "message" || hasRenderableNormalizedMessage(item.message))
-    .map((item) => item.key);
+  orderState.keys = [];
+  for (const item of items) {
+    if (item.kind === "message") {
+      if (!hasRenderableNormalizedMessage(item.message)) {
+        continue;
+      }
+      if (readPendingSendStatus(item.message)?.state === "sending" && !pendingKeys.has(item.key)) {
+        const sendId = readSessionMessageIdentity(item.message)?.sendId;
+        if (sendId && sendId !== currentRunId) {
+          pendingKeys.add(item.key);
+          historicalKeys.add(item.key);
+        }
+      }
+    }
+    orderState.keys.push(item.key);
+  }
   return { pendingKeys, historicalKeys, activeInputKey };
 }
