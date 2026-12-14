@@ -211,7 +211,7 @@ struct SwiftUIRenderSmokeTests {
             return controller.sizeThatFits(in: CGSize(width: 370, height: CGFloat.greatestFiniteMagnitude)).height
         }
         // Bubble, three agent lines, bubble, two lines: the List rows at Large, 18 pt between authors.
-        #expect(abs(height(.large) - 251.7) < 0.5)
+        #expect(abs(height(.large) - 254.7) < 0.5)
         #expect(height(.accessibility2) > height(.large) + 100)
     }
 

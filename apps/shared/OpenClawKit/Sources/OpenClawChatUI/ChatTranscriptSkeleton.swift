@@ -85,7 +85,7 @@ struct ChatTranscriptSkeleton: View {
         let isBubble: Bool
     }
 
-    /// Mirrors the iPhone List rows: a 6 pt content margin and 3 pt above the first row, a bubble of
+    /// Mirrors the iPhone List rows: a 6 pt content margin and the first cell's own top space, a bubble of
     /// one prose line plus its 10 pt padding, agent prose 5 pt into its row at the reading line
     /// height, and 18 pt wherever the author changes.
     private static func rows(scale: CGFloat) -> [Bar] {
@@ -93,7 +93,7 @@ struct ChatTranscriptSkeleton: View {
         let reading = OpenClawChatTypography.Reading.self
         let line = size * reading.proseNaturalLineHeight, pitch = size * reading.lineHeight, bar = 8 * scale
         let bubble = line + 20, proseInset: CGFloat = 5, authorGap: CGFloat = 18
-        var top: CGFloat = 6 + 3
+        var top: CGFloat = 6 + ChatRowSpacing.firstTop
         var bars: [Bar] = []
         func user(_ width: CGFloat) {
             bars.append(Bar(top: top, height: bubble, width: width, isBubble: true))
