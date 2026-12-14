@@ -16,6 +16,7 @@ export function createSystemdExecFixture(
     useManagerEnvironmentResponse?: boolean;
     useLegacyStopScopeResponse?: boolean;
     useLegacyShutdownResponse?: boolean;
+    useLegacyManagerVersionResponse?: boolean;
   },
 ): typeof import("./exec-file.js").execFileUtf8 {
   return async (command, args, options) => {
@@ -35,10 +36,17 @@ export function createSystemdExecFixture(
       command === "busctl" &&
       !version.useLegacyStopScopeResponse &&
       args.includes("org.freedesktop.systemd1.Unit") &&
-      args.includes("PropagatesStopTo")
+      args.includes("RequiredBy")
     ) {
       return nativeExit(
-        Array.from({ length: 5 }, () => JSON.stringify({ type: "as", data: [] })).join("\n"),
+        args
+          .slice(args.indexOf("org.freedesktop.systemd1.Unit") + 1)
+          .map((name) =>
+            JSON.stringify(
+              name.endsWith("Action") ? { type: "s", data: "none" } : { type: "as", data: [] },
+            ),
+          )
+          .join("\n"),
       );
     }
     if (
@@ -72,7 +80,11 @@ export function createSystemdExecFixture(
           )
         : nativeExit("", "Call failed: Unit clawdbot-gateway.service not loaded.", 1);
     }
-    if (args.includes("Version")) {
+    if (args.includes("Version") && args.includes("--json=short")) {
+      if (!version.useLegacyManagerVersionResponse) {
+        return nativeExit(JSON.stringify({ type: "s", data: "252.39" }));
+      }
+    } else if (args.includes("Version")) {
       expect(command).toBe("busctl");
       expect(args).toEqual([
         ...(args[0] === "--machine"

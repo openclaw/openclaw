@@ -34,6 +34,7 @@ const versionFixture = vi.hoisted(() => ({
   useManagerEnvironmentResponse: false,
   useLegacyStopScopeResponse: false,
   useLegacyShutdownResponse: false,
+  useLegacyManagerVersionResponse: false,
 }));
 const existsSync = vi.hoisted(() => vi.fn<typeof import("node:fs").existsSync>(() => false));
 const systemOwnership = vi.hoisted(() =>
@@ -137,6 +138,9 @@ function mockMissingBase() {
 
 function mockUninstalledManager() {
   vi.spyOn(systemdExec, "execBusctlUser").mockImplementation(async (env, args) => {
+    if (args.includes("Version")) {
+      return nativeExit(JSON.stringify({ type: "s", data: "252.39" }));
+    }
     if (args.includes("org.freedesktop.systemd1.Manager") && args.at(-1) === "Environment") {
       return nativeExit(JSON.stringify({ type: "as", data: [] }));
     }
@@ -147,9 +151,16 @@ function mockUninstalledManager() {
         ),
       );
     }
-    if (args.includes("PropagatesStopTo")) {
+    if (args.includes("RequiredBy")) {
       return nativeExit(
-        Array.from({ length: 5 }, () => JSON.stringify({ type: "as", data: [] })).join("\n"),
+        args
+          .slice(args.indexOf("org.freedesktop.systemd1.Unit") + 1)
+          .map((name) =>
+            JSON.stringify(
+              name.endsWith("Action") ? { type: "s", data: "none" } : { type: "as", data: [] },
+            ),
+          )
+          .join("\n"),
       );
     }
     if (args.includes("LoadUnit") && args.at(-1) === "clawdbot-gateway.service") {
@@ -440,6 +451,7 @@ beforeEach(() => {
   versionFixture.useManagerEnvironmentResponse = false;
   versionFixture.useLegacyStopScopeResponse = false;
   versionFixture.useLegacyShutdownResponse = false;
+  versionFixture.useLegacyManagerVersionResponse = false;
   existsSync.mockReset();
   existsSync.mockReturnValue(false);
   systemOwnership.mockReset().mockResolvedValue();
@@ -2388,8 +2400,12 @@ describe("uninstallLegacySystemdUnits", () => {
                 .slice(args.indexOf("org.freedesktop.systemd1.Unit") + 1)
                 .map((name) =>
                   JSON.stringify({
-                    type: "as",
-                    data: name === relationship ? ["foreign.service"] : [],
+                    type: name.endsWith("Action") ? "s" : "as",
+                    data: name.endsWith("Action")
+                      ? "none"
+                      : name === relationship
+                        ? ["foreign.service"]
+                        : [],
                   }),
                 )
                 .join("\n"),
@@ -2409,6 +2425,153 @@ describe("uninstallLegacySystemdUnits", () => {
           ([, args]) => args.includes("disable") || args.includes("stop"),
         ),
       ).toBe(false);
+    },
+  );
+
+  it.each(["SuccessAction", "FailureAction", "unreadable", "malformed"])(
+    "preserves effective manager-exit actions: %s",
+    async (action) => {
+      const env = { HOME: tempDirs.make("openclaw-exit-actions-") };
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const definition = legacyCleanupUnit();
+      await writeUnit(unitPath, definition);
+      await writeUnit(unitPath + ".bak", definition);
+      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+        programArguments: legacyGatewayArguments,
+        sourcePath: unitPath,
+      });
+      versionFixture.useLegacyStopScopeResponse = true;
+      execFileMock.mockImplementation(async (_command, args) => {
+        if (!args.includes("RequiredBy")) {
+          return nativeExit();
+        }
+        return action === "unreadable"
+          ? failure("Action inspection unavailable")
+          : nativeExit(
+              args
+                .slice(args.indexOf("org.freedesktop.systemd1.Unit") + 1)
+                .map((name) =>
+                  JSON.stringify(
+                    name.endsWith("Action")
+                      ? {
+                          type: "s",
+                          data: action === "malformed" ? null : name === action ? "exit" : "none",
+                        }
+                      : { type: "as", data: [] },
+                  ),
+                )
+                .join("\n"),
+            );
+      });
+      await expect(
+        uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+      ).rejects.toThrow(
+        action === "unreadable"
+          ? "Action inspection unavailable"
+          : "retry uninstall before deleting Gateway data",
+      );
+      await expectFiles({ [unitPath]: definition, [unitPath + ".bak"]: definition });
+      expect(
+        execFileMock.mock.calls.some(
+          ([, args]) => args.includes("disable") || args.includes("stop"),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each(["json", "legacy-text", "older-dependency", "unreadable", "malformed"])(
+    "negotiates older manager stop relationships: %s",
+    async (kind) => {
+      const env = { HOME: tempDirs.make("openclaw-older-manager-") };
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const definition = legacyCleanupUnit();
+      await writeUnit(unitPath, definition);
+      await writeUnit(unitPath + ".bak", definition);
+      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+        programArguments: legacyGatewayArguments,
+        sourcePath: unitPath,
+      });
+      versionFixture.useLegacyManagerVersionResponse = true;
+      versionFixture.useLegacyStopScopeResponse = true;
+      versionFixture.useLegacyShutdownResponse = kind === "legacy-text";
+      const nativeBus = systemdExec.execBusctlUser;
+      const bus = vi.spyOn(systemdExec, "execBusctlUser");
+      if (kind === "legacy-text") {
+        bus.mockImplementation(async (managerEnv, args, ...rest) => {
+          if (args.includes("--json=short")) {
+            return failure("busctl: unrecognized option '--json=short'");
+          }
+          if (args.includes("LoadUnit")) {
+            return nativeExit('o "/org/freedesktop/systemd1/unit/legacy_2eservice"');
+          }
+          if (args.includes("Version")) {
+            return nativeExit('s "247.3-7+deb11u6"');
+          }
+          if (args.includes("RequiredBy")) {
+            return nativeExit('as 0\nas 0\nas 0\nas 0\ns "none"\ns "none"');
+          }
+          if (args.includes("ExecStopPost")) {
+            return nativeExit("a(sasbttttuii) 0\na(sasbttttuii) 0");
+          }
+          if (args.at(-1) === "Environment") {
+            return nativeExit("as 0");
+          }
+          return await nativeBus(managerEnv, args, ...rest);
+        });
+      }
+      execFileMock.mockImplementation(async (_command, args) => {
+        if (args.includes("Version")) {
+          return kind === "unreadable"
+            ? failure("Manager capability unavailable")
+            : nativeExit(
+                JSON.stringify({ type: "s", data: kind === "malformed" ? "unknown" : "247.3" }),
+              );
+        }
+        if (args.includes("PropagatesStopTo")) {
+          return failure("Unknown property PropagatesStopTo");
+        }
+        return nativeExit(
+          args.includes("RequiredBy")
+            ? args
+                .slice(args.indexOf("org.freedesktop.systemd1.Unit") + 1)
+                .map((name) =>
+                  JSON.stringify(
+                    name.endsWith("Action")
+                      ? { type: "s", data: "none" }
+                      : {
+                          type: "as",
+                          data:
+                            kind === "older-dependency" && name === "RequiredBy"
+                              ? ["foreign.service"]
+                              : [],
+                        },
+                  ),
+                )
+                .join("\n")
+            : "",
+        );
+      });
+      const removable = kind === "json" || kind === "legacy-text";
+      const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
+      if (removable) {
+        await expect(removal).resolves.toHaveLength(1);
+      } else {
+        await expect(removal).rejects.toThrow(
+          kind === "unreadable"
+            ? "Manager capability unavailable"
+            : "retry uninstall before deleting Gateway data",
+        );
+      }
+      await expectFiles({
+        [unitPath]: removable ? null : definition,
+        [unitPath + ".bak"]: removable ? null : definition,
+      });
+      expect(bus.mock.calls.some(([, args]) => args.includes("PropagatesStopTo"))).toBe(false);
+      expect(
+        execFileMock.mock.calls.some(
+          ([, args]) => args.includes("disable") || args.includes("stop"),
+        ),
+      ).toBe(removable);
     },
   );
 

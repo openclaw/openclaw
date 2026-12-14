@@ -504,19 +504,41 @@ async function assertLegacySystemdMutationScope(
   try {
     const loaded = await query(systemdUnitCallArgs(destination, unitName, "LoadUnit"), ["o"]);
     const objectPath = readSystemdUnitObjectPath(loaded?.[0], unavailable);
-    const relationships = await query(
+    const version = await query(
+      [
+        "get-property",
+        destination,
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "Version",
+      ],
+      ["s"],
+    );
+    const major =
+      version?.length === 1 && typeof version[0] === "string"
+        ? /^([1-9]\d{2})(?=$|[. +~-])/.exec(version[0])?.[1]
+        : undefined;
+    if (!major) {
+      throw unavailable();
+    }
+    const relationshipNames = [
+      "RequiredBy",
+      "RequisiteOf",
+      "BoundBy",
+      "ConsistsOf",
+      ...(Number(major) >= 249 ? ["PropagatesStopTo"] : []),
+    ];
+    const scope = await query(
       [
         "get-property",
         destination,
         objectPath,
         "org.freedesktop.systemd1.Unit",
-        "RequiredBy",
-        "RequisiteOf",
-        "BoundBy",
-        "ConsistsOf",
-        "PropagatesStopTo",
+        ...relationshipNames,
+        "SuccessAction",
+        "FailureAction",
       ],
-      ["as", "as", "as", "as", "as"],
+      [...relationshipNames.map(() => "as"), "s", "s"],
     );
     const shutdown = await query(
       [
@@ -531,8 +553,11 @@ async function assertLegacySystemdMutationScope(
     );
     await binding?.verify();
     if (
-      relationships?.length !== 5 ||
-      relationships.some((names) => !isStringArray(names) || names.length !== 0) ||
+      scope?.length !== relationshipNames.length + 2 ||
+      scope
+        .slice(0, relationshipNames.length)
+        .some((names) => !isStringArray(names) || names.length !== 0) ||
+      scope.slice(relationshipNames.length).some((action) => action !== "none") ||
       shutdown?.length !== 2 ||
       shutdown.some((commands) => !Array.isArray(commands) || commands.length !== 0)
     ) {
