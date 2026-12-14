@@ -723,10 +723,10 @@ describe("createAcpxRuntimeService", () => {
     ["enforce", undefined, ["open-old", "closed-recent"]],
     ["warn", "warn" as const, ["closed-old", "open-old", "closed-recent"]],
   ])(
-    "prunes closed ACPX records past session.maintenance.pruneAfter in %s mode",
+    "prunes closed ACPX records past the current session.maintenance.pruneAfter in %s mode",
     async (_label, mode, kept) => {
       const ctx = createServiceContext(testWorkspace.dir);
-      ctx.config = { session: { maintenance: { pruneAfter: "7d", ...(mode && { mode }) } } };
+      ctx.config = { session: { maintenance: { pruneAfter: "7d" } } };
       const sessions = path.join(ctx.stateDir, "acpx", "sessions");
       await fs.mkdir(sessions, { recursive: true });
       const day = 24 * 60 * 60 * 1000;
@@ -753,7 +753,11 @@ describe("createAcpxRuntimeService", () => {
       await seed("closed-old", 8, 9);
       await seed("open-old", undefined, 30);
       await seed("closed-recent", 1, 9);
-      const service = createAcpxRuntimeService(ctx, { pluginConfig: {}, probeAtStartup: false });
+      const service = createAcpxRuntimeService(ctx, {
+        pluginConfig: {},
+        probeAtStartup: false,
+        getSessionMaintenance: () => ({ pruneAfter: "7d", ...(mode && { mode }) }),
+      });
       await service.start(ctx);
       const remaining = async () =>
         (await fs.readdir(sessions))

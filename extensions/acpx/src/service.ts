@@ -59,6 +59,7 @@ type CreateAcpxRuntimeServiceParams = {
   backendLifecycle: AcpxBackendLifecycle;
   pluginConfig?: unknown;
   getAllowedAgents?: () => readonly string[] | undefined;
+  getSessionMaintenance?: () => Parameters<typeof resolveSessionMaintenanceConfig>[0];
   openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
 };
 
@@ -337,7 +338,9 @@ export function createAcpxRuntimeService(
         params.backendLifecycle.publish(backend);
         ctx.logger.info(`embedded acpx runtime backend registered (cwd: ${pluginConfig.cwd})`);
       });
-      const maintenance = resolveSessionMaintenanceConfig(ctx.config.session?.maintenance);
+      const maintenance = resolveSessionMaintenanceConfig(
+        (params.getSessionMaintenance ?? (() => ctx.config.session?.maintenance))(),
+      );
       if (params.startupPurpose !== "inspection" && maintenance.mode === "enforce") {
         void sessionStore.prune({ olderThanMs: maintenance.pruneAfterMs }).then(
           ({ pruned }) => {

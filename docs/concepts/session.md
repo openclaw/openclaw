@@ -421,9 +421,10 @@ Session store reads do not prune or cap entries during Gateway startup, so
 startup and isolated cron sessions do not pay for a full store cleanup.
 `openclaw sessions cleanup --enforce` applies the cap immediately.
 
-The ACPX plugin is the exception. In `enforce` mode, each Gateway start deletes
-the record files of closed ACPX sessions that were closed or last used before
-`pruneAfter`, in the background, and logs how many it removed. Open sessions
+The ACPX plugin is the exception. In `enforce` mode, when its runtime starts
+after a Gateway start (on the first ACP use), it deletes in the background the
+record files of closed ACPX sessions that were closed or last used before
+`pruneAfter`, and logs how many it removed. Open sessions
 and ACPX event-stream files stay. `warn` mode skips this cleanup. See
 [ACP agents setup](/tools/acp-agents-setup#closed-session-records).
 
