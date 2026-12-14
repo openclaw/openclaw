@@ -101,7 +101,7 @@ it("declines an operation when its localized approval card is skipped", async ()
       ],
       isOther: true,
     };
-    const { store, request, surface } = mountSurface("Review the operation.", false, question);
+    const { store, request, surface } = mountSurface(question.question, false, question);
     await waitForSolid(() => expect(store.canSend).toBe(true));
     request.mockResolvedValue({
       sessionId: "custodian-session",
@@ -119,6 +119,15 @@ it("declines an operation when its localized approval card is skipped", async ()
         expect.any(Object),
       ),
     );
+    await waitForSolid(() => expect(surface.textContent).toContain("Cancelled."));
+    expect(surface.querySelector(".option-card__question")?.textContent).toBe(question.question);
+    expect(surface.querySelector<HTMLButtonElement>('[data-option-value="Yes"]')?.disabled).toBe(
+      true,
+    );
+    expect(surface.querySelector<HTMLButtonElement>('[data-option-value="No"]')?.disabled).toBe(
+      true,
+    );
+    expect(surface.querySelector<HTMLButtonElement>(".option-card__skip")?.disabled).toBe(true);
   } finally {
     document.body.replaceChildren();
     await restoreLocale();

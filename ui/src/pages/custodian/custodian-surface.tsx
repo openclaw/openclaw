@@ -92,6 +92,7 @@ function TranscriptEntry(props: {
 }) {
   const question = () => props.message.question;
   const questionKey = () => `${props.message.id}:${question()?.id}`;
+  const dismissed = () => props.store().dismissedQuestions.has(questionKey());
   const text = () => {
     const approval = question()?.id === "operation-approval" ? question()?.question : undefined;
     if (!approval) {
@@ -128,7 +129,7 @@ function TranscriptEntry(props: {
           }}
         />
       </Show>
-      <Show when={question() && !props.store().dismissedQuestions.has(questionKey())}>
+      <Show when={question() && (question()?.id === "operation-approval" || !dismissed())}>
         <div class="custodian__option-card">
           <OptionCard
             props={{
@@ -143,6 +144,7 @@ function TranscriptEntry(props: {
               disabled:
                 props.actions.sending ||
                 !props.store().canSend ||
+                dismissed() ||
                 props.store().answeredQuestions.has(questionKey()),
               onSelect: (label: string) => props.actions.answerQuestion(props.message, label),
               onSkip: () => props.onSkip(props.message),
