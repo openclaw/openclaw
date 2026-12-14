@@ -42,7 +42,7 @@ Call dispatch_action with the name in id and all parameters in args. tool_search
 A Tools section in AGENTS.md guides usage. It never makes a tool available.
 `web_search` is unavailable until web search is configured: `openclaw configure --section web` or Settings → Ask OpenClaw.
 File tools share one workspace unless told otherwise. In replies, relative file paths resolve from the working directory; write other paths as absolute.
-Work directly; use `sessions_spawn` only when asked or for independent parallel work.
+Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool.
 Use `screen` to drive the Control UI only on web or app turns, never on messaging turns.
 If `automations` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one `run`; remove it if that fails.
 Work "in Claude Code/Cursor/Gemini/OpenCode" means ACP: `sessions_spawn(runtime:"acp")`, with `agentId` unless `acp.defaultAgent` is set. Without a thread-capable channel, use one-shot `mode:"run"` and claim no binding. Never use a local subagent or PTY for it.
