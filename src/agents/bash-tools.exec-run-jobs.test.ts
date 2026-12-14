@@ -5,6 +5,7 @@ import { stopSessionExecProcesses } from "./bash-process-control.js";
 import {
   addSession,
   appendOutput,
+  deleteSession,
   getFinishedSession,
   getSession,
   markExited,
@@ -85,21 +86,23 @@ it("does not deliver a job again after the model collected it with process poll"
   expect(await awaitRunJobs(scopeKey)).toEqual([]);
 });
 
-it("keeps an uncollected job result for the run after process history expires", async () => {
+it("keeps an uncollected job for the run after history expiry but not after process remove", async () => {
   vi.useFakeTimers();
-  const job = createProcessSessionFixture({
-    id: "expiring",
-    backgrounded: true,
-    cleanupMs: 60_000,
-  });
-  Object.assign(job, { scopeKey, runWaitsForExit: true });
-  addSession(job);
-  appendOutput(job, "stdout", "EXPIRED_BUILD");
-  markExited(job, 0, null, "completed");
+  const finishedJob = (id: string) => {
+    const job = createProcessSessionFixture({ id, backgrounded: true, cleanupMs: 60_000 });
+    Object.assign(job, { scopeKey, runWaitsForExit: true });
+    addSession(job);
+    appendOutput(job, "stdout", `${id.toUpperCase()}_BUILD`);
+    markExited(job, 0, null, "completed");
+    return job;
+  };
+  const job = finishedJob("expired");
+  deleteSession(finishedJob("removed").id);
   await vi.advanceTimersByTimeAsync(61_000);
   vi.useRealTimers();
   expect(getFinishedSession(job.id)).toBeUndefined();
-  const [result] = await awaitRunJobs(scopeKey);
+  const [result, ...others] = await awaitRunJobs(scopeKey);
+  expect(others).toEqual([]);
   expect(result?.text).toContain("EXPIRED_BUILD");
   result?.acknowledge();
   expect(await awaitRunJobs(scopeKey)).toEqual([]);

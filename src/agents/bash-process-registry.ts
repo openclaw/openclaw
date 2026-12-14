@@ -273,11 +273,11 @@ export function addSession(session: ProcessSession) {
   });
   runningSessions.set(session.id, session);
   activeExecSessions.set(session.id, { session, promoted: session.backgrounded });
-  if (session.runWaitsForExit) {
-    runJobs.add(session);
-  }
   if (session.backgrounded) {
     queueProcessChange(session);
+    if (session.runWaitsForExit) {
+      runJobs.add(session);
+    }
   }
   if (session.durable) {
     scheduleSweeper();
@@ -328,6 +328,10 @@ export function deleteSession(id: string) {
   session?.durable?.remove();
   if (session && (session.backgrounded || activeExecSessions.get(id)?.promoted)) {
     queueProcessChange(session);
+  }
+  const job = session ?? finishedSessions.get(id);
+  if (job) {
+    runJobs.delete(job);
   }
   deleteFinishedSession(id);
   scheduleSweeper();
@@ -551,6 +555,9 @@ export function markBackgrounded(session: ProcessSession) {
     exitWakeRecorder?.backgrounded(session);
   }
   session.backgrounded = true;
+  if (session.runWaitsForExit) {
+    runJobs.add(session);
+  }
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {
     active.promoted = true;
@@ -697,11 +704,7 @@ export function hasDeliveredExit(session: ProcessSession): boolean {
 /** Jobs a run collects itself; held here so ordinary history expiry cannot drop an unread result. */
 export function listRunJobs(scopeKey: string): ProcessSession[] {
   for (const session of runJobs) {
-    if (
-      !session.runWaitsForExit ||
-      hasDeliveredExit(session) ||
-      (session.exited && !session.backgrounded)
-    ) {
+    if (!session.runWaitsForExit || hasDeliveredExit(session)) {
       runJobs.delete(session);
     }
   }

@@ -233,10 +233,12 @@ test.each([
       expect(deadlineAtMs).toBeLessThanOrEqual(Date.now() + 5_001);
       expect(started.content).toContainEqual({
         type: "text",
-        text: expect.stringMatching(/\), times out in [1-5]s\. /),
+        text: expect.stringMatching(/\), \d+s elapsed, times out in [1-5]s\. /),
       });
     }
-    expect(started.details).toMatchObject({ followUp: expect.stringContaining("Use process") });
+    expect(started.details).toMatchObject({
+      followUp: expect.stringContaining("use poll with a timeout"),
+    });
     const followUp = started.details.followUp;
     expect(followUp).toContain("poll");
     if (!followUp) {
