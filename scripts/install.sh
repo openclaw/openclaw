@@ -4123,7 +4123,13 @@ prepare_stopped_git_gateway() {
                         }
                     }
                     const next = build(target);
-                    return next?.commit === revision && (!trial.buildId || next.buildId === trial.buildId);
+                    if (next?.commit !== revision) return false;
+                    if (trial.buildId) return next.buildId === trial.buildId;
+                    const { readPackageReleaseSlotSync } = await import("./src/infra/package-release-slot-path.ts");
+                    const { readGitReleasePlacement } = await import("./src/infra/git-release.ts");
+                    const current = readPackageReleaseSlotSync(path.join(base, "openclaw"));
+                    const placement = current && await readGitReleasePlacement(current);
+                    return placement?.unserved?.selected === false && placement.unserved.root === fs.realpathSync(target);
                 }
                 await import("tsx/esm");
                 const { readLaunchAgentProgramArguments } = await import("./src/daemon/launchd.ts");
