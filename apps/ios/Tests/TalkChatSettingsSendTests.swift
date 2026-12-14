@@ -336,7 +336,8 @@ struct TalkChatSettingsSendTests {
 
     private static func setupDraftProjectTurn(
         worktree: Bool,
-        createFails: Bool) async throws -> DraftProjectTurnFixture
+        createFails: Bool,
+        realtimeTransport: String? = nil) async throws -> DraftProjectTurnFixture
     {
         let talkMode = TalkModeManager(allowSimulatorCapture: true)
         let gateway = GatewayNodeSession()
@@ -360,11 +361,22 @@ struct TalkChatSettingsSendTests {
             var payload: [String: Any] = [:]
             switch method {
             case "talk.config":
-                payload = ["config": ["talk": [
-                    "provider": "xiaomi",
-                    "providers": ["xiaomi": ["model": "speech-model"]],
-                    "resolved": ["provider": "xiaomi", "config": ["model": "speech-model"]],
-                ]]]
+                if let realtimeTransport {
+                    payload = ["config": ["talk": [
+                        "provider": "openai",
+                        "resolved": ["provider": "openai", "config": [:]],
+                        "realtime": [
+                            "provider": "openai", "model": "gateway-live-model", "mode": "realtime",
+                            "transport": realtimeTransport, "brain": "agent-consult",
+                        ],
+                    ]]]
+                } else {
+                    payload = ["config": ["talk": [
+                        "provider": "xiaomi",
+                        "providers": ["xiaomi": ["model": "speech-model"]],
+                        "resolved": ["provider": "xiaomi", "config": ["model": "speech-model"]],
+                    ]]]
+                }
             case "health":
                 payload = ["ok": true]
             case "sessions.create":
@@ -429,6 +441,35 @@ struct TalkChatSettingsSendTests {
         }
         return DraftProjectTurnFixture(
             talkMode: talkMode, gateway: gateway, model: model, wire: wire, turnOutcomes: turnOutcomes)
+    }
+
+    @Test(.testWaitLimit, arguments: ["webrtc", "gateway-relay"], [false, true])
+    func `Live Voice binds the selected project before starting a realtime transport`(
+        transport: String,
+        createFails: Bool) async throws
+    {
+        let fixture = try await Self.setupDraftProjectTurn(
+            worktree: true, createFails: createFails, realtimeTransport: transport)
+        defer { fixture.talkMode.stop() }
+        fixture.talkMode.isEnabled = true
+        await fixture.talkMode.start()
+        let expectedStart = transport == "webrtc" ? "talk.client.create" : "talk.session.create"
+        let calls = await fixture.wire.all().filter {
+            ["sessions.create", "talk.client.create", "talk.session.create", "chat.send"].contains($0.method)
+        }
+        await fixture.gateway.disconnect()
+        #expect(calls.map(\.method) == (createFails ? ["sessions.create"] : ["sessions.create", expectedStart]))
+        let create = try #require(calls.first)
+        #expect(create.key == "agent:main:\(fixture.model.sessionKey)")
+        #expect(create.projectId == "sample-studio")
+        #expect(create.worktree == true)
+        if createFails {
+            #expect(fixture.model.canSelectNewChatDraftProject)
+            #expect(fixture.talkMode
+                .statusText == "Couldn’t start a chat in this project. Choose another project, or try again.")
+        } else {
+            #expect(calls.last?.sessionKey == fixture.model.sessionKey)
+        }
     }
 
     private enum ProjectTurn: CaseIterable, Sendable {

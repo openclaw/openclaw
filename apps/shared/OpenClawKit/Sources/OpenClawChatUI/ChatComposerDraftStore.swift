@@ -175,6 +175,23 @@ extension OpenClawChatSQLiteTranscriptCache {
         }
     }
 
+    func moveComposerDraft(from source: String, to destination: String, text: String, revision: UInt64) async -> Bool {
+        await self.writeComposerDraft("draft move") { db, gatewayID in
+            try db.execute(
+                sql: """
+                INSERT INTO composer_drafts(gateway_id, draft_key, text, revision, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                arguments: [gatewayID, destination, text, Int64(bitPattern: revision), Date().timeIntervalSince1970])
+            try db.execute(
+                sql: "UPDATE composer_draft_attachments SET draft_key = ? WHERE gateway_id = ? AND draft_key = ?",
+                arguments: [destination, gatewayID, source])
+            try db.execute(
+                sql: "DELETE FROM composer_drafts WHERE gateway_id = ? AND draft_key = ?",
+                arguments: [gatewayID, source])
+        }
+    }
+
     func retireSubmittedDraftText(_ text: String, key: String, revision: UInt64) async {
         await self.writeComposerDraft("retire submitted text") { db, gatewayID in
             try db.execute(

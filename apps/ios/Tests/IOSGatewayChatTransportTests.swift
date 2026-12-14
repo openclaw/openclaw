@@ -1241,6 +1241,50 @@ struct IOSGatewayChatTransportTests {
     }
 
     @Test @MainActor
+    func `moving a failed project draft transfers saved attachments to the new key only`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "draft-move-attachment")
+        try await self.withSessionTransport(healthOK: true, rejectFirstProjectCreate: true) { transport, _ in
+            let model = OpenClawChatViewModel(
+                sessionKey: "agent:reviewer:sample", transport: transport, outbox: store)
+            defer { model.detachTransport() }
+            try #require(model.startNewChatDraft())
+            await model.bootstrapTask?.value
+            await model.composerDraftSync.load?.value
+            let source = try #require(model.composerDraftKey)
+            let data = Data("notes".utf8)
+            model.attachments = [OpenClawPendingAttachment(
+                url: nil, data: data, fileName: "notes.pdf", mimeType: "application/pdf", preview: nil)]
+            model.input = "Keep this with its attachment"
+            await model.persistComposerDraft()
+            try #require(await store.loadComposerDraft(key: source)?.attachments.first?.attachment.data == data)
+            model.selectNewChatDraftProject(
+                OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
+                for: model.sessionKey)
+
+            let send = try #require(model.send())
+            await send.value
+            try #require(model.errorText?.contains("Choose another project, or try again.") == true)
+            model.selectNewChatDraftProject(nil, for: model.sessionKey)
+            #expect(model.attachments.map(\.data) == [data])
+            await model.composerDraftWrites?.value
+
+            let destination = try #require(model.composerDraftKey)
+            #expect(destination != source)
+            #expect(model.input == "Keep this with its attachment")
+            let freshDraft = try #require(await store.loadComposerDraft(key: destination))
+            #expect(freshDraft.text == model.input)
+            #expect(freshDraft.attachments.map(\.attachment.data) == [data])
+            let previous = try #require(await store.loadComposerDraft(key: source))
+            #expect(previous.attachments.isEmpty)
+            #expect(previous.text.isEmpty)
+        }
+    }
+
+    @Test @MainActor
     func `retrying the same selection after a failed creation attempt keeps the draft key`() async throws {
         try await self.withSessionTransport(healthOK: true, rejectFirstProjectCreate: true) {
             transport, recorder in

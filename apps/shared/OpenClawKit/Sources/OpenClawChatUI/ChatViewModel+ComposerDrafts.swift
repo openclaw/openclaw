@@ -100,6 +100,39 @@ extension OpenClawChatViewModel {
         self.applyComposerDraft(text: "", attachments: [])
     }
 
+    func moveComposerToFreshSession(_ sessionKey: String) {
+        let input = self.input
+        let attachments = self.attachments
+        let positions = self.composerDraftAttachmentPositions
+        let source = self.composerDraftKey
+        let revision = self.composerRevisionsBySession[self.visibleComposerKey, default: 0]
+        self.switchSession(to: sessionKey)
+        guard self.sessionKey == sessionKey else { return }
+        guard let source, let destination = self.durableComposerDraftKey, let store = self.composerDraftStore else {
+            self.input = input
+            self.attachments = attachments
+            return
+        }
+        self.cancelComposerDraftLoad()
+        self.composerDraftKey = destination
+        self.composerRevisionsBySession[destination] = revision
+        self.composerDraftSync.savedRevision = revision
+        self.composerDraftAttachmentPositions = positions
+        self.applyComposerDraft(text: input, attachments: attachments)
+        self.isSubmittingDraft = true
+        self.chainComposerDraftWrite { [weak self] in
+            let moved = await store.moveComposerDraft(
+                from: source, to: destination, text: input, revision: revision)
+            guard let self else { return }
+            self.isSubmittingDraft = false
+            guard !moved, self.composerDraftKey == destination else { return }
+            self.composerDraftSync.savedRevision = nil
+            self.composerDraftAttachmentPositions = [:]
+            self.flushComposerDraftText()
+            self.composerAttachmentsChanged(from: [])
+        }
+    }
+
     func cancelComposerDraftLoad() {
         self.composerDraftSync.load?.cancel()
         self.composerDraftSync.load = nil

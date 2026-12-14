@@ -755,6 +755,10 @@ final class TalkModeManager {
         }
     }
 
+    private static var draftProjectFailureMessage: String {
+        String(localized: "Couldn’t start a chat in this project. Choose another project, or try again.")
+    }
+
     func start(afterNativeReply: Bool = false) async {
         #if DEBUG
         // The fixture has no microphone or Gateway behind it; a real start would replace its state.
@@ -806,9 +810,7 @@ final class TalkModeManager {
         let bypassRealtime = self.bypassRealtimeOnNextStart
         self.bypassRealtimeOnNextStart = false
         if self.runtimeRoute.usesRealtime, !bypassRealtime {
-            let realtimeStart = self.runtimeRoute == .realtimeRelay
-                ? await self.startRealtimeRelayIfAvailable(attemptID: attemptID)
-                : await self.startRealtimeIfAvailable(attemptID: attemptID)
+            let realtimeStart = await self.startRealtimeForCurrentDraft(attemptID: attemptID)
             switch realtimeStart {
             case .started, .ignored:
                 self.nativeSpeechActive = false
@@ -2150,8 +2152,7 @@ final class TalkModeManager {
            await !preparation(context.sessionKey)
         {
             guard self.isCurrentTranscriptProcessing(generation) else { return }
-            let status = String(
-                localized: "Couldn’t start a chat in this project. Choose another project, or try again.")
+            let status = Self.draftProjectFailureMessage
             streamingOwner.terminalStatus = (status, .idle, .localized(status), .replyFailed)
             GatewayDiagnostics.log("talk: project preparation failed; turn not sent")
             return
@@ -2355,6 +2356,22 @@ final class TalkModeManager {
         if let ownedTask {
             await ownedTask.value
         }
+    }
+
+    private func startRealtimeForCurrentDraft(attemptID: Int) async -> RealtimeStartResult {
+        if let prepare = self.newChatDraftProjectPreparation {
+            let key = self.mainSessionKey
+            let prepared = await prepare(key)
+            guard self.isCurrentStartAttempt(attemptID), self.mainSessionKey == key else { return .ignored }
+            guard prepared else {
+                let status = Self.draftProjectFailureMessage
+                self.setStatus(status, phase: .idle, watchPresentation: .localized(status), issue: .replyFailed)
+                return .ignored
+            }
+        }
+        return self.runtimeRoute == .realtimeRelay
+            ? await self.startRealtimeRelayIfAvailable(attemptID: attemptID)
+            : await self.startRealtimeIfAvailable(attemptID: attemptID)
     }
 
     private func startRealtimeIfAvailable(

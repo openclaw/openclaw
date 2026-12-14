@@ -1178,7 +1178,6 @@ extension OpenClawChatViewModel {
 
     private func moveNewChatDraft(toFreshKeyWith project: OpenClawChatDraftProject?) {
         guard let draft = self.newChatDraft else { return }
-        let preservedInput = self.input
         let freshKey = self.generatedNewSessionKey(agentID: draft.agentID)
         var fresh = NewChatDraft(
             key: freshKey,
@@ -1187,10 +1186,7 @@ extension OpenClawChatViewModel {
         fresh.project = project
         fresh.settings = draft.settings
         self.newChatDraft = fresh
-        self.switchSession(to: freshKey)
-        if self.sessionKey == freshKey {
-            self.input = preservedInput
-        }
+        self.moveComposerToFreshSession(freshKey)
     }
 
     @discardableResult
