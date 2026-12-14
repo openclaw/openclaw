@@ -35,6 +35,7 @@ import {
   type RemoteAccessSetup,
 } from "./openclaw-id-remote-access.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
 function requireService(opts: GatewayRequestHandlerOptions) {
@@ -613,7 +614,11 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         channel,
         resolveOpenClawIdClientPeerKey(opts.client),
       );
-      const result = await service.retryInvitePublication(input, ownerCheck);
+      const result = await service.retryInvitePublication(
+        input,
+        ownerCheck,
+        readGatewayRequestMutationAuthority(opts).assertCurrent,
+      );
       if (!result.ok) {
         return refuse(opts, result);
       }

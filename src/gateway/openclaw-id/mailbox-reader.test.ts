@@ -293,7 +293,11 @@ describe("mailbox reader callbacks", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       await saved.promise;
       expect(claw.authority.current()?.discovery.mailbox_cursor).toBe("2");
-      expect(ackMail).toHaveBeenLastCalledWith(claw.clawId, "2", ids);
+      expect(ackMail).toHaveBeenLastCalledWith(
+        claw.clawId,
+        "2",
+        overflow ? [other.message_id] : ids,
+      );
       expect(sink.pendingAck).toBeUndefined();
       expect(claw.authority.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
       if (restart) {

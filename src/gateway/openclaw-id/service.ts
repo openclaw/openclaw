@@ -625,10 +625,14 @@ export function createOpenClawIdService(params: {
   };
 
   const retryInvitePublication = async (
-    owner: OpenClawIdAuthority,
     target: InvitePublicationTarget,
     isOwner: () => boolean,
+    assertCurrent?: () => void,
   ): Promise<InvitePublicationResult> => {
+    if (!isOwner()) {
+      return refusal("not_owner", "only an owner device can retry an invitation");
+    }
+    const owner = await getAuthority();
     const checkTarget = inviteTargetCheck(owner, target);
     await owner.waitForWrites();
     if (!isOwner()) {
@@ -638,6 +642,7 @@ export function createOpenClawIdService(params: {
     if (!selected.ok || selected.status === "missing") {
       return selected.ok ? { ok: true, status: "missing" } : selected;
     }
+    assertCurrent?.();
     const ready = await inviteRecipients.sync();
     const current = checkTarget();
     return current.ok
@@ -654,7 +659,7 @@ export function createOpenClawIdService(params: {
       prepareOwnerCheck: (key) => owner.prepareOwnerPeerCheck(key),
       submit: async (statement) => applyResult(await owner.submit(statement, "tunnel")),
       registerInvite: (input) => registerMemberInvite(owner, "tunnel", input),
-      retryInvitePublication: (target, isOwner) => retryInvitePublication(owner, target, isOwner),
+      retryInvitePublication,
       seq: async () => (await owner.load())?.authority?.seq ?? 0,
       registerNodeInvite: async (input, isCallerOwner) => {
         const result = await owner.registerNodeInvite(input, "tunnel", isCallerOwner);
@@ -816,9 +821,7 @@ export function createOpenClawIdService(params: {
       return await applyResult(await (await getAuthority()).submit(input, channel));
     },
 
-    async retryInvitePublication(target: InvitePublicationTarget, isOwner: () => boolean) {
-      return await retryInvitePublication(await getAuthority(), target, isOwner);
-    },
+    retryInvitePublication,
 
     async registerInvite(channel: Channel | undefined, input: InviteRegistration) {
       if (!channel) {

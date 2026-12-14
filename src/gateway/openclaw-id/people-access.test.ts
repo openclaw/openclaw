@@ -7,6 +7,7 @@ import {
   randomBytes,
   signStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveCoreOperatorGatewayMethodScope } from "../methods/core-method-policy.js";
 import {
   authorizationClient,
@@ -295,35 +296,58 @@ describe("OpenClaw ID people access", () => {
     const claw = await linkedClaw();
     const member = await addMember(claw, "member", "operator");
     const invite = await ownerInvite(claw, { email: "bob@example.test" });
-    expect(
-      await claw.authority.registerInvite(
-        { cap: invite.cap, proofKey: invite.proofKey },
-        "local_operator",
-      ),
-    ).toMatchObject({ ok: true });
     const { service } = serviceFor(claw.authority, acknowledgedInviteIssuer());
-    const invoke = async (client: unknown) => {
-      const respond = vi.fn();
-      await openclawIdHandlers["openclawId.authority"]!({
-        params: {
+    const send = vi.mocked(globalThis.fetch).mockResolvedValue(new Response(null, { status: 503 }));
+    expect(
+      await service.registerInvite("local_operator", {
+        cap: invite.cap,
+        proofKey: invite.proofKey,
+      }),
+    ).toMatchObject({ code: "invite_publication_pending" });
+    send.mockClear().mockResolvedValue(new Response(null, { status: 204 }));
+    const invoke = async (client: typeof lan, signal?: AbortSignal) => {
+      const respond = await sendAuthorizationRequest(
+        "openclawId.authority",
+        {
           action: "retry_invite_publication",
           clawId: claw.clawId,
           inviteId: invite.inviteId,
           secretHash: invite.cap.body.secret_hash,
         },
-        client,
-        respond,
-        context: {
-          openclawIdService: service,
-          getRuntimeConfig: () => ({ gateway: { openclawId: { enabled: true } } }),
+        {
+          client: authorizationClient("retry", ["operator.admin"], client),
+          signal,
+          context: {
+            openclawIdService: service,
+            getRuntimeConfig: () => ({ gateway: { openclawId: { enabled: true } } }),
+          },
         },
-      } as unknown as GatewayRequestHandlerOptions);
+      );
       return respond.mock.calls[0];
     };
     for (const client of [lan, tunnel(member)]) {
       expect((await invoke(client))?.[2]).toMatchObject({ details: { code: "not_owner" } });
     }
+    const release = createDeferredCore();
+    const write = claw.store.write;
+    vi.spyOn(claw.store, "write").mockImplementationOnce(async (...args) => {
+      await release.promise;
+      await write(...args);
+    });
+    const saving = claw.authority.recordDiscovery({ mailbox_cursor: "held" });
+    const controller = new AbortController();
+    const wait = claw.authority.waitForWrites.bind(claw.authority);
+    vi.spyOn(claw.authority, "waitForWrites").mockImplementationOnce(() => {
+      const pending = wait();
+      controller.abort(new Error("retry cancelled"));
+      release.resolve();
+      return pending;
+    });
+    await expect(invoke(tunnel(claw.w1), controller.signal)).rejects.toThrow("retry cancelled");
+    await saving;
+    expect(send).not.toHaveBeenCalled();
     expect(await invoke(tunnel(claw.w1))).toMatchObject([true, { status: "ready" }]);
+    expect(send).toHaveBeenCalled();
     expect(Object.keys(claw.authority.current()?.authority?.invites ?? {})).toEqual([
       invite.inviteId,
     ]);

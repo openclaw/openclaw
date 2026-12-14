@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { formatEd25519PublicKey } from "../../../../packages/openclaw-id-protocol/src/index.ts";
@@ -11,6 +12,8 @@ import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { showMentionInviteDialog } from "./mention-invite-dialog.tsx";
 
@@ -31,16 +34,24 @@ const button = (label: string) =>
 
 function invitation(client: GatewayBrowserClient) {
   const source = createApplicationGateway(
-    createApplicationGatewaySnapshot({ client, phase: "connected" }),
+    createApplicationGatewaySnapshot({
+      client,
+      phase: "connected",
+      selfUser: { id: "owner", identity: { type: "profile", id: "owner" } },
+      hello: gatewayHelloForMethods(["openclawId.authority", "session.members.setAccess"]),
+    }),
   );
-  return {
-    context: createContext(source.gateway, createSessions("main", [])),
-    publishEvent: source.publishEvent,
-  };
+  const context = createContext(source.gateway, createSessions("main", []));
+  vi.spyOn(context.config, "current", "get").mockReturnValue({
+    ...context.config.current,
+    openclawIdEnabled: true,
+  });
+  return { context, publish: source.publish, publishEvent: source.publishEvent };
 }
 
 let endFeature = () => {};
 beforeEach(() => {
+  createInvite.mockReset();
   endFeature = startOpenClawIdFeatureLifetime();
   vi.stubGlobal("indexedDB", new IDBFactory());
 });
@@ -61,9 +72,7 @@ it("creates an administrator invite after confirmation and resolves the invitee"
       { name: "admin", requiresSandbox: false, defined: true, sessions: "write", admin: true },
     ],
   };
-  const client = {
-    request: vi.fn(async () => ({ link })),
-  } as unknown as GatewayBrowserClient;
+  const client = createTestGatewayClient(() => ({ link }));
   createInvite.mockResolvedValue({
     email: "dana@example.test",
     url: "https://claw.example.test/join#secret",
@@ -112,7 +121,7 @@ it("defaults to a role that sees only the sessions it is invited into", async ()
       { name: "guest", requiresSandbox: false, defined: true, sessions: "invited", admin: false },
     ],
   };
-  const client = { request: vi.fn(async () => ({ link })) } as unknown as GatewayBrowserClient;
+  const client = createTestGatewayClient(() => ({ link }));
   createInvite.mockResolvedValue({ email: "e@example.test", url: "u", expiresAt: 1 });
   void showMentionInviteDialog({
     context: invitation(client).context,
@@ -145,8 +154,7 @@ it("asks before inviting an email that already belongs to a member", async () =>
       },
     ],
   };
-  const client = { request: vi.fn(async () => ({ link })) } as unknown as GatewayBrowserClient;
-  createInvite.mockReset();
+  const client = createTestGatewayClient(() => ({ link }));
   createInvite.mockResolvedValue({ email: "dana@example.test", url: "u", expiresAt: 1 });
   void showMentionInviteDialog({
     context: invitation(client).context,
@@ -173,7 +181,7 @@ it("offers only roles that can reach the mentioned session", async () => {
       { name: "isolated", requiresSandbox: false, defined: true, sessions: "none", admin: false },
     ],
   };
-  const client = { request: vi.fn(async () => ({ link })) } as unknown as GatewayBrowserClient;
+  const client = createTestGatewayClient(() => ({ link }));
   void showMentionInviteDialog({
     context: invitation(client).context,
     client,
@@ -199,9 +207,12 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
   };
   const authority: Record<string, unknown>[] = [];
   let retries = 0;
-  const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+  const request = vi.fn(async (method: string, params?: unknown) => {
     if (method === "openclawId.people") {
       return { link };
+    }
+    if (!isRecord(params)) {
+      throw new Error("Missing invitation");
     }
     authority.push(params);
     if (params.action === "register_invite") {
@@ -213,16 +224,12 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
       ? { status: "pending" }
       : { status: "ready", profileId: "placeholder-dana" };
   });
-  const client = {
-    gatewayUrl: "wss://gateway.example.test",
-    request,
-  } as unknown as GatewayBrowserClient;
+  const client = createTestGatewayClient(request);
   const real = await vi.importActual<typeof import("../../pages/access/invites.ts")>(
     "../../pages/access/invites.ts",
   );
   const clock = vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 11, 1, 12).getTime());
   let savedUrl = "";
-  createInvite.mockReset();
   createInvite.mockImplementation(async (...args: Parameters<typeof real.createInvite>) => {
     const invite = await real.createInvite(...args);
     savedUrl = invite.url;
@@ -230,7 +237,7 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
   });
   const dana = { profileId: "placeholder-dana", displayName: "dana@example.test", online: false };
   const resolvePerson = vi.fn(async () => dana);
-  const { context, publishEvent } = invitation(client);
+  const { context, publishEvent, publish } = invitation(client);
   const done = showMentionInviteDialog({
     context,
     client,
@@ -280,6 +287,16 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
   expect(document.activeElement).toBe(button("Retry"));
   expect(resolvePerson).not.toHaveBeenCalled();
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
+  const resumed = vi.fn(request);
+  const connected = {
+    ...context.gateway.snapshot,
+    client: createTestGatewayClient(resumed),
+  };
+  publish({ ...connected, phase: "reconnecting", hello: null, selfUser: undefined });
+  publish({ ...connected, selfUser: undefined });
+  await vi.waitFor(() => expect(button("Retry")).toBeUndefined());
+  publish(connected);
+  await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
   clock.mockReturnValue(new Date(2026, 11, 7, 12).getTime());
   button("Retry")!.click();
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
@@ -291,6 +308,7 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
   expect(authority).toHaveLength(3);
   expect(authority[0]).toMatchObject({ action: "register_invite", placeholder: true });
   expect(authority[1]).toEqual(authority[2]);
+  expect(resumed).toHaveBeenCalledWith("openclawId.authority", authority[2]);
   expect(Object.keys(authority[1]!).toSorted()).toEqual([
     "action",
     "clawId",

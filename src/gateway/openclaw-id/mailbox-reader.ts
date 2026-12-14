@@ -198,7 +198,7 @@ export function startMailboxReader(params: {
           await params.client.ackMail(
             params.clawId,
             pendingAck.cursor,
-            pendingAck.incorrectEmail.map(({ id }) => id),
+            pendingAck.incorrectEmail.slice(0, MAILBOX_PAGE_SIZE).map(({ id }) => id),
           );
           retry = false;
           if (controller.signal.aborted) {
@@ -239,35 +239,39 @@ export function startMailboxReader(params: {
         const after = pendingAck?.cursor ?? null;
         const prior = pendingAck?.incorrectEmail;
         const incorrectEmail = after !== null && prior ? [...prior] : [];
-        let deferred = false;
+        let deferred = incorrectEmail.length > MAILBOX_PAGE_SIZE;
         for (const message of batch.messages) {
           if (controller.signal.aborted) {
             return;
           }
-          if (message.payload.kind === "invite_redemption" && prior && hasReceipt(prior, message)) {
-            if (after === null) {
-              incorrectEmail.push(emailReceipt(message, batch.cursor, params.clawId));
-            }
-            continue;
-          }
-          if (deferred && message.payload.kind !== "invite_redemption") {
+          if (
+            deferred &&
+            (message.payload.kind !== "invite_redemption" ||
+              incorrectEmail.length >= 2 * MAILBOX_PAGE_SIZE)
+          ) {
             break;
+          }
+          if (message.payload.kind === "invite_redemption") {
+            if (hasReceipt(incorrectEmail, message)) {
+              continue;
+            }
+            if (after === null && prior && hasReceipt(prior, message)) {
+              incorrectEmail.push(emailReceipt(message, batch.cursor, params.clawId));
+              continue;
+            }
           }
           await applyMailboxMessage(
             message,
             params.sink,
             async (result) => {
-              if (!result.ok && !deferred) {
+              if (!result.ok) {
                 if (
                   message.payload.kind === "invite_redemption" &&
                   result.code === "incorrect_email"
                 ) {
-                  if (incorrectEmail.length === MAILBOX_PAGE_SIZE) {
-                    deferred = true;
-                    return;
-                  }
                   incorrectEmail.push(emailReceipt(message, batch.cursor, params.clawId));
-                  complete = message === batch.messages.at(-1);
+                  deferred = incorrectEmail.length > MAILBOX_PAGE_SIZE;
+                  complete = !deferred && message === batch.messages.at(-1);
                   pendingAck = {
                     cursor: complete ? batch.cursor : after,
                     incorrectEmail: [...incorrectEmail],
@@ -275,6 +279,8 @@ export function startMailboxReader(params: {
                   needsSave = true;
                   await params.sink.saveCursor(cursor, pendingAck);
                   needsSave = false;
+                } else if (deferred) {
+                  return;
                 }
                 const detail =
                   message.payload.kind === "invite_redemption" && result.code === "invite_used"

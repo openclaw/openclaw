@@ -272,20 +272,35 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
       return;
     }
     owner.close(draft);
+    const context = source.inviteContext;
+    let resolvedBy = source;
     const resolvePerson = async (email: string, profileId: string) => {
+      const current = owner.directory;
+      if (
+        !current ||
+        current.client !== context.gateway.snapshot.client ||
+        !owner.matchesDirectory({
+          ...source,
+          client: current.client,
+          ownerKey: "sessionKey" in source.params ? current.ownerKey : source.ownerKey,
+        })
+      ) {
+        return undefined;
+      }
+      resolvedBy = current;
       results.delete(email);
-      const result = await requestPeople(email, source);
+      const result = await requestPeople(email, current);
       return result.users.find((user) => user.profileId === profileId);
     };
     void openMentionInviteDialog({
-      context: source.inviteContext,
+      context,
       client: source.client,
       email: target.query,
       resolvePerson,
     })
       .then((person) => {
         const textarea = host.getTextarea();
-        if (!person || owner.directory !== source || !textarea) {
+        if (!person || owner.directory !== resolvedBy || !textarea) {
           return;
         }
         const options = person.inviteAccessOptions ?? [];
