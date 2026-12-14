@@ -28,6 +28,19 @@ const MODEL_REF = `openai/${MODEL}`;
 const SESSION_KEY = "agent:main:widget-restart-live";
 const WIDGET_NAME = "restart-chart";
 const FINAL_MARKER = "WIDGET-RESTART-COMPLETE";
+
+// URL queries and fragments carry credentials; log only fixed request categories.
+function widgetRequestKind(rawUrl: string): string | undefined {
+  const pathname = URL.parse(rawUrl)?.pathname;
+  if (pathname === "/mcp-app-sandbox") {
+    return "sandbox-host";
+  }
+  if (pathname?.startsWith("/__openclaw__/board/")) {
+    return "widget-document";
+  }
+  return undefined;
+}
+
 const FINAL_HTML = `<h1>Restart chart</h1>
 <p>Production LOC and Test LOC</p>
 <svg viewBox="0 0 400 230" role="img" aria-label="LOC by day">
@@ -259,10 +272,38 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
           permissions: ["local-network-access"],
         });
         page.setDefaultTimeout(60_000);
+        const widgetRequests = new Set<string>();
+        page.on("response", (response) => {
+          const kind = widgetRequestKind(response.url());
+          if (kind) {
+            widgetRequests.add(`${kind}:${response.status()}`);
+          }
+        });
+        page.on("requestfailed", (request) => {
+          const kind = widgetRequestKind(request.url());
+          if (kind) {
+            widgetRequests.add(`${kind}:request-failed`);
+          }
+        });
         expect((await page.goto(url.toString()))?.status()).toBe(200);
         await waitForControlUiGatewayReady(page);
         const widget = page.frameLocator(".board-widget__frame").frameLocator("iframe");
-        await widget.getByRole("heading", { name: "Restart chart", exact: true }).waitFor();
+        try {
+          await widget.getByRole("heading", { name: "Restart chart", exact: true }).waitFor();
+        } catch (error) {
+          const persisted = board.widgets[0];
+          const frames = page.frames();
+          logLiveProgress(
+            `widget restart: browser render failed ${JSON.stringify({
+              observerHasViewTicket: Boolean(persisted?.viewTicket),
+              observerHasSandboxPort: Boolean(persisted?.sandboxPort),
+              widgetRequests: [...widgetRequests],
+              widgetHttpFrames: frames.flatMap((frame) => widgetRequestKind(frame.url()) ?? []),
+              nestedFrames: frames.filter((frame) => frame.parentFrame()?.parentFrame()).length,
+            })}`,
+          );
+          throw error;
+        }
         expect(await widget.getByRole("img", { name: "LOC by day" }).textContent()).toContain(
           "200",
         );
