@@ -32,7 +32,7 @@ import { listContinuationRecords } from "../auto-reply/continuation/custody/cust
 import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../auto-reply/continuation/delegate-fold-payment.js";
 import { continuationBracketDelegateRecordId } from "../auto-reply/continuation/delegate-store.js";
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
-import { getRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
+import { getRuntimeConfig, getRuntimeConfigSnapshot } from "../config/config.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../config/sessions/session-pending-input-store.js";
@@ -706,6 +706,7 @@ async function recoverRequesterCompletionCustody(params: {
           expectedRequesterTarget,
           refused: group.rows,
           notice: group.notice,
+          cfg: getRuntimeConfig(),
           assertCurrent: assertLeaseCurrent,
           log,
         });
@@ -780,13 +781,13 @@ async function settleRefusedRestartCompletions(params: {
   expectedRequesterTarget: { sessionId: string; chainId?: string; lifecycleRevision?: string };
   refused: readonly SubagentRunRecord[];
   notice: string;
+  cfg: ReturnType<typeof getRuntimeConfig>;
   assertCurrent: () => void;
   log: RestartResumeParams["log"];
 }): Promise<{ staleWithoutNotice: number; identityUnprovenWithoutNotice: number }> {
-  const { chat, expectedRequesterTarget, refused, notice, assertCurrent, log } = params;
+  const { chat, expectedRequesterTarget, refused, notice, cfg, assertCurrent, log } = params;
   // Decouple continuation fold accounting from delivery refusal per member:
   // one failing fold stays pending alone without blocking debt-free siblings.
-  const cfg = loadConfig();
   const settleable: SubagentRunRecord[] = [];
   for (const child of refused) {
     assertCurrent();
