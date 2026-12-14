@@ -50,9 +50,14 @@ describe("candidate-owned frozen qualification coverage", () => {
     );
   });
 
-  it("leaves beta and the frozen policy bytes unchanged", () => {
+  it("uses only the opted-in beta inventory and leaves the shipped policy unchanged", () => {
+    const betaOnly = "Synthetic beta job";
+    const bothMaps = { ...additional, betaRequiredJobs: { releaseChecksIndependent: [betaOnly] } };
     expect(releaseJobs(additional, "beta")).toEqual(releaseJobs(basePolicy, "beta"));
+    expect(releaseJobs(bothMaps, "beta")).toEqual(["Verify release checks", betaOnly]);
+    expect(releaseJobs(bothMaps, "full")).toEqual(["Verify release checks", syntheticJob]);
     expect(basePolicy).not.toHaveProperty("stableFullRequiredJobs");
+    expect(basePolicy).not.toHaveProperty("betaRequiredJobs");
   });
 
   it.each([
