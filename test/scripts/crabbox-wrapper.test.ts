@@ -824,7 +824,7 @@ type WrapperCleanupProof =
   | { kind: "stdin"; target: "macos" | "capsule" }
   | {
       kind: "escaped";
-      outcome?: "interrupted" | "late" | "signalExit" | "ownerExit" | "failed";
+      outcome?: "interrupted" | "late" | "signalExit" | "ownerExit" | "failed" | "checkoutMissing";
       sameGroup?: boolean;
       receiptFailure?: boolean;
     }
@@ -915,6 +915,7 @@ async function runWrapperCleanupProof(
   const signalExit = outcome === "signalExit";
   const ownerExit = outcome === "ownerExit";
   const failedWriter = outcome === "failed";
+  const checkoutMissing = outcome === "checkoutMissing";
   const receiptFailure = proof.kind === "escaped" && proof.receiptFailure;
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const drainInterrupt = proof.kind === "drainInterrupt";
@@ -973,6 +974,8 @@ await import(${JSON.stringify(pathToFileURL(original).href)});`,
       const removalFailurePath = path.join(fixtureRoot, "removal.json");
       const releasePath = path.join(fixtureRoot, "escaped.release");
       const wrapperExitPath = path.join(fixtureRoot, "wrapper-exit.json");
+      const nativeExitPath = path.join(fixtureRoot, "native-exit.json");
+      const unavailableCheckoutPath = path.join(fixtureRoot, "unavailable-checkout");
       const terminalCommandPidPath = path.join(fixtureRoot, "terminal-command.pid");
       const phasesPath = path.join(fixtureRoot, "readiness-phases.json");
       const ownerPreload = path.join(fixtureRoot, "owner.cjs");
@@ -1022,6 +1025,11 @@ if (entry === ${JSON.stringify(implementationPath)}) {
       fs.writeFileSync(${JSON.stringify(runSpawnedPath)}, "spawned");
     }
     const child = spawn(command, args, options);
+    if (${checkoutMissing} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
+      child.on("message", (message) => {
+        if (message !== "ready") setImmediate(() => fs.writeFileSync(${JSON.stringify(nativeExitPath)}, JSON.stringify(message)));
+      });
+    }
     if (${receiptFailure} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
       const receiptPath = fs.readlinkSync("/proc/self/fd/" + options.stdio[3]) + "/writers-" + args[1] + ".closed";
       child.on("message", (message) => {
@@ -1198,6 +1206,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
       let identity: WrapperFixtureIdentity | undefined;
       let preparationIdentity: WrapperFixtureIdentity | undefined;
       let descendantPid = 0;
+      let checkoutMoved = false;
       let failure: Error | undefined;
       let readinessFailure: Error | undefined;
       const readinessTimeoutMs = 8_000;
@@ -1311,7 +1320,11 @@ child.once("exit", (code, signal) => {
             output += data;
           });
           exited = waitForProcessClose(runner, 20_000);
-          entrypointClosed = exited;
+          entrypointClosed = checkoutMissing
+            ? new Promise((resolve) => {
+                runner.once("close", resolve);
+              })
+            : exited;
           stop = () => {
             runner.kill(proof.kind === "stdin" || drainInterrupt ? "SIGINT" : "SIGTERM");
           };
@@ -1340,8 +1353,15 @@ child.once("exit", (code, signal) => {
           expect(isProcessAlive(descendantPid)).toBe(true);
           expect(readJson(claimPath).repoRoot).toBe(identity!.cwd);
           expect(existsSync(identity!.cwd)).toBe(true);
-          if (drainInterrupt || lateWriter) {
+          if (drainInterrupt || lateWriter || checkoutMissing) {
             await waitForOwnedPidsToExit([identity!.pid], testSignal);
+          }
+          if (checkoutMissing) {
+            await waitForReadiness(nativeExitPath);
+            expect(readJson(nativeExitPath)).toEqual({ code: 0, signal: null });
+            expect(isProcessAlive(descendantPid)).toBe(true);
+            renameSync(identity!.cwd, unavailableCheckoutPath);
+            checkoutMoved = true;
           }
           if (drainInterrupt) {
             stop();
@@ -1519,6 +1539,16 @@ child.once("exit", (code, signal) => {
           if (preparationIdentity) {
             expect(isProcessAlive(preparationIdentity.pid)).toBe(false);
           }
+        } else if (checkoutMissing) {
+          expect(result, output).toEqual({ status: 1, signal: null });
+          expect(output).toContain("temporary full checkout disappeared while Crabbox was running");
+          expect(output).toContain(
+            "temporary full checkout vanished before Crabbox finished syncing",
+          );
+          await waitForOwnedPidsToExit([identity!.parentPid, descendantPid], testSignal);
+          expect(existsSync(releasePath)).toBe(false);
+          expectFileText(unavailableCheckoutPath, "fixture.txt", "original source\n");
+          expectFileBytes(unavailableCheckoutPath, capturePath, captureBytes);
         } else if (receiptFailure) {
           expect(output, output).toContain(
             "[crabbox] child cleanup failed: Managed command exited while its process group remained active",
@@ -1631,8 +1661,18 @@ child.once("exit", (code, signal) => {
       } catch (error) {
         failure =
           error instanceof Error ? error : new Error("signal proof failed", { cause: error });
+        if (checkoutMissing) {
+          failure = new Error(`${failure.message}\n${output}`, { cause: failure });
+        }
       }
       try {
+        if (
+          checkoutMoved &&
+          existsSync(path.dirname(identity!.cwd)) &&
+          !existsSync(identity!.cwd)
+        ) {
+          renameSync(unavailableCheckoutPath, identity!.cwd);
+        }
         try {
           receipts?.release(wrapperPath, "release");
         } catch (cause) {
@@ -1685,6 +1725,7 @@ child.once("exit", (code, signal) => {
           entrypointPid,
           terminalCommandPid,
           identity?.pid,
+          ...(checkoutMissing ? [identity?.parentPid] : []),
           preparationIdentity?.pid,
           descendantPid,
           ...(drainInterrupt && existsSync(descendantPidPath + ".detached")
@@ -7079,6 +7120,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
       ? [
           { kind: "escaped" as const, outcome: "late" as const },
           { kind: "escaped" as const, outcome: "late" as const, sameGroup: true },
+          { kind: "escaped" as const, outcome: "checkoutMissing" as const, sameGroup: true },
           { kind: "drainInterrupt" as const },
           { kind: "drainInterrupt" as const, denyGroup: true },
           { kind: "escaped" as const, outcome: "signalExit" as const },
