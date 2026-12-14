@@ -505,14 +505,14 @@ The failed update retains its nonzero exit code even if the agent repairs it.
 ### Recover an older Linux user service
 
 Use this only if an older updater rejects a matching `OPENCLAW_SYSTEMD_UNIT`.
-**This briefly stops the Gateway.** Save the printed backup path. The backup
-covers only the service file.
+**This briefly stops the Gateway.** Save the backup path. Only the service file is backed up.
 
-Run as the service owner. Use the same [configuration directory](/cli/gateway/service#manage-the-gateway-service) as the systemd user manager.
-The profile must specify its port and have one enabled user service without
-custom settings or drop-ins. Replace `work` with your profile. Skip `default`,
-`gateway`, `node` and names starting with `gateway-` or `node-`. These can
-belong to another service.
+Run as the service owner using the systemd user manager’s [configuration directory](/cli/gateway/service#manage-the-gateway-service).
+Use one enabled user service with a configured port and no custom settings or drop-ins.
+Replace `work` with your profile. Skip `default`, `gateway`, `node`, `gateway-*` and `node-*`.
+
+Before stopping anything, run `systemctl --system show -p LoadState --value openclaw-gateway-work.service`.
+Continue only if it prints `not-found` and no user file or symlink uses that name.
 
 ```bash
 (
@@ -551,11 +551,10 @@ service name, then use the RPC check below.
 
 #### Restore the service after a failed reinstall
 
-If the original file is in the backup and the update hasn’t started, use
-the same profile and configuration directory. Enter the printed backup path
-below. OpenClaw finds the replacement first even if it’s disabled.
-Move it aside only if this attempt created it and nobody changed it since.
-If unsure, leave both files alone.
+If the original file is in the backup and the update hasn’t started, use the
+same profile, configuration directory and printed backup path. OpenClaw finds
+even a disabled replacement first. Move it only if this attempt created it
+and nobody changed it since. If unsure, leave both files alone.
 
 ```bash
 (
