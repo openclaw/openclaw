@@ -33,6 +33,7 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
   skillLibraryAuthoringPresentation: undefined,
   sessionDiffBaselineCapture: undefined,
   transcriptByteCompactionLatch: undefined,
+  _fastModeDeclined: undefined,
 } satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
@@ -60,6 +61,7 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "skillLibraryAuthoringPresentation",
   "sessionDiffBaselineCapture",
   "transcriptByteCompactionLatch",
+  "_fastModeDeclined",
 ] as const satisfies readonly (keyof SessionEntryWithForkRequesterInput)[];
 
 /** Fork lineage for readers outside the Gateway; the recorded room stays internal. */

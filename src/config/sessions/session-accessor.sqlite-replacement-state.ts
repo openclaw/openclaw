@@ -132,9 +132,9 @@ export function commitSessionEntryReplacementsInDatabase(
       }
       next = { ...canonical.entry };
       for (const field of input.fieldPatch.fields) {
-        const value = replacement.entry[field];
+        const value: unknown = Reflect.get(replacement.entry, field);
         if (value === undefined) {
-          delete next[field];
+          Reflect.deleteProperty(next, field);
         } else {
           Object.assign(next, { [field]: value });
         }

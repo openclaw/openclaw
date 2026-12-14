@@ -10,6 +10,7 @@ import {
   type SessionSourceCheck,
   type AsyncSessionSourceCheck,
 } from "../../config/sessions/session-source-authority.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { applyAbortCutoffToSessionEntry, type AbortCutoff } from "./abort-cutoff.js";
 import type { CommandHandler, CommandHandlerResult } from "./commands-types.js";
 import { persistReplySessionEntry } from "./session-entry-persistence.js";
@@ -23,7 +24,7 @@ type PersistSessionEntryParams = Pick<
   | "sessionKey"
   | "sessionStore"
   | "storePath"
-> & { touchedFields?: ReadonlyArray<keyof SessionEntry> };
+> & { touchedFields?: ReadonlyArray<keyof InternalSessionEntry> };
 
 export function resolveCommandSessionEntryForKey(
   store: Record<string, SessionEntry> | undefined,

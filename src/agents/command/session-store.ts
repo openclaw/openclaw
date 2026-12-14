@@ -119,7 +119,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
         sessionEntry: entry,
       });
   const touchActivity = (visibleActivityAt ?? 0) > (entry.lastActivityAt ?? 0);
-  const next: SessionEntry = {
+  const next: InternalSessionEntry = {
     ...entry,
     updatedAt: now,
     sessionStartedAt: entry.sessionStartedAt ?? now,
