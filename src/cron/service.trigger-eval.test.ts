@@ -1448,7 +1448,7 @@ describe("cron trigger startup", () => {
   it("evaluates a condition added before the scheduler starts instead of deferring it as missed work", async () => {
     const evaluateCronTrigger = vi.fn<Evaluator>(async () => evaluated(false));
     const { storePath } = await makeStorePath();
-    const cron = new CronService({
+    const { cron, state } = createCronServiceWithStateForTest({
       scheduler: createTestGatewayScheduler(),
       nowMs: () => Date.now(),
       storePath,
@@ -1465,7 +1465,8 @@ describe("cron trigger startup", () => {
       );
       vi.setSystemTime(job.state.nextRunAtMs! + 5_000);
       await cron.start();
-      await vi.waitFor(() => expect(evaluateCronTrigger).toHaveBeenCalledOnce());
+      await waitForCronRunQueue(state);
+      expect(evaluateCronTrigger).toHaveBeenCalledOnce();
       expect(cron.getJob(job.id)?.state).toMatchObject({ triggerEvalCount: 1 });
     } finally {
       cron.stop();

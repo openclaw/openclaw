@@ -2,7 +2,6 @@ import path from "node:path";
 import type { PermissionExec as ExecFn } from "@openclaw/fs-safe/advanced";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   listAgentEntries,
   listAgentIds,
@@ -36,6 +35,8 @@ import {
 } from "../infra/exec-safe-bin-runtime-policy.js";
 import { listRiskyConfiguredSafeBins } from "../infra/exec-safe-bin-semantics.js";
 import { resolvePluginControlPlaneWorkspace } from "../plugins/control-plane-workspace.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import type { PluginRegistry } from "../plugins/registry-types.js";
 import { collectAgentRosterFindings } from "./audit-agent-roster.js";
 import { collectDeepCodeSafetyFindings } from "./audit-deep-code-safety.js";
 import { collectDeepProbeFindings } from "./audit-deep-probe-findings.js";
@@ -349,36 +350,43 @@ async function collectFilesystemFindings(params: {
 
 async function collectPluginSecurityAuditFindings(
   context: AuditExecutionContext,
+  activeCollectors: PluginRegistry["securityAuditCollectors"],
+  metadataSnapshot: PluginMetadataSnapshot | undefined,
 ): Promise<SecurityAuditFinding[]> {
-  if (!context.loadPluginSecurityCollectors) {
-    return [];
-  }
-  const { getActivePluginRegistry } = await import("../plugins/runtime.js");
-  let collectors = getActivePluginRegistry()?.securityAuditCollectors ?? [];
-  if (collectors.length === 0) {
-    const { applyPluginAutoEnable } = await import("../config/plugin-auto-enable.js");
-    const autoEnabled = applyPluginAutoEnable({
+  const { env } = context;
+  let collectors = activeCollectors;
+  if (metadataSnapshot) {
+    const { resolvePluginRuntimeLoadContext } =
+      await import("../plugins/runtime/load-context.resolve.js");
+    const runtimeContext = resolvePluginRuntimeLoadContext({
       config: context.sourceConfig,
-      env: context.env,
+      activationSourceConfig: context.sourceConfig,
+      env,
+      workspaceDir: context.workspaceDir,
+      metadataSnapshot,
     });
+    const plugins =
+      runtimeContext.config === context.sourceConfig
+        ? metadataSnapshot.index.plugins
+        : (await import("../plugins/installed-plugin-index.js")).projectInstalledPluginIndexPolicy({
+            plugins: metadataSnapshot.index.plugins,
+            config: runtimeContext.config,
+            env,
+          });
     const requestedPluginIds = new Set(
-      normalizeStringEntries([
-        ...Object.keys(autoEnabled.autoEnabledReasons),
-        ...(autoEnabled.config.plugins?.allow ?? []).filter((id) => typeof id === "string"),
-        ...Object.entries(autoEnabled.config.plugins?.entries ?? {})
-          .filter(([, entry]) => entry?.enabled !== false)
-          .map(([id]) => id),
-      ]),
+      plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.pluginId),
     );
     if (context.plugins !== undefined) {
       const { resolveConfiguredChannelPluginIdsAsync } =
         await import("../plugins/channel-plugin-ids.js");
       const auditedChannelPluginIds = new Set(context.plugins.map((plugin) => plugin.id));
       for (const pluginId of await resolveConfiguredChannelPluginIdsAsync({
-        config: autoEnabled.config,
+        config: runtimeContext.config,
         activationSourceConfig: context.sourceConfig,
         workspaceDir: context.workspaceDir,
-        env: context.env,
+        env,
+        manifestRecords: metadataSnapshot.manifestRegistry.plugins,
+        discovery: metadataSnapshot.discovery,
       })) {
         if (auditedChannelPluginIds.has(pluginId)) {
           requestedPluginIds.delete(pluginId);
@@ -391,10 +399,7 @@ async function collectPluginSecurityAuditFindings(
     const snapshot = (
       await import("../plugins/runtime/metadata-registry-loader.js")
     ).loadPluginMetadataRegistrySnapshot({
-      config: autoEnabled.config,
-      activationSourceConfig: context.sourceConfig,
-      env: context.env,
-      workspaceDir: context.workspaceDir,
+      runtimeContext,
       onlyPluginIds: [...requestedPluginIds],
     });
     collectors = snapshot.securityAuditCollectors ?? [];
@@ -405,7 +410,7 @@ async function collectPluginSecurityAuditFindings(
         return await entry.collector({
           config: context.cfg,
           sourceConfig: context.sourceConfig,
-          env: context.env,
+          env,
           stateDir: context.stateDir,
           configPath: context.configPath,
         });
@@ -970,12 +975,15 @@ async function createAuditExecutionContext(
 ): Promise<AuditExecutionContext> {
   const cfg = opts.config;
   const sourceConfig = opts.sourceConfig ?? opts.config;
-  const env = opts.env ?? process.env;
+  const sourceEnv = opts.env ?? process.env;
+  const sourceStateDir = resolveStateDir(sourceEnv);
+  const stateDir = opts.stateDir ?? sourceStateDir;
+  const env =
+    stateDir === sourceStateDir ? sourceEnv : { ...sourceEnv, OPENCLAW_STATE_DIR: stateDir };
   const platform = opts.platform ?? process.platform;
   const includeFilesystem = opts.includeFilesystem !== false;
   const deep = opts.deep === true;
   const deepTimeoutMs = Math.max(250, opts.deepTimeoutMs ?? 5000);
-  const stateDir = opts.stateDir ?? resolveStateDir(env);
   const configPath = opts.configPath ?? resolveConfigPath(env, stateDir);
   const workspaceDir = resolvePluginControlPlaneWorkspace({
     config: cfg,
@@ -1065,15 +1073,30 @@ export async function runSecurityAuditCore(
   const { cfg, env, platform, stateDir, configPath } = context;
   copyConfigResolutionFacts(context.sourceConfig, cfg);
   const auditNonDeep = await import("./audit.nondeep.runtime.js");
+  const activeCollectors =
+    context.loadPluginSecurityCollectors && stateDir === resolveStateDir(process.env)
+      ? ((await import("../plugins/runtime.js")).getActivePluginRegistry()
+          ?.securityAuditCollectors ?? [])
+      : [];
+  const collectorMetadata =
+    context.loadPluginSecurityCollectors && activeCollectors.length === 0
+      ? (await import("../plugins/plugin-metadata-snapshot.js")).loadPluginMetadataSnapshot({
+          config: context.sourceConfig,
+          env,
+          stateDir,
+          workspaceDir: context.workspaceDir,
+        })
+      : undefined;
   const channelMetadata = cfg.channels
-    ? (await import("../plugins/plugin-registry.js"))
-        .loadPluginRegistrySnapshot({
+    ? (
+        (cfg === context.sourceConfig ? collectorMetadata?.registryIndex : undefined) ??
+        (await import("../plugins/plugin-registry.js")).loadPluginRegistrySnapshot({
           config: cfg,
           env,
           stateDir,
           workspaceDir: context.workspaceDir,
         })
-        .plugins.flatMap((plugin) => (plugin.packageChannel ? [plugin.packageChannel] : []))
+      ).plugins.flatMap((plugin) => (plugin.packageChannel ? [plugin.packageChannel] : []))
     : [];
   const channelAudit = await collectConfiguredChannelAudit(context);
   const openInboundPolicies = [
@@ -1087,7 +1110,7 @@ export async function runSecurityAuditCore(
     ...(await auditNonDeep.collectAttackSurfaceSummaryFindings(cfg, openInboundPolicies)),
   );
   findings.push(...collectAgentRosterFindings(context.sourceConfig));
-  findings.push(...auditNonDeep.collectSyncedFolderFindings({ stateDir, configPath }));
+  findings.push(...auditNonDeep.collectSyncedFolderFindings({ cfg, env, stateDir, configPath }));
 
   findings.push(
     ...collectGatewayConfigFindings(cfg, context.sourceConfig, env, {
@@ -1095,7 +1118,11 @@ export async function runSecurityAuditCore(
       gatewayAuthOverride: context.auditGatewayAuthOverride,
     }),
   );
-  findings.push(...(await collectPluginSecurityAuditFindings(context)));
+  if (context.loadPluginSecurityCollectors) {
+    findings.push(
+      ...(await collectPluginSecurityAuditFindings(context, activeCollectors, collectorMetadata)),
+    );
+  }
   findings.push(...collectElevatedFindings(cfg));
   findings.push(...collectGlobalAndAgentToolsBySenderFindings(cfg));
   findings.push(

@@ -691,11 +691,9 @@ describe("session activity automation grouping", () => {
 });
 
 describe("session activity live status", () => {
-  it("shows status and inspector links only for exact active observer membership", () => {
+  it("shows the live headline only for exact active observer membership", () => {
     const now = Date.now();
     const owner = { id: "owner", label: "Owner" };
-    const input = props();
-    input.context = { ...input.context, basePath: "/control" };
     const digest = (runId: string) => ({
       headline: "  Waiting on a fake approval  ",
       health: "waiting-on-user" as const,
@@ -718,10 +716,7 @@ describe("session activity live status", () => {
         ...(key === "Inactive run" ? { status: "running" } : {}),
       }),
     );
-    show({ context: input.context, rows });
-    expect(
-      Array.from(all(".activity-feed__inspect-run"), (link) => link.getAttribute("href")),
-    ).toEqual(["/control/activity?view=run&run=digest%20run%3Aa%2Fb"]);
+    show({ rows });
     const active = find(sessionSelector("Digest run"))!;
     expect(find(".session-row__spinner", active)).not.toBeNull();
     const recap = find('[data-activity-recap="Digest run"]')!;
