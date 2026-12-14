@@ -531,7 +531,11 @@ export function applyExtraParamsToAgent(
     nativeWebSearchPolicyContext?: NativeWebSearchToolPolicyParams;
     resolveOutputTokens?: TransportStream["resolveOutputTokens"];
   },
-) {
+): {
+  effectiveExtraParams: Record<string, unknown>;
+  nativeWebSearchAllowedByToolPolicy: boolean | undefined;
+  resolveOutputTokens?: TransportStream["resolveOutputTokens"];
+} {
   const selectedModel = { provider, modelId };
   const providerRuntimeHandle = ensureProviderRuntimePluginHandle({
     ...selectedModel,
