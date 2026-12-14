@@ -79,7 +79,11 @@ it.each<[string, string[]]>([
 
 it("keeps an unsendable link beside a sent attachment at its authored position", async () => {
   expect(
-    await display(`[Page](${page}) [Data](${data})`, { [page]: "unsupported-format" }, { [data]: sentData }),
+    await display(
+      `[Page](${page}) [Data](${data})`,
+      { [page]: "unsupported-format" },
+      { [data]: sentData },
+    ),
   ).toEqual([{ type: "text", text: `[Page](${page})` }, sentData]);
 });
 

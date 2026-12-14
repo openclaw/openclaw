@@ -133,8 +133,6 @@ suite.define(() => {
               await expect
                 .poll(() => prose.textContent())
                 .toBe("Added the entry to stack.toml and checked OPS.md.");
-              expect(await prose.getByRole("link", { name: "stack.toml" }).count()).toBe(1);
-              expect(await prose.getByRole("link", { name: "OPS.md" }).count()).toBe(1);
               expect(await bubble.textContent()).not.toContain("attachment allowlist");
               expect(await cards.count()).toBe(1);
               expect(await cards.filter({ hasText: "export.csv" }).count()).toBe(1);

@@ -8,7 +8,8 @@ function scanFileLinks(text: string, keepFileLink?: (destination: string) => boo
   const spans: Array<(typeof links)[number] & { fileLink: true; keep: boolean }> = [];
   let index = 0;
   while (index < links.length) {
-    const lineStart = text.lastIndexOf("\n", expectDefined(links[index], "file link").start - 1) + 1;
+    const lineStart =
+      text.lastIndexOf("\n", expectDefined(links[index], "file link").start - 1) + 1;
     const group: typeof links = [];
     let lineEnd = text.length;
     let cursor = lineStart;
