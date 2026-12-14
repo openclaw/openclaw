@@ -186,8 +186,8 @@ struct ChatModelAccountPage: View {
                 .accessibilityAddTraits(.isHeader)
             }
         }
-        .modifier(ChatSafeAreaBar(edge: .bottom) { self.removeBar })
         .accessibilityIdentifier("model-auth-account")
+        .modifier(ChatSafeAreaBar(edge: .bottom) { self.removeBar })
         .task { await self.owner.open(self.viewModel) }
     }
 
