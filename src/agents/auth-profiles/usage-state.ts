@@ -470,6 +470,7 @@ export function resolveProfilesUnavailableReason(params: {
   store: AuthProfileStore;
   profileIds: string[];
   now?: number;
+  forModel?: string;
 }): AuthProfileFailureReason | null {
   const now = params.now ?? Date.now();
   const scores = new Map<AuthProfileFailureReason, number>();
@@ -481,7 +482,8 @@ export function resolveProfilesUnavailableReason(params: {
   };
 
   for (const profileId of params.profileIds) {
-    const stats = readAuthProfileUsageStats(params.store, profileId);
+    const usage = readAuthProfileUsageStats(params.store, profileId);
+    const stats = usage && selectModelCooldown(usage, params.forModel);
     if (!stats) {
       continue;
     }
@@ -496,13 +498,13 @@ export function resolveProfilesUnavailableReason(params: {
       continue;
     }
 
-    if (isActiveUnusableWindow(stats.blockedUntil, now)) {
+    if (isBlockedWindowActiveForModel(stats, now, params.forModel)) {
       addScore("rate_limit", 1_000);
       continue;
     }
 
     const cooldownActive = isActiveUnusableWindow(stats.cooldownUntil, now);
-    if (!cooldownActive) {
+    if (!cooldownActive || isCooldownScopedToDifferentModel(stats, params.forModel)) {
       continue;
     }
 

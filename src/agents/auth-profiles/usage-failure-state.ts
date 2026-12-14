@@ -88,9 +88,12 @@ function combineModelCooldowns(existing: ProfileUsageStats, now: number, incomin
     return undefined;
   }
   const active = readModelCooldowns(existing).filter((entry) => entry.at > now);
+  if (!active.length) {
+    return undefined;
+  }
   if (
-    !active.length ||
-    (incoming.reason !== "rate_limit" && !active.some((entry) => entry.reason === "rate_limit"))
+    incoming.reason === "model_not_found" &&
+    active.every((entry) => entry.reason === "model_not_found")
   ) {
     return undefined;
   }

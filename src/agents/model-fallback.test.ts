@@ -1266,6 +1266,34 @@ describe("runWithModelFallback", () => {
     expect(classifyResult).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the candidate cooldown reason for a rate-limited fallback", async () => {
+    const now = Date.now();
+    const dir = installAuthStore(
+      apiKeyStore(["anthropic"], {
+        "anthropic:default": {
+          cooldownUntil: now + 60_000,
+          cooldownModel: "missing",
+          cooldownReason: "model_not_found",
+          otherModelCooldowns: [
+            { model: "claude-sonnet-4-5", at: now + 10_000, reason: "rate_limit" },
+          ],
+        },
+      }),
+    );
+    const run = recoverAfter(new Error("Request timed out"), "recovered");
+    const result = await runWithModelFallback({
+      ...configuredFallback("openai/gpt-4.1-mini", ["anthropic/claude-sonnet-4-5"]),
+      run,
+      agentDir: dir,
+    });
+    expect(result.result).toBe("recovered");
+    expect(run.mock.calls[1]).toMatchObject([
+      "anthropic",
+      "claude-sonnet-4-5",
+      { allowTransientCooldownProbe: true },
+    ]);
+  });
+
   it("limits cooldown probes to one per provider before moving to cross-provider fallback", async () => {
     const dir = installAuthStore(
       apiKeyStore(["anthropic"], {
