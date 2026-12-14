@@ -41,7 +41,7 @@ const catalog = {
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
       recallUnavailable:
-        "Couldn’t load your previous message. Open Search in the sidebar to find it.",
+        "Couldn’t load your previous message. When you’re online, open Search in the sidebar.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
