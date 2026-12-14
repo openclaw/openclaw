@@ -407,4 +407,10 @@ it("previews a local SHA downgrade against the serving release on an untracked b
     targetVersion: "2026.9.3",
     downgradeRisk: true,
   });
+  const tree = await git(fixture.root, "rev-parse", `${sha}^{tree}`);
+  await updateCommand({ dryRun: true, json: true, restart: false, sha: tree });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    targetVersion: null,
+    failures: [{ reason: "target-metadata-preflight" }],
+  });
 });

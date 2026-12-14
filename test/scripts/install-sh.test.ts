@@ -3476,7 +3476,12 @@ NATIVE
   }
   else if (action === "config") console.log(home + "/.openclaw/openclaw.json");
   else if (action === "--version") console.log("OpenClaw 2026.12.8");
-  else if (action === "update" && option === "status" && process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED === "1") process.exit(0);
+  else if (action === "update" && option === "status" && process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED === "1") {
+    const env = process.env;
+    if (env.OPENCLAW_PROFILE !== "repair" || env.OPENCLAW_STATE_DIR !== home + "/service state" ||
+        env.OPENCLAW_CONFIG_PATH !== home + "/service state/openclaw.json") throw Error("status targeted the installer profile");
+    console.log(JSON.parse(fs.readFileSync(env.OPENCLAW_STATE_DIR + "/git-install/releases/.trial")).phase);
+  }
   else if (action === "update" && option === "--sha" && process.argv.includes("--no-restart")) {
     if (process.env.EXPECT_PROFILE && (process.env.OPENCLAW_PROFILE !== "repair" || process.cwd() !== home + "/settings")) {
       throw Error("Updater lost the saved profile or working directory");
@@ -3602,7 +3607,9 @@ CLI
       rm prepared "$prefix/releases/.trial"
       cp service-env.json matching-profile.json
       node -e 'const env=require("./service-env.json"); delete env.OPENCLAW_PROFILE; require("fs").writeFileSync("service-env.json",JSON.stringify(env))'
-      EXPECT_PROFILE=1 prepare_stopped_git_gateway node "$PWD/linked"
+      node -e 'const s=require("./status.json");s.service.runtime.status="unknown";require("fs").writeFileSync("unknown.json",JSON.stringify(s))'
+      gateway_status_before="$PWD/unknown.json" EXPECT_PROFILE=1 prepare_stopped_git_gateway node "$PWD/linked"
+      test -s prepared || { echo "skipped confirmed stopped Gateway"; exit 1; }
       test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
       mv matching-profile.json service-env.json
       rm "$release/src/update/git-reinstall.ts"
@@ -3645,11 +3652,13 @@ CLI
       cp resident.mjs "$prefix/openclaw-launcher.mjs"
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
       mv saved/node saved/away
+      node -e 'const env=require("./service-env.json"); delete env.OPENCLAW_PROFILE; env.EXTRA_SETTING="private-value"; require("fs").writeFileSync("service-env.json",JSON.stringify(env))'
       rm -f "$wrapper"
       if prepare_stopped_git_gateway node "$PWD/linked" > no-runtime.log 2>&1; then echo "accepted missing runtime"; exit 1; fi
       diagnostic="$(sed -n 's/^Run: //p' no-runtime.log)"
-      [[ "$diagnostic" == *" update status" ]] || { cat no-runtime.log; exit 1; }
-      bash -c "$diagnostic"
+      [[ "$diagnostic" == *" update status"* && "$diagnostic" != *private-value* ]] || exit 1
+      OPENCLAW_PROFILE=other OPENCLAW_STATE_DIR="$HOME/.openclaw" bash -c "$diagnostic" > recovered
+      grep -Fxq committed recovered
       mv saved/away saved/node
       prepare_stopped_git_gateway node "$PWD/linked"
       printf '{"pending":false,"attempts":1,"previous":"%s","target":"%s","buildId":"selected-build"}' "$HOME/former-package" "$release" > "$prefix/releases/.trial"

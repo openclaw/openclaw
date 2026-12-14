@@ -34,7 +34,6 @@ import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
 import { isInboundPathAllowed, kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
-import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { resolveTextChunkLimit, type GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import {
@@ -94,6 +93,7 @@ import {
   warnGroupAllowlistDropPerChatOnce,
   warnGroupAllowlistMisconfigOnce,
 } from "./group-allowlist-warnings.js";
+import { createIMessageGroupHistory } from "./group-history.js";
 import {
   IMESSAGE_RECOVERY_MAX_AGE_MS,
   IMESSAGE_RECOVERY_MAX_ROWS,
@@ -212,7 +212,8 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   const historyLimit = resolvePromptHistoryLimit(
     imessageCfg.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
   );
-  const groupHistories = new Map<string, HistoryEntry[]>();
+  const groupHistory = createIMessageGroupHistory();
+  const groupHistories = groupHistory.histories;
   const sentMessageCache = createSentMessageCache();
   const selfChatCache = new SelfChatCache();
   const loopRateLimiter = createLoopRateLimiter();
@@ -387,20 +388,25 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           }
           try {
             if (admissionLifecycle.abortSignal.aborted) {
+              groupHistory.release(entries);
               await abandon();
               return;
             }
             const combined = combineIMessagePayloads(entries.map((entry) => entry.message));
             await handleMessageNow(combined, admissionLifecycle);
+            groupHistory.release(entries, true);
             await settle();
           } catch (err) {
+            groupHistory.release(entries);
             await abandon();
             runtime.error?.(`imessage: inbound dispatch failed: ${String(err)}`);
           }
         },
       });
     },
-    onError: (err) => {
+    onCancel: groupHistory.release,
+    onError: (err, entries) => {
+      groupHistory.release(entries);
       runtime.error?.(`imessage debounce flush failed: ${String(err)}`);
     },
   });
@@ -774,7 +780,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         : undefined;
     // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
     const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"];
-    const { ctxPayload, chatTarget, imessageTo } = await buildIMessageInboundContext({
+    const { ctxPayload, chatTarget, imessageTo, historyRows } = await buildIMessageInboundContext({
       cfg,
       accountService: imessageCfg.service,
       decision: contextDecision,
@@ -960,6 +966,15 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
             onSettled: () => stopEarlyDirectTyping?.(),
           },
           replyOptions: {
+            pendingGroupHistory:
+              decision.historyKey && historyRows?.length && ctxPayload.InboundHistory
+                ? groupHistory.pending(
+                    decision.historyKey,
+                    historyRows,
+                    ctxPayload.InboundHistory,
+                    historyLimit,
+                  )
+                : undefined,
             ...(ingressLifecycle ? bindIngressLifecycleToReplyOptions(ingressLifecycle) : {}),
             disableBlockStreaming:
               typeof configuredBlockStreaming === "boolean" ? !configuredBlockStreaming : undefined,
@@ -1021,6 +1036,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   };
 
   const ingress = createIMessageDurableIngress({
+    groupHistory,
     accountId: accountInfo.accountId,
     runtime,
     dispatchPriority: async (message, _lifecycle, receivedAt, provenance) => {
