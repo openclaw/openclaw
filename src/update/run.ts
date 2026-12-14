@@ -569,7 +569,7 @@ export async function prepareUpdate(params: {
         );
       }
       await verifyServingRelease(serving);
-      releaseRoot = staging ? await publishStaging(staging) : prepared.releaseRoot;
+      releaseRoot = await publishStaging(staging);
       staging = undefined;
       if (target.kind === "git") {
         const repaired = await runCommandWithTimeout(

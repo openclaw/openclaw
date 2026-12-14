@@ -47,7 +47,8 @@ and live-authority gates.
   Shared publication verifies signatures before checkout/evidence download,
   including recovery/republishing; lightweight, unsigned, and unverified tags
   are ineligible. Recover historical unsigned releases with a new signed version.
-- Never replace published npm versions or tags; fixes get new versions.
+- Never replace published versions or their tags; fixes get new versions.
+  Before publication, a release owner may authorize moving a tag or recreating one a human deleted.
   Retired alpha-only versions do not advance regular numbering.
 
 ## Release cadence
