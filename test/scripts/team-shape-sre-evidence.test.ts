@@ -337,7 +337,7 @@ it("retains a known root-quiescence breach without enough samples for a slope", 
   });
   expect(rows.find((row) => row.id.startsWith("T5"))?.verdict).toBe("FAIL");
 });
-it.each([false, true])(
+it.for([false, true])(
   "writes evidence only after preparation and measured controls (prepare: %s)",
   async (prepare, { signal }) => {
     const root = temporary.make("preload-ipc-");

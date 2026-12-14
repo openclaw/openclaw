@@ -74,7 +74,7 @@ it("preserves existing sessions when seeding offline replay history", async ({ s
   });
 });
 
-it.each([
+it.for([
   { name: "probe-only", args: ["--usability-probes"] },
   { name: "storm-only", args: ["--refused-call-storm-preset", "workboard-forbidden"] },
 ])(

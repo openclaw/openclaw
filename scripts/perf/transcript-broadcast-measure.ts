@@ -6824,7 +6824,7 @@ try {
     }
   }
   const initialMemoryCollected = reasoningScenario && (!soakScenario || !values.allocations);
-  const initialRetainedResources = reasoningScenario
+  let initialRetainedResources = reasoningScenario
     ? await readGatewayResources(gateway, {
         includeWorkers: true,
         collectGarbage: initialMemoryCollected,
@@ -6931,6 +6931,12 @@ try {
   const warmStartReleasedAtEpochMs = Date.now();
   if (srePreload?.mode === "heap-limit") {
     await controlSrePreload(gateway, "prepare");
+    initialRetainedResources = reasoningScenario
+      ? await readGatewayResources(gateway, {
+          includeWorkers: true,
+          collectGarbage: initialMemoryCollected,
+        })
+      : undefined;
   }
   if (values["team-stress"]) {
     await controlTeamStressTelemetry(gateway, "start");
