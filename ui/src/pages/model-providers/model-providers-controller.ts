@@ -1,14 +1,14 @@
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ModelsProbeResult } from "../../api/types.ts";
+import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
-import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
+import { canonicalModelAuthProviderId, modelAccountLabel } from "../../lib/model-auth.ts";
 import * as modelCatalog from "../../lib/model-catalog-store.ts";
 import {
   projectGateway,
@@ -55,7 +55,6 @@ export function createModelProviders(
   inputs: { readonly routeData?: ModelProvidersRouteData; readonly loaderPending?: boolean },
 ) {
   const [providerQuery, setProviderQuery] = createSignal("");
-  const [addProviderOpen, setAddProviderOpen] = createSignal(false);
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
   const agents = projectAgents(context.agents);
   const gatewayState = projectGateway(context.gateway);
@@ -70,7 +69,7 @@ export function createModelProviders(
     keyDraft: "",
     profileOrders: {},
     profileNamePreviews: {},
-    addProviderId: "",
+    addProvider: null,
     addProviderKey: "",
     addStartChat: null,
     defaultsDraft: null,
@@ -245,6 +244,12 @@ export function createModelProviders(
       }
     },
   });
+  function openApiKey(provider: string, profile?: ModelAuthStatusProfile) {
+    state.addProvider = { provider, profile };
+    state.addProviderKey = "";
+    state.addStartChat = null;
+    setMessage("add", null);
+  }
   const login = createModelProviderLogin({
     getScope: () => {
       projection.read();
@@ -260,13 +265,7 @@ export function createModelProviders(
       };
     },
     canStart: canMutate,
-    onApiKey: (provider) => {
-      state.addProviderId = provider;
-      state.addProviderKey = "";
-      state.addStartChat = null;
-      setAddProviderOpen(true);
-      setMessage("add", null);
-    },
+    onApiKey: openApiKey,
     canContinue: () => mutationBlockedReason() === null,
     refresh: (providerId) => refresh("replacement", providerId),
   });
@@ -339,11 +338,19 @@ export function createModelProviders(
         return;
       }
       syncConfig();
+      if (
+        pendingConnection?.keyProfile &&
+        (pendingConnection.agentId !== state.selectedAgentId ||
+          !gateway.isRouteDataCurrent(pendingConnection))
+      ) {
+        pendingConnection = null;
+      }
       const connect = connectAction(
         pendingConnection,
         login,
         catalogSearch,
         state.data?.authStatus,
+        openApiKey,
       );
       if (connect && state.data && canMutate() && !core.loading) {
         pendingConnection = null;
@@ -352,6 +359,7 @@ export function createModelProviders(
         const query = new URLSearchParams(search);
         if (query.get("connect") === "1" && query.has("provider")) {
           query.delete("connect");
+          query.delete("keyProfile");
           context.replace("model-providers", { search: `?${query}`, hash });
         }
       }
@@ -486,8 +494,7 @@ export function createModelProviders(
     closeKeyEditor();
     profileActions.cancelLogout();
     profileActions.resetOrders();
-    setAddProviderOpen(false);
-    state.addProviderId = "";
+    state.addProvider = null;
     state.addProviderKey = "";
     state.addStartChat = null;
   }
@@ -560,7 +567,6 @@ export function createModelProviders(
     refresh: () => refresh("replacement"),
     setBusy,
     setMessage,
-    setAddProviderOpen,
   });
   const { closeKeyEditor, mutateApiKey, saveDefaults } = configActions;
 
@@ -681,8 +687,11 @@ export function createModelProviders(
       keyDraft: state.keyDraft,
       profileOrders: state.profileOrders,
       profileNamePreviews: state.profileNamePreviews,
-      addProviderOpen: addProviderOpen(),
-      addProviderId: state.addProviderId,
+      addProviderOpen: state.addProvider !== null,
+      addProviderId: state.addProvider?.provider ?? "",
+      ...(state.addProvider?.profile && {
+        addProviderAccount: modelAccountLabel(state.addProvider.profile),
+      }),
       addProviderKey: state.addProviderKey,
       onRefresh: () =>
         void (rosterError

@@ -1,6 +1,10 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
-import type { ModelAuthStatusResult, ProviderLoginOption } from "../../api/types.ts";
+import type {
+  ModelAuthStatusProfile,
+  ModelAuthStatusResult,
+  ProviderLoginOption,
+} from "../../api/types.ts";
 import {
   formatRawProviderLabel,
   providerDisplayLabel,
@@ -8,7 +12,7 @@ import {
 import { t } from "../../i18n/index.ts";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
-import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
+import { canonicalModelAuthProviderId, needsAccountReconnect } from "../../lib/model-auth.ts";
 import { buildModelProviderCards } from "./data.ts";
 import { hasProviderAccounts } from "./profiles-view.tsx";
 
@@ -115,7 +119,7 @@ export function buildLoginProviders({
 
 type ModelConnectionIntent = Pick<
   import("./route.ts").ModelProvidersRouteData,
-  "connect" | "pluginId" | "provider"
+  "connect" | "pluginId" | "provider" | "keyProfile"
 >;
 
 export function pendingModelConnection<T extends ModelConnectionIntent>(
@@ -125,6 +129,7 @@ export function pendingModelConnection<T extends ModelConnectionIntent>(
 ): T | null {
   return next.connect !== previous?.connect ||
     next.pluginId !== previous?.pluginId ||
+    next.keyProfile !== previous?.keyProfile ||
     next.provider !== previous?.provider
     ? next.connect
       ? next
@@ -137,15 +142,28 @@ export function connectAction(
   login: Pick<import("./login-controller.ts").ModelProviderLogin, "busy" | "open">,
   search: HTMLInputElement | undefined,
   authStatus: ModelAuthStatusResult | null | undefined,
+  openApiKey: (provider: string, profile: ModelAuthStatusProfile) => void,
 ): (() => void) | undefined {
   if (!intent) {
     return undefined;
   }
   const { pluginId, provider: providerId } = intent;
-  if (pluginId) {
+  if (intent.keyProfile !== undefined) {
+    if (login.busy || !authStatus) {
+      return undefined;
+    }
+    for (const provider of authStatus.providers) {
+      if (canonicalModelAuthProviderId(provider.provider) !== providerId) {
+        continue;
+      }
+      const profile = provider.profiles.find((entry) => entry.profileId === intent.keyProfile);
+      if (profile?.type === "api_key" && needsAccountReconnect(profile)) {
+        return () => openApiKey(provider.authProvider || provider.provider, profile);
+      }
+    }
+  } else if (pluginId) {
     return login.busy ? undefined : () => void login.open(undefined, { pluginId });
-  }
-  if (providerId) {
+  } else if (providerId) {
     const provider = canonicalModelAuthProviderId(providerId);
     const groups = buildLoginProviders({ authStatus, allowQuickApiKey: true });
     const group =

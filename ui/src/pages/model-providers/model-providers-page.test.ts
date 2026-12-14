@@ -826,6 +826,41 @@ describe("ModelProvidersPage agent scope", () => {
     expect(page.view.props.messages.openai).toBeUndefined();
   });
 
+  it("replaces only the rejected key named in a reconnect notice", async () => {
+    const { context, request } = createHarness("main");
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const data = createApiKeyProviderData();
+    const keyProfile = "openai:studio";
+    data.authStatus!.providers[0]!.profiles.push({
+      profileId: keyProfile,
+      type: "api_key",
+      status: "static",
+      displayName: "Studio",
+      reconnectRequired: true,
+    });
+    page.routeData = {
+      ...createEmptyModelProvidersRouteData(context),
+      connect: true,
+      provider: "openai",
+      keyProfile,
+    };
+    publishRouteData(page, data);
+    const editor = "[data-models-key-dialog]";
+    await waitForSolid(() => expect(page.querySelector(editor)?.textContent).toContain("Studio"));
+    page.view.props.onAddProviderKeyChange("synthetic-replacement");
+    await page.updateComplete;
+    page.querySelector<HTMLButtonElement>(`${editor} button.primary`)!.click();
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith("models.authSetApiKey", {
+        provider: "openai",
+        agentId: "main",
+        profileId: keyProfile,
+        apiKey: "synthetic-replacement",
+      }),
+    );
+  });
+
   it("keeps a replacement agent's matching add-provider draft after a saved key response", async () => {
     const { settingsAgentSelection, context, notifySelection, runtimeConfig, request } =
       createHarness("main");

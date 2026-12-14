@@ -5,7 +5,8 @@ import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-atte
 import { clampText, formatTimeAgo } from "../lib/format.ts";
 import {
   hasRoutineOAuthExpiry,
-  isOAuthRefreshPending,
+  modelAccountLabel,
+  needsAccountReconnect,
   listEffectiveModelAuthProviders,
 } from "../lib/model-auth.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
@@ -38,8 +39,9 @@ export function buildSidebarAttentionEntries(params: {
     account: string | undefined,
     signature: string,
     type: ModelAuthStatusProfile["type"],
-    personal: boolean,
+    sharedProfileId?: string,
   ) => {
+    const personal = !sharedProfileId;
     const { status, label: actionLabel } = accountRecovery(type);
     entries.push({
       type: "attention",
@@ -59,7 +61,11 @@ export function buildSidebarAttentionEntries(params: {
         routeId: personal ? "profile" : "model-providers",
         search: personal
           ? routeSearch({ reconnect: provider })
-          : routeSearch({ provider, connect: "1" }),
+          : routeSearch({
+              provider,
+              connect: "1",
+              keyProfile: type === "api_key" ? sharedProfileId : undefined,
+            }),
       },
       ...(!personal && {
         inlineAction: {
@@ -77,7 +83,6 @@ export function buildSidebarAttentionEntries(params: {
       personal.account,
       JSON.stringify([personal.provider, personal.linkedAt]),
       personal.type,
-      true,
     );
   }
   if (params.canManageProviders === false) {
@@ -94,19 +99,14 @@ export function buildSidebarAttentionEntries(params: {
       if (profile.reasonCode === "setup_inactive") {
         continue;
       }
-      if (
-        !profile.externallyManaged &&
-        profile.source !== "external" &&
-        (profile.reconnectRequired ||
-          (profile.status === "expired" && !isOAuthRefreshPending(profile)))
-      ) {
+      if (needsAccountReconnect(profile)) {
         reconnect(
           provider.provider,
           provider.displayName,
-          profile.email || profile.displayName || profile.profileId,
+          modelAccountLabel(profile),
           `${signature}\n${profile.profileId}`,
           profile.type,
-          false,
+          profile.profileId,
         );
         reconnectShown = true;
       } else {

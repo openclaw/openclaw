@@ -51,7 +51,11 @@ function AddProvider(props: ModelProvidersViewProps) {
   return (
     <Show when={props.addProviderOpen}>
       <openclaw-modal-dialog
-        label={t("modelProviders.add.title")}
+        label={t(
+          props.addProviderAccount
+            ? "modelProviders.apiKey.replaceNamed"
+            : "modelProviders.add.title",
+        )}
         onModal-cancel={(event: Event) => {
           event.preventDefault();
           if (!busy()) {
@@ -64,6 +68,7 @@ function AddProvider(props: ModelProvidersViewProps) {
             <h2 class="oc-dialog__title">
               <ModelProviderIcon provider={props.addProviderId} class="model-providers__icon" />{" "}
               {provider()?.displayName ?? displayLabel(props.addProviderId)}
+              <Show when={props.addProviderAccount}>{(name) => <> · {name()}</>}</Show>
             </h2>
             <IconButton
               size={28}
@@ -105,7 +110,11 @@ function AddProvider(props: ModelProvidersViewProps) {
                     ? t("modelProviders.apiKey.checking")
                     : busy()
                       ? t("modelProviders.saving")
-                      : t("modelProviders.add.save")}
+                      : t(
+                          props.addProviderAccount
+                            ? "modelProviders.apiKey.replaceNamed"
+                            : "modelProviders.add.save",
+                        )}
                 </button>
               }
             >

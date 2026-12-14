@@ -357,6 +357,7 @@ export async function runModelProviderApiKeyMutation(
     client: GatewayBrowserClient;
     agentId: string;
     provider: string;
+    profileId?: string;
     apiKey: string;
     success: string;
   },
@@ -370,7 +371,11 @@ export async function runModelProviderApiKeyMutation(
         if (client !== params.client) {
           throw new Error(t("modelProviders.requestFailed"));
         }
-        const target = { provider: params.provider, agentId: params.agentId };
+        const target = {
+          provider: params.provider,
+          agentId: params.agentId,
+          ...(params.profileId && { profileId: params.profileId }),
+        };
         const receipt = await client.request<{
           warning?: string;
           billingRouteWarnings?: string[];

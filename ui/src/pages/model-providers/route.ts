@@ -12,6 +12,7 @@ export type ModelProvidersRouteData = {
   agentId: string | null;
   selectionIntentRevision: number;
   connect?: boolean;
+  keyProfile?: string;
   firstRun?: boolean;
   provider?: string;
   pluginId?: string;
@@ -45,6 +46,7 @@ async function loadModelProvidersRouteData(
     gatewaySnapshot,
     selectionIntentRevision,
     connect,
+    keyProfile: connect ? (search.get("keyProfile") ?? undefined) : undefined,
     firstRun,
     provider,
     ...(pluginId ? { pluginId } : {}),

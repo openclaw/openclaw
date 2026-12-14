@@ -326,7 +326,7 @@ describe("sidebar attention source publication", () => {
         action: {
           kind: "navigate",
           routeId: "model-providers",
-          search: "?provider=openai&connect=1",
+          search: "?provider=openai&connect=1&keyProfile=openai%3Astudio",
         },
       },
     ]);
