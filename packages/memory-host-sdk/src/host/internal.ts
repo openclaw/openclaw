@@ -3,6 +3,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { detectMime } from "@openclaw/media-core/mime";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { Minimatch, type MinimatchOptions } from "minimatch";
@@ -73,8 +74,6 @@ function ensureMemoryHostDir(dir: string): string {
 
 export { ensureMemoryHostDir as ensureDir };
 
-// File discovery skips non-regular entries. Keep the same rule when a listed
-// file changes before its index entry is built, or one path can abort the sync.
 async function statEnumerableMemoryFile(absPath: string): Promise<fsSync.Stats | null> {
   try {
     const stat = await fs.lstat(absPath);
@@ -99,11 +98,22 @@ function expandHomePath(value: string): string {
 
 type NormalizedExtraMemoryPath = { path: string; pattern?: string; evergreen?: true };
 
-// Parsed patterns live only as long as their configured scan/read entry.
+const memoryGlobOptions: MinimatchOptions = {
+  dot: false,
+  nonegate: true,
+  nocomment: true,
+  windowsPathsNoEscape: true,
+  optimizationLevel: 2,
+  platform: "linux",
+  nocase: process.platform === "win32" || process.platform === "darwin",
+  nocaseMagicOnly: true,
+};
+
 const extraMemoryPathMatchers = new WeakMap<
   NormalizedExtraMemoryPath,
   { file: Minimatch; directories?: Minimatch[] }
 >();
+const excludePathMatchers = new WeakMap<readonly string[], Minimatch[]>();
 
 export function normalizeExtraMemoryPathEntries(
   workspaceDir: string,
@@ -152,30 +162,19 @@ export function matchesExtraMemoryPathEntry(
     const normalizedRelativePath = relativePath.replaceAll(path.sep, "/");
     let matchers = extraMemoryPathMatchers.get(entry);
     if (!matchers || matchers.file.pattern !== entry.pattern) {
-      const matcherOptions: MinimatchOptions = {
-        dot: false,
-        nonegate: true,
-        nocomment: true,
-        windowsPathsNoEscape: true,
-        optimizationLevel: 2,
-        // Configured globs use slash-separated relative paths on every host.
-        platform: "linux",
-        nocase: process.platform === "win32" || process.platform === "darwin",
-        nocaseMagicOnly: true,
-      };
       const segments = entry.pattern.split("/");
       const conservative =
         /[{[(]/.test(entry.pattern) ||
         segments.some((segment) => segment === "." || segment === "..");
       const parentCount = segments.at(-1) === "**" ? segments.length : segments.length - 1;
       matchers = {
-        file: new Minimatch(entry.pattern, matcherOptions),
-        // Prefix matches preserve dot rules; partial matches can enter hidden directories.
+        file: new Minimatch(entry.pattern, memoryGlobOptions),
         directories: conservative
           ? undefined
           : Array.from(
               { length: parentCount },
-              (_, index) => new Minimatch(segments.slice(0, index + 1).join("/"), matcherOptions),
+              (_, index) =>
+                new Minimatch(segments.slice(0, index + 1).join("/"), memoryGlobOptions),
             ),
       };
       extraMemoryPathMatchers.set(entry, matchers);
@@ -187,6 +186,34 @@ export function matchesExtraMemoryPathEntry(
   } catch {
     return false;
   }
+}
+
+export function shouldSkipMemorySearchPath(params: {
+  workspaceDir: string;
+  absPath: string;
+  excludePaths?: readonly string[];
+}): boolean {
+  const relative = path.relative(params.workspaceDir, params.absPath);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return false;
+  }
+  const normalized = relative.replaceAll(path.sep, "/");
+  if (normalized === "memory/dreaming" || normalized.startsWith("memory/dreaming/")) {
+    return true;
+  }
+  if (!params.excludePaths?.length) {
+    return false;
+  }
+  let matchers = excludePathMatchers.get(params.excludePaths);
+  if (!matchers) {
+    matchers = params.excludePaths.map((pattern) => new Minimatch(pattern, memoryGlobOptions));
+    excludePathMatchers.set(params.excludePaths, matchers);
+  }
+  return matchers.some(
+    (matcher) =>
+      (matcher.pattern.endsWith("/**") && normalized === matcher.pattern.slice(0, -3)) ||
+      matcher.match(normalized),
+  );
 }
 
 export function isMemoryPath(relPath: string): boolean {
@@ -278,7 +305,6 @@ async function collectMemoryFilesFromDir(
   }
   // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private path array.
   const paths = scan.entries.map((entry) => entry.path).sort();
-  // One directory can contain more paths than a single function call accepts.
   for (const file of paths) {
     files.push(file);
   }
@@ -289,16 +315,18 @@ export async function listMemoryFiles(
   extraPaths?: MemoryExtraPath[],
   multimodal?: MemoryMultimodalSettings,
   onSkippedSymlinkRoot?: (root: string) => void,
+  excludePaths?: readonly string[] | false,
 ): Promise<string[]> {
   const result: string[] = [];
   const memoryDir = path.join(workspaceDir, "memory");
 
   const shouldSkipWorkspaceMemoryPath = (absPath: string): boolean =>
-    shouldSkipRootMemoryAuxiliaryPath({ workspaceDir, absPath });
+    shouldSkipRootMemoryAuxiliaryPath({ workspaceDir, absPath }) ||
+    (excludePaths !== false && shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths }));
 
   const addMarkdownFile = async (absPath: string) => {
     const stat = await scanMemorySource(absPath, () => statEnumerableMemoryFile(absPath));
-    if (!stat || !absPath.endsWith(".md")) {
+    if (!stat || !absPath.endsWith(".md") || shouldSkipWorkspaceMemoryPath(absPath)) {
       return;
     }
     result.push(absPath);
@@ -314,7 +342,6 @@ export async function listMemoryFiles(
   try {
     const dirStat = await scanMemorySource(memoryDir, () => fs.lstat(memoryDir));
     if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
-      // Default memory roots stay Markdown-only; multimodal discovery is an extraPaths opt-in.
       await collectMemoryFilesFromDir(memoryDir, result, undefined, shouldSkipWorkspaceMemoryPath);
     }
   } catch (error) {
@@ -365,7 +392,6 @@ export async function listMemoryFiles(
   if (result.length <= 1) {
     return result;
   }
-  // Bound filesystem pressure; deduplicate in discovery order, not completion order.
   const canonicalPaths = await runWithConcurrency(
     result.map((entry) => () => fs.realpath(entry).catch(() => entry)),
     4,
@@ -383,12 +409,18 @@ export async function listMemoryFiles(
   return deduped;
 }
 
-async function readIndexingFile(read: () => ReturnType<typeof readRegularFile>, label: string) {
+async function readIndexingFile(params: Parameters<typeof readRegularFile>[0], label: string) {
   try {
-    return await retryTransientMemoryRead(read, label);
+    return await retryTransientMemoryRead(() => readRegularFile(params), label);
   } catch (error) {
     if (isFileMissingError(error)) {
       return null;
+    }
+    if (error instanceof FsSafeError && error.code === "path-mismatch") {
+      const missing = await fs.lstat(params.filePath).then(() => false, isFileMissingError);
+      if (missing) {
+        return null;
+      }
     }
     throw error;
   }
@@ -410,17 +442,15 @@ export async function buildFileEntry(
     return null;
   }
   const read = await readIndexingFile(
-    () =>
-      readRegularFile({
-        filePath: absPath,
-        maxBytes: modality ? multimodalSettings.maxFileBytes : undefined,
-      }),
+    {
+      filePath: absPath,
+      maxBytes: modality ? multimodalSettings.maxFileBytes : undefined,
+    },
     modality ? `read multimodal memory file ${absPath}` : `read memory index file ${absPath}`,
   );
   if (!read) {
     return null;
   }
-  // An editor can replace the admitted path before the guarded read opens it.
   const { buffer, stat } = read;
   if (modality) {
     const mimeType = await detectMime({ buffer: buffer.subarray(0, 512), filePath: absPath });
@@ -455,7 +485,6 @@ export async function buildFileEntry(
     absPath,
     mtimeMs: stat.mtimeMs,
     size: stat.size,
-    // Existing indexes hash replacement characters for malformed UTF-8.
     hash: sha256Hex(isUtf8(buffer) ? buffer : buffer.toString("utf-8")),
     kind: "markdown",
   };
@@ -478,7 +507,7 @@ export async function buildMultimodalChunkForIndexing(
     return null;
   }
   const read = await readIndexingFile(
-    () => readRegularFile({ filePath: entry.absPath, maxBytes: entry.size }),
+    { filePath: entry.absPath, maxBytes: entry.size },
     `read multimodal indexing file ${entry.absPath}`,
   );
   if (!read) {

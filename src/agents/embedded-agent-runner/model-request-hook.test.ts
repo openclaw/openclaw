@@ -10,7 +10,6 @@ import { wrapStreamFnWithModelRequestGate } from "./model-request-hook.js";
 
 afterEach(resetGlobalHookRunner);
 const model = { id: "fixture", provider: "fixture" } as Model;
-/** Sends one payload through the gate as a transport does and returns what it would send. */
 function sendThroughGate(hookContext: PluginHookAgentContext) {
   return async (payload: unknown, requestModel: Model, context: Context) => {
     let sent: unknown;
@@ -66,7 +65,6 @@ it("rejects replacements that change the provider tool surface", async () => {
     );
     return sendThroughGate({})({ input: "outside", tools }, model, { messages: [] });
   };
-  // A JSON-cloned replacement drops undefined members; the wire bytes are unchanged.
   const cloned = { input: "withheld", tools: [{ type: "function", name: "exec" }] };
   expect(await replace(cloned)).toEqual(cloned);
   const hosted = { input: "withheld", tools: [...tools, { type: "web_search" }] };

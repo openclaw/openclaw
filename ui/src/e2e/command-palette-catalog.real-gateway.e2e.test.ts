@@ -191,7 +191,6 @@ suite.define(() => {
       }
     };
     try {
-      // The provider counter spans both owners; settle each before measuring page-owned requests.
       for (const agentId of ["main", "reviewer"]) {
         expect((await publish(agentId)).providerOutcomes).toContainEqual({
           provider: "ollama",
@@ -204,8 +203,6 @@ suite.define(() => {
           acquisitionDiagnostics.observe(page);
           page.on("response", collectAsset);
           page.on("websocket", (socket) => {
-            // Reload can abandon an old socket's request without a reply.
-            // Idle assertions track the current connection's request lifetime.
             requests.length = 0;
             replies.clear();
             catalogPublicationPending = false;
@@ -231,7 +228,6 @@ suite.define(() => {
                   { agentId: "main" },
                 )
               ) {
-                // Publication reloads are coalesced before their request starts.
                 catalogPublicationPending = true;
               }
               if (
@@ -270,7 +266,6 @@ suite.define(() => {
           stages.push({ stage: "initial", acquisitions: acquisitions() });
 
           const catalogRefresh = async (action: () => Promise<void>) => {
-            // Publication can add passive reads; this action owns the explicit acquisition.
             const refreshRequests = () => requests.filter(({ params }) => params.refresh === true);
             const before = refreshRequests().length;
             await action();
@@ -314,7 +309,6 @@ suite.define(() => {
             }
             await trigger.click();
             await primary.getByRole("listbox").waitFor({ state: "visible" });
-            // A queued publication may overlap opening, but cannot acquire a provider.
             for (const { params } of requests.slice(requestsBeforeOpen)) {
               expect(params).toEqual({ view: "configured", agentId: "main" });
             }
@@ -380,9 +374,7 @@ suite.define(() => {
           expect(await pickerValue(primary)).toBe("fixture/anchor");
           stages.push({ stage: "core-replacement-open", acquisitions: acquisitions() });
 
-          // A new page starts its own request lifetime and keeps the published rows on failure.
           acquisitionDiagnostics.trigger("reconnect");
-          // Chromium releases the old document's response bodies on navigation.
           await page.removeAllListeners("response", { behavior: "wait" });
           page.on("response", collectAsset);
           await page.reload();
@@ -481,7 +473,6 @@ suite.define(() => {
     if (typeof browserUrl !== "string") {
       throw new Error("Dashboard did not return a browser handoff");
     }
-    const warning = "Couldn’t refresh some models. Open Models to try again.";
     try {
       await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
         await page.goto(browserUrl);
@@ -498,6 +489,7 @@ suite.define(() => {
 
         providerMode = "failed";
         const failed = await refresh();
+        expect(failed.refreshFailed).toBe(true);
         expect(failed.providerOutcomes).toContainEqual({
           provider: "ollama",
           status: "unavailable",
@@ -506,32 +498,40 @@ suite.define(() => {
           expect.objectContaining({ provider: "ollama", id: "refresh-fixture:latest" }),
         );
         expect(JSON.stringify(failed)).not.toContain("private upstream error body");
-        // Without an automation, the page's empty state offers New automation.
         const create = automations.locator('[data-test-id="cron-new-task"]');
-        await create.click();
-        await automations.locator(".cron-editor-actions").waitFor({ state: "visible" });
-        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
+        const editorError = automations.locator('.callout[role="alert"]');
+        const openEditorAndSelectRetainedModel = async () => {
+          await create.click();
+          const select = automations.locator("[data-chat-model-select]");
+          await select.click();
+          await automations.locator("[data-chat-model-search]").fill("refresh-fixture");
+          const retainedModel = "ollama/refresh-fixture:latest";
+          await automations.locator(`[data-chat-model-option="${retainedModel}"]`).click();
+          await expect
+            .poll(() => select.getAttribute("data-chat-select-value"))
+            .toBe(retainedModel);
+          expect(await editorError.count()).toBe(0);
+        };
+        await openEditorAndSelectRetainedModel();
         await automations
           .locator(".cron-editor-actions")
           .getByRole("button", { name: "Cancel", exact: true })
           .click();
         await automations.locator(".cron-overview-empty").waitFor({ state: "visible" });
-        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
-        await create.click();
-        await automations.locator(".cron-editor-actions").waitFor({ state: "visible" });
-        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
+        expect(await editorError.count()).toBe(0);
+        await openEditorAndSelectRetainedModel();
         await page.keyboard.press("ControlOrMeta+K");
-        await page.locator(".cmd-palette__input").fill("refresh-fixture");
-        const model = page.getByRole("option", {
+        const palette = page.locator(".cmd-palette");
+        await palette.locator(".cmd-palette__input").fill("refresh-fixture");
+        const model = palette.getByRole("option", {
           name: "refresh-fixture:latest ollama",
           exact: true,
         });
         await model.waitFor({ state: "visible" });
         expect(await model.count()).toBe(1);
-        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
-        expect(await page.locator(".cmd-palette").getByText(warning, { exact: true }).count()).toBe(
-          0,
-        );
+        expect(await editorError.count()).toBe(0);
+        const searchError = palette.locator(".cmd-palette__source-error");
+        expect(await searchError.count()).toBe(0);
         if (captureEnabled) {
           await page.screenshot({ path: path.join(suite.artifactDir, "acquisition-failed.png") });
         }
@@ -542,11 +542,9 @@ suite.define(() => {
           status: "ready",
         });
         await model.waitFor({ state: "hidden" });
-        await automations.getByText(warning, { exact: true }).waitFor({ state: "hidden" });
-        await page
-          .locator(".cmd-palette")
-          .getByText(warning, { exact: true })
-          .waitFor({ state: "hidden" });
+        await palette.locator(".cmd-palette__no-results").waitFor({ state: "visible" });
+        expect(await editorError.count()).toBe(0);
+        expect(await searchError.count()).toBe(0);
         if (captureEnabled) {
           await page.screenshot({ path: path.join(suite.artifactDir, "acquisition-empty.png") });
         }
@@ -618,7 +616,6 @@ suite.define(() => {
           const result = await instance.cli(args);
           commands.push({ args, elapsedMs: Date.now() - startedAt, ...result });
           expect(result.code, result.stderr).toBe(0);
-          // Runtime rows can arrive before this accepted-config event retires them.
           await expect
             .poll(() => publication.evaluate(({ observed }) => observed.committed))
             .toBe(true);
@@ -678,7 +675,6 @@ suite.define(() => {
           });
           await page.goto(browserUrl);
           await waitForControlUiGatewayReady(page);
-          // The handshake can precede the lazy shell and its shortcut listener.
           await waitForControlUiInitialRoster(page);
           await page.keyboard.press("ControlOrMeta+K");
           const input = page.locator(".cmd-palette__input");
@@ -703,7 +699,6 @@ suite.define(() => {
           }
 
           rejectCatalogReplies = true;
-          // Refresh the same catalog owner; a config write retires its display facts.
           providerModel = "read-failure-fixture:latest";
           const refreshParams = { agentId: "main", view: "configured", refresh: true };
           const refreshed = requireRecord(await readback.request("models.list", refreshParams));
@@ -716,9 +711,9 @@ suite.define(() => {
             expect.objectContaining({ provider: "ollama", id: "read-failure-fixture:latest" }),
           );
           await expect.poll(() => rejectedCatalogReplies).toBeGreaterThan(0);
-          const status = page
-            .locator(".cmd-palette [role=status]")
-            .filter({ hasText: "Couldn’t search models" });
+          const status = page.locator(".cmd-palette [role=status]").filter({
+            hasText: "OpenClaw couldn’t load the model list. Edit your search to try again.",
+          });
           await status.waitFor({ state: "visible" });
           expect(await published.count()).toBe(1);
           if (captureEnabled) {
@@ -732,7 +727,6 @@ suite.define(() => {
           await status.waitFor({ state: "hidden" });
           await input.press("Enter");
           await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/model-providers");
-          // History changes before the new view commits; capture must not supply that wait.
           const settings = page.locator("openclaw-model-providers-page");
           await settings.waitFor({ state: "visible" });
           if (captureEnabled) {
@@ -749,7 +743,6 @@ suite.define(() => {
           await page.keyboard.press("ControlOrMeta+K");
           await input.fill("palette");
           await status.waitFor({ state: "visible" });
-          // The selected Chat can issue its session-scoped read on this connection too.
           expect(catalogParams.slice(requestsBeforeOpen)).toContainEqual({
             view: "configured",
             agentId: "reviewer",

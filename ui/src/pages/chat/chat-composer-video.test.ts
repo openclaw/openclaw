@@ -15,7 +15,7 @@ const shapes = (root: ParentNode) =>
   Array.from(root.querySelector("svg")?.children ?? [], (shape) => shape.outerHTML);
 const previewClass = "agent-chat__video-preview-mirrored";
 const switchLabel = () => t("chat.composer.switchCamera");
-function talk(overrides: Parameters<typeof renderComposer>[0] = {}) {
+function talk(overrides: Parameters<typeof renderComposer>[0]) {
   return renderComposer({
     onToggleRealtimeTalk: vi.fn(),
     onToggleRealtimeCamera: vi.fn(),

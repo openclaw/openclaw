@@ -58,7 +58,7 @@ it.for([false, true])(
         expect(q.calls[2]?.prompt).toBe("surviving text");
       }
     } finally {
-      clearFollowupQueue(q.key);
+      clearFollowupQueue(q.key, "reset");
     }
   },
 );

@@ -182,9 +182,8 @@ describe("CLI execution cancellation", () => {
   it.each([true, false])(
     "marks only rejected protocol on interruption (protocol=%s)",
     async (protocol) => {
-      // Reach the fixture's explicit abort even when policy workers start cold.
       vi.useFakeTimers({ toFake: ["Date"] });
-      const stop = createAgentRunDirectAbortError(true);
+      const stop = createAgentRunDirectAbortError("user-stop");
       context.backendResolved.parseJsonlEvent = (line) => {
         if (JSON.parse(line).type === "parser-failure") {
           controller.abort(stop);
@@ -214,7 +213,7 @@ describe("CLI execution cancellation", () => {
   );
 
   it("does not start approval after a node response races with cancellation", async () => {
-    const stop = createAgentRunDirectAbortError(true);
+    const stop = createAgentRunDirectAbortError("user-stop");
     const invokeNode = vi
       .spyOn(nodeRuntime, "invokeNodeClaudeCliRun")
       .mockImplementation(async () => {
@@ -290,7 +289,7 @@ describe("CLI execution cancellation", () => {
     const run = executePreparedCliRun(context);
     await vi.waitFor(() => expect(createChildAdapterMock).toHaveBeenCalledOnce());
 
-    const stop = createAgentRunDirectAbortError(true);
+    const stop = createAgentRunDirectAbortError("user-stop");
     controller.abort(stop);
     expect(cancel).toHaveBeenCalledWith("cli-run", "manual-cancel");
     expect(adapter.kill).not.toHaveBeenCalled();
@@ -334,7 +333,7 @@ describe("CLI execution cancellation", () => {
     }
   });
 
-  it("leaves no system prompt workspace when structured image preparation fails", async () => {
+  it("leaves no system prompt workspace when prompt image preparation fails", async () => {
     const rootDir = tempDirs.make("openclaw-cli-prompt-lifetime-");
     const createWorkspace = privateTempWorkspace.tempWorkspace;
     let workspace: Awaited<ReturnType<typeof createWorkspace>> | undefined;
@@ -344,17 +343,11 @@ describe("CLI execution cancellation", () => {
     });
     context.workspaceDir = rootDir;
     context.preparedBackend.backend.systemPromptFileArg = "--system-prompt-file";
-    Object.assign(context.params, {
-      media: [{ kind: "image" }],
-      mediaImageLayout: {
-        slots: [{ kind: "inline", factIndex: 0 }],
-        suppressedFactIndexes: [],
-      },
-    });
+    vi.spyOn(cliHelpers, "prepareCliPromptImagePayload").mockRejectedValue(
+      new Error("image preparation failed"),
+    );
     try {
-      await expect(executePreparedCliRun(context)).rejects.toThrow(
-        "failed to hydrate 1 structured image attachment(s) for CLI input",
-      );
+      await expect(executePreparedCliRun(context)).rejects.toThrow("image preparation failed");
       expect(createChildAdapterMock).not.toHaveBeenCalled();
       expect(await fs.readdir(rootDir)).toEqual([]);
     } finally {

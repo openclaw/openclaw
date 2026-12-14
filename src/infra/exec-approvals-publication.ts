@@ -15,7 +15,6 @@ export type ExecApprovalsPublicationValue = {
   change: "policy" | "usage";
 };
 
-/** Socket credentials are transport state, never part of an authority publication. */
 export const execApprovalsPublication = createStateDomainPublication<ExecApprovalsPublicationValue>(
   {
     domain: "exec-approvals",
@@ -49,7 +48,6 @@ export function withExecApprovalsPublication(
         publication = execApprovalsPublication.begin({
           identity: context.admission.identity.key,
           assertCurrent: context.assertPublicationCurrent ?? context.admission.assertCurrent,
-          // Usage cannot revoke execution; durable grants still change delayed approvals.
           publishPending:
             !authorizationBatch ||
             authorizationBatch.some(

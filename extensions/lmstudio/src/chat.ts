@@ -8,14 +8,14 @@ import {
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createPlainTextToolCallCompatWrapper,
+  resolveOpenAICompletionsResponseFormat,
   streamWithPayloadPatch,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { stripUnsupportedSchemaKeywords } from "openclaw/plugin-sdk/provider-tools";
 import { asRecord, filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveLmstudioServerBase } from "./models.js";
+import { resolveLmstudioInferenceBase, resolveLmstudioServerBase } from "./models.js";
 
 export type LmstudioStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  // Keep provider-level adaptive intent until the binary request mapping.
   lmstudioThinkingLevel?: ProviderWrapStreamFnContext["thinkingLevel"];
 };
 
@@ -36,8 +36,6 @@ function projectLmstudioHistory(context: Context, model: Model): Context {
       ) {
         return message;
       }
-      // Both APIs serve the same model. Preserve separate reasoning on an API
-      // switch instead of letting generic cross-model replay turn it into text.
       return {
         ...message,
         api: model.api,
@@ -63,16 +61,17 @@ export function createLmstudioChatStream(): StreamFn {
     if (api !== "openai-completions" && api !== "anthropic-messages") {
       return underlying(model, context, streamOptions);
     }
-    // Messages silently ignores response schemas. Select the enforcing transport
-    // before sending anything, rather than retrying a potentially effectful turn.
-    if (streamOptions.responseFormat) {
+    const supportsJsonSchemaResponseFormat =
+      asRecord(model.compat).supportsJsonSchemaResponseFormat !== false;
+    const responseFormat = resolveOpenAICompletionsResponseFormat(
+      streamOptions.responseFormat,
+      supportsJsonSchemaResponseFormat,
+    );
+    if (responseFormat) {
       const compat: NonNullable<Model<"openai-completions">["compat"]> = {
         ...model.compat,
-        supportsJsonSchemaResponseFormat:
-          asRecord(model.compat).supportsJsonSchemaResponseFormat !== false,
+        supportsJsonSchemaResponseFormat,
       };
-      // Saved binary labels express intent, but Completions rejects them on the
-      // wire. Translate only this request's copy, preserving authored mappings.
       compat.supportedReasoningEfforts = compat.supportedReasoningEfforts?.map(toCompletionsEffort);
       compat.reasoningEffortMap =
         compat.reasoningEffortMap &&
@@ -85,6 +84,7 @@ export function createLmstudioChatStream(): StreamFn {
       const completionsModel = {
         ...model,
         api: "openai-completions" as const,
+        baseUrl: resolveLmstudioInferenceBase(model.baseUrl),
         compat,
         thinkingLevelMap:
           model.thinkingLevelMap &&
@@ -99,10 +99,8 @@ export function createLmstudioChatStream(): StreamFn {
         completions,
         completionsModel,
         projectLmstudioHistory(context, completionsModel),
-        streamOptions,
+        { ...streamOptions, responseFormat },
         (payload) => {
-          // Adaptive is a wrapper-level intent, outside the simple stream's
-          // scalar options. Resolve it through the same shared wire policy.
           if (requestedThinking === "adaptive") {
             const { effort } = resolveOpenAIRequestReasoning(completionsModel, requestedThinking);
             if (effort === undefined) {
@@ -128,7 +126,6 @@ export function createLmstudioChatStream(): StreamFn {
       compat: {
         allowEmptySignature: true,
         supportsCacheControlOnTools: false,
-        // LM Studio counts cache reads inside input_tokens.
         inputTokensIncludeCacheRead: true,
       },
     };
@@ -138,12 +135,10 @@ export function createLmstudioChatStream(): StreamFn {
       projectLmstudioHistory(context, messagesModel),
       {
         ...streamOptions,
-        // Shared replay and sampling must see the mapped binary mode too.
         reasoning: thinkingEnabled === undefined ? undefined : thinkingEnabled ? "low" : "off",
         cacheRetention: "none",
       },
       (payload) => {
-        // Binary thinking has no separate token budget; keep the caller's output cap.
         payload.max_tokens = Math.min(
           streamOptions.maxTokens ?? model.maxTokens,
           model.maxTokens,
@@ -159,8 +154,6 @@ export function createLmstudioChatStream(): StreamFn {
           }
         }
         if (thinkingEnabled !== undefined) {
-          // LM Studio uses a binary switch; Anthropic's minimum budget must not
-          // disable an explicitly enabled request with a small output cap.
           payload.thinking = thinkingEnabled
             ? { type: "enabled", budget_tokens: 1024 }
             : { type: "disabled" };

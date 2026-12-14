@@ -11,9 +11,93 @@ import {
   prepareOpenClawStateDatabaseSchema,
 } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { migrateLegacyCronRunLogsToTaskRuns } from "./state-migrations.cron-run-logs.js";
 
 const migrationId = "state:cron-run-logs-to-task-runs:v1";
 const reportSql = "SELECT report_json FROM migration_runs WHERE id = ?";
+
+it("collects mirrored cron identity fields without materializing detail_json", () =>
+  withOpenClawTestState(
+    { layout: "state-only", prefix: "openclaw-cron-run-log-projection-" },
+    async (state) => {
+      const { db } = openOpenClawStateDatabase();
+      const storeKey = cronStoreKey(state.path("cron", "jobs.json"));
+      const runId = "shared-run-id";
+      const runAtMs = 4_100;
+      const legacy: CronRunLogEntry = {
+        jobId: "projection-job",
+        ts: 4_200,
+        action: "finished",
+        status: "ok",
+        runAtMs,
+        durationMs: 100,
+        runId,
+      };
+      db.exec(`CREATE TABLE cron_run_logs (
+        store_key TEXT NOT NULL, job_id TEXT NOT NULL, seq INTEGER NOT NULL,
+        ts INTEGER NOT NULL, entry_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+        PRIMARY KEY (store_key, job_id, seq)
+      );`);
+      db.prepare("INSERT INTO cron_run_logs VALUES (?, ?, ?, ?, ?, ?)").run(
+        storeKey,
+        legacy.jobId,
+        1,
+        legacy.ts,
+        JSON.stringify(legacy),
+        legacy.ts,
+      );
+      db.prepare(`
+        INSERT INTO task_runs (
+          task_id, runtime, source_id, owner_key, scope_kind, run_id, task, status,
+          delivery_status, notify_policy, created_at, started_at, ended_at, detail_json
+        ) VALUES (?, 'cron', ?, '', 'system', ?, ?, 'succeeded', 'not_applicable', 'silent', ?, ?, ?, ?)
+      `).run(
+        "mirrored-projection-run",
+        legacy.jobId,
+        runId,
+        legacy.jobId,
+        runAtMs,
+        runAtMs,
+        legacy.ts,
+        JSON.stringify({ kind: "cron-run", runId, padding: "x".repeat(128_000) }),
+      );
+
+      const prepare = db.prepare.bind(db);
+      const guarded = new Proxy(db, {
+        get(target, property) {
+          if (property === "prepare") {
+            return (sql: string) => {
+              const statement = prepare(sql);
+              if (!sql.includes("FROM task_runs") || !sql.includes("detail_json")) {
+                return statement;
+              }
+              return new Proxy(statement, {
+                get(inner, key) {
+                  if (key === "all") {
+                    return () => {
+                      throw new Error("mirrored-task scan must not call all()");
+                    };
+                  }
+                  const value = Reflect.get(inner, key, inner);
+                  return typeof value === "function" ? value.bind(inner) : value;
+                },
+              });
+            };
+          }
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+
+      expect(migrateLegacyCronRunLogsToTaskRuns(guarded as DatabaseSync)).toEqual({
+        imported: 0,
+        alreadyMirrored: 1,
+        malformed: 0,
+        skipped: false,
+      });
+    },
+  ));
+
 function publicFields({ ts, jobId, runId, summary, error }: CronRunLogEntry) {
   return [ts, jobId, runId, summary, error];
 }

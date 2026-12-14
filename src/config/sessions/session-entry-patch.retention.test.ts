@@ -132,8 +132,11 @@ it.each([
       } else if (interleaving === "foreign after") {
         refreshHistory(competing);
       }
-      const unchanged = interleaving === "metadata" || interleaving === "replacement";
-      if (unchanged || interleaving === "rollback" || interleaving === "revoked lease") {
+      const evict =
+        interleaving === "metadata" ||
+        interleaving === "replacement" ||
+        interleaving === "rollback";
+      if (evict || interleaving === "revoked lease") {
         expect(events()).toEqual(before);
       }
       const batch = selectTrajectoryRuntimeRetentionBatch(database.db, { sweepId, snapshot });
@@ -142,12 +145,12 @@ it.each([
         options,
       );
       expect(result).toMatchObject({
-        complete: unchanged,
-        refresh: !unchanged,
-        deleted: unchanged ? 1 : 0,
+        complete: !interleaving.startsWith("foreign") && interleaving !== "revoked lease",
+        refresh: interleaving.startsWith("foreign") || interleaving === "revoked lease",
+        deleted: evict ? 1 : 0,
       });
       expect(events().map((row) => row.session_id)).toEqual(
-        unchanged ? ["original"] : ["history", "original"],
+        evict ? ["original"] : ["history", "original"],
       );
     } finally {
       Atomics.store(lease, 0, 0);
@@ -249,7 +252,7 @@ it.each([
         }
         expect(counter.counts.trajectory).toBe(0);
         counter.restore();
-        const retained = mode === "commit" || mode === "replacement";
+        const retained = mode !== "foreign";
         expect(
           operations["trajectory.retention.delete"]({ sweepId, snapshot }, context),
         ).toMatchObject({ complete: retained, refresh: !retained, deleted: retained ? 1 : 0 });

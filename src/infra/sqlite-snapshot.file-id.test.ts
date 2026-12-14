@@ -68,8 +68,6 @@ it.each([
     return exact;
   }
   try {
-    // Model only OS stat representation. All copying, receipts, hashing and publication are real.
-    // The Node fallback lets the same observations reach the dependency's descriptor fences.
     configureFsSafeNative({ mode: "off" });
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
       const stat = lstatSync(...args);
@@ -203,11 +201,9 @@ it.each([
     const originalOpen = fs.open.bind(fs);
     let observations = 0;
     function settleMetadata(value: BigIntStats) {
-      // Model delayed metadata publication without changing the file identity.
       value.ctimeNs += BigInt(++observations) * 1_000_000_000n;
       value.birthtimeNs = value.ctimeNs;
       if (changeBytes && observations === 2) {
-        // The first hash has read the original bytes; retain size and inode.
         const writer = fsSync.openSync(targetPath, "r+");
         try {
           fsSync.writeSync(writer, Buffer.from("lost"), 0, 4, 100);

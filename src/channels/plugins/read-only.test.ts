@@ -248,7 +248,6 @@ describe("listReadOnlyChannelPluginsForConfig", () => {
         const current = fs.fstatSync(fd, { bigint: true });
         if (current.dev === identity.dev && current.ino === identity.ino) {
           originalReads++;
-          // Isolated Vitest workers capture inline; the main-thread rendezvous has separate coverage.
           if (isMainThread) {
             throw new Error("async setup must not synchronously recapture the original source");
           }

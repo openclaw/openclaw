@@ -2,6 +2,7 @@ import type {
   BoundDeviceBootstrapContext,
   DeviceBootstrapBoundContextInput,
 } from "./device-bootstrap.worker-types.js";
+import type { RetiredPairedDeviceToken } from "./device-pairing-core.types.js";
 import type { DevicePairingPendingRequest, PairedDevice } from "./device-pairing.types.js";
 import type { NodeApprovalSurface } from "./node-pairing-surface.js";
 
@@ -51,6 +52,7 @@ export type DevicePairingCommitReceipt = {
   revision: string;
   changed: DevicePairingBindingFact[];
   tokensReplaced?: { deviceId: string; roles: string[] };
+  retiredTokens?: RetiredPairedDeviceToken[];
   retiredNodeToken?: { deviceId: string; expectedToken: string };
   workerEnvironment?: CloudWorkerSetupCompletionPublication;
   nodeApproval?: {

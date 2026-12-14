@@ -4,7 +4,6 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isJsonObject, type CodexThreadItem } from "./protocol.js";
 
-/** Discovery metadata only: a provider snippet is not an independently fetched passage. */
 export function readCodexWebSearchResults(
   item: CodexThreadItem,
 ): Array<{ url: string; title?: string }> {

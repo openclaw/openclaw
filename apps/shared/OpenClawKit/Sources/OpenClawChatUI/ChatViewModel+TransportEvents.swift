@@ -45,13 +45,13 @@ extension OpenClawChatViewModel {
             self.observeActivityChildChange(change)
             return self.handleSessionsChangedEvent(change)
         case let .sessionObserver(digest):
-            self.sessions = ChatSessionSidebarModel.applying(
-                observerDigest: digest,
-                to: self.sessions,
-                activeAgentId: self.currentSessionSnapshot().deliveryAgentID)
+            self.projectSessionRow(key: digest.sessionkey) { rows, agentID in
+                ChatSessionSidebarModel.applying(observerDigest: digest, to: rows, activeAgentId: agentID)
+            }
         case let .chat(chat):
             return self.handleChatEvent(chat)
         case let .sessionMessage(message):
+            self.clearTypist(sentBy: message.message)
             self.handleSessionMessageEvent(message)
         case let .agent(agent):
             return self.handleAgentEvent(agent)
@@ -61,8 +61,12 @@ extension OpenClawChatViewModel {
             return self.handleActivityEvent(evt)
         case .questionRequested, .questionResolved:
             return self.handleQuestionEvent(evt)
+        case .presence, .sessionTyping, .sessionParticipantApproval, .sessionSuggestion:
+            self.handlePeopleEvent(evt)
         case .routeChanged, .reconnected, .seqGap:
             self.forgetActivityChildrenOnRouteChange(evt)
+            self.resetSessionPresence()
+            self.resetSessionParticipation()
             self.resetSessionReactions()
             self.invalidateSessionMetadataReadiness()
             self.syncSessionReactions(refreshMetadata: true)
@@ -72,6 +76,8 @@ extension OpenClawChatViewModel {
             self.invalidateAgentCatalog(clear: true)
             switch evt {
             case .routeChanged, .reconnected:
+                self.messages = self.messages.map(\.retiringPrivateCommandDisplay)
+                self.resetSessionPullRequests()
                 self.questionAttentionOwnerID = UUID()
                 self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
                 self.applyProgressCard(nil)
@@ -81,7 +87,7 @@ extension OpenClawChatViewModel {
             // Old known-absent state must not authorize legacy plans on the new Gateway.
             self.progressCardStoreAvailable = nil
             self.invalidateProgressCardTarget()
-            // A new connection watches nothing yet; the last snapshot stays until the next push replaces it.
+            // A sequence gap also needs a fresh watch, but does not change the owner.
             self.pullRequestWatch.key = nil
             self.modelAvailabilityIsSessionScoped = false
             self.invalidateComposerCapabilities()
@@ -110,6 +116,7 @@ extension OpenClawChatViewModel {
         if reconnected {
             self.refreshAfterHealthRecovery()
         } else if !ok {
+            self.messages = self.messages.map(\.retiringPrivateCommandDisplay)
             self.sourcePreviewState.invalidate()
             self.invalidateAgentCatalog()
             self.modelAvailabilityIsSessionScoped = false
@@ -135,7 +142,7 @@ extension OpenClawChatViewModel {
         // refetch it, since this pass also stands in for health recovery's fetch.
         if !history.applied { self.scheduleProgressCardFetch(for: session) }
         async let catalogs: Void = self.refreshCatalogsAfterRecovery(session: session)
-        async let composer: Void = self.loadComposerCapabilities(force: true)
+        async let composer: Void = self.loadComposerCapabilities()
         await self.pollHealthIfNeeded(force: true, sessionSnapshot: session)
         _ = await (catalogs, composer)
     }
@@ -159,17 +166,49 @@ extension OpenClawChatViewModel {
         _ = await (models, questions, swarm)
     }
 
+    @discardableResult
+    private func projectSessionChange(_ change: OpenClawChatSessionsChangedEvent) -> Bool {
+        self.projectSessionRow(key: change.sessionKey ?? change.session?.key) { rows, agentID in
+            ChatSessionSidebarModel.applying(sessionChange: change, to: rows, activeAgentId: agentID)
+        }
+    }
+
+    @discardableResult
+    private func projectSessionRow(
+        key: String?,
+        apply: ([OpenClawChatSessionEntry], String?) -> [OpenClawChatSessionEntry]?) -> Bool
+    {
+        let agentID = self.currentSessionSnapshot().deliveryAgentID
+        // A global observer can need cleanup even when a different row received the event.
+        guard self.sidebarData == nil, let key, let positions = self.sessionRosterIndex?.exact,
+              positions["global"] == nil, let index = positions[key]
+        else {
+            guard let rows = apply(self.sessions, agentID) else { return false }
+            self.sessions = rows
+            return true
+        }
+
+        let current = self.legacySessions[index]
+        guard let next = apply([current], agentID)?.first else { return false }
+        if next != current {
+            self.legacySessions[index] = next
+            if next.key != current.key || next.agentId != current.agentId {
+                self.sessionRosterIndex = nil
+            }
+        }
+        // Even an unchanged row can confirm that a previously live run has ended.
+        self.syncContextUsageFraction()
+        self.syncActiveSessionMetadata()
+        return true
+    }
+
     func applySessionChangeProjection(
         _ change: OpenClawChatSessionsChangedEvent,
         ownedSwarmActivityNote: Bool)
     {
-        let projectedSessions = ChatSessionSidebarModel.applying(
-            sessionChange: change,
-            to: self.sessions,
-            activeAgentId: self.currentSessionSnapshot().deliveryAgentID)
-        if let projectedSessions {
-            self.sessions = projectedSessions
-        } else if !ownedSwarmActivityNote, change.reason != "patch", change.reason != "command-metadata" {
+        if !self.projectSessionChange(change), !ownedSwarmActivityNote, change.reason != "patch",
+           change.reason != "command-metadata"
+        {
             let context = self.currentSessionSnapshot()
             Task { await self.fetchSessions(limit: 50, sessionSnapshot: context) }
         }
@@ -298,13 +337,7 @@ extension OpenClawChatViewModel {
         if change.session != nil {
             mergedSnapshot = self.mergeLifecycleSessionSnapshot(change, phase: phase, runID: runID)
         } else {
-            if let projected = ChatSessionSidebarModel.applying(
-                sessionChange: change,
-                to: self.sessions,
-                activeAgentId: self.currentSessionSnapshot().deliveryAgentID)
-            {
-                self.sessions = projected
-            }
+            self.projectSessionChange(change)
             mergedSnapshot = false
         }
 
@@ -504,13 +537,7 @@ extension OpenClawChatViewModel {
                 hasActiveRun: payload.hasActiveRun,
                 activeRunIds: payload.activeRunIds,
                 activeRunIdsPresent: payload.activeRunIdsPresent)
-            if let projected = ChatSessionSidebarModel.applying(
-                sessionChange: change,
-                to: self.sessions,
-                activeAgentId: self.currentSessionSnapshot().deliveryAgentID)
-            {
-                self.sessions = projected
-            }
+            self.projectSessionChange(change)
             if payload.activeRunIdsPresent {
                 self.updateActiveSessionRunIDs(payload.activeRunIds ?? [])
             }
@@ -555,8 +582,7 @@ extension OpenClawChatViewModel {
             return
         }
 
-        let reconciled = Self.reconcileMessageIDs(previous: self.messages, incoming: self.messages + ingested)
-        replaceMessages(Self.dedupeMessages(reconciled))
+        replaceMessages(Self.dedupeMessages(self.messages + ingested))
         pruneProvisionalFinalMessages()
         pruneRunMessageScopes()
         self.clearActiveSessionRunIndicatorIfLatestUserAnswered()
@@ -594,10 +620,9 @@ extension OpenClawChatViewModel {
         if chat.state == "delta", let runID = explicitRunID {
             guard self.pendingRuns.isEmpty || self.pendingRuns.contains(runID) else { return nil }
             self.invalidateRunSnapshots()
-            self.adoptRun(
-                runId: runID,
-                bufferedText: OpenClawChatEventText.assistantText(from: chat) ?? "")
-            if let text = OpenClawChatEventText.assistantText(from: chat), !text.isEmpty {
+            let text = OpenClawChatEventText.assistantText(from: chat) ?? ""
+            self.adoptRun(runId: runID, bufferedText: text)
+            if !text.isEmpty {
                 self.reconcileRunStartup(ChatRunStartup(runID: runID, state: .answering, seq: nil))
             }
             return nil
@@ -687,6 +712,17 @@ extension OpenClawChatViewModel {
         let scope = runMessageScope(for: runId)
         guard self.isCurrentSession(scope.session) else { return }
         guard let reconciliationKey = Self.finalMessageReconciliationKey(for: message) else { return }
+        if message.privateCommandRedactedContent != nil {
+            if message.workRunID == nil { message.transcriptRunID = runId }
+            if let index = self.canonicalFinalMessageIndex(message, scope: scope) {
+                var updated = self.messages
+                let canonical = updated[index].retiringPrivateCommandDisplay
+                updated[index].content = message.content
+                updated[index].privateCommandRedactedContent = canonical.content
+                self.replaceMessages(updated)
+                return
+            }
+        }
         if let runId, hasRecordedFinalMessage(runId: runId) {
             return
         }
@@ -708,8 +744,7 @@ extension OpenClawChatViewModel {
         // Only the provisional row joins its live run (reading position and grouping). Stamping before
         // the canonical checks made a run-less canonical session message look foreign: duplicate reply.
         if message.workRunID == nil { message.transcriptRunID = runId }
-        let reconciled = Self.reconcileMessageIDs(previous: self.messages, incoming: self.messages + [message])
-        replaceMessages(Self.dedupeMessages(reconciled))
+        replaceMessages(Self.dedupeMessages(self.messages + [message]))
         if self.messages.contains(where: { $0.id == message.id }) {
             self.provisionalFinalMessagesByID[message.id] = ProvisionalFinalMessage(
                 reconciliationKey: reconciliationKey,
@@ -840,7 +875,7 @@ extension OpenClawChatViewModel {
         switch evt.stream {
         case "assistant":
             if let text = evt.data["text"]?.value as? String {
-                self.liveRunStateByRunID[evt.runId, default: ChatLiveRunState()].hasAgentAssistantText = true
+                self.recordAgentAssistantText(for: evt.runId)
                 self.updateActiveSessionRunWithoutChatSnapshot(false)
                 if evt.data["itemId"]?.value as? String == "cli-assistant:\(evt.runId)" {
                     self.updateCLIAssistantText(text, runID: evt.runId)
@@ -1225,16 +1260,19 @@ extension OpenClawChatViewModel {
     /// outbox pass. Background sessions only retire confirmed rows; the
     /// visible session also runs the normal reconciliation/cache pipeline.
     func refreshHistoriesAfterOutboxFlush(
-        targets: Set<OutboxDeliveryTarget>,
+        targets: [OutboxDeliveryTarget: Set<String>],
         routeLease: OpenClawChatTransportRouteLease) async
     {
-        let sortedTargets = targets.sorted { lhs, rhs in
+        let sortedTargets = targets.keys.sorted { lhs, rhs in
             if lhs.deliverySessionKey != rhs.deliverySessionKey {
                 return lhs.deliverySessionKey < rhs.deliverySessionKey
             }
             return (lhs.agentID ?? "") < (rhs.agentID ?? "")
         }
         for target in sortedTargets {
+            // chat.history accepts up to the native outbox's 50-command capacity per request.
+            let inputRunIDs = Array((targets[target] ?? []).sorted()
+                .prefix(OpenClawChatSQLiteTranscriptCache.maxQueuedCommands))
             let visibleRequest = !self.usesWebConversation && matchesCurrentSessionKey(
                 incoming: target.presentationSessionKey,
                 agentId: target.agentID,
@@ -1251,10 +1289,13 @@ extension OpenClawChatViewModel {
                         canonicalRead: {
                             let payload = try await routeLease.requestHistory(
                                 sessionKey: target.deliverySessionKey,
-                                agentID: target.agentID)
+                                agentID: target.agentID,
+                                inputRunIDs: inputRunIDs)
                             let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                             try Task.checkCancellation()
-                            await self.confirmOutboxCommandsNow(in: incoming)
+                            await self.confirmOutboxCommandsNow(
+                                in: incoming,
+                                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
                             return (payload, incoming)
                         })
                     if result.cancelled {
@@ -1264,10 +1305,13 @@ extension OpenClawChatViewModel {
                 } else {
                     let payload = try await routeLease.requestHistory(
                         sessionKey: target.deliverySessionKey,
-                        agentID: target.agentID)
+                        agentID: target.agentID,
+                        inputRunIDs: inputRunIDs)
                     let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                     try Task.checkCancellation()
-                    await confirmOutboxCommandsNow(in: incoming)
+                    await confirmOutboxCommandsNow(
+                        in: incoming,
+                        cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
                 }
             } catch is CancellationError {
                 // The gateway route changed during confirmation. Keep every

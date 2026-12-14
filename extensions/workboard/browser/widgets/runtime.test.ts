@@ -155,6 +155,32 @@ it("names only the card's assigned agent from the visible roster, including cold
   expect(request.mock.calls.map(([method]) => method)).toEqual(["workboard.cards.list"]);
 });
 
+it("names the board and the cards' default agent like the Workboard page", async () => {
+  const { fixture, mount, request } = setup(async () => ({
+    ...snapshot(),
+    boards: [{ id: "ops", name: "Product Operations" }],
+  }));
+  Object.assign(fixture.host.agents, { defaultId: null });
+  const board = mount("board", { boardId: "ops" });
+  const mini = mount("mini", { boardId: "ops" });
+  await settle(() => expect(texts(board, ".workboard-card__session-name")).toHaveLength(3));
+  expect(texts(board, ".workboard-widget-board__header strong")).toEqual(["Product Operations"]);
+  expect(texts(mini, ".workboard-widget-mini header strong")).toEqual(["Product Operations"]);
+
+  Object.assign(fixture.host.agents, { defaultId: "main", rows: [{ id: "main", name: "Molty" }] });
+  fixture.notify();
+  const labels = () => new Set(texts(board, ".workboard-card__session-name"));
+  await settle(() => expect(labels()).toEqual(new Set(["Molty"])));
+
+  Object.assign(fixture.host.agents, {
+    defaultId: "editor",
+    rows: [{ id: "editor", name: "Editor" }],
+  });
+  fixture.notify();
+  await settle(() => expect(labels()).toEqual(new Set(["Editor"])));
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["workboard.cards.list"]);
+});
+
 it("discloses incomplete widget data and loads an absent card on demand for read-only viewers", async () => {
   const first = expectDefined(cards[0], "first card");
   const cursor = { id: first.id, position: first.position, createdAt: first.createdAt };
@@ -268,7 +294,6 @@ it.each([
   }
   await expectLoaded(card);
   if (!success) {
-    // Recovery uses the invoking view's host, not the shared refresh response.
     card.viewRequest.mockImplementation((method, params) =>
       method === "workboard.cards.list" ? reconciled.promise : request(method, params),
     );
@@ -352,7 +377,6 @@ it.each([
   expect(text(hidden)).toContain("Ready card");
   expect(select(hidden)?.disabled).toBe(false);
   if (input === "drop") {
-    // The rejected hidden drop consumes the original drag; start a new gesture.
     startDrag(hidden);
   }
   move();

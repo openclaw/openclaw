@@ -1,9 +1,5 @@
 import { sql, type Expression } from "kysely";
 
-// The writer predicate certifies valid JSON without optional references or literal NUL.
-// Plain current IDs then need only the raw ID column.
-// Keep exceptional TEXT/JSON on the existing parser: SQLite and JS disagree on
-// duplicate keys, escaped surrogates, literal NUL, and UTF-16 conversion.
 export function sessionReferenceProjection(storedUpdatedAt?: Expression<number>) {
   return /* kysely-allow-raw: SQLite JSON primitives extract only transcript references; raw rows retain parser semantics. */ sql<
     string | null
@@ -31,8 +27,6 @@ export function sessionReferenceProjection(storedUpdatedAt?: Expression<number>)
     ) END END`.as("reference_json");
 }
 
-// Validate the reference shapes before flattening them. Bad optional values must
-// still fail through the original collector instead of silently permitting deletion.
 export const usableSessionReferenceProjection =
   /* kysely-allow-raw: validate only the small reference projection before SQLite table-valued traversal. */ sql<
     string | null

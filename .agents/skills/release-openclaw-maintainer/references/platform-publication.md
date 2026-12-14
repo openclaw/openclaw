@@ -206,14 +206,15 @@ Core has no Store credential, flight GUID, or second activation policy. Central
 workflow and publisher code require release-manager review.
 
 Land packaging's `request_store_publication` input and completion adapter before
-this core caller; an older packaging workflow rejects the new input. Enable only
-after [packaging beta support](https://github.com/openclaw/openclaw-windows-packaging/pull/246),
-[current-attempt Store artifacts](https://github.com/openclaw/openclaw-windows-packaging/pull/247),
-[packaging's request-only cutover](https://github.com/openclaw/openclaw-windows-packaging/pull/212),
-and the [central publisher](https://github.com/openclaw/releases/pull/48) plus its
-administrative setup are ready. Configure central
-protection and exclusive Store federation and revoke the old repository's Store
-federation. Cut updated protected release tooling for both core release entry
+this core caller. An older packaging workflow rejects the new input. Before
+enabling automatic requests, verify that
+[Windows packaging](https://github.com/openclaw/openclaw-windows-packaging/blob/main/docs/microsoft-store.md#activate-the-centralized-publisher)
+can publish signed beta prereleases, retains the unsigned Store bundle and witness
+for the current build attempt, and requests Store publication instead of submitting
+packages itself. Complete the
+[central publisher cutover](https://github.com/openclaw/releases/blob/main/docs/windows-store-publishing.md#administrator-cutover):
+configure central protection and exclusive Store federation and revoke packaging's
+old Store federation. Cut updated protected release tooling for both core release entry
 points; merging core alone does not update an existing frozen tooling cut.
 
 A successful core request means the packaging build was dispatched, not that a

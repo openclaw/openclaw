@@ -4,7 +4,7 @@ import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { setGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import * as installedPluginIndexInstallRecords from "./installed-plugin-index-install-records.js";
-import * as installedPluginIndexRecords from "./installed-plugin-index-records.js";
+import * as installedPluginIndexRecords from "./installed-plugin-index-record-reader.js";
 import { resolvePluginLoadCacheContext } from "./loader-load-context.js";
 import * as registrationConfig from "./loader-registration-config.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";

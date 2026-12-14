@@ -155,7 +155,6 @@ describe("guided onboarding post-inference steps", () => {
     const commitStarted = createDeferred();
     const commit = createDeferred();
     const failure = new Error("Recommendation persistence failed");
-    // Keep the injected rejection observed when checking a missing-await regression.
     void commit.promise.catch(() => undefined);
     const commitResult = vi.fn(() => {
       commitStarted.resolve();

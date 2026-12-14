@@ -111,6 +111,10 @@ export const validateTalkClientSteerParams = createProtocolValidator(
   S.TalkClientSteerParamsSchema,
   Checks.isTalkClientSteerParams,
 );
+export const validateTalkDictationRecoveryParams = createProtocolValidator(
+  S.TalkDictationRecoveryParamsSchema,
+  Checks.isTalkDictationRecoveryParams,
+);
 export const validateTalkSessionCreateParams = createProtocolValidator(
   S.TalkSessionCreateParamsSchema,
   Checks.isTalkSessionCreateParams,

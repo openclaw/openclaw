@@ -273,6 +273,63 @@ subpath:
   `verifyChannelMessageLiveFinalizerProofs(...)`
 - receive ack: `verifyChannelMessageReceiveAckPolicyAdapterProofs(...)`
 
+## Direct-message targets
+
+Implement `messaging.resolveDirectTarget` when the channel can send a direct
+message to a user it knows only by id. Bundled channels use the same mapping
+for approver DMs. Core cannot build these targets itself because every channel
+spells them differently.
+
+```ts
+import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
+
+function resolveDemoDirectTarget(params: {
+  senderId: string;
+}): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
+  const id = params.senderId.trim();
+  return /^U\d+$/.test(id) ? { kind: "direct", to: `user:${id}` } : undefined;
+}
+
+export const demoPlugin = {
+  // ...
+  messaging: {
+    resolveDirectTarget: resolveDemoDirectTarget,
+  },
+};
+```
+
+The hook receives `{ cfg, accountId, senderId }`, where `senderId` uses the
+same form inbound messages report for the sender. It runs synchronously
+against config, so do not call the network here:
+
+- Return `{ kind: "direct", to, threadId? }` with a `to` that this channel's
+  outbound send accepts. A target is not a delivery guarantee: some channels
+  only deliver to a DM that already exists (see the table below).
+- Return `{ kind: "unreachable", reason }` when the id names a user the channel
+  knows it cannot message directly, for example a Telegram username.
+- Return `undefined` when the id is not a user this channel can address.
+
+When a send to a direct target fails because the user must act first, such as
+starting the bot, implement `messaging.describeDirectSendFailure`. It receives
+`{ cfg, accountId, error }` and returns the reason to show that user, or
+`undefined` for any other failure. Notification delivery shows the reason in
+the user's chat app settings and clears it after the next successful send.
+
+Approval code that maps configured approvers to DMs should call the same
+function from `createChannelApproverDmTargetResolverAsync`'s `mapApprover`
+rather than building a second mapping.
+
+Bundled channels use these targets:
+
+| Channel         | Direct target                       | Notes                                                         |
+| --------------- | ----------------------------------- | ------------------------------------------------------------- |
+| Discord         | `user:<id>`                         | The send opens the DM channel.                                |
+| Slack           | `user:<id>` or `team:<T>:user:<id>` | Qualified with the account's workspace when known.            |
+| Telegram        | `<user id>`                         | Telegram rejects the send until the user has started the bot. |
+| Microsoft Teams | `user:<Entra object id or 29: id>`  | The send reuses or opens the bot's 1:1 chat.                  |
+| Google Chat     | `users/<numeric id>`                | The send fails unless the app already has a DM with the user. |
+| Matrix          | `user:<mxid>`                       | The send fails unless a DM room with the user already exists. |
+
 ## Progress and preview delivery ownership
 
 Create one `createLivePreviewLifecycle<TPayload, TId>(options)` from
@@ -448,6 +505,9 @@ Runtime send helpers also live on `channel-outbound`:
 to `durability: "required"`: failure to persist the send intent stops delivery
 before the platform call. With `durability: "best_effort"`, a queue-write
 failure can fall through to a logged, live-only send without crash recovery.
+Once the queue owns a delivery with completion retention, it must record the
+start of the send before calling the platform. If this write fails, the
+delivery stays pending so recovery can retry without a false success receipt.
 These durable helpers do not accept `durability: "disabled"`.
 
 `sendDurableMessageBatch(...)` returns one explicit outcome:

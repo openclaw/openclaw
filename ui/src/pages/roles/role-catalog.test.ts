@@ -64,6 +64,20 @@ describe("role catalog", () => {
         sessions: { ...collaborator.sessions, maxInvitedAccess: "read", invitedPermission: "full" },
       }).sessions,
     ).toEqual({ others: "invited", maxInvitedAccess: "read" });
+    for (const others of ["view", "suggest"] as const) {
+      expect(
+        normalizeRoleDefinition({
+          ...collaborator,
+          sessions: { ...collaborator.sessions, others },
+        }).sessions,
+      ).toEqual({ ...collaborator.sessions, others });
+      expect(
+        normalizeRoleDefinition({
+          ...collaborator,
+          sessions: { others, invitedPermission: "full" },
+        }).sessions,
+      ).toEqual({ others });
+    }
   });
 
   it("keeps a role with additional participant tools valid through edits", () => {
@@ -176,7 +190,6 @@ describe("role catalog", () => {
       readRoleCatalog({ gateway: { roles: { definitions } } });
     expect(planAdminRole(catalog({ ops: admin, admin }))).toEqual({ name: "admin", create: false });
     expect(planAdminRole(catalog({ ops: admin }))).toEqual({ name: "ops", create: false });
-    // A role named admin without operator.admin does not count, and its name is taken.
     const blank = presetDefinition("blank");
     expect(planAdminRole(catalog({ admin: blank }))).toEqual({
       name: "administrator",

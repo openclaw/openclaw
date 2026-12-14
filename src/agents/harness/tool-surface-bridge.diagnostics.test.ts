@@ -44,7 +44,6 @@ it.each([
       config: { tools: { codeMode: true } },
       modelToolsEnabled: true,
       executeTool: async (call) => {
-        // This catalog contains only the native spawn fixture, not a client callback.
         const result = await (call.tool as AnyAgentTool).execute(
           call.toolCallId,
           call.input,
@@ -53,7 +52,6 @@ it.each([
         );
         await events.waitForDiagnosticEventsDrained();
         nestedCompleted.resolve();
-        // Source execution has ended; its caller still owns the pending result.
         await release.promise;
         return call.acceptResultBeforeProjection(result);
       },

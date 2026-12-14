@@ -175,7 +175,6 @@ it("retires the provider usage request when aborted while pending", async () => 
   const controller = new AbortController();
   const loading = Promise.allSettled([requestProviderUsage(client, { signal: controller.signal })]);
   try {
-    // Local session usage belongs to the Usage page; Models reads only provider usage.
     expect(sent.map(({ method }) => method)).toEqual(["usage.status"]);
     expect(sent[0]?.params).toBeUndefined();
     expect(pending.hasPending).toBe(true);
@@ -183,7 +182,6 @@ it("retires the provider usage request when aborted while pending", async () => 
     expect(pending.hasPending).toBe(false);
     expect(await loading).toMatchObject([{ status: "rejected" }]);
   } finally {
-    // Release a leaked wait even if cancellation regresses.
     pending.flush(new Error("test cleanup"));
     await loading;
   }

@@ -1,5 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
@@ -26,7 +27,6 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { readSystemInfo } from "../../lib/system-info.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
-import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { ChatPaneContext } from "./chat-pane-context.ts";
 import type { ReadContinueInTerminalCommand } from "./chat-pane-session-menu-contract.ts";
@@ -93,7 +93,6 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     ) {
       return true;
     }
-    // The pane's current conversation is authoritative, never sidebar selection.
     const row = selectedChatSessionRow(state);
     if (!row || !this.canArchiveHeaderSession(row)) {
       return true;
@@ -109,7 +108,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     const capturedRow = { ...row };
     void (async () => {
       try {
-        const { runHeaderSessionMutation } = await import("./chat-pane-session-menu-actions.ts");
+        const { runHeaderSessionMutation } = await retryControlUiImport(
+          () => import("./chat-pane-session-menu-actions.ts"),
+        );
         await runHeaderSessionMutation(this, { kind: "toggle-archived" }, capturedRow, {
           scope,
           owner,
@@ -147,7 +148,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     const signal = this.headerSessionDraftAbortController.signal;
     const owner = this.headerOutcomeOwner;
     try {
-      const { openHeaderSessionGroup } = await import("./chat-pane-session-menu-actions.ts");
+      const { openHeaderSessionGroup } = await retryControlUiImport(
+        () => import("./chat-pane-session-menu-actions.ts"),
+      );
       if (this.ownsHeaderOutcome(owner)) {
         await openHeaderSessionGroup(this, moveToGroup, signal);
       }
@@ -224,7 +227,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       state.currentSessionId === sessionId &&
       areUiSessionKeysEquivalent(state.sessionKey, row.key) &&
       resolveChatAgentId(state) === agentId;
-    const { runHeaderSessionMutation } = await import("./chat-pane-session-menu-actions.ts");
+    const { runHeaderSessionMutation } = await retryControlUiImport(
+      () => import("./chat-pane-session-menu-actions.ts"),
+    );
     if (!isCurrent()) {
       return "cancelled";
     }
@@ -270,7 +275,6 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       this.publishHeaderError(access.reason, undefined, true);
       return;
     }
-    // The edit belongs to this instance, even if a replacement reuses its key.
     const { key, sessionId, label } = row;
     header.renameSession = { key, sessionId, label };
     this.headerRenameInitialValue = resolveSessionRenameValue(row);
@@ -381,16 +385,15 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     if (!this.state || !this.ownsHeaderOutcome(owner)) {
       return;
     }
-    this.state.setRecoverableChatError(
-      formatUiError(error),
-      expected ? EXPECTED_CHAT_REFUSAL : error,
-    );
+    this.state.setRecoverableChatError(formatUiError(error), expected ? undefined : error);
   }
 
   protected async revealHeaderWorkspace(row: GatewaySessionRow): Promise<void> {
     const owner = this.headerOutcomeOwner;
     try {
-      const { revealHeaderWorkspace } = await import("./chat-pane-session-menu-actions.ts");
+      const { revealHeaderWorkspace } = await retryControlUiImport(
+        () => import("./chat-pane-session-menu-actions.ts"),
+      );
       await revealHeaderWorkspace(this, row, owner);
     } catch (error) {
       this.publishHeaderError(error, owner);

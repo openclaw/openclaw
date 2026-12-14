@@ -63,7 +63,6 @@ describe("OpenAI strict tool schema detection", () => {
     expect(findOpenAIStrictSchemaViolations({ type: "string", pattern }, "value")).toEqual([]);
   });
 
-  // OpenAI rejected dispatch_action with "additionalProperties must be false" at args/type/0.
   it("holds a nullable object key to the object rules", () => {
     const schema = {
       type: "object",

@@ -1,35 +1,3 @@
-/**
- * Real private-template owner, native clones, Git, and sandboxed pnpm installation.
- * node --import ./scripts/tsx.mjs scripts/perf/sandbox-template-commit-measure.ts \
- *   --repo <synthetic-repo> --output <new-output> --image <local-node-pnpm-image> [--fixture]
- * --baseline-dir loads frozen local-workspace-template.ts, local-workspace-checkout.ts,
- * dependency-template.ts and template-cache.ts (gateway/worker-environments,
- * agents/sandbox and agents/worktrees respectively).
- * --divergent measures 22-path and 6,002-path transitions between sibling commits
- * plus same-commit reuse, recording the existing owner diagnostic spans.
- * --registry uses is-number@7.0.0 and bridge networking to exercise pnpm repeat-install
- * behavior without local dependencies. --files may shrink this correctness-only fixture.
- * --lock-change measures a three-file dependency/lockfile advance and same-commit reuse.
- * --contract also checks concurrent source changes and lockfile invalidation;
- * --seed-only followed by --resume --burst 20 in another process checks restart reuse.
- * --alternate [--burst 20] seeds three commits, then measures concurrent A/B/C waves.
- * Results are saved before asserting zero repeated dependency preparations.
- * Reuse the same --output; burst CPU/allocation are aggregate, not per-caller costs.
- * --profile records a separate source-change CPU profile (exclude from timing pairs).
- * Create them with git show <base>:src/gateway/worker-environments/<name>.ts.
- * Run two baseline A/A controls, then five counterbalanced baseline/candidate pairs.
- * Acceptance: same exact source and source-dependent install output; one refresh for
- * concurrent consumers, lock changes install the selected dependency version.
- * For attribution-only changes, owner medians must remain within ±10%. Inclusive child phases must not be added twice.
- * Main-thread CPU/allocation exclude workers, Git, Docker, and guest processes.
- * Process CPU includes JS workers but excludes Git, Docker, and guest processes.
- * Prepare the local image from node:26.12.1-bookworm with
- * RUN npm install --global pnpm@12.15.0; builds and fixture generation are untimed.
- * The fixture has 62k tracked payload files (~1.1 GB), a real pnpm lock, and a local
- * dependency. All 62k payload blobs are distinct; group-local patterns make their
- * compression synthetic. This preserves per-object work without claiming real entropy.
- * No production state, full Gateway traffic, or 35 GiB agent database is represented.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -94,7 +62,6 @@ if (values.fixture) {
     const directory = path.join(repo, "src", `group-${Math.floor(i / 100)}`);
     if (i % 100 === 0) {
       await fs.mkdir(directory, { recursive: true });
-      // Reproducible group-local byte diversity, without random fixture input.
       const seed = createHash("sha256")
         .update(String(Math.floor(i / 100)))
         .digest();
@@ -244,8 +211,11 @@ const config = {
 };
 setRuntimeConfigSnapshot(config, config);
 const { resolveSandboxConfigForAgent } = await import("../../src/agents/sandbox/config.js");
-const { cloneLocalWorkspaceTemplate } =
+const templateOwner =
   await import("../../src/gateway/worker-environments/local-workspace-template.js");
+const baselineClone: unknown = values["baseline-dir"]
+  ? Reflect.get(templateOwner, "cloneLocalWorkspaceTemplate")
+  : undefined;
 const { withWorktreePreparationTiming } =
   await import("../../src/agents/worktrees/preparation-timing.js");
 const { listTemplatesAsync } =
@@ -309,20 +279,44 @@ async function clone(label: string, ref: string, verify = true) {
         };
       },
       () =>
-        withWorktreePreparationTiming("managed", () =>
-          cloneLocalWorkspaceTemplate({
+        withWorktreePreparationTiming("managed", async () => {
+          const inputs = {
             source: repo,
             repoRoot: repo,
             baseCommit,
-            destination,
-            branch: `openclaw/${label}`,
             temporaryRoot: path.join(output, "tmp"),
             templateRoot,
             env: process.env,
             sandbox,
             guard,
-          }),
-        ),
+          };
+          const target = { ...inputs, destination, branch: `openclaw/${label}` };
+          if (typeof baselineClone === "function" && baselineClone.length === 1) {
+            const cloned: unknown = await Reflect.apply(baselineClone, undefined, [target]);
+            return Boolean(cloned);
+          }
+          const selected = await templateOwner.prepareLocalWorkspaceTemplate({
+            ...inputs,
+            buildCacheInputs: [],
+          });
+          assert(selected, "Dependency template is required for the measurement");
+          let outcome: unknown;
+          try {
+            if (typeof baselineClone === "function") {
+              const cloned: unknown = await Reflect.apply(baselineClone, undefined, [
+                selected,
+                target,
+              ]);
+              return Boolean(cloned);
+            }
+            return await selected.clone(target);
+          } catch (error) {
+            outcome = error;
+            throw error;
+          } finally {
+            await selected.record.release(outcome);
+          }
+        }),
     ),
   );
   const elapsedMs = performance.now() - started;
@@ -463,7 +457,6 @@ try {
     assert.equal(alternationInstalls, 0, "Returning to three prepared commits must not reinstall");
   }
 } finally {
-  // Cleanup only this isolated database's builders; never enumerate global containers.
   for (const entry of (await readRegistry({ env: process.env })).entries) {
     await retireSandboxDependencyBuilder(entry, () => {}, true);
   }

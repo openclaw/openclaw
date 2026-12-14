@@ -8,12 +8,14 @@ import {
   operatorSessionCap,
   resolveGatewayOperatorRoleActor,
 } from "../operator-role-policy.js";
+import { readSessionMemberFacts } from "../session-member-profile.js";
 import {
   hasSessionReadAccessChanged,
   hiddenSessionNotFound,
   sharingIdentity,
 } from "../session-sharing-policy.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
+import { prepareSessionSharing } from "../session-sharing-read.js";
 import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import {
   createSessionListEntryFilter,
@@ -24,12 +26,6 @@ import { retainGatewaySessionEntryReadOnly } from "../session-utils-read-lifetim
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 
-/**
- * A session writer allowed to start sessions for the agent creates its main conversation with its
- * first turn and becomes its creator, so its absence discloses nothing. Every other missing key,
- * including main for an agent the caller's role excludes, stays indistinguishable from a hidden
- * one for narrow readers.
- */
 export function isStartableMainSession(params: {
   cfg: OpenClawConfig;
   client: GatewayClient | null | undefined;
@@ -50,14 +46,12 @@ export function isStartableMainSession(params: {
   );
 }
 
-/** Person-owned reads decide visibility once, then retain row generation and the store through I/O. */
 export async function retainSessionScopedRead(
   options: GatewayRequestHandlerOptions,
   sessionKey: string,
   agentId: string,
   readOptions: {
     requireMaterialized?: boolean;
-    /** Admit the caller's own not-yet-created main conversation despite requireMaterialized. */
     allowStartableMain?: boolean;
     allowMetadataChanges?: boolean;
     retain?: boolean;
@@ -76,7 +70,6 @@ export async function retainSessionScopedRead(
   const narrow = authority.sessionScope === "operator.sessions.read";
   const getConfig = options.context.getCommittedRuntimeConfig ?? options.context.getRuntimeConfig;
   const cfg = getConfig();
-  // Canonical solo owner, admin and system exemptions keep their existing workspace access.
   const initialVisibility = createSessionListEntryFilter({
     client: options.client,
     cfg,
@@ -114,7 +107,10 @@ export async function retainSessionScopedRead(
     }
   };
   try {
-    if (operatorSessionCap(options.client, cfg) === "invited") {
+    if (
+      operatorSessionCap(options.client, cfg) === "invited" ||
+      prepareSessionSharing({ cfg, client: options.client }).invitedAccessCeiling
+    ) {
       sharing = await prepareSessionSharingRead({ cfg, sessionKey, agentId });
     }
     const facts = sharing?.readCurrent(cfg);
@@ -149,8 +145,8 @@ export async function retainSessionScopedRead(
         entry?: { sessionId?: string };
       }) => {
         return Boolean(
-          profileId &&
-          facts?.membership.has(profileId) &&
+          facts &&
+          readSessionMemberFacts(profileId, facts).present &&
           facts.target?.agentId === target.agentId &&
           facts.target.canonicalKey === target.canonicalKey &&
           captureSessionEntryView(facts.target.entry, ["sessionId"]).matches(target.entry),

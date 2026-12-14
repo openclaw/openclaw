@@ -1,4 +1,3 @@
-// Compose scheduled coverage outside the plan modules so they remain independent.
 import { readFileSync } from "node:fs";
 import { matchesGlob, resolve } from "node:path";
 import { BUNDLED_PLUGIN_E2E_TEST_GLOB } from "../../test/vitest/vitest.bundled-plugin-paths.ts";
@@ -32,10 +31,8 @@ import {
   scheduledTrackedTestFiles,
 } from "./ci-node-test-inventory.mts";
 import {
-  createNodeTestShardBundles,
   createNodeTestShards,
   resolveCanonicalTargetInventory,
-  type CompactNodeTestShard,
   type NodeTestShard,
   type NodeTestShardGroup,
 } from "./ci-node-test-plan.mts";
@@ -48,8 +45,6 @@ import {
 } from "./extension-test-plan.mts";
 import { createPluginContractTestShards } from "./plugin-contract-test-plan.mts";
 
-// These owners describe scheduled selections only. They must not make runtime
-// configs complete or introduce tracked-file scans into PR planning.
 const SCHEDULED_COVERAGE_CONFIG_OWNERS = new Map<
   string,
   Parameters<typeof listScopedOwnerTestFiles>[0] | (() => string[])
@@ -164,10 +159,6 @@ function scheduledE2eExcludes(): string[] {
 
 let scheduledTestFiles: string[] | undefined;
 
-/**
- * Selection coverage, not green-run evidence. Keep these inputs aligned with the
- * four scheduled owners; nightly release validation may reuse prior evidence.
- */
 export function listScheduledTestFiles(): string[] {
   if (scheduledTestFiles) {
     return scheduledTestFiles;
@@ -205,32 +196,24 @@ export function listScheduledTestFiles(): string[] {
   const selected = new Set<string>();
   const addGroups = (groups: readonly { configs: string[]; includePatterns?: string[] }[]) => {
     for (const group of groups) {
-      // Validate even explicit envelopes: a newly introduced config must have
-      // a static owner, never runtime discovery or an assumed broad fallback.
       const owned = group.configs.flatMap(configFiles);
       for (const file of group.includePatterns ?? owned) {
         selected.add(file);
       }
     }
   };
-  const nodeGroups = (shards: readonly (NodeTestShard | CompactNodeTestShard)[]) =>
-    shards.flatMap<Pick<NodeTestShardGroup, "configs" | "includePatterns">>((shard) =>
-      "configs" in shard ? (shard.groups ?? [shard]) : shard.groups,
+  const nodeGroups = (shards: readonly NodeTestShard[]) =>
+    shards.flatMap<Pick<NodeTestShardGroup, "configs" | "includePatterns">>(
+      (shard) => shard.groups ?? [shard],
     );
-  // ci-build-manifest.mjs:createFullNodeTestPlan, scheduled main validation.
   addGroups(
     nodeGroups(
-      createNodeTestShardBundles({
+      createNodeTestShards({
         includeProofTests: true,
         includeReleaseOnlyPluginShards: false,
         includeReleaseOnlyToolingShards: true,
         includeReleaseOnlyRuntimeTests: false,
         includePrExemptRuntimeTests: true,
-        compact: true,
-        compactMode: "pull-request",
-        mainValidation: true,
-        compactNodeJobCap: 75,
-        runnerBackend: "github",
       }),
     ),
   );
@@ -244,10 +227,7 @@ export function listScheduledTestFiles(): string[] {
     changedPaths: [],
   });
   addGroups([...ui.ui, ...ui.e2e]);
-  // The built-artifact producer runs this source config outside the Node matrix.
   addGroups([{ configs: ["test/vitest/vitest.channels.config.ts"] }]);
-  // Full release rerun_group=all dispatches CI plus the independent plugin
-  // phase with full_release_validation=true (including agentic-plugins).
   addGroups(
     nodeGroups(
       createNodeTestShards({
@@ -274,7 +254,6 @@ export function listScheduledTestFiles(): string[] {
       includePatterns: shard.includePatterns,
     })),
   );
-  // Windows coverage follows the checkout's own package scripts.
   const packageJson: unknown = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
   const isScripts = (value: unknown): value is Record<string, string> =>
     value !== null &&
@@ -296,7 +275,6 @@ export function listScheduledTestFiles(): string[] {
       selected.add(file);
     }
   }
-  // Hourly plugin-prerelease additionally includes manifest-only/root files.
   const extensionRoots = new Set(
     createExtensionTestShards({ shardCount: 8 }).flatMap((shard) =>
       shard.planGroups.flatMap((group) => group.roots),
@@ -308,8 +286,6 @@ export function listScheduledTestFiles(): string[] {
       selected.add(file);
     }
   }
-  // Daily repo/UI e2e and the actual named live-shard selection, not all files
-  // accepted by vitest.live.config.ts (notably package-local live tests).
   addGroups([
     { configs: ["test/vitest/vitest.e2e.config.ts", "test/vitest/vitest.ui-e2e.config.ts"] },
   ]);
@@ -327,7 +303,6 @@ export function listScheduledTestFiles(): string[] {
       selected.add(file);
     }
   }
-  // These scheduled Vitest wrappers execute standalone Node/Python child tests.
   const delegated: Array<[string, (file: string) => boolean]> = [
     [
       "test/scripts/telegram-e2e-userbot-skill.test.ts",
@@ -355,7 +330,6 @@ export function listScheduledTestFiles(): string[] {
   return scheduledTestFiles;
 }
 
-/** The secretless daily lane is the complement of scheduled selections and explicit exceptions. */
 export function listUnscheduledTestFiles(): string[] {
   const scheduled = new Set(listScheduledTestFiles());
   return scheduledTrackedTestFiles().filter(

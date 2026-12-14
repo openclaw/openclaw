@@ -1,12 +1,3 @@
-/**
- * Warm worker inference admission over the composed Gateway's Unix WebSocket.
- * Run serially on the same host and Node version, interleaving identical base
- * A1/A2 and candidate B processes at least five times for each mode:
- * OPENCLAW_INFERENCE_START_BENCH=1 node scripts/run-vitest.mjs run src/worker/worker-inference-start.perf.test.ts --maxWorkers=1 --pool forks
- * Each process runs unprofiled CPU first, then V8 allocation sampling.
- * Accept a decrease beyond A/A spread in admission CPU and sampled owner allocation,
- * with no request rejection, extra provider execution, or >20% p95 wall regression.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -54,8 +45,6 @@ it.skipIf(process.env.OPENCLAW_INFERENCE_START_BENCH !== "1")(
       let starts = 0;
       let cpuUs = 0;
       const wallMs: number[] = [];
-      // Keep the normal service and transport in the measurement. Measure this owner
-      // separately from the fixture's client encoder, socket observer and provider.
       const start = gateway.serviceValue.startInference;
       gateway.serviceValue.startInference = async (...args) => {
         const cpu = process.threadCpuUsage();

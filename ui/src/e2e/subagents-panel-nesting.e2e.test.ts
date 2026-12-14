@@ -76,6 +76,7 @@ suite.define(() => {
           parentSessionKey: child.key,
           activeRunIds: ["nested-reviewer-run"],
         } satisfies GatewaySessionRow;
+        const sibling = { ...fixture.other, label: "Check keyboard navigation" };
         const unrelated = {
           ...reviewer,
           key: "agent:main:subagent:unrelated-reviewer",
@@ -84,10 +85,11 @@ suite.define(() => {
           spawnedBy: "agent:main:another-parent",
           parentSessionKey: "agent:main:another-parent",
         } satisfies GatewaySessionRow;
+        const sessions = [parent, child, reviewer, unrelated, sibling];
         const gateway = await installMockGateway(page, {
           ...previewModel,
           sessionKey: parent.key,
-          sessions: [parent, child, reviewer, unrelated],
+          sessions,
           historyMessages: [
             { role: "assistant", content: "The implementation is awaiting its nested review." },
           ],
@@ -123,8 +125,6 @@ suite.define(() => {
         const reviewerRow = surface.locator(`[data-session-key="${reviewer.key}"]`);
         await childRow.waitFor();
 
-        // Capture the actual tab before asserting the regression so a failing baseline
-        // retains all three desktop presentations, not the unrelated floating Details.
         const directory = suite.artifactDir;
         for (const capture of [
           { name: "dark", mode: "dark", width: 1440 },
@@ -163,7 +163,12 @@ suite.define(() => {
         const reviewerBounds = await reviewerRow.locator(".subagents-desktop__name").boundingBox();
         expect(childBounds).not.toBeNull();
         expect(reviewerBounds).not.toBeNull();
-        expect(reviewerBounds!.y).toBeGreaterThan(childBounds!.y);
+        const siblingBounds = await surface
+          .locator(`[data-session-key="${sibling.key}"]`)
+          .boundingBox();
+        const familySpacing = reviewerBounds!.y - childBounds!.y;
+        expect(familySpacing).toBeGreaterThan(0);
+        expect(familySpacing).toBeLessThan(siblingBounds!.height);
         expect(reviewerBounds!.x).toBeGreaterThan(childBounds!.x);
         expect(await surface.locator(`[data-session-key="${unrelated.key}"]`).count()).toBe(0);
 
@@ -193,9 +198,7 @@ suite.define(() => {
           activeRunIds: ["follow-up-reviewer-run"],
           updatedAt: Date.now() + 1,
         } satisfies GatewaySessionRow;
-        await gateway.setSessionsListResponse({
-          sessions: [parent, child, reviewer, unrelated, added],
-        });
+        await gateway.setSessionsListResponse({ sessions: [...sessions, added] });
         await gateway.emitGatewayEvent("sessions.changed", {
           sessionKey: added.key,
           reason: "create",
@@ -205,7 +208,7 @@ suite.define(() => {
         });
         const addedRow = surface.locator(`[data-session-key="${added.key}"]`);
         await addedRow.waitFor();
-        await gateway.setSessionsListResponse({ sessions: [parent, child, reviewer, unrelated] });
+        await gateway.setSessionsListResponse({ sessions });
         await gateway.emitGatewayEvent("sessions.changed", {
           sessionKey: added.key,
           sessionId: added.sessionId,
@@ -223,7 +226,6 @@ suite.define(() => {
   it("keeps a child paused on its background command in Waiting and its parent working", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       const { parent, child } = scenario();
-      // The live row of a child that called sessions_yield on its own background exec.
       const paused = {
         ...child,
         status: undefined,
@@ -260,7 +262,6 @@ suite.define(() => {
       const row = (group: string) =>
         panel.locator(`[data-group="${group}"][data-session-key="${paused.key}"]`);
       await row("waiting").getByText("Running in background").waitFor();
-      // The phone layout reads the same fact for its status.
       await page.setViewportSize({ width: 390, height: 900 });
       await page.locator(".shell--mobile-nav").waitFor();
       await openChatSidePanelType(page, "Subagents");
@@ -286,7 +287,6 @@ suite.define(() => {
           ancestorSessions: [ancestor],
         });
       };
-      // The command exits and wakes the child under a new run.
       await change({ ...child, subagentRunState: "active" }, parent);
       await row("active").waitFor();
       await change(

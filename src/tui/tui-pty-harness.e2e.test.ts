@@ -1,4 +1,3 @@
-// Exercises the fake-backend TUI PTY harness and visible terminal output.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { exerciseTuiCommandSurface } from "./tui-pty-command-surfaces-test-support.js";
 import {
@@ -84,7 +83,6 @@ describe("TUI PTY harness", { concurrent: false }, () => {
   let slowStartup: Awaited<ReturnType<typeof startHarness>>;
 
   beforeAll(async () => {
-    // Retain successful boots for cleanup even if a sibling boot fails.
     const boots = await Promise.allSettled([
       startHarness(),
       startHarness({
@@ -458,7 +456,6 @@ describe("TUI PTY harness", { concurrent: false }, () => {
     TEST_TIMEOUT_MS,
   );
 
-  // Keep these producer-matched cases data-driven because this harness is at its line budget.
   // prettier-ignore
   const terminalSafetyCases = [
     ["renders long Unicode output and copy-safe URLs in narrow real PTY frames", () => exerciseNarrowTerminalRendering(startTuiFixture, STARTUP_TIMEOUT_MS)],

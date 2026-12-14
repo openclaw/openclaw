@@ -34,11 +34,9 @@ it.each(["fix", "recover"])(
     installSqliteFtsTokenizerMismatch(sqlitePath, "session_transcript_fts");
     installSqliteFtsTokenizerMismatch(sqlitePath, "standing_intents_fts");
     const open = () => agentDb.openOpenClawAgentDatabase({ agentId: "main", env: store.env });
-    // Physical FTS corruption belongs to explicit verification, not runtime admission.
     const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
     expect(() => maintenance.run(open)).toThrow(/openclaw doctor --fix/);
     await maintenance.close();
-    // Released builds persisted this refusal; the current opener also latches it in memory.
     seedOpenClawDatabaseQuarantine({
       env: store.env,
       kind: "agent",

@@ -64,10 +64,11 @@ async function withFixture(
   run: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>,
   isolated = false,
   initialSessionPatch: Partial<SessionEntry> = {},
+  others?: Parameters<typeof createFixture>[3],
 ) {
   let fixture: Awaited<ReturnType<typeof createFixture>> | undefined;
   const runFixture = async () => {
-    fixture = await createFixture(scope, false, initialSessionPatch);
+    fixture = await createFixture(scope, false, initialSessionPatch, others);
     try {
       await run(fixture);
     } finally {
@@ -77,7 +78,6 @@ async function withFixture(
   if (isolated) {
     return withOpenClawTestState({ scenario: "minimal" }, runFixture);
   }
-  // Only physical stores survive; cases own their reader, projection and session rows.
   sharedState ??= await createOpenClawTestState({ scenario: "minimal" });
   sharedState.applyEnv();
   const work = new AsyncWorkScope();
@@ -179,7 +179,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       signal,
     }) => {
       const callerContext = new AsyncLocalStorage<string>();
-      // Shared stores outlive this suite's brokers; only the PR owner captures one.
       sharedState ??= await createOpenClawTestState({ scenario: "minimal" });
       await runWithSpawnBroker(ownerBroker, () =>
         withFixture("operator.read", async (f) => {
@@ -238,7 +237,6 @@ it.each(["incarnation", "namespace", "repository"] as const)(
         const entered = createDeferredCore();
         const release = createDeferredCore();
         const exposed = vi.fn();
-        // Replacement targets may finish sooner than the retired load's caller.
         const retiredSnapshot = { ...snapshot, branch: { ...branch, branch: "retired" } };
         f.load.mockImplementationOnce(async (_params, _signal, read) => {
           read.assertCurrent();
@@ -498,7 +496,6 @@ it.each([false, true])(
         if (delayed) {
           await f.subscriptions.replace(f.client.connId!, [sessionKey], new Set([sessionKey]));
           await f.subscribe([sessionKey], peer.client);
-          // Admission precedes hydration; join the retained cell before measuring refresh delivery.
           await f.subscriptions.replace(peer.client.connId!, [sessionKey]);
           f.load.mockClear();
           f.socket.send.mockClear();
@@ -541,6 +538,42 @@ it.each([false, true])(
     }
   },
 );
+
+it("refuses the entire PR watch replacement when one requested session is hidden", async () => {
+  await withFixture(
+    "operator.sessions.read",
+    async (fixture) => {
+      const { client, context, other } = fixture;
+      const hidden = "agent:main:foreign-publication";
+      await fixture.seed(hidden, other.id, { visibility: "draft" });
+      await fixture.subscribe();
+      const respond = vi.fn();
+      await handleGatewayRequest({
+        req: {
+          type: "req",
+          id: "mixed-watch",
+          method: "controlUi.sessionPullRequests.subscribe",
+          params: { sessionKeys: [sessionKey, hidden] },
+        },
+        client,
+        context,
+        isWebchatConnect: () => false,
+        respond,
+      });
+      expect(respond).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: `Session "${hidden}" was not found.`,
+        }),
+      );
+    },
+    true,
+    {},
+    "none",
+  );
+});
 
 it("retires cached branch data after canonical replacement and hydrates the new target", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -733,7 +766,6 @@ it.each(["local", "repository"] as const)(
         f.load.mockImplementation(async (_params, _signal, current) =>
           current.target.source === null ? unavailable : snapshot,
         );
-        // Read before background preparation can replace the invalidated repository facts.
         const notifiedRead = vi.fn(read);
         const stop = sessionChanges.subscribe((change) => {
           if ("sessionKey" in change && change.sessionKey === sessionKey) {
@@ -750,7 +782,6 @@ it.each(["local", "repository"] as const)(
         } finally {
           stop();
         }
-        // Settle the replacement load, then verify another poll emits no stale snapshot.
         await f.subscriptions.pollNow();
         await f.subscriptions.pollNow();
         expect(previousCache?.aborted).toBe(true);
@@ -824,7 +855,6 @@ it("drops cached subscription hydration after physical database replacement", as
     ]);
     const requestsBeforeReplacement = provider.mock.calls.length;
     const source = await sessionSource(sessionKey);
-    // Checkpoint the native owner, then replace only the file identity; logical headers match.
     await closeOpenClawAgentDatabaseByPathAsync(source.path);
     const replacementPath = `${source.path}.replacement`;
     copyFileSync(source.path, replacementPath);

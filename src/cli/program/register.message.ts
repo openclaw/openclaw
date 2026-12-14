@@ -12,7 +12,7 @@ import {
 } from "../../channels/plugins/types.public.js";
 import { parseAccountSelector } from "../../commands/channels/account-selector.js";
 import { parseChannelSelector } from "../../commands/channels/channel-selector.js";
-import type { messageCommand } from "../../commands/message.js";
+import type { messageCommand, MessageSendOwner } from "../../commands/message.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { danger, setVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -36,6 +36,7 @@ import { runCommandWithRuntime } from "../cli-utils.js";
 import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
+import type { OwnerRequest } from "../local-state-owner.js";
 import { resolveMessageSecretScope } from "../message-secret-scope.js";
 import { requestExitAfterOneShotOutput } from "../one-shot-exit.js";
 import type { ProgramContext } from "./context.js";
@@ -54,6 +55,7 @@ const requiredOptions = {
 } as const;
 
 const GATEWAY_STOP_TIMEOUT_MS = 2500;
+type OfflineSendOwner = Extract<MessageSendOwner, { assertCurrent: () => void }>;
 const STRICT_POSITIVE_INTEGER_OPTIONS = new Map([
   ["pollDurationHours", "--poll-duration-hours"],
   ["pollDurationSeconds", "--poll-duration-seconds"],
@@ -78,14 +80,22 @@ function validateMessageNumericOptions(opts: Record<string, unknown>): void {
   }
 }
 
-async function runPluginStopHooks(registry: PluginRegistry): Promise<void> {
+async function runPluginStopHooks(
+  registry: PluginRegistry,
+  holdsLocalState: boolean,
+): Promise<void> {
   const { createHookRunner } = await import("../../plugins/hooks.js");
   const runner = createHookRunner(registry, { logger: createSubsystemLogger("plugins") });
+  const stop = () =>
+    withPluginRuntimeRegistryScope(registry, () =>
+      runner.runGatewayStop({ reason: "cli message action complete" }, {}),
+    );
+  if (holdsLocalState) {
+    await stop();
+    return;
+  }
   const result = await awaitWithinDeadline(
-    () =>
-      withPluginRuntimeRegistryScope(registry, () =>
-        runner.runGatewayStop({ reason: "cli message action complete" }, {}),
-      ),
+    stop,
     monotonicDeadlineAfter(GATEWAY_STOP_TIMEOUT_MS),
     monotonicNow,
   );
@@ -96,10 +106,10 @@ async function runPluginStopHooks(registry: PluginRegistry): Promise<void> {
   }
 }
 
-/** Gateway-owned via the cheap plugin, or deferred to manifest metadata when none is local. */
 function resolveMessageActionOwnership(
   action: string,
   scopedChannel: string | undefined,
+  args: Record<string, unknown>,
 ): "gateway" | "local" | { channel: string; action: ChannelMessageActionName } {
   const messageAction = CHANNEL_MESSAGE_ACTION_NAMES.find((name) => name === action);
   if (!messageAction || !scopedChannel) {
@@ -109,13 +119,11 @@ function resolveMessageActionOwnership(
   if (!plugin) {
     return { channel: scopedChannel, action: messageAction };
   }
-  return plugin.actions?.resolveExecutionMode?.({ action: messageAction }) === "gateway"
+  return plugin.actions?.resolveExecutionMode?.({ action: messageAction, args }) === "gateway"
     ? "gateway"
     : "local";
 }
 
-// External channel plugins are neither bundled nor loaded here. Their manifest can name the
-// actions the plugin sends to the Gateway, so the route runs against a runtime-free adapter.
 async function resolveGatewayDelegatedRegistry(params: {
   channel: string;
   action: ChannelMessageActionName;
@@ -159,6 +167,10 @@ export function registerMessageCommands(program: Command, ctx: ProgramContext) {
   const message = program
     .command("message")
     .description("Send, read, and manage messages and channel actions")
+    .addHelpText(
+      "afterAll",
+      "Supported actions vary by channel. To list actions for configured channels, run `openclaw channels capabilities`.",
+    )
     .addHelpText(
       "after",
       () =>
@@ -204,99 +216,164 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
       setVerbose(Boolean(opts.verbose));
       let failed = false;
       let result: Awaited<ReturnType<typeof messageCommand>> | undefined;
-      let pluginRegistry: PluginRegistry | undefined;
-      try {
-        await runCommandWithRuntime(
-          defaultRuntime,
-          async () => {
-            validateMessageNumericOptions(opts);
-            if (action === "poll" && opts.pollAnonymous === true && opts.pollPublic === true) {
-              throwExpectedCliError("--poll-anonymous and --poll-public are mutually exclusive.");
-            }
-            const { channel: scopedChannel } = resolveMessageSecretScope({
-              channel: opts.channel,
-              target: opts.target,
-              targets: opts.targets,
-            });
-            // Gateway-owned actions need no local plugin runtime; previews and broadcasts do.
-            const ownership =
-              opts.dryRun === true || action === "broadcast"
-                ? "local"
-                : resolveMessageActionOwnership(action, scopedChannel);
-            const ensureConfigReadyFor = (validateConfigOnly: boolean) =>
-              measureCliCommandStartup("config-ready", async () => {
-                const { ensureConfigReady } = await import("./config-guard.js");
-                await ensureConfigReady({
-                  runtime: defaultRuntime,
-                  commandPath: ["message", action],
-                  suppressDoctorStdout: opts.json === true,
-                  validateConfigOnly,
-                  measure: (stage, run) => measureCliCommandStartup(stage, run),
-                });
+      await runCommandWithRuntime(
+        defaultRuntime,
+        async () => {
+          validateMessageNumericOptions(opts);
+          if (action === "poll" && opts.pollAnonymous === true && opts.pollPublic === true) {
+            throwExpectedCliError("--poll-anonymous and --poll-public are mutually exclusive.");
+          }
+          const sending = action === "send" && opts.dryRun !== true;
+          const explicitGateway =
+            sending &&
+            (Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim()) ||
+              Boolean(process.env.OPENCLAW_GATEWAY_PORT?.trim()) ||
+              (await import("../../config/gateway-dispatch-config.js")).readGatewayDispatchConfig()
+                .gateway?.mode === "remote");
+          const { account, ...rest } = opts;
+          const commandOptions = {
+            ...rest,
+            accountId: typeof account === "string" ? account : rest.accountId,
+            action,
+          };
+          const { channel: scopedChannel } = resolveMessageSecretScope(commandOptions);
+          const ensureReady = async (validateConfigOnly: boolean) => {
+            await measureCliCommandStartup("config-ready", async () => {
+              const { ensureConfigReady } = await import("./config-guard.js");
+              await ensureConfigReady({
+                runtime: defaultRuntime,
+                commandPath: ["message", action],
+                suppressDoctorStdout: opts.json === true,
+                validateConfigOnly,
+                measure: (stage, runCheck) => measureCliCommandStartup(stage, runCheck),
               });
-            await ensureConfigReadyFor(ownership !== "local");
+            });
+          };
+          const readCommandConfig = async () =>
+            (
+              await (
+                await import("../command-config-snapshot.js")
+              ).readCommandConfigSnapshot({
+                observe: false,
+              })
+            ).snapshot.config;
+          const registryOptions = (config: Awaited<ReturnType<typeof readCommandConfig>>) => {
+            const discovery = { config, activationSourceConfig: config, env: process.env };
+            const pluginIds = scopedChannel
+              ? resolveDiscoverableScopedChannelPluginIds({
+                  ...discovery,
+                  channelIds: [scopedChannel],
+                })
+              : resolveConfiguredChannelPluginIds(discovery);
+            const activatedConfig = withActivatedPluginIds({ config, pluginIds }) ?? config;
+            return {
+              config: activatedConfig,
+              activationSourceConfig: activatedConfig,
+              onlyPluginIds: pluginIds,
+              throwOnLoadError: true,
+            };
+          };
+          let explicitConfig: Awaited<ReturnType<typeof readCommandConfig>> | undefined;
+          let delegateToExplicitGateway = false;
+          if (explicitGateway) {
+            await ensureReady(true);
+            explicitConfig = await readCommandConfig();
+            const config = explicitConfig;
+            const [{ acquirePluginRegistryForInspection }, { resolveMessageChannelSelection }] =
+              await Promise.all([
+                import("../../plugins/loader.js"),
+                import("../../infra/outbound/channel-selection.js"),
+              ]);
+            const inspection = await acquirePluginRegistryForInspection(registryOptions(config));
+            try {
+              delegateToExplicitGateway = await withPluginRuntimeRegistryScope(
+                inspection.registry,
+                async () => {
+                  const { plugin } = await resolveMessageChannelSelection({
+                    cfg: config,
+                    channel: typeof opts.channel === "string" ? opts.channel : scopedChannel,
+                    accountResolution: "read_only",
+                    allowBootstrap: false,
+                  });
+                  return (
+                    plugin.actions?.resolveExecutionMode?.({
+                      action: "send",
+                      args: commandOptions,
+                    }) === "gateway" || plugin.outbound?.deliveryMode === "gateway"
+                  );
+                },
+              );
+            } finally {
+              await inspection.release();
+            }
+          }
+          const run = async (offlineOwner?: OfflineSendOwner, requestOwner?: OwnerRequest) => {
+            const ownership = requestOwner
+              ? "gateway"
+              : opts.dryRun === true || action === "broadcast"
+                ? "local"
+                : resolveMessageActionOwnership(action, scopedChannel, commandOptions);
             let preloadPlugins = ownership === "local";
+            if (!explicitGateway) {
+              await ensureReady(!preloadPlugins);
+            }
             let delegatedRegistry: PluginRegistry | undefined;
             if (typeof ownership === "object") {
               delegatedRegistry = await resolveGatewayDelegatedRegistry(ownership);
               if (!delegatedRegistry) {
-                // Undeclared actions keep local preparation, including state migrations.
                 preloadPlugins = true;
-                await ensureConfigReadyFor(false);
+                await ensureReady(false);
               }
             }
-            if (preloadPlugins) {
-              const config = await captureRuntimeConfigAsyncReader()();
-              const pluginIds = scopedChannel
-                ? resolveDiscoverableScopedChannelPluginIds({
-                    config,
-                    activationSourceConfig: config,
-                    channelIds: [scopedChannel],
-                    env: process.env,
-                  })
-                : resolveConfiguredChannelPluginIds({
-                    config,
-                    activationSourceConfig: config,
-                    env: process.env,
-                  });
-              const activatedConfig = withActivatedPluginIds({ config, pluginIds }) ?? config;
-              const { loadPluginRegistryHandle } = await import("../../plugins/loader.js");
-              pluginRegistry = loadPluginRegistryHandle({
-                config: activatedConfig,
-                activationSourceConfig: activatedConfig,
-                onlyPluginIds: pluginIds,
-                throwOnLoadError: true,
-              });
-            }
-            const [{ messageCommand }, { createDefaultDeps }] = await Promise.all([
-              import("../../commands/message.js"),
-              import("../deps.js"),
-            ]);
-            const deps = createDefaultDeps();
-            const { account, ...rest } = opts;
-            result = await withPluginRuntimeRegistryScope(pluginRegistry ?? delegatedRegistry, () =>
-              messageCommand(
-                {
-                  ...rest,
-                  accountId: typeof account === "string" ? account : rest.accountId,
-                  action,
+            const owner = requestOwner
+              ? { config: explicitConfig ?? (await readCommandConfig()), requestOwner }
+              : offlineOwner;
+            let pluginRegistry: PluginRegistry | undefined;
+            try {
+              if (preloadPlugins) {
+                const config = explicitConfig ?? (await captureRuntimeConfigAsyncReader()());
+                const { loadPluginRegistryHandle } = await import("../../plugins/loader.js");
+                pluginRegistry = loadPluginRegistryHandle(registryOptions(config));
+              }
+              const [{ messageCommand }, { createDefaultDeps }] = await Promise.all([
+                import("../../commands/message.js"),
+                import("../deps.js"),
+              ]);
+              return await withPluginRuntimeRegistryScope(
+                pluginRegistry ?? delegatedRegistry,
+                async () => {
+                  const deps = createDefaultDeps();
+                  return owner
+                    ? await messageCommand(commandOptions, deps, defaultRuntime, owner)
+                    : await messageCommand(commandOptions, deps, defaultRuntime);
                 },
-                deps,
-                defaultRuntime,
-              ),
-            );
-          },
-          (err) => {
-            failed = true;
-            defaultRuntime.error(danger(formatErrorMessage(err)));
-          },
-        );
-      } finally {
-        // Finalize only this command's registry, including JSON/expected errors that rethrow.
-        if (pluginRegistry && action !== "read") {
-          await runPluginStopHooks(pluginRegistry);
-        }
-      }
+              );
+            } finally {
+              if (pluginRegistry && action !== "read") {
+                await runPluginStopHooks(pluginRegistry, offlineOwner !== undefined);
+              }
+            }
+          };
+          if (sending && !delegateToExplicitGateway) {
+            const { runWithLocalStateOwner } = await import("../local-state-owner.js");
+            result = await runWithLocalStateOwner({
+              method: "message send",
+              params: {},
+              target: "outbound message and session route",
+              databaseEngine: "configured",
+              scopes: ["operator.write"],
+              onForeignOwner: ({ requestOwner }) => run(undefined, requestOwner),
+              runLocal: (scope) => run(scope),
+            });
+          } else {
+            result = await run();
+          }
+        },
+        (err) => {
+          failed = true;
+          defaultRuntime.error(danger(formatErrorMessage(err)));
+        },
+      );
       failed ||= result !== undefined && !resolveMessageActionOutcome(result).ok;
       requestExitAfterOneShotOutput(defaultRuntime, failed ? 1 : 0);
     },
@@ -462,9 +539,13 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     });
 
   register(thread, "list", "List threads", "thread-list", ["guild"])
-    .option("--channel-id <id>", "Channel id")
-    .option("--include-archived", "Include archived threads", false)
-    .option("--before <id>", "Read/search before id")
+    .option("--channel-id <id>", "Parent channel id (required with --include-archived)")
+    .option(
+      "--include-archived",
+      "List public archived threads in the parent channel instead of active threads",
+      false,
+    )
+    .option("--before <timestamp>", "ISO 8601 nextBefore value from the previous archived page")
     .option("--limit <n>", "Result limit");
 
   register(thread, "reply", "Reply in a thread", "thread-reply", ["message", "target"])
@@ -505,7 +586,6 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     required: readonly (keyof typeof requiredOptions)[],
   ) {
     const command = parent.command(name).description(description);
-    // Required identifiers precede shared flags; leaf-specific options follow them.
     for (const key of required) {
       const [flags, optionDescription] = requiredOptions[key];
       command.requiredOption(flags, optionDescription);

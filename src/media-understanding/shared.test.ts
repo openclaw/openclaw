@@ -63,6 +63,11 @@ it.each([
 );
 beforeEach(() => {
   usesProxy.mockReturnValue(false);
+  guardedFetch.mockImplementation(async (params) => ({
+    response: await params.fetchImpl!(params.url, params.init),
+    finalUrl: params.url,
+    release: async () => {},
+  }));
 });
 
 afterEach(() => {
@@ -235,6 +240,13 @@ describe("provider operation deadlines", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
+  it("redacts the headers generated for the poll request", async () => {
+    queueGuardedResponse(new Response("bad tenant studio", { status: 400 }));
+    await expect(
+      poll(fetch, 5000, { headers: () => new Headers({ "X-Tenant": "studio" }) }),
+    ).rejects.toThrow("status failed (HTTP 400): bad tenant ***");
+  });
+
   it("retries guarded transient provider status failures while polling", async () => {
     const firstRelease = queueGuardedResponse(busyResponse());
     const secondRelease = queueGuardedResponse(jsonResponse({ status: "completed" }));
@@ -304,7 +316,6 @@ describe("provider operation deadlines", () => {
 
     const response = await fetchProviderDownloadResponse({
       ...downloadOptions(fetchFn),
-      // Keep the shipped timeoutMs call shape working for external plugins.
       timeoutMs: 5_000,
       retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0, sleep },
     });
@@ -312,6 +323,25 @@ describe("provider operation deadlines", () => {
     expect(await response.text()).toBe("video-bytes");
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(sleep).toHaveBeenCalledWith(0, undefined);
+  });
+
+  it("downloads response-named URLs under strict admission and releases after the body", async () => {
+    vi.useRealTimers();
+    const release = queueGuardedResponse(new Response("video-bytes"));
+
+    const response = await fetchProviderDownloadResponse({
+      ...downloadOptions(fetch),
+      deadline: makeDeadline(5_000, "video download"),
+    });
+
+    expect(getFirstGuardedFetchCall()).toMatchObject({
+      url: "https://cdn.example.com/video.mp4",
+      mode: "strict",
+      dispatcherPolicy: { mode: "env-proxy" },
+    });
+    expect(release).not.toHaveBeenCalled();
+    expect(await response.text()).toBe("video-bytes");
+    expect(release).toHaveBeenCalledOnce();
   });
 });
 
@@ -407,6 +437,56 @@ describe("fetchWithTimeoutGuarded", () => {
     expect(call.auditContext).not.toContain(String.fromCharCode(0xd83d));
   });
 
+  it.each(["transcription", "empty", "removed", "replaced", "configured", "mixed"])(
+    "limits configured headers on redirects and in debug capture (%s)",
+    async (mode) => {
+      const { fetchWithSsrFGuard } = await vi.importActual<
+        typeof import("../infra/net/fetch-guard.js")
+      >("../infra/net/fetch-guard.js");
+      guardedFetch.mockImplementationOnce(fetchWithSsrFGuard);
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.redirect("https://cdn.example/out", 303))
+        .mockResolvedValueOnce(new Response());
+      const providerHeaders: Record<string, string> = {};
+      if (mode === "configured") {
+        providerHeaders["User-Agent"] = "relay-client";
+      } else if (mode === "mixed") {
+        providerHeaders["Accept-Language"] = "en";
+      } else if (mode === "removed" || mode === "replaced") {
+        providerHeaders["Content-Type"] = "text/plain";
+      }
+      const config = resolveProviderHttpRequestConfig({
+        defaultBaseUrl: "https://provider.example",
+        providerHeaders,
+        request: mode === "configured" ? undefined : { headers: { "User-Agent": "relay-client" } },
+      });
+      if (mode === "replaced") {
+        config.headers.set("Content-Type", "application/json");
+      } else {
+        config.headers.delete("Content-Type");
+      }
+      const params = { ...config, url: config.baseUrl, fetchFn };
+      const result =
+        mode === "transcription"
+          ? await postTranscriptionRequest({ ...params, body: "audio" })
+          : await postJsonRequest({ ...params, body: {} });
+      await result.release();
+      const sent = new Headers(fetchFn.mock.calls[0]?.[1]?.headers);
+      const redirected = new Headers(fetchFn.mock.calls[1]?.[1]?.headers);
+      expect(sent.get("user-agent")).toBe("relay-client");
+      expect(redirected.get("user-agent")).toBe(mode === "configured" ? null : "relay-client");
+      if (mode === "mixed") {
+        expect(sent.get("accept-language")).toBe("en");
+        expect(redirected.has("accept-language")).toBe(false);
+      }
+      const sensitive = mode === "configured" || mode === "mixed";
+      expect(getFirstGuardedFetchCall().capture).toEqual(
+        sensitive ? { sensitiveRequestHeaderNames: Object.keys(providerHeaders) } : undefined,
+      );
+    },
+  );
+
   it("merges full SSRF policy into JSON request guards", async () => {
     await postJsonRequest({
       ...postOptions(),
@@ -461,7 +541,6 @@ describe("fetchWithTimeoutGuarded", () => {
   });
 
   it("does not auto-upgrade when caller passes explicit dispatcherPolicy", async () => {
-    // Auto-upgrade would discard the caller's explicit dispatcher overrides.
     usesProxy.mockReturnValue(true);
 
     const explicitPolicy = {

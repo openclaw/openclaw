@@ -52,8 +52,6 @@ const deps: DebugProxyCaptureRuntimeDeps = {
 
 const ONE_MIB = 1024 * 1024;
 
-// Builds a chunked (no Content-Length) response that streams `totalBytes` so the
-// bounded body reader exercises its real overflow/cancel path on the clone.
 function makeStreamingResponse(totalBytes: number): Response {
   let sent = 0;
   const stream = new ReadableStream<Uint8Array>({
@@ -119,7 +117,6 @@ async function expectTooLarge(response: Response) {
 
 beforeEach(() => {
   finalizeDebugProxyCapture(settings, deps);
-  // Each test owns a fresh injected store binding, including its admission.
   deps.getStore = () => store;
   events.length = 0;
   storeCall.mockClear();
@@ -145,7 +142,6 @@ it.each([
       ),
   ],
 ] as const)("does not discover capture paths for disabled %s", (_name, capture) => {
-  // Exercise production path discovery rather than the test-only state-dir shortcut.
   vi.stubEnv("OPENCLAW_TEST_FAST", "0");
   vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
   vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", undefined);
@@ -239,7 +235,8 @@ it("masks a short request credential in both bodies and headers only for that ex
     ["ordinary", { Accept: "mint" }],
   ] as const) {
     captureHttp({
-      url: "http://localhost/api/chat",
+      url: "http://localhost/api/mint?route=mint",
+      meta: { route: "local-mint", attempts: 1 },
       method: "POST",
       flowId,
       requestHeaders: {
@@ -266,6 +263,13 @@ it("masks a short request credential in both bodies and headers only for that ex
       "X-Trace-Id": `trace ${value}`,
       "Content-Type": `text/plain; id=${value}`,
     });
+    for (const event of captured) {
+      expect(event.path).toBe(`/api/${value}?route=${value}`);
+      expect(JSON.parse(String(event.metaJson))).toMatchObject({
+        route: `local-${value}`,
+        attempts: 1,
+      });
+    }
     expect(request?.contentType).toBe(`text/plain; id=${value}`);
     expect(JSON.parse(String(response?.headersJson))).toEqual({
       "x-backend-note": `bad key ${value}`,
@@ -275,6 +279,21 @@ it("masks a short request credential in both bodies and headers only for that ex
     expect(captured.map((event) => event.dataText)).toEqual(
       Array(2).fill(body.replace("mint", value)),
     );
+  }
+});
+
+it("redacts only stored URL fields, including values spanning path segments", async () => {
+  captureHttp({
+    url: "https://api.example/orders/north/west?keep=%2f",
+    method: "GET",
+    requestHeaders: { Cookie: "flag=t; region=north/west" },
+    response: new Response("ok"),
+  });
+  await vi.waitFor(() =>
+    expect(events.map((event) => event.kind)).toEqual(["request", "response"]),
+  );
+  for (const event of events) {
+    expect(event).toMatchObject({ host: "api.example", path: "/orders/***?keep=%2f" });
   }
 });
 
@@ -375,12 +394,10 @@ it("gives up on a stalled response body and lets the caller's cancellation settl
   vi.useFakeTimers();
   try {
     initializeDebugProxyCapture("test", settings, deps);
-    // A stalled tee holds caller cancellation open until capture cancels too.
     const upstream = new Response(makeStallingStream([new TextEncoder().encode("partial")]), {
       status: 200,
       headers: { "content-type": "application/json" },
     });
-    // Capture must own the only clone; a third unread branch would never cancel.
     captureHttp({ url: "https://api.example.test/stalls", method: "GET", response: upstream });
 
     let cancellationSettled = false;

@@ -138,7 +138,6 @@ describe("loadControlUiGitHubPreview", () => {
   ] as const)(
     "bounds slow %s reads with the preview deadline and reuses the settled cache",
     async (stage, stalledUrl) => {
-      // Native AbortSignal timers do not use Vitest's clock.
       mockDeadlineTimers();
       const identity = managedIdentity(`deadline-${stage}`);
       const fetchMock = previewFetch(async (url, init) => {
@@ -166,7 +165,6 @@ describe("loadControlUiGitHubPreview", () => {
             );
           });
         }
-        // Metadata/commits consume budget before a later slow request starts.
         await delay(200);
         return fixtureResponse(url);
       });
@@ -263,7 +261,6 @@ describe("loadControlUiGitHubPreview", () => {
     expect(delivered).toHaveBeenCalledExactlyOnceWith(first);
     await cached;
     identity.revalidate.mockImplementation(async () => {});
-    // Expire only metadata; delivery must not join the deferred refresh.
     now += 60_000;
     refreshing = true;
     const stale = { ...first, stale: true };
@@ -316,7 +313,6 @@ describe("loadControlUiGitHubPreview", () => {
         (error: unknown) => settled({ error }),
       );
       await vi.advanceTimersByTimeAsync(100);
-      // Admission completed; item and commits must both start before either response resolves.
       expect(started).toEqual(["other", "item", "commits"]);
       await vi.advanceTimersByTimeAsync(199);
       expect(settled).not.toHaveBeenCalled();
@@ -451,7 +447,6 @@ describe("loadControlUiGitHubPreview", () => {
       }
       if (url.endsWith("/repos/openclaw/secret")) {
         visibilityChecks.push(url);
-        // The token can read it; the Control UI viewer must not.
         return githubJson({ private: true });
       }
       if (url.includes("/commits")) {
@@ -618,7 +613,6 @@ describe("GitHub preview decoration cache", () => {
     await read(identity, transport, 1, true);
     rejectAuth = false;
     await read(identity, transport, 1, true);
-    // Reader scopes share a representation only under the same transport and credential.
     expect(itemHeaders).toEqual([null, null, null, null, '"item"', null, '"item"']);
     expect(avatarHeaders).toEqual([null, null]);
   });

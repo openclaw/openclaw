@@ -1,9 +1,3 @@
-/**
- * Standalone MCP server for selected built-in OpenClaw tools.
- *
- * Run via: node --import tsx src/mcp/openclaw-tools-serve.ts
- * Or: bun src/mcp/openclaw-tools-serve.ts
- */
 import { pathToFileURL } from "node:url";
 import { resolveRequesterToolPolicies } from "../agents/requester-tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
@@ -58,8 +52,6 @@ export async function resolveOpenClawToolsForMcp(
     return createCronTool({
       agentSessionKey,
       agentId: context.agentId,
-      // Same host-config resolution as plugin-tools-serve: the advertised cron
-      // surface must reflect this deployment's cron.triggers.enabled gate.
       config: params.config ?? getRuntimeConfig(),
       creatorToolAllowlist: [{ name: AUTOMATIONS_TOOL_NAME }],
     });
@@ -86,6 +78,9 @@ export async function resolveOpenClawToolsForMcp(
 }
 
 async function serveOpenClawToolsMcp(): Promise<void> {
+  const { selectStandaloneProcessDatabaseEngine } =
+    await import("../commands/config-preflight-snapshot.js");
+  await selectStandaloneProcessDatabaseEngine();
   const server = createToolsMcpServer({
     name: "openclaw-tools",
     tools: await resolveOpenClawToolsForMcp({

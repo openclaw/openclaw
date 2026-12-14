@@ -12,7 +12,6 @@ import {
 import { removeProviderAuthProfilesWithLock } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   resolveDefaultModelMaxTokens,
-  selectPreferredLocalModelId,
   type ModelDefinitionConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { withAgentModelAliases } from "openclaw/plugin-sdk/provider-onboard";
@@ -36,7 +35,6 @@ import {
   LMSTUDIO_DOCKER_HOST_BASE_URL,
   LMSTUDIO_DOCKER_HOST_INFERENCE_BASE_URL,
   LMSTUDIO_PROVIDER_LABEL,
-  LMSTUDIO_DEFAULT_MODEL_ID,
   LMSTUDIO_PROVIDER_ID as PROVIDER_ID,
 } from "./defaults.js";
 import { discoverLmstudioModels, fetchLmstudioModels } from "./models.fetch.js";
@@ -58,13 +56,16 @@ import {
   resolveLmstudioRequestContext,
 } from "./runtime.js";
 import {
+  selectAppGuidedLmstudioModel,
+  selectDefaultLmstudioModelId,
+} from "./setup-model-selection.js";
+import {
   type ProviderPromptNote,
   type ProviderPromptText,
   validateLmstudioSetupUrl,
 } from "./setup-prompts.js";
 import { buildLmstudioSetupProviderConfig } from "./setup-provider-config.js";
 type LmstudioDiscoveryResult = Awaited<ReturnType<typeof fetchLmstudioModels>>;
-const LMSTUDIO_APP_GUIDED_MIN_CONTEXT_TOKENS = 16_384;
 
 type LmstudioSetupDiscovery = {
   discovery: LmstudioDiscoveryResult;
@@ -142,7 +143,6 @@ function applyRequestedContextWindowToAllModels(params: {
       requestedContextWindow,
       contextLimitByModelId.get(model.id) ?? requestedContextWindow,
     );
-    // These fresh discovery rows carry a synthesized cap, not an authored output limit.
     return { ...model, contextTokens, maxTokens: resolveDefaultModelMaxTokens(contextTokens) };
   });
 }
@@ -190,6 +190,15 @@ function resolveLmstudioDiscoveryFailure(params: {
       reason: `LM Studio discovery failed (${discovery.status})`,
     };
   }
+  if (discovery.invalidModelList) {
+    return {
+      noteLines: [
+        `The server at ${baseUrl} answered, but not with an LM Studio model list.`,
+        "Use the base URL of an LM Studio server that serves /api/v1/models, then re-run setup.",
+      ],
+      reason: "Unexpected LM Studio model list",
+    };
+  }
   if (
     !(params.resetPreflight && params.requestedModelId) &&
     collectLoadedLmstudioModelIds(discovery).size === 0
@@ -204,34 +213,6 @@ function resolveLmstudioDiscoveryFailure(params: {
     };
   }
   return null;
-}
-
-function selectDefaultLmstudioModelId(
-  discoveredModels: ModelDefinitionConfig[],
-): string | undefined {
-  const ids = normalizeStringEntries(discoveredModels.map((model) => model.id));
-  if (ids.length === 0) {
-    return undefined;
-  }
-  return ids.includes(LMSTUDIO_DEFAULT_MODEL_ID)
-    ? LMSTUDIO_DEFAULT_MODEL_ID
-    : (selectPreferredLocalModelId(ids) ?? ids[0]);
-}
-
-function collectAppGuidedLmstudioModelIds(discovery: LmstudioDiscoveryResult): Set<string> {
-  return new Set(
-    discovery.models.flatMap((entry) => {
-      const id = entry.key?.trim();
-      if (entry.type !== "llm" || entry.capabilities?.trained_for_tool_use !== true || !id) {
-        return [];
-      }
-      const loadedContextWindow = resolveLoadedContextWindow(entry);
-      return loadedContextWindow !== null &&
-        loadedContextWindow >= LMSTUDIO_APP_GUIDED_MIN_CONTEXT_TOKENS
-        ? [id]
-        : [];
-    }),
-  );
 }
 
 async function discoverLmstudioSetupModels(params: {
@@ -307,7 +288,6 @@ async function resolveAppGuidedLmstudioConnection(ctx: ProviderAppGuidedSetupCon
   }
 }
 
-/** Read-only local discovery plus a success-gated config proposal for guided setup. */
 export async function prepareAppGuidedLmstudioSetup(
   ctx: ProviderAppGuidedSetupContext & { modelRef?: string },
 ): Promise<ProviderAuthResult | null> {
@@ -325,17 +305,12 @@ export async function prepareAppGuidedLmstudioSetup(
   const requestedModelId = ctx.modelRef?.startsWith(requestedPrefix)
     ? ctx.modelRef.slice(requestedPrefix.length)
     : undefined;
-  const appGuidedModelIds = collectAppGuidedLmstudioModelIds(setupDiscovery.value.discovery);
-  const selectedModelId =
-    requestedModelId ??
-    selectDefaultLmstudioModelId(
-      setupDiscovery.value.models.filter((model) => appGuidedModelIds.has(model.id)),
-    );
-  if (
-    !selectedModelId ||
-    !appGuidedModelIds.has(selectedModelId) ||
-    !setupDiscovery.value.models.some((model) => model.id === selectedModelId)
-  ) {
+  const selectedModel = selectAppGuidedLmstudioModel(
+    setupDiscovery.value.models,
+    setupDiscovery.value.discovery.models,
+    requestedModelId,
+  );
+  if (!selectedModel) {
     return null;
   }
   const persistedAccess = accessValue
@@ -349,7 +324,7 @@ export async function prepareAppGuidedLmstudioSetup(
       : undefined;
   return {
     profiles: [],
-    defaultModel: `${PROVIDER_ID}/${selectedModelId}`,
+    defaultModel: `${PROVIDER_ID}/${selectedModel.id}`,
     configPatch: {
       models: {
         mode: ctx.config.models?.mode ?? "merge",
@@ -367,7 +342,6 @@ export async function prepareAppGuidedLmstudioSetup(
   };
 }
 
-/** Read-only reachability probe for app-guided setup when no loaded model qualifies. */
 export async function detectAppGuidedLmstudioAvailability(
   ctx: ProviderAppGuidedSetupContext,
 ): Promise<boolean> {
@@ -375,10 +349,10 @@ export async function detectAppGuidedLmstudioAvailability(
   if (!connection) {
     return false;
   }
-  return (await fetchLmstudioModels(connection.discoveryRequest)).reachable;
+  const discovery = await fetchLmstudioModels(connection.discoveryRequest);
+  return discovery.reachable && !discovery.invalidModelList;
 }
 
-/** Interactive LM Studio setup with connectivity and model-availability checks. */
 export async function promptAndConfigureLmstudioInteractive(params: {
   config: OpenClawConfig;
   agentDir?: string;
@@ -405,7 +379,6 @@ export async function promptAndConfigureLmstudioInteractive(params: {
     ? (params.config.models?.providers?.[PROVIDER_ID]?.baseUrl ?? defaultBaseUrl)
     : await promptText({
         message: `${LMSTUDIO_PROVIDER_LABEL} base URL`,
-        // Prefilling the default makes typed input append to it; hint it and use it for blank input.
         placeholder: defaultBaseUrl,
         validate: validateLmstudioSetupUrl,
       });
@@ -472,8 +445,6 @@ export async function promptAndConfigureLmstudioInteractive(params: {
         }
     : undefined;
   const existingProvider = params.config.models?.providers?.[PROVIDER_ID];
-  // Auth setup updates auth/profile/provider model fields but does not mutate
-  // user-provided header overrides. Runtime request assembly is the source of truth for auth.
   const persistedHeaders = existingProvider?.headers;
   const resolvedHeaders = await resolveLmstudioProviderHeaders({
     config: params.config,
@@ -629,8 +600,6 @@ async function validateNonInteractiveLmstudioDiscovery(
   });
 
   const existingProvider = ctx.config.models?.providers?.[PROVIDER_ID];
-  // Auth setup updates auth/profile/provider model fields but does not mutate
-  // user-provided header overrides. Runtime request assembly is the source of truth for auth.
   const persistedHeaders = existingProvider?.headers;
   const resolvedHeaders = await resolveLmstudioProviderHeaders({
     config: ctx.config,
@@ -704,14 +673,12 @@ async function validateNonInteractiveLmstudioDiscovery(
   };
 }
 
-/** Checks endpoint auth and loaded models without mutating config, profiles, or the server. */
 export async function validateLmstudioNonInteractive(
   ctx: Omit<ProviderAuthMethodNonInteractiveContext, "toApiKeyCredential">,
 ): Promise<boolean> {
   return Boolean(await validateNonInteractiveLmstudioDiscovery(ctx, true));
 }
 
-/** Non-interactive setup path backed by the shared self-hosted helper. */
 export async function configureLmstudioNonInteractive(
   ctx: ProviderAuthMethodNonInteractiveContext,
 ): Promise<OpenClawConfig | null> {
@@ -767,7 +734,6 @@ export async function configureLmstudioNonInteractive(
     return null;
   }
 
-  // Reuse the verified key without prompting again; the shared owner persists credentials.
   const configured = await configureOpenAICompatibleSelfHostedProviderNonInteractive({
     ctx: {
       ...ctx,
@@ -790,7 +756,6 @@ export async function configureLmstudioNonInteractive(
   const sharedProvider = configured.models?.providers?.[PROVIDER_ID];
   const resolvedSyntheticLocalKey = resolvedOrSynthetic.key === LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER;
   const persistedApiKey = resolvePersistedLmstudioApiKey({
-    // If this run resolved to keyless local mode, avoid preserving stale env markers.
     currentApiKey: resolvedSyntheticLocalKey ? undefined : existingProvider?.apiKey,
     explicitAuth: resolveLmstudioProviderAuthMode(resolvedOrSynthetic.key),
     fallbackApiKey: resolvedSyntheticLocalKey
@@ -852,4 +817,3 @@ export async function prepareLmstudioDynamicModel(
     ),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

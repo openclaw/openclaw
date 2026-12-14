@@ -51,18 +51,16 @@ import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { resolveAbortCutoffFromContext, shouldPersistAbortCutoff } from "./abort-cutoff.js";
 import { setAbortMemory } from "./abort-primitives.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
-import type { PreparedFastAbortRequest } from "./abort.js";
+import { resolveAbortReplyOutcome, type PreparedFastAbortRequest } from "./abort.js";
 import type { FastAbortRequestParams, FastAbortResult } from "./abort.types.js";
 import { resolveEffectiveResetTargetSessionKey } from "./acp-reset-target.js";
 import { resolveSessionConversationBindingContext } from "./session-conversation-binding.js";
 
 type ChannelStopTarget = SessionControllerInput | ReplyOperation;
-/** Agent/session pair this Stop announces through the explicit run-stopped notification. */
 type ChannelStopSession = { agentId?: string; sessionKey?: string };
 export type ChannelStopCapture = {
   controller: SessionControllerStopCapture;
   sessionId?: string;
-  /** One entry per combined capture: every selected conversation keeps its session identity. */
   stoppedSessions: readonly ChannelStopSession[];
   mcpSessionIds: ReadonlyMap<ChannelStopTarget, readonly string[]>;
   idleMcpRetirements: readonly NonNullable<ReturnType<typeof captureSessionMcpRuntimeRetirement>>[];
@@ -70,7 +68,6 @@ export type ChannelStopCapture = {
   requestRunIds: ReadonlySet<string>;
 };
 
-/** Attach one selected conversation's session identity without re-capturing its resources. */
 function withChannelStopSession(
   capture: ChannelStopCapture,
   session: ChannelStopSession,
@@ -98,7 +95,6 @@ function matchesStopCandidate(
   );
 }
 
-/** Physical identity and runtime references are captured together, before channel I/O. */
 export function captureChannelSessionStop(params: {
   key?: string;
   sessionId?: string;
@@ -209,13 +205,17 @@ function captureChannelStopResources(
   };
 }
 
-function combineChannelStopCaptures(captures: readonly ChannelStopCapture[]): ChannelStopCapture {
+function combineChannelStopCaptures(
+  captures: readonly ChannelStopCapture[],
+  ownInput: SessionControllerInput | undefined,
+): ChannelStopCapture {
   return {
     controller: captureSessionControllerStop({
       inputs: captures.flatMap((capture) => [...capture.controller.inputs]),
       operations: captures.flatMap((capture) => [...capture.controller.operations]),
       effects: captures.flatMap((capture) => [...capture.controller.effects]),
       pendingCaptures: captures.map((capture) => capture.controller),
+      ownInput,
     }),
     stoppedSessions: captures.flatMap((capture) => capture.stoppedSessions),
     mcpSessionIds: new Map(captures.flatMap((capture) => [...capture.mcpSessionIds])),
@@ -227,9 +227,10 @@ function combineChannelStopCaptures(captures: readonly ChannelStopCapture[]): Ch
   };
 }
 
-/** Scope adapter only: cancellation and acceptance belong to the captured Stop kernel. */
 export function abortSessionRunTargetWithOutcome(params: {
   capture: ChannelStopCapture | (() => ChannelStopCapture);
+  commandTarget: ChannelStopCapture;
+  onTargetStopped?: () => void;
   assertCurrent?: () => void;
   hookContext: SessionStopHookContext;
   messageIdentity?: unknown;
@@ -292,8 +293,6 @@ export function abortSessionRunTargetWithOutcome(params: {
     },
     afterQueued: () => {
       const capture = resolveCapture();
-      // The Stop kernel calls afterQueued only after revalidating the captured Stop's live
-      // target, so the notification cannot outrun a rejected foreground cancellation.
       notifySessionRunStopped({
         source: "channel-user",
         sessions: capture.stoppedSessions,
@@ -306,8 +305,15 @@ export function abortSessionRunTargetWithOutcome(params: {
       }
     },
     onCancelled: (target) => {
+      const selected = params.commandTarget.controller;
+      if (
+        "mailbox" in target
+          ? selected.activeInputs.includes(target)
+          : selected.operations.includes(target)
+      ) {
+        params.onTargetStopped?.();
+      }
       const capture = resolveCapture();
-      // Raw preparation and active producers retain custody after the Stop acknowledgment.
       if (!capture.mcpSessionIds.has(target) && "mailbox" in target) {
         params.retirements.push(captureSessionControllerSourceStopAcknowledgment(target));
       }
@@ -406,6 +412,7 @@ export async function stopSubagentsForRequester(params: {
     requestSelection,
     assertCurrent: params.assertCurrent,
     suppressTaskDelivery: true,
+    deferInertRoots: true,
     beforeKill: params.beforeKill,
   });
   if (result.status === "error") {
@@ -462,7 +469,6 @@ export async function executeFastAbortRequest(
         storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: targetAgentId }),
       });
     };
-    // Capture process owners before metadata or channel routing can yield.
     const mainCapture = captureTarget(resolvedTargetKey);
     const sourceCapture =
       commandSessionKey && commandSessionKey !== resolvedTargetKey
@@ -500,7 +506,7 @@ export async function executeFastAbortRequest(
     const childrenCompleted =
       createDeferredCore<Awaited<ReturnType<typeof stopSubagentsForRequester>>>();
     void childrenCompleted.promise.catch(() => {});
-    const { children, executionOutcome } = await completeAbortRetirements(async () => {
+    const { executionOutcome } = await completeAbortRetirements(async () => {
       try {
         const stoppedChildren = await stopSubagentsForRequester({
           cfg,
@@ -513,12 +519,11 @@ export async function executeFastAbortRequest(
               mainCapture.controller.activeInputs.length === 0 &&
               mainCapture.controller.operations.length === 0
             ) {
-              // Metadata confirms the original MCP capture; never select a runtime after this wait.
               mainCapture.sessionId = selection.target?.sessionId;
             }
             return selection.target?.sessionId
               ? {
-                  storePath,
+                  storePath: selection.target.storePath ?? storePath,
                   sessionId: selection.target.sessionId,
                   lifecycleRevision: selection.target.entry.lifecycleRevision ?? null,
                 }
@@ -584,7 +589,7 @@ export async function executeFastAbortRequest(
             ) {
               captures.push(sourceCapture);
             }
-            selectedCapture = combineChannelStopCaptures(captures);
+            selectedCapture = combineChannelStopCaptures(captures, params.ownInput);
             const current = params.isCommandTargetCurrent?.();
             if (
               (typeof current === "boolean" || current === undefined ? current : await current) ===
@@ -596,6 +601,8 @@ export async function executeFastAbortRequest(
             const parentApplied = createDeferredCore<boolean>();
             stopState.execution = abortSessionRunTargetWithOutcome({
               capture: selectedCapture,
+              commandTarget: mainCapture,
+              onTargetStopped: params.isCommandTargetCurrent?.onTargetStopped,
               assertCurrent,
               retirements,
               stopChildren: async (applyParentStop) => {
@@ -644,14 +651,12 @@ export async function executeFastAbortRequest(
                 }
               },
             });
-            // The pre-captured subtree proceeds after parent signaling; the Stop owner
-            // waits for its result before persistence and command hooks.
             return await parentApplied.promise;
           },
         });
         childrenCompleted.resolve(stoppedChildren);
         const stoppedExecution = await stopState.execution?.completed;
-        return { children: stoppedChildren, executionOutcome: stoppedExecution };
+        return { executionOutcome: stoppedExecution };
       } catch (error) {
         childrenCompleted.reject(error);
         throw error;
@@ -660,18 +665,9 @@ export async function executeFastAbortRequest(
     if (!authorized || !executionOutcome) {
       return { handled: false, aborted: false };
     }
-    const aborted = executionOutcome.aborted || children.execAborted === true;
-    const rejectionReason =
-      executionOutcome.alreadyFinalizing && !aborted ? "finalizing" : undefined;
     return {
       handled: true,
-      aborted,
-      ...(rejectionReason ? { rejectionReason } : {}),
-      ...(executionOutcome.localModelMayStillBeFinishing
-        ? { localModelMayStillBeFinishing: true }
-        : {}),
-      stoppedSubagents: children.stopped,
-      failedSubagents: children.failed,
+      ...resolveAbortReplyOutcome(executionOutcome, ctx.CommandCancelledQueuedCount),
     };
   }
 

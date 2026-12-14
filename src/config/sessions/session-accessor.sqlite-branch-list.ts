@@ -93,14 +93,12 @@ export async function listSessionBranches(
         return read();
       }
     };
-    // Independently cancellable callers must not abort another viewer's read or restoration.
     const snapshot = await (params.signal
       ? load()
       : getOrCreatePromise(pendingBranchReads, key, load, { evictOnSettled: true }));
     if (snapshot.status !== "ok") {
       return snapshot;
     }
-    // A concurrent write may finish this snapshot; its receipt invalidates the next lookup.
     cacheSessionBranchSummaries(database.path, sourceKey, writeToken, snapshot);
     return { status: "ok", branches: cloneSessionBranchSummaries(snapshot.branches) };
   } catch {
