@@ -66,7 +66,7 @@ Use the group chat command:
 - `/activation mention`
 - `/activation always`
 
-Only owner numbers (from `channels.whatsapp.allowFrom`, or the bot's own E.164 when unset) can change this; `/activation` from anyone else is ignored and stored as context only. Send `/status` as a standalone message in the group to see the current activation mode.
+The group mention gate recognizes owner numbers from the account's `allowFrom`, or the bot's own E.164 number when unset. The command also requires command-owner authority, such as a matching `commands.ownerAllowFrom` entry. Both checks treat the old eight-digit and current nine-digit forms of the same Brazilian mobile number as one number, without rewriting the configured number. Send `/status` as a standalone message in the group to see the current activation mode.
 
 ## How to use
 

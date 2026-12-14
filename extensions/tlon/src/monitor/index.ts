@@ -248,6 +248,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     senderShip: string;
     clubId?: string;
     messageText: string;
+    citationText?: string;
     messageContent?: unknown;
     isGroup: boolean;
     channelNest?: string;
@@ -273,7 +274,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       turnAdoptionLifecycle,
       resolveChannelIngress,
     } = params;
-    let messageText = params.messageText;
+    let messageText = (params.citationText ?? "") + params.messageText;
     const clubId = params.clubId;
     const senderId = clubId === undefined ? senderShip : clubSenderId(clubId, senderShip);
     const groupConversation = isGroup || clubId !== undefined;
@@ -309,7 +310,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     const groupTarget = isGroup && channelNest ? parseChannelNest(channelNest) : null;
     const groupSendContext = groupTarget && { api, fromShip: botShipName, ...groupTarget };
 
-    if (isGroup && channelNest && isSummarizationRequest(messageText)) {
+    if (isGroup && channelNest && isSummarizationRequest(params.messageText)) {
       try {
         const history = await channelHistory.getChannelHistory(api, channelNest, runtime);
         if (history.length === 0) {
@@ -749,13 +750,16 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         return;
       }
 
-      const messageText =
-        (await resolveTlonCitations(content.content, citationScope(nest), api, runtime)) + rawText;
-
       await processMessage({
         messageId,
         senderShip,
-        messageText,
+        messageText: rawText,
+        citationText: await resolveTlonCitations(
+          content.content,
+          citationScope(nest),
+          api,
+          runtime,
+        ),
         messageContent: content.content,
         isGroup: true,
         channelNest: nest,
