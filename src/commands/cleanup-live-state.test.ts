@@ -28,6 +28,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { shortenHomeInString } from "../utils.js";
 import { resolveCleanupPlanForDryRun } from "./cleanup-plan.js";
 import * as cleanupUtils from "./cleanup-utils.js";
 
@@ -352,12 +353,17 @@ it.for(["state", "workspace", "full", "unsafe-home"] as const)(
       );
     } else {
       await action;
-      const output = vi.mocked(runtime.log).mock.calls.flat().join("\n");
-      for (const claim of selected) {
-        expect(output).toContain(claim);
+      const messages = vi.mocked(runtime.log).mock.calls.flat();
+      const selectedMessages = selected.map(
+        (claim) => `[dry-run] remove ${shortenHomeInString(claim)}`,
+      );
+      for (const message of selectedMessages) {
+        expect(messages).toContain(message);
       }
       for (const claim of decoys) {
-        expect(output).not.toContain(path.relative(state.home, claim));
+        const message = `[dry-run] remove ${shortenHomeInString(claim)}`;
+        expect(selectedMessages).not.toContain(message);
+        expect(messages).not.toContain(message);
       }
     }
     expect(await readFiles(files)).toEqual(before);
