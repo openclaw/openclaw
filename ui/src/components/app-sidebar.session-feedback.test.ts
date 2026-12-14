@@ -629,11 +629,16 @@ describe("sidebar session feedback", () => {
   });
 
   it("keeps hidden schedule rows out of the restored chat limit", async () => {
-    const { sidebar, list } = await mountPagedSidebar("agent:main:project");
+    const { sidebar, list, connection, harness } = await mountPagedSidebar("agent:main:project");
+    connection.publish({ selfUser: { id: "profile-ada", name: "Ada" } });
     const chats = Array.from({ length: 600 }, (_, i) => ({
       key: "agent:main:item-" + i,
       kind: "direct" as const,
     }));
+    const owned = chats.slice(-60);
+    harness.publishList({
+      result: { ...sessionsResult(owned), hasMore: true, nextOffset: 200 },
+    });
     const jobs = Array.from({ length: 400 }, (_, i) => ({
       key: "agent:main:cron:job-" + i,
       kind: "direct" as const,
@@ -644,7 +649,10 @@ describe("sidebar session feedback", () => {
         limit = query?.limit ?? 200;
       const end = offset + limit;
       return {
-        ...sessionsResult(rows.slice(offset, end)),
+        ...sessionsResult([
+          ...(query?.ownerFirst && !offset ? owned : []),
+          ...rows.slice(offset, end),
+        ]),
         hasMore: end < rows.length,
         nextOffset: end < rows.length ? end : null,
         totalCount: rows.length,
@@ -654,12 +662,17 @@ describe("sidebar session feedback", () => {
     });
     await sidebar.sessionData.loadMoreSidebarSessions();
     setSessionsShowCron(sidebar.sessionOrganizer, true);
+    await vi.waitFor(() =>
+      expect(list.mock.calls.some(([q]) => q?.excludeCron === false)).toBe(true),
+    );
+    expect(list.mock.calls.find(([q]) => q?.excludeCron === false)?.[0]?.limit).toBe(200);
     await vi.waitFor(() => expect(sidebar.sessionData.sessionsResult?.nextOffset).toBe(600));
     list.mockClear();
     setSessionsShowCron(sidebar.sessionOrganizer, false);
     await vi.waitFor(() => expect(list.mock.lastCall?.[0]?.excludeCron).toBe(true));
     expect(list.mock.lastCall?.[0]?.limit).toBe(200);
     expect(sidebar.findSidebarMenuSessionByKey(chats[199]!.key)).toBeDefined();
+    expect(sidebar.findSidebarMenuSessionByKey(owned[59]!.key)).toBeDefined();
   });
 
   it.each(["active", "all"])(

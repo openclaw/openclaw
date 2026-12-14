@@ -9,7 +9,6 @@ import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
 import {
   isPrimarySessionListQuery,
   isSessionListInvalidation,
-  prepareSessionRefreshOptions,
 } from "../lib/sessions/session-list-query.ts";
 import { supportsWorkerKeyFilter } from "../lib/sessions/session-requests.ts";
 import {
@@ -139,7 +138,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   const query = owner.sessionListQuery(owner.expandedAgentId());
   const canonical = isPrimarySessionListQuery(query);
   let scope = {
-    ...prepareSessionRefreshOptions(query, gateway.snapshot),
+    ...query,
     excludeSubagentKeys: true,
     excludeCron: !owner.sessionsShowCron,
   };

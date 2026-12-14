@@ -10,6 +10,7 @@ import {
   Show,
 } from "solid-js";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
@@ -41,7 +42,9 @@ import { InlineAlert } from "./solid/inline-alert.tsx";
 import "./tooltip.ts";
 import { SidebarSessionSubtitle } from "./solid/session-presentation.tsx";
 
-const SessionChildren = lazy(() => import("./app-sidebar-session-children.tsx"));
+const SessionChildren = lazy(() =>
+  retryControlUiImport(() => import("./app-sidebar-session-children.tsx")),
+);
 const SidebarSessionRename = lazy(() => import("./sidebar-session-rename.tsx"));
 
 type RecentSessionParams = {
@@ -346,7 +349,10 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         <button
           class="sidebar-child-session-toggle"
           type="button"
-          ref={(element) => (controls.children = element)}
+          ref={(element) => {
+            controls.children = element;
+            void SessionChildren.preload().catch(() => undefined);
+          }}
           disabled={Boolean(session().snapshot)}
           data-child-session-toggle={session().key}
           aria-expanded={childrenExpanded() ? "true" : "false"}
