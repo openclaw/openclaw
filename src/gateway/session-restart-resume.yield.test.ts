@@ -464,142 +464,174 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
     }),
 );
 
-it("keeps a parked root's admitted requester across two clean restarts", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg: OpenClawConfig = {
-      agents: { entries: { main: {} } },
-      commands: { ownerAllowFrom: ["discord:111"] },
-    };
-    setRuntimeConfigSnapshot(cfg);
-    const principal = expectDefined(
-      decideChannelOwnerPrincipal(cfg, {
-        channelId: "discord",
-        accountId: "default",
-        senderId: "111",
-      }),
-      "configured requester",
-    );
-    const requesterSource = expectDefined(
-      captureQueuedOperatorRecoverySource(
-        captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: () => cfg }),
-      ),
-      "captured requester",
-    );
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:dashboard:parked-twice",
-      sessionId: "parked-twice",
-    };
-    const lifecycleRevision = "parked-twice-revision";
-    const settleRunId = `announce:requester-settle:main:${target.sessionKey}:batch-child-a:yield-1`;
-    replaceSessionEntrySync(target, {
-      sessionId: target.sessionId,
-      lifecycleRevision,
-      activeWriterRunId: settleRunId,
-      updatedAt: 100,
-    });
-    for (const event of [
-      { ts: 100, data: { phase: "start", startedAt: 100 } },
-      {
-        ts: 120,
-        data: { phase: "end", yielded: true, livenessState: "paused", stopReason: "end_turn" },
-      },
-    ]) {
-      await persistGatewaySessionLifecycleEvent({
-        sessionKey: target.sessionKey,
-        event: { ...event, runId: settleRunId, sessionId: target.sessionId },
-      });
-    }
-    replaceSessionEntrySync(target, {
-      ...loadExactSessionEntry(target)!.entry,
-      resumeAfterRestart: { sourceRunId: settleRunId, admittedSource: requesterSource },
-    });
-    const children = ["batch-child-a", "batch-child-b"];
-    for (const runId of children) {
-      subagentRuns.set(
-        runId,
-        createSubagentRunRecord({
-          runId,
-          childSessionKey: `agent:main:dashboard:${runId}`,
-          childAgentId: "main",
-          requesterSessionKey: target.sessionKey,
-          requesterAgentId: target.agentId,
-          requesterOperatorSource: requesterSource,
-          completionRequesterSessionId: target.sessionId,
-          completionRequesterLifecycleRevision: lifecycleRevision,
-          expectsCompletionMessage: true,
-          ...(runId === "batch-child-a"
-            ? { endedAt: 110, outcome: { status: "ok" }, endedReason: "subagent-complete" }
-            : {
-                requesterSettleWake: {
-                  status: "pending",
-                  attemptCount: 0,
-                  requesterYieldBatch: true,
-                  requesterRunId: "original-chat-run",
-                  batchRunIds: children,
-                },
-              }),
+it.for(["bound", "unbound-participant"] as const)(
+  "keeps only a parked root's own admitted requester across clean restarts (%s)",
+  (marker) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        commands: { ownerAllowFrom: ["discord:111", "discord:222"] },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const principal = expectDefined(
+        decideChannelOwnerPrincipal(cfg, {
+          channelId: "discord",
+          accountId: "default",
+          senderId: "111",
         }),
+        "configured requester",
       );
-    }
-    const resumedSources: Array<QueuedOperatorRecoverySource | undefined> = [];
-    const resume = vi
-      .spyOn(sessionEvents, "enqueueSessionEventForHost")
-      .mockImplementation((text, options) => {
-        resumedSources.push(
-          captureQueuedOperatorRecoverySource(
-            prepareSessionEventInput(text, options).operatorAuthority,
-          ),
-        );
-        return {
-          accepted: Promise.resolve({ ok: true }),
-          id: "restart-input",
-          settled: Promise.resolve({
-            status: "completed",
-            executionStarted: true,
-            delivered: false,
+      const requesterSource = expectDefined(
+        captureQueuedOperatorRecoverySource(
+          captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: () => cfg }),
+        ),
+        "captured requester",
+      );
+      const participantSource = expectDefined(
+        captureQueuedOperatorRecoverySource(
+          captureChannelOperatorRunAuthority({
+            ...expectDefined(
+              decideChannelOwnerPrincipal(cfg, {
+                channelId: "discord",
+                accountId: "default",
+                senderId: "222",
+              }),
+              "configured participant",
+            ),
+            getRuntimeConfig: () => cfg,
           }),
-          cancel: () => false,
-        };
+        ),
+        "captured participant",
+      );
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:parked-twice",
+        sessionId: "parked-twice",
+      };
+      const lifecycleRevision = "parked-twice-revision";
+      const settleRunId = `announce:requester-settle:main:${target.sessionKey}:batch-child-a:yield-1`;
+      replaceSessionEntrySync(target, {
+        sessionId: target.sessionId,
+        lifecycleRevision,
+        activeWriterRunId: settleRunId,
+        updatedAt: 100,
       });
-    try {
-      await persistRunningSessionsForRestart({ cfg });
-      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toMatchObject({
-        operatorSource: requesterSource,
-      });
-      const parkedWarn = vi.fn();
-      await resumeMarkedSessions({
-        context: createContext([], () => cfg),
-        signal: new AbortController().signal,
-        log: { warn: parkedWarn },
-      });
-      expect(
-        parkedWarn.mock.calls.filter(([message]) => message.includes("(yield-waiting)")),
-      ).toEqual([[expect.stringContaining(target.sessionKey)]]);
-      expect(resume).not.toHaveBeenCalled();
-      await persistRunningSessionsForRestart({ cfg });
-      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toMatchObject({
-        operatorSource: requesterSource,
-      });
-      for (const runId of children) {
-        subagentRuns.delete(runId);
+      for (const event of [
+        { ts: 100, data: { phase: "start", startedAt: 100 } },
+        {
+          ts: 120,
+          data: { phase: "end", yielded: true, livenessState: "paused", stopReason: "end_turn" },
+        },
+      ]) {
+        await persistGatewaySessionLifecycleEvent({
+          sessionKey: target.sessionKey,
+          event: { ...event, runId: settleRunId, sessionId: target.sessionId },
+        });
       }
-      const warn = vi.fn();
-      await resumeMarkedSessions({
-        context: createContext([], () => cfg),
-        signal: new AbortController().signal,
-        log: { warn },
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart:
+          marker === "bound"
+            ? { sourceRunId: settleRunId, admittedSource: requesterSource }
+            : { operatorSource: participantSource },
       });
-      expect(warn.mock.calls.filter(([message]) => message.includes("Skipped"))).toEqual([]);
-      expect(resume).toHaveBeenCalledOnce();
-      expect(resumedSources).toEqual([requesterSource]);
-    } finally {
-      resume.mockRestore();
+      const children = ["batch-child-a", "batch-child-b"];
       for (const runId of children) {
-        subagentRuns.delete(runId);
+        subagentRuns.set(
+          runId,
+          createSubagentRunRecord({
+            runId,
+            childSessionKey: `agent:main:dashboard:${runId}`,
+            childAgentId: "main",
+            requesterSessionKey: target.sessionKey,
+            requesterAgentId: target.agentId,
+            requesterOperatorSource: requesterSource,
+            completionRequesterSessionId: target.sessionId,
+            completionRequesterLifecycleRevision: lifecycleRevision,
+            expectsCompletionMessage: true,
+            ...(runId === "batch-child-a"
+              ? { endedAt: 110, outcome: { status: "ok" }, endedReason: "subagent-complete" }
+              : {
+                  requesterSettleWake: {
+                    status: "pending",
+                    attemptCount: 0,
+                    requesterYieldBatch: true,
+                    requesterRunId: "original-chat-run",
+                    batchRunIds: children,
+                  },
+                }),
+          }),
+        );
       }
-    }
-  }));
+      const resumedSources: Array<QueuedOperatorRecoverySource | undefined> = [];
+      const resume = vi
+        .spyOn(sessionEvents, "enqueueSessionEventForHost")
+        .mockImplementation((text, options) => {
+          resumedSources.push(
+            captureQueuedOperatorRecoverySource(
+              prepareSessionEventInput(text, options).operatorAuthority,
+            ),
+          );
+          return {
+            accepted: Promise.resolve({ ok: true }),
+            id: "restart-input",
+            settled: Promise.resolve({
+              status: "completed",
+              executionStarted: true,
+              delivered: false,
+            }),
+            cancel: () => false,
+          };
+        });
+      try {
+        if (marker === "unbound-participant") {
+          await resumeMarkedSessions({
+            context: createContext([], () => cfg),
+            signal: new AbortController().signal,
+            log: { warn: vi.fn() },
+          });
+          expect(resume).not.toHaveBeenCalled();
+          expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+          return;
+        }
+        await persistRunningSessionsForRestart({ cfg });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toMatchObject({
+          operatorSource: requesterSource,
+        });
+        const parkedWarn = vi.fn();
+        await resumeMarkedSessions({
+          context: createContext([], () => cfg),
+          signal: new AbortController().signal,
+          log: { warn: parkedWarn },
+        });
+        expect(
+          parkedWarn.mock.calls.filter(([message]) => message.includes("(yield-waiting)")),
+        ).toEqual([[expect.stringContaining(target.sessionKey)]]);
+        expect(resume).not.toHaveBeenCalled();
+        await persistRunningSessionsForRestart({ cfg });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toMatchObject({
+          operatorSource: requesterSource,
+        });
+        for (const runId of children) {
+          subagentRuns.delete(runId);
+        }
+        const warn = vi.fn();
+        await resumeMarkedSessions({
+          context: createContext([], () => cfg),
+          signal: new AbortController().signal,
+          log: { warn },
+        });
+        expect(warn.mock.calls.filter(([message]) => message.includes("Skipped"))).toEqual([]);
+        expect(resume).toHaveBeenCalledOnce();
+        expect(resumedSources).toEqual([requesterSource]);
+      } finally {
+        resume.mockRestore();
+        for (const runId of children) {
+          subagentRuns.delete(runId);
+        }
+      }
+    }),
+);
 
 it("preserves requester custody and resumes a subagent yielded on a background exec after graceful restart", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

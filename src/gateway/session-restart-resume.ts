@@ -579,9 +579,8 @@ async function resumeRestartStore(
               parked === "waiting" &&
               !skip &&
               selected.lifecycleRunId &&
-              selected.resumeAfterRestart &&
-              !isRestartResumeEntryOutOfScope(selected) &&
-              restartResumeMarkerMatchesRun(selected.resumeAfterRestart, selected.lifecycleRunId)
+              selected.resumeAfterRestart?.sourceRunId === selected.lifecycleRunId &&
+              !isRestartResumeEntryOutOfScope(selected)
                 ? (selected.resumeAfterRestart.admittedSource ??
                   selected.resumeAfterRestart.operatorSource)
                 : undefined;
