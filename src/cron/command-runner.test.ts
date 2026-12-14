@@ -398,8 +398,6 @@ it.each(["normal", "uncertain"] as const)(
             }
           : { status: "ready", writeCustody: [] },
       );
-      // Only the original owner can release after independent proof of settlement.
-      // This fixture has no live native process; resolving the scope did not prove that.
       custody.release();
       expect(getGatewaySuspendStatus("scheduled-backup-cleanup")).toMatchObject({
         status: "ready",
@@ -463,7 +461,7 @@ it.each([
     options: { timeoutSeconds: 5 },
     expected: {
       error: "command exited with code 7",
-      errorClassification: { kind: "permanent", retryOnEnable: true },
+      errorClassification: { kind: "permanent", recovery: "schedule" },
       failureNotificationDetail: { kind: "command-exit", exitCode: 7 },
       summary: "bad thing",
     },
@@ -522,6 +520,14 @@ function mockUncertainCleanupAfter(
   });
 }
 
+it("keeps a nonzero exit terminal when cleanup is uncertain", async () => {
+  const runCommand = mockUncertainCleanupAfter({ code: 7, termination: "exit" });
+  onTestFinished(() => runCommand.mockRestore());
+  const result = await runCronCommandJob({ job: makeCommandJob({ argv: ["command"] }) });
+  expect(result.errorClassification).toEqual({ kind: "permanent" });
+  expect(result.failureNotificationDetail).toEqual({ kind: "command-exit", exitCode: 7 });
+});
+
 it.each([
   ["keeps a timeout terminal and records the later uncertain cleanup", true],
   ["preserves clean-exit output and backup custody when later cleanup is uncertain", false],
@@ -577,7 +583,6 @@ it.each([
       expect(readLifecycleWriteCustody()).toEqual([{ phase: "backup", count: 1 }]);
     }
   } finally {
-    // No native work in this fixture: only its original owner releases custody.
     custody?.release();
     custody?.restore();
     runCommand.mockRestore();
@@ -602,7 +607,7 @@ it.each(["missing", "transient"])("classifies %s command start failures", async 
       status: "error",
       failureNotificationDetail: undefined,
       errorClassification:
-        mode === "missing" ? { kind: "permanent", retryOnEnable: true } : undefined,
+        mode === "missing" ? { kind: "permanent", recovery: "enable" } : undefined,
     });
     if (mode === "transient") {
       expect(result.error).toBe("spawn EAGAIN");

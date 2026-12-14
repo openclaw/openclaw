@@ -94,7 +94,6 @@ it("retains both failures and the original entry when ACP rollback loses native 
           assertCurrent,
           run,
           (admission, retained, facts) => {
-            // Lose only settlement evidence; the native writer still rolls back the refused commit.
             const settlement = vi
               .spyOn(admission, "settlement", "get")
               .mockReturnValue({ kind: "unknown" });

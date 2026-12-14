@@ -14,8 +14,6 @@ import {
 import type { SessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { captureOwnedTranscriptWriteAssertion } from "./transcript-write-context.js";
 
-// Outward notifications happen only after the owning mutation commits.
-
 export function emitArchivedTranscriptUpdates(
   archivedTranscripts: readonly SessionLifecycleArchivedTranscript[],
 ): void {

@@ -75,7 +75,6 @@ export const SLACK_QA_NATIVE_TABLE = {
   ],
   row_header_column_index: 0,
 } as const;
-// These scenarios force the Codex harness, whose default provider set is intentionally narrow.
 const SLACK_QA_CODEX_PROVIDER_IDS = new Set(["codex", "openai"]);
 
 export type SlackQaApprovalDecision = "allow-always" | "allow-once" | "deny";
@@ -109,7 +108,6 @@ export type SlackQaMessageScenarioRun = {
   expectReply: boolean;
   input: string;
   matchText: string;
-  /** Observation window for negative scenarios; must stay below the enclosing flow deadline. */
   noReplyObservationMs?: number;
   settleObservedMs?: number;
   verify?: (message: SlackMessage, context: { requestThreadTs: string; sentTs: string }) => void;

@@ -220,7 +220,6 @@ describe("installEmbeddedAttemptContextGuards", () => {
   });
 
   it("prices tool-loop assembly from the provider-measured request and reports the engine's request", () => {
-    // Budget pricing reads only the agent's tool list from the session.
     const activeSession = {
       agent: { transformContext: undefined, state: { tools: [] } },
     } as unknown as AgentSession;
@@ -422,8 +421,6 @@ describe("installEmbeddedAttemptContextGuards", () => {
       });
       const earlierProjection = "[trimmed by an earlier client-side prune]";
       if (serverClearing) {
-        // A projection made before this route took over (proxy/OAuth turn, or restored
-        // from the transcript marker) must keep replaying under server clearing.
         const key = "tool:old-tool:1";
         input.toolResultPromptProjectionState.replacements.set(key, {
           content: [{ type: "text", text: earlierProjection }],

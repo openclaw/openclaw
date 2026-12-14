@@ -21,7 +21,6 @@ import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { dispatchCronDelivery } from "./delivery-dispatch.js";
 import { makeBaseParams } from "./delivery-dispatch.test-fixtures.js";
 
-// The ended automation has no parent synthesis; only the child owns final output.
 vi.mock("../../agents/run-wait.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/run-wait.js")>()),
   readLatestAssistantReply: async () => undefined,
@@ -90,7 +89,9 @@ it.each(["none", "announce"] as const)(
         expect(result.deliveryState.status).toBe(
           mode === "announce" ? "delivered" : "not-requested",
         );
-        expect(send.mock.calls.map(([, text]) => text)).toEqual(mode === "announce" ? [reply] : []);
+        expect(send.mock.calls.map(([, text]) => text)).toEqual(
+          mode === "announce" ? [`[Test Job]\n${reply}`] : [],
+        );
       },
     );
   },

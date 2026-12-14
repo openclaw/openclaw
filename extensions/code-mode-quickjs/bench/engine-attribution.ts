@@ -1,9 +1,3 @@
-/**
- * Diagnostic only: bare engines and production controller, without worker/owner transport.
- * Run from the workspace: node --import ./scripts/tsx.mjs
- * extensions/code-mode-quickjs/bench/engine-attribution.ts [rounds=40] [package-root]
- * An alternate package root qualifies a dependency without changing the workspace install.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -101,7 +95,6 @@ for (const catalogSize of [0, 16, 160, 1000]) {
     nativeController.runInContext(context);
     phase("node/controller", at);
     assert.equal(new Script("6 * 7").runInContext(context), 42);
-    // Counterbalance source and bytecode so neither always follows the other.
     for (const mode of index % 2 === 0 ? ["source", "bytecode"] : ["bytecode", "source"]) {
       at = performance.now();
       const vm = await QuickJS.create(options);
@@ -243,7 +236,6 @@ for (const bytes of [0, 1024 * 1024, 8 * 1024 * 1024]) {
   });
 }
 
-// Bounded dependency diagnostics, distinct from the production Code Mode path.
 const deferredVm = await QuickJS.create(options);
 const deferredBefore = deferredVm.getMemoryUsage().memoryUsedSize;
 for (let index = 0; index < 32; index++) {

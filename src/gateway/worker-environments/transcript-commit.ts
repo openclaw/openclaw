@@ -28,7 +28,6 @@ export type WorkerTranscriptCommitterOptions = {
   store?: WorkerTranscriptCommitStore;
 };
 
-/** Applies ordered, idempotent semantic worker turns to the canonical session transcript. */
 export function createWorkerTranscriptCommitter(options: WorkerTranscriptCommitterOptions = {}) {
   let store = options.store;
   const sessionOperations = new KeyedAsyncQueue();
@@ -48,7 +47,6 @@ export function createWorkerTranscriptCommitter(options: WorkerTranscriptCommitt
       : params;
     const execute = () =>
       sessionOperations.enqueue(sessionId, async () => {
-        // Keep loading inside the queue, before authority checks or ledger reservations.
         const { commitWorkerTranscript } = await loadTranscriptCommitRuntime();
         return await commitWorkerTranscript(
           namespace ? undefined : (store ??= createWorkerTranscriptCommitStore()),

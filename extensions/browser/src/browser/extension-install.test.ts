@@ -36,7 +36,6 @@ async function rewriteRegistrationOrigins(manifestPath: string, origins: string[
     path: string;
     allowed_origins: string[];
   };
-  // Exercise the deployed fixed-launcher upgrade shape, not a tampered immutable file.
   const legacyPath = manifest.path.replace(/\.[a-f0-9]{64}\.sh$/u, ".sh");
   const launcher = (await fs.readFile(manifest.path, "utf8")).replace(manifest.path, legacyPath);
   const replacement = origins.map((origin) => ` '--expected-origin' '${origin}'`).join("");
@@ -527,7 +526,6 @@ describe("native host registration", () => {
         value.nativeHostPath,
         `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(executed)}, 'executed');\n`,
       );
-      // Both replacement paths stay available while the registered version disappears.
       await fs.copyFile(value.deps.nodePath, registeredDeps.nodePath);
       await fs.copyFile(value.nativeHostPath, registeredDeps.nativeHostPath);
       const chromium = value.productRoot("chromium");

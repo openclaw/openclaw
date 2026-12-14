@@ -1,7 +1,6 @@
 import type { ControlUiHost } from "../../../src/plugin-sdk/control-ui.js";
 import { listen } from "../lib/reactive/listener.ts";
 
-/** A mounted view cannot retain host calls or listeners after its own lifetime ends. */
 export function scopeControlUiHost(
   host: ControlUiHost,
   signal: AbortSignal,
@@ -41,7 +40,6 @@ export function scopeControlUiHost(
           return next;
         })
       : result;
-  // The view's lifetime owns this one-shot teardown of its retained service handles.
   listen(
     signal,
     "abort",
@@ -74,7 +72,6 @@ export function scopeControlUiHost(
         }
         return (...args: unknown[]) => {
           check();
-          // An initial callback can retire the view before we retain its disposer.
           const callbackIndex = callbackArguments[property];
           if (callbackIndex !== undefined) {
             const callback = args[callbackIndex];
@@ -128,7 +125,6 @@ export function scopeControlUiHost(
       check();
       return keep(host.onEvent(name, bindCallback(listener)));
     },
-    // The SDK callback retains synchronous delivery and this view's live authority check.
     subscribe: (listener) => {
       check();
       return keep(host.subscribe(bindCallback(listener)));

@@ -33,9 +33,6 @@ export function resolveThinkingProfile(
   if (!isXaiProviderId(ctx.provider) || !reasoning) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
-  // Listed efforts (projected from the Grok subscription listing) replace the ID rules.
-  // Runtime normalization stamps ID-ruled rows with their own effort list; an identical
-  // list keeps the established ladder below.
   const listedEfforts = normalizeXaiReasoningEfforts(ctx.compat?.supportedReasoningEfforts ?? []);
   if (
     listedEfforts.length > 0 &&

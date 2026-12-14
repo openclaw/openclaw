@@ -1,14 +1,3 @@
-/**
- * Real sessions.compact residency regression: local held Completions, no credentials/live state.
- * pnpm test test/gateway-compaction-residency.e2e.test.ts --maxWorkers=1
- * Or node --import ./scripts/tsx.mjs test/gateway-compaction-residency.e2e.test.ts --root <checkout>
- * sessions.compact opens the same bounded view a turn opens, so both default fixtures (24/40 MiB)
- * exceed that view. Fixed 16-KiB retained ask and 32k model window. --sizes 1,2 is setup smoke;
- * --check-only checks fixture/import/observer contracts without starting a Gateway.
- * Acceptance: removed tool payload hydrated on main stays within a turn's view, and held post-GC
- * heap growth < 0.25 bytes/source byte. Peak is OBSERVED, not an absolute V8 peak.
- * This instrumented regression is not a latency benchmark or an uninstrumented cold campaign.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,7 +16,6 @@ const key = "agent:main:residency-proof";
 const sessionId = "residency-proof";
 const summary =
   "## Goal\n- Continue the synthetic task.\n\n## Pending asks\n- Continue the synthetic task.\n\n## In progress\n(none)\n\n## Next\n- Answer the retained user ask.\n\n## Done\n- The historical fixture inspections are complete.\n\n## Decisions\n(none)\n\n## Constraints\n- Use the retained context.\n\n## Exact identifiers\n- kept-ask\n\n## Unverified\n(none)";
-/** The bounded view a turn and sessions.compact open (session-context-limits.ts). */
 const TURN_VIEW_BYTES = 16 * MiB;
 const retained: AgentMessage = {
   role: "user",
@@ -183,8 +171,6 @@ if (gateway) {
   );
   const { startGatewayServer }: typeof import("../src/gateway/server.ts") =
     await source("src/gateway/server.ts");
-  // A connected Gateway can still be importing background modules. Sample before startup so
-  // neither process subtracts a partially loaded module graph (or an early transcript leak).
   await inspector.post("HeapProfiler.collectGarbage");
   const preStartupHeapBytes = process.memoryUsage().heapUsed;
   let finishDiagnostics: (() => unknown) | undefined;
@@ -293,7 +279,6 @@ if (gateway) {
           sizes[1]! > sizes[0]!,
       );
       const sourceFingerprint = fingerprint();
-      // Keep source observers on the Gateway, but let it launch Vitest's already-compiled workers.
       let preparedDeclaration: string | undefined;
       if (process.env.VITEST && !process.env.COMPACTION_RESIDENCY_ROOT) {
         const { runtimeProcessEntrypoints } =

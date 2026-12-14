@@ -24,7 +24,6 @@ export type GitHubRepositoryPublicationSnapshot = {
 
 const gitObjectPattern = /^[a-f0-9]{40}$/u;
 
-/** Capture before releasing the worker: recovery bytes have not passed Git's clean conversion. */
 export const REMOTE_GITHUB_PUBLICATION_SNAPSHOT_JS = String.raw`
 const fs = require("node:fs");
 const os = require("node:os");

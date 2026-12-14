@@ -1,4 +1,3 @@
-/** Section text grouped by heading, with each heading occurrence kept in source order. */
 function promptSections(text: string) {
   const sections = new Map<string, string[]>();
   const order = new Set<string>();

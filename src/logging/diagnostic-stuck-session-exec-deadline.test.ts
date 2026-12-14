@@ -122,7 +122,6 @@ describe("heartbeat recovery after exec preparation", () => {
       try {
         await preparing.promise;
         await waitForDiagnosticEventsDrained();
-        // Recheck the exact owner after preparation publishes its enforced deadline.
         vi.setSystemTime(Date.now() + 930_000);
         expect(operation.watchdog.decide().action).toBe("stop");
 

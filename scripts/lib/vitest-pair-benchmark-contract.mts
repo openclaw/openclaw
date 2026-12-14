@@ -496,7 +496,6 @@ export function parseVitestExecutionReport(
             status: assertion.status,
           };
         })
-        // test.each cases intentionally share one source location; retain every occurrence.
         .toSorted(
           (left, right) =>
             left.line - right.line ||

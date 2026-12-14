@@ -1,6 +1,3 @@
-/**
- * Public barrel for gateway integration test helpers.
- */
 export {
   agentCommandMock,
   cronIsolatedRun,

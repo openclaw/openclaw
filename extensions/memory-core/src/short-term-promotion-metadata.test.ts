@@ -1,4 +1,3 @@
-// Memory Core tests cover deterministic recall metadata for promoted entries.
 import { describe, expect, it } from "vitest";
 import {
   buildPromotionRecallAnnotations,

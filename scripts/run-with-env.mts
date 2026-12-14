@@ -1,4 +1,3 @@
-// Runs a command with inline KEY=value assignments while preserving signal behavior.
 import { spawn } from "node:child_process";
 import { terminateManagedChild } from "./lib/managed-child-process.mts";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
@@ -44,10 +43,6 @@ export function parseRunWithEnvArgs(argv: string[]) {
   return { env, command, args };
 }
 
-/**
- * Resolves bare Node command names to the current executable so wrapper and child use the same
- * runtime. Windows command lookup is case-insensitive; explicit paths remain caller-owned.
- */
 export function resolveSpawnCommand(
   command: string,
   args: string[],
@@ -73,9 +68,6 @@ export function resolveForceKillDelayMs(env: NodeJS.ProcessEnv = process.env) {
   return Math.min(parsed, MAX_TIMER_TIMEOUT_MS);
 }
 
-/**
- * Signals the wrapped command tree when this small parent wrapper is stopped.
- */
 function main(argv: string[] = process.argv.slice(2)) {
   if (isRunWithEnvHelpRequest(argv)) {
     console.log(USAGE);
@@ -104,9 +96,6 @@ function main(argv: string[] = process.argv.slice(2)) {
   });
   let forwardedSignal: ForwardedSignal | undefined;
   let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
-  // Keep the child in the foreground process group so TTY signals such as
-  // Ctrl-C, Ctrl-Z, and window resizes stay native. Forward direct wrapper
-  // shutdown signals that would otherwise only kill this small parent process.
   const forwardedSignals: ForwardedSignal[] = useChildProcessGroup
     ? ["SIGTERM", "SIGHUP", "SIGINT"]
     : ["SIGTERM", "SIGHUP"];

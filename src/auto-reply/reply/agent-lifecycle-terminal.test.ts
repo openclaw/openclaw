@@ -152,7 +152,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     terminal.capture("error", new Error("first failure"));
     expect(emitAgentEvent).not.toHaveBeenCalled();
     if (retry) {
-      // Preparation fails before the next lifecycle start can be emitted.
       terminal.beginAttempt();
     }
     terminal.emit("error", new Error(retry ? "preparation failed" : "first failure"));
@@ -236,7 +235,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       }),
     );
 
-    // Clients key their sign-in action (Control UI: Open Models) on this cause.
     expect(emitted().data.errorObservation).toEqual({ provider: "gemini", failoverReason: "auth" });
   });
 
@@ -254,7 +252,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       }),
     );
 
-    // The chat failure title and its Open Models action read this cause.
     expect(emitted().data.errorObservation).toEqual({
       provider: "google",
       failoverReason: "billing",
@@ -272,7 +269,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       [
         kind,
         AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-        // A typed cooldown names its stored reason (auth); a raw code has none to name.
         kind === "typed"
           ? "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`."
           : "⚠️ The AI service needs a short break. Please try again in a few minutes.",

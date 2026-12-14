@@ -1,4 +1,3 @@
-// Provider usage stays in the desktop composer's context popover.
 import path from "node:path";
 import type { Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";
@@ -157,8 +156,6 @@ const claudeSubscriptionSessions = {
       estimatedCostUsd: 0.02,
       inputTokens: 2_400,
       model: "claude-fable-5",
-      // sessions.list canonicalizes CLI aliases; plan matching goes through
-      // the auth row's usage.providerId.
       modelProvider: "anthropic",
       outputTokens: 830,
       totalTokens: 78_700,
@@ -316,9 +313,11 @@ suite.define(() => {
       expect(await popover.getByRole("progressbar").count()).toBe(1);
       expect(await quota.getAttribute("aria-valuenow")).toBe("71");
       expect(await quota.getAttribute("aria-valuetext")).toBe("71%");
-      expect(await quota.locator(".context-usage__limit-reset").textContent()).toBe("Sun");
+      expect(await quota.locator(".context-usage__limit-reset").textContent()).toBe(
+        "Oct 25, 12:00 PM",
+      );
       expect(await quota.locator(".context-usage__limit-reset").getAttribute("title")).toBe(
-        "Resets Sun",
+        "Resets Oct 25, 12:00 PM",
       );
       expect((await popover.textContent()) ?? "").not.toContain("Copilot");
       expect(await popover.locator('[data-chat-usage-account="true"]').textContent()).toBe(
@@ -343,8 +342,8 @@ suite.define(() => {
         expect(await page.locator(".context-usage__plan-badge").textContent()).toBe("Max (20x)");
         expect(await popover.getByRole("progressbar").count()).toBe(4);
         for (const [label, percent, value, reset] of [
-          ["5-hour", "22", "22%", "4:48 PM"],
-          ["Weekly", "25", "25%", "Fri"],
+          ["5-hour", "22", "22%", "Oct 21, 4:48 PM"],
+          ["Weekly", "25", "25%", "Oct 23, 12:00 PM"],
           ["Fable", "45", "45%", "—"],
           ["Usage credits", "39", "$157.85 of $400.00", null],
         ] as const) {
@@ -364,7 +363,6 @@ suite.define(() => {
         const popoverText = (await page.locator(".context-usage__popover").textContent()) ?? "";
         expectTextExcludes(popoverText, "Est. cost", "Cost by Type");
         const latest = (await popover.locator(".context-usage__usage").textContent()) ?? "";
-        // With no cache rate or cost to show, both rows carry token columns.
         expect(latest).toMatch(/^Usage\s*In\s*Out\s*Latest run\s*2\.4k\s*830/);
         expectTextExcludes(latest, "Cost", "$0.02");
       },
@@ -411,8 +409,6 @@ suite.define(() => {
         defaultAgentId: "main",
         subscriptionInitialHistory: false,
         heldMethods: ["models.authStatus", "agent.identity.get"],
-        // The selected agent's session metrics may not have arrived; its transcript
-        // still identifies which provider's quota belongs in the popover.
         historyMessages: [
           {
             role: "assistant",
@@ -448,7 +444,6 @@ suite.define(() => {
             ],
           },
           "sessions.list": {
-            // Static rows seed Main; response cases never seed canonical fixture state.
             ...selectedGlobalSessions,
             cases: [
               {
@@ -458,8 +453,6 @@ suite.define(() => {
               { response: selectedGlobalSessions },
             ],
           },
-          // A Work main alias resolves to Work's canonical global history on
-          // the Gateway; it must not borrow the Main-owned list projection.
           "chat.startup": {
             cases: [
               {

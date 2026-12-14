@@ -54,13 +54,7 @@ Keep final captures separate from the evolving gallery; allocate them with the
 
 ### Annotate the captured frame
 
-Inside an existing `ui/src/e2e` test, after reaching the asserted state, use the
-same frame for clean and annotated output. Here `suite` is the existing E2E
-suite, `page` its page, `surface` the visible region, and `target` the element
-that explains the change. The agent selects `label`, `labelAt`, and an accent
-`color` (`#RRGGBB`) after inspecting the composition and theme; coordinates are
-viewport CSS pixels. Use matching stage names
-(`before` and `after`) in separate artifact directories for the two revisions.
+After asserting the state in `ui/src/e2e`, use the existing `suite` and `page`. Identify the visible `surface` and explanatory `target`. Inspect composition and theme to choose `label`, `labelAt` (viewport CSS pixels), and `color` (`#RRGGBB`). Save `before` and `after` in separate revision directories.
 
 ```ts
 import { writeFile } from "node:fs/promises";
@@ -92,10 +86,7 @@ const annotated = await rasterizeProofAnnotations(suite.browser, {
 await writeFile(path.join(suite.artifactDir, `${stage}-annotated.png`), annotated);
 ```
 
-This reuses the suite's browser and measured bounds; it does not recapture the
-app or launch a browser per image. For more targets, pass them together in
-`elements`. For cropped frames, other mark types, or re-rendering from the saved
-PNG/JSON without rerunning the app, use [annotations](../../proof-video/references/annotations.md).
+Pass multiple targets together in `elements`. For crops, other marks, or rerendering saved PNG/JSON without recapture, see [annotations](../../proof-video/references/annotations.md).
 
 ## Standalone Recording
 

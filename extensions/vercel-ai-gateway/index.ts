@@ -23,7 +23,6 @@ export default defineSingleProviderPluginEntry({
     label: "Vercel AI Gateway",
     docsPath: "/providers/vercel-ai-gateway",
     manifestAuth: {
-      // Token Pass and other scoped keys list only the models they can call.
       resolveDefaultModel: async ({ apiKey, config, signal }) =>
         await resolveRecommendedStarterModel({
           providerId: PROVIDER_ID,
@@ -41,7 +40,6 @@ export default defineSingleProviderPluginEntry({
         if (!apiKey) {
           return null;
         }
-        // The keyed list is account-scoped: a Token Pass key lists only its models.
         const run = async () => ({
           provider: {
             ...(await buildVercelAiGatewayProvider({ discoveryMode: "strict", discoveryApiKey })),
@@ -58,8 +56,6 @@ export default defineSingleProviderPluginEntry({
       if (status !== 403) {
         return undefined;
       }
-      // Token Pass uses the same status and error type for credit and model scope
-      // failures. Only the documented message distinguishes their cooldown scope.
       if (/\bVercel Token Pass credits are used up\b/i.test(errorMessage)) {
         return "billing";
       }

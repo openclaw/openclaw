@@ -30,6 +30,8 @@ struct ChatSourcePreview: Identifiable, Hashable {
 /// Keeps parsed Markdown, recorded result fields and cited cards for unchanged transcript rows.
 /// The projection is rebuilt from canonical history, never from a neighboring turn.
 struct ChatSourcePreviewProjector {
+    private static let sourceTools = ["web_search", "web_fetch"]
+
     private struct Entry {
         let message: OpenClawChatMessage
         let links: [URL]
@@ -86,6 +88,22 @@ struct ChatSourcePreviewProjector {
         _ messages: [OpenClawChatMessage],
         context: OpenClawChatSourceContext? = nil) -> [UUID: [ChatSourcePreview]]
     {
+        func namesSourceTool(_ name: String?) -> Bool {
+            guard let name = ChatPayloadDecoding.trimmedNonEmptyString(name) else { return false }
+            return Self.sourceTools.contains(name)
+        }
+        var sourceRuns = Set<String>()
+        for message in messages where message.transcriptRunID != nil {
+            guard namesSourceTool(message.toolName) || message.content.contains(where: { namesSourceTool($0.name) }),
+                  let runID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptRunID)
+            else { continue }
+            sourceRuns.insert(runID)
+        }
+        guard !sourceRuns.isEmpty else {
+            self = Self()
+            return [:]
+        }
+
         var retained: [UUID: Entry] = [:]
         var rendered: [Candidate: RenderedCandidate] = [:]
         var runs: [String: [Entry]] = [:]
@@ -94,7 +112,10 @@ struct ChatSourcePreviewProjector {
         var replaced = false
         var previews: [UUID: [ChatSourcePreview]] = [:]
         for message in messages {
-            guard let runID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptRunID) else { continue }
+            guard let runID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptRunID),
+                  sourceRuns.contains(runID),
+                  ["assistant", "tool", "toolresult", "tool_result"].contains(message.role.lowercased())
+            else { continue }
             var entry: Entry
             // Whether the last projection had cards for this row, so its rendered Markdown may be dropped.
             let wasCited: Bool
@@ -165,12 +186,11 @@ struct ChatSourcePreviewProjector {
         var callNames: [String: String] = [:]
         for entry in entries {
             let message = entry.message
-            guard ["assistant", "tool", "toolresult", "tool_result"].contains(message.role.lowercased()),
-                  !message.content.contains(where: {
-                      ($0.isToolCall || $0.isToolResult) && ChatPayloadDecoding.trimmedNonEmptyString($0.runId).map {
-                          $0 != message.transcriptRunID
-                      } == true
-                  })
+            guard !message.content.contains(where: {
+                ($0.isToolCall || $0.isToolResult) && ChatPayloadDecoding.trimmedNonEmptyString($0.runId).map {
+                    $0 != message.transcriptRunID
+                } == true
+            })
             else { continue }
             for call in message.content where call.isToolCall {
                 if let id = ChatPayloadDecoding.trimmedNonEmptyString(call.id ?? message.toolCallId),
@@ -183,7 +203,7 @@ struct ChatSourcePreviewProjector {
                 let envelopeName = ChatPayloadDecoding.trimmedNonEmptyString(message.toolName)
                 let invocationName = result.callID.flatMap { callNames[$0] }
                 guard let name = invocationName ?? envelopeName,
-                      ["web_search", "web_fetch"].contains(name),
+                      Self.sourceTools.contains(name),
                       (result.name ?? invocationName) == name,
                       envelopeName == nil || envelopeName == name
                 else { continue }
