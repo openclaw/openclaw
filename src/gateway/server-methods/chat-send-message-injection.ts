@@ -302,6 +302,9 @@ export function createChatSendMessageInjectionStarter(params: {
           activeRunId: target.runId,
           sessionKey,
         });
+        if (join.reason === "model-fallback-changed") {
+          return rejected("model_mismatch");
+        }
         return rejected(
           join.reason === "reply-owner-ended"
             ? "target_ended"

@@ -281,7 +281,8 @@ The result (`ChatSteerResultSchema`) has no tools list:
 
 - `accepted` acknowledges admission. Confirm consumption through the input receipt.
 - `queued` includes a reason: `no_active_run`, `target_ended`, `delivery_unavailable`,
-  `unavailable`, `incompatible` (settings or policy mismatch), or `busy` (another
+  `unavailable`, `incompatible` (settings or policy mismatch), `model_mismatch`
+  (model selection is incompatible with the active reply), or `busy` (another
   operation holds the input).
 - `settled` means the input is no longer available for retry.
 

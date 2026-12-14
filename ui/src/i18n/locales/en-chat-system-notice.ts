@@ -26,6 +26,8 @@ const catalog = {
         delivery_unavailable: "This reply couldn’t take it. Message stays queued.",
         unavailable: "This reply can’t take it yet. Message stays queued.",
         incompatible: "Settings differ from this reply. Message stays queued.",
+        model_mismatch:
+          "The active reply uses a different model. Your message stays queued as a follow-up.",
         busy: "This message is already being handled. Its position will update shortly.",
       },
       steerUnconfirmed:

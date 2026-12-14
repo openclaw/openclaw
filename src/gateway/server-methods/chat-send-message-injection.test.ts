@@ -209,9 +209,12 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
     { mode: "gateway", legacy: true, delivery: undefined },
     { mode: "gateway", legacy: false, delivery: "missing" },
     { mode: "gateway", legacy: false, delivery: "unreadable" },
+    { mode: "gateway", legacy: false, delivery: undefined, modelMismatch: true },
   ] as const)(
-    "retains the incumbent task surface ($mode, legacy=$legacy, delivery=$delivery)",
-    async ({ mode, legacy, delivery }) => {
+    "retains the incumbent task surface ($mode, legacy=$legacy, delivery=$delivery, modelMismatch=$modelMismatch)",
+    async (scenario) => {
+      const { mode, legacy, delivery } = scenario;
+      const modelMismatch = "modelMismatch" in scenario;
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const entry = { sessionId: "session-1", updatedAt: 1 };
         const sessionKey = "agent:main:dashboard:task-surface";
@@ -303,6 +306,18 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
         vi.mocked(beginReplyMessageInjectionTarget).mockImplementationOnce(
           beginActualReplyMessageInjectionTarget,
         );
+        if (modelMismatch) {
+          params.session.resolvedSessionModel = { provider: "anthropic", model: "other-model" };
+          bindSessionControllerSource(params.sourceRef.input, run);
+          createChatSendMessageInjectionStarter(params);
+          const result = await expectDefined(
+            params.sourceRef.input.steer,
+            "retained starter",
+          ).retry(params.target, () => {});
+          expect(queueMessage).not.toHaveBeenCalled();
+          expect(result).toEqual({ status: "rejected", reason: "model_mismatch" });
+          return;
+        }
         const attempt = expectDefined(
           await createChatSendMessageInjectionStarter(params)(),
           "attempt",
