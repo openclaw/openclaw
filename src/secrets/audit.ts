@@ -155,7 +155,7 @@ function collectConfigSecrets(params: {
       }
       continue;
     }
-    if (!plaintext) {
+    if (!plaintext || !params.backupTargets) {
       continue;
     }
     params.collector.findings.push({
@@ -598,7 +598,7 @@ export async function runSecretsAudit(
     try {
       backupPaths = [
         ...new Set([
-          ...(source.root ? [] : [source.path]),
+          ...(source.root && !snapshot.exists ? [] : [source.path]),
           ...[...source.backupPaths].flatMap(listConfigBackupPaths),
         ]),
       ];

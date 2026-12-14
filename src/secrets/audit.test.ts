@@ -340,17 +340,51 @@ module.exports = { secretTargetRegistryEntries: [] };`,
     expect(JSON.stringify(report)).not.toContain("synthetic-private-value");
   });
 
-  it("counts a shared include backup field once across agents", async () => {
+  it.each([false, true])(
+    "counts physical include fields and generations once (masked: %s)",
+    async (masked) => {
+      const file = path.join(fixture.stateDir, "providers.json");
+      const providers = { openai: modelProvider("synthetic-stored-key") };
+      await writeJsonFile(file, providers);
+      await writeJsonFile(file + ".bak", providers);
+      await writeConfig({
+        models: {
+          providers: {
+            $include: "providers.json",
+            ...(masked ? { openai: modelProvider() } : {}),
+            other: modelProvider("synthetic-stored-key"),
+          },
+        },
+      });
+      const report = await audit();
+      expect(report.summary.plaintextCount).toBe(3);
+      expect(report.summary.unresolvedRefCount).toBe(0);
+      expect(report.resolution.refsChecked).toBe(masked ? 1 : 0);
+      expect(
+        report.findings
+          .filter(({ code }) => code === "PLAINTEXT_FOUND")
+          .map(({ file, jsonPath }) => [file, jsonPath]),
+      ).toEqual([
+        [fixture.configPath, "models.providers.other.apiKey"],
+        [file, "models.providers.openai.apiKey"],
+        [file + ".bak", "models.providers.openai.apiKey"],
+      ]);
+    },
+  );
+
+  it("counts shared active and backup include fields once across agents", async () => {
     const file = path.join(fixture.stateDir, "shared.json");
     const agent = { sandbox: { ssh: { $include: "shared.json" } } };
     await writeConfig({
       agents: { ownership: "explicit", entries: { first: agent, second: agent } },
     });
-    await writeJsonFile(file, { identityData: ENV_REF });
+    await writeJsonFile(file, { identityData: "shared-current" });
     await writeJsonFile(file + ".bak", { identityData: "shared-old" });
     const report = await audit();
-    expectFinding(report, { file: file + ".bak", code: "PLAINTEXT_FOUND" });
-    expect(report.summary.plaintextCount).toBe(1);
+    for (const source of [file, file + ".bak"]) {
+      expectFinding(report, { file: source, code: "PLAINTEXT_FOUND" });
+    }
+    expect(report.summary.plaintextCount).toBe(2);
   });
 
   async function auditIncludeBackups(aliased: boolean) {
