@@ -36,7 +36,9 @@ export function TextSection(
   },
 ) {
   const branding = themeBrandingProjection;
-  const nativeIOSTextSize = nativeEmbedHost()?.platform === "ios";
+  const isIOSEmbed = nativeEmbedHost()?.platform === "ios";
+  const textSizeTitle = () =>
+    t(isIOSEmbed ? "configView.appearance.dashboardTextSize" : "configView.appearance.textSize");
   const options = createMemo(() =>
     Object.entries(TYPEFACES).map(([face, metadata]) => ({
       value: face,
@@ -55,26 +57,24 @@ export function TextSection(
         <div id={APPEARANCE_SETTINGS_TARGET_IDS.textSize}>
           <SettingsRow
             setting="local.textScale"
-            title={t("configView.appearance.textSize")}
+            title={textSizeTitle()}
             description={
-              nativeIOSTextSize
+              isIOSEmbed
                 ? t("configView.appearance.nativeIOSTextSizeHint")
                 : t("quickSettings.personal.browserOnly")
             }
             stackedOnNarrow={true}
             control={
-              nativeIOSTextSize ? undefined : (
-                <SettingsSegmented
-                  value={String(props.textScale)}
-                  ariaLabel={t("configView.appearance.textSize")}
-                  options={TEXT_SCALE_STOPS.map((stop) => ({
-                    value: String(stop),
-                    label: `${stop}%`,
-                    title: t(TEXT_SCALE_LABELS[stop]),
-                  }))}
-                  onChange={(value) => props.setTextScale(normalizeTextScale(Number(value)))}
-                />
-              )
+              <SettingsSegmented
+                value={String(props.textScale)}
+                ariaLabel={textSizeTitle()}
+                options={TEXT_SCALE_STOPS.map((stop) => ({
+                  value: String(stop),
+                  label: `${stop}%`,
+                  title: t(TEXT_SCALE_LABELS[stop]),
+                }))}
+                onChange={(value) => props.setTextScale(normalizeTextScale(Number(value)))}
+              />
             }
           />
         </div>
