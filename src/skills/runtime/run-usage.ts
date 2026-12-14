@@ -22,13 +22,11 @@ export function recordRunSkillUsage(
   }
   const usage = skillUsageByRun.get(runId) ?? new Map<string, RunSkillUsage>();
   const key = `${params.source}\u0000${params.name}\u0000${params.activation}`;
-  if (usage.has(key)) {
-    return undefined;
-  }
+  const previous = usage.get(key);
   usage.set(key, record);
   skillUsageByRun.set(runId, usage);
   pruneMapToMaxSize(skillUsageByRun, MAX_TRACKED_SKILL_USAGE_RUNS);
-  return record;
+  return previous?.workflow ? undefined : record;
 }
 
 export function readRunWorkflowSkill(runId: string): RunSkillUsage | undefined {

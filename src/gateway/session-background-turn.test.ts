@@ -80,6 +80,20 @@ describe("findBackgroundableTurn", () => {
     expect(findBackgroundableTurn({}, "agent:main:dashboard:b", "run-instruction")).toBeUndefined();
   });
 
+  it("records the latest skill read and announces its workflow once", () => {
+    const read = {
+      runId: "run-workflow",
+      name: "stock-check",
+      source: "workspace",
+      activation: "read",
+    } as const;
+    recordRunSkillUsage({ ...read, skillFile: "initial" });
+    const workflow = { ...read, skillFile: "staged", workflow: true } as const;
+    expect(recordRunSkillUsage(workflow)?.workflow).toBe(true);
+    expect(recordRunSkillUsage(workflow)).toBeUndefined();
+    expect(consumeRunSkillUsage(read.runId)).toMatchObject([{ skillFile: "staged" }]);
+  });
+
   it("does not move a turn that already reports to another chat", () => {
     const dir = fixture.root;
     registerAgentRunContext("run-workflow", {
