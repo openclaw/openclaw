@@ -7,6 +7,7 @@ import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  type ReplyMessageInjectionTarget,
   type SessionControllerInput,
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
@@ -84,7 +85,11 @@ export function markSessionControllerInputQueuedBehindStuckRun(
 
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
-  options: { keepOrderOnDecline?: boolean; retryWithdrawnSteer?: boolean } = {},
+  options: {
+    keepOrderOnDecline?: boolean;
+    retryWithdrawnSteer?: boolean;
+    target?: ReplyMessageInjectionTarget;
+  } = {},
 ): SessionControllerSourceInjection {
   if (
     input.source?.operatorAuthority?.participationCeiling !== undefined ||
@@ -161,9 +166,10 @@ export function beginSessionControllerSourceInjection(
     if (phase === "waiting" && input.custody.rpcAccepted) {
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
-    if (consumed && input.steerNow) {
-      input.consumingTurnSettlement =
-        input.steerNow.target[replyMessageInjectionTargetOwner].ownerSettlement;
+    // Retried followups have a receiving turn even without a steer-now control.
+    const target = options.target ?? input.steerNow?.target;
+    if (consumed && target) {
+      input.consumingTurnSettlement = target[replyMessageInjectionTargetOwner].ownerSettlement;
     }
     pending.settle(consumed);
     if (

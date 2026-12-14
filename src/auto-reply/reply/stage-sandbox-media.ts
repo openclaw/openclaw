@@ -184,6 +184,7 @@ async function stageSandboxMediaIntoWorkspace(
     throw new Error("SSH sandbox has no filesystem bridge for inbound media staging");
   }
 
+  let hostInputRoot: string | undefined;
   let effectiveWorkspaceDir = sandbox?.workspaceDir;
   if (!sandbox) {
     if (ctx.MediaRemoteHost) {
@@ -195,10 +196,10 @@ async function stageSandboxMediaIntoWorkspace(
       );
     } else {
       // Native image loading honors the configured root even with full session tool access.
-      effectiveWorkspaceDir =
-        params.requireWorkspaceOnly || resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId })
-          ? workspaceDir
-          : allocateHostInputRoot(params.turnSettled);
+      if (!params.requireWorkspaceOnly && !resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId })) {
+        hostInputRoot = allocateHostInputRoot(params.turnSettled);
+      }
+      effectiveWorkspaceDir = hostInputRoot ?? workspaceDir;
     }
   }
   if (!effectiveWorkspaceDir) {
@@ -422,6 +423,10 @@ async function stageSandboxMediaIntoWorkspace(
     }
   }
 
+  if (hostInputRoot && staged.size === 0) {
+    // A skipped source can leave an empty private root even with expiry disabled.
+    await fs.rmdir(hostInputRoot).catch(() => {});
+  }
   assertCurrent();
   if (
     !ctx.MediaRemoteHost &&

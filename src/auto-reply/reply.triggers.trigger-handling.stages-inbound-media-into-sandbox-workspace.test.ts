@@ -144,6 +144,7 @@ describe("stageSandboxMedia", () => {
     const projectFile = await m.write("openclaw/keep.txt", "existing project file");
     const missingPath = await m.inbound("missing.png", "small input");
     await fs.unlink(missingPath);
+    const mediaEntries = await fs.readdir(getMediaDir());
     const { ctx, sessionCtx } = createSandboxMediaContexts(missingPath);
     const originalMedia = structuredClone(ctx.media);
 
@@ -151,6 +152,7 @@ describe("stageSandboxMedia", () => {
 
     expect(result.staged).toEqual(new Map());
     expect(ctx.media).toEqual(originalMedia);
+    expect(await fs.readdir(getMediaDir())).toEqual(mediaEntries);
     expect(sessionCtx.media).toEqual(originalMedia);
     expect(await fs.readdir(m.workspaceDir)).toEqual(["keep.txt"]);
     await expect(fs.readFile(projectFile, "utf8")).resolves.toBe("existing project file");
