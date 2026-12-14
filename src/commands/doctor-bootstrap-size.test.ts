@@ -21,7 +21,7 @@ function file(name: string, size: number, path = `/tmp/workspace/${name}`) {
 async function message(
   bootstrapFiles: ReturnType<typeof file>[],
   sizes: number[],
-  defaults: NonNullable<OpenClawConfig["agents"]>["defaults"] = {},
+  defaults: NonNullable<OpenClawConfig["agents"]>["defaults"],
 ) {
   diagnostics.mockResolvedValue({
     bootstrapFiles,

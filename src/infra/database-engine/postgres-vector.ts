@@ -81,7 +81,6 @@ export function bindPostgresVector(
           : eligible,
         distance,
       });
-      // Materialize IDs only: the cheap scan must not fetch every float32 payload.
       const candidateCte = candidates
         ? sql`WITH openclaw_vector_candidates AS MATERIALIZED (${candidates})`
         : sql``;
@@ -136,7 +135,6 @@ export function bindPostgresVector(
     },
     write(index, rows) {
       const source = write(index);
-      // Refresh from authoritative bytes, never re-encode a caller's possibly rounded embedding.
       const statement =
         /* sqlite-allow-raw: PostgreSQL projection refresh derives from canonical source bytes. */ db.prepare(
           `INSERT INTO ${pgSearchName(index.table)}(id, embedding) SELECT ${pgSearchName(source.key)}, openclaw_vector(${pgSearchName(source.embedding)}, ${source.dimensions}) FROM ${pgSearchName(source.source)} WHERE ${pgSearchName(source.key)} = ? AND octet_length(${pgSearchName(source.embedding)}) > 0 ON CONFLICT (id) DO UPDATE SET embedding = excluded.embedding`,

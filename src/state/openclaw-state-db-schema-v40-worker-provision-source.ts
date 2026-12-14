@@ -10,8 +10,6 @@ export const stateWorkerProvisionSourceMigration = {
       return false;
     }
     const changed = ensureColumn(db, "worker_environments", "provision_source_json TEXT");
-    // Old pending rows cannot distinguish a person from independent internal work.
-    // Keep uncertain allocation custody while refusing to invent recovery authority.
     const pending = db
       .prepare(`UPDATE worker_environments
       SET provision_source_json = '{"kind":"unavailable"}'
@@ -24,7 +22,6 @@ export const stateWorkerProvisionSourceMigration = {
   applied: "Original worker provisioning source retained across recovery (v40)",
 };
 
-/** Exact predecessor DDL for native admission and PostgreSQL backup restoration. */
 export function withLegacyWorkerProvisionSource(schema: string): string {
   return schema.replace(
     /,\n {2}provision_source_json TEXT(?=\n\))|\n {2}"provision_source_json" text COLLATE "C",/gu,

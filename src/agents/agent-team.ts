@@ -29,7 +29,6 @@ type TeamResult =
     }
   | { status: "error"; message: string; retainedAgents?: CreateAgentSuccess[] };
 
-/** Create a directed fleet through the same lifecycle owner as individual agents. */
 export async function createAgentTeam(
   params: {
     preset?: string;
@@ -56,7 +55,6 @@ export async function createAgentTeam(
   if (memberIdsError) {
     return { status: "error", message: memberIdsError };
   }
-  // Validate every role before any agent becomes visible.
   await Promise.all(members.map(({ role }) => loadAgentRole(role)));
   const coordinatorId = ids[0]!;
 
@@ -85,7 +83,6 @@ export async function createAgentTeam(
       (params.bootstrapFirstAgent === true ||
         !snapshot.exists ||
         isUnconfiguredConfigSource(snapshot.sourceConfigBeforeMigrations ?? lockedConfig));
-    // An established implicit main is still an agent; only first-agent setup replaces it.
     const existingIds = new Set(
       bootstrapFirstAgent
         ? []

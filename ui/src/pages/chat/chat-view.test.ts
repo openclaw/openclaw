@@ -108,18 +108,6 @@ function registerChatAttachmentPayload(
   return attachment;
 }
 
-function visibleContentForMessages(messages: unknown[]): MessageGroup["visibleContent"] {
-  const groups = groupMessages(
-    messages.map((message, index) => ({ kind: "message", key: `message:${index}`, message })),
-  );
-  if (groups.some((group) => group.kind === "group" && group.visibleContent === "non-text")) {
-    return "non-text";
-  }
-  return groups.some((group) => group.kind === "group" && group.visibleContent === "text")
-    ? "text"
-    : "none";
-}
-
 function createMessageEntry(key: string, message: unknown): MessageGroup["messages"][number] {
   const [group] = groupMessages([{ kind: "message", key, message }]);
   if (group?.kind !== "group") {
@@ -128,89 +116,6 @@ function createMessageEntry(key: string, message: unknown): MessageGroup["messag
   return expectDefined(group.messages[0], "Prepared message entry");
 }
 
-const buildChatItemsMock = vi.fn(
-  (props: {
-    messages: unknown[];
-    stream: string | null;
-    streamStartedAt: number | null;
-    runWorking?: boolean;
-    loading?: boolean;
-  }): ReturnType<typeof chatThread.buildCachedChatItems> => {
-    const items: unknown[] = [];
-    if (props.messages.length > 0) {
-      const virtualRows = props.messages.every(
-        (message) =>
-          typeof message === "object" &&
-          message !== null &&
-          (message as { testVirtualRow?: unknown }).testVirtualRow === true,
-      );
-      if (virtualRows) {
-        items.push(
-          ...props.messages.map((message, index) => {
-            const testMessage = message as {
-              testVirtualKey?: string;
-              testVirtualRole?: string;
-            };
-            const key = testMessage.testVirtualKey ?? String(index);
-            return {
-              kind: "group",
-              key: `group:${key}`,
-              role: testMessage.testVirtualRole ?? (index % 2 === 0 ? "user" : "assistant"),
-              messages: [createMessageEntry(`message:${key}`, message)],
-              visibleContent: visibleContentForMessages([message]),
-              timestamp: index + 1,
-              isStreaming: false,
-            };
-          }),
-        );
-      } else {
-        items.push({
-          kind: "group",
-          key: "group:assistant:test",
-          role: "assistant",
-          runId: (props.messages.at(-1) as { runId?: string } | undefined)?.runId,
-          messages: props.messages.map((message, index) =>
-            createMessageEntry(`message:${index}`, message),
-          ),
-          visibleContent: visibleContentForMessages(props.messages),
-          timestamp: 1,
-          isStreaming: false,
-        });
-      }
-    }
-    // Mirrors buildChatItems: streamed text renders as a stream item; an
-    // empty stream or a working run with no stream shows the reading
-    // indicator (working spark), except on the initial empty load where
-    // the skeleton owns the thread.
-    if (props.stream !== null) {
-      items.push(
-        props.stream
-          ? {
-              kind: "stream",
-              key: "stream:test",
-              text: props.stream,
-              startedAt: props.streamStartedAt ?? 1,
-              isStreaming: true,
-            }
-          : {
-              kind: "reading-indicator",
-              key: "reading:test",
-              startedAt: props.streamStartedAt ?? 1,
-            },
-      );
-    } else if (
-      props.runWorking === true &&
-      !(props.loading === true && props.messages.length === 0)
-    ) {
-      items.push({
-        kind: "reading-indicator",
-        key: "reading:test",
-        startedAt: props.streamStartedAt ?? 1,
-      });
-    }
-    return items as ReturnType<typeof chatThread.buildCachedChatItems>;
-  },
-);
 function createOpenAiModelCatalog(): ModelCatalogEntry[] {
   return [
     { id: "gpt-5.4", name: "GPT-5.4", provider: "openai" },
@@ -235,7 +140,6 @@ function requireFirstAttachmentsChange(
 beforeEach(() => {
   onTestFinished(installChatComposerPickerDismissal(document));
   installTranscriptDomMocks();
-  vi.spyOn(chatThread, "buildCachedChatItems").mockImplementation(buildChatItemsMock);
   vi.spyOn(chatThread, "getExpandedToolCards").mockReturnValue(new Map<string, boolean>());
   vi.spyOn(chatThread, "getExpandedUserMessages").mockReturnValue(new Map<string, boolean>());
   vi.spyOn(chatThread, "syncToolCardExpansionState").mockImplementation(() => undefined);
@@ -313,7 +217,6 @@ describe("chat typing status", () => {
   ])(
     "renders $expectedText in the transcript",
     async ({ actors, expectedText, expectedAvatars }) => {
-      // This checks presentation; cold module compilation is separate fixture setup.
       await import("./components/chat-typing-indicator.tsx");
       const container = renderChatView({ typingActors: actors });
       await waitForSolid(() =>
@@ -381,6 +284,7 @@ describe("retained input navigation", () => {
     send.click();
     expect(onSend).toHaveBeenCalledOnce();
     earlier.click();
+    await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(getChatPendingInputs(historyState)?.page).toEqual(olderPage));
     expect(historyState.request).toHaveBeenCalledWith(
       "chat.history",
@@ -545,7 +449,6 @@ describe("chat code-block copy", () => {
 
 describe("chat transcript rendering", () => {
   it("refreshes cached inline reply handlers when the callback identity changes", async () => {
-    // Freeze the separate minute-based timestamp dependency while checking callback rebinding.
     vi.spyOn(Date, "now").mockReturnValue(60_000);
     const transcript = createTestTranscript();
     const firstReply = vi.fn();
@@ -563,7 +466,7 @@ describe("chat transcript rendering", () => {
         isStreaming: false,
       },
     ] as ReturnType<typeof chatThread.buildCachedChatItems>;
-    buildChatItemsMock.mockReturnValue(stableChatItems);
+    vi.spyOn(chatThread, "buildCachedChatItems").mockReturnValue(stableChatItems);
     const container = createComposerContainer();
     const renderWithReply = (onSetReply: typeof firstReply) => {
       renderChatInto(container, {
@@ -587,13 +490,12 @@ describe("chat transcript rendering", () => {
     });
   });
 
-  it("does not announce appended assistant rows in an inactive pane", () => {
+  it("does not announce appended assistant rows in an inactive pane", async () => {
     const transcript = createTestTranscript();
     const container = createComposerContainer();
     const message = (key: string, role: "user" | "assistant", content: string) => ({
-      testVirtualRow: true,
-      testVirtualKey: key,
-      testVirtualRole: role,
+      id: key,
+      role,
       content,
     });
     const renderMessages = (messages: unknown[]) =>
@@ -604,6 +506,7 @@ describe("chat transcript rendering", () => {
       message("assistant-1", "assistant", "Existing answer"),
     ];
     renderMessages(existing);
+    await waitForElement(container, ".chat-virtual-row");
     expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe("");
 
     renderMessages([
@@ -629,9 +532,7 @@ describe("chat transcript rendering", () => {
       const transcript = createTestTranscript();
       const container = createComposerContainer();
       const existing = {
-        testVirtualRow: true,
-        testVirtualKey: "assistant-existing",
-        testVirtualRole: "assistant",
+        runId: "assistant-existing",
         role: "assistant",
         content: "Existing answer",
       };
@@ -642,9 +543,7 @@ describe("chat transcript rendering", () => {
       await waitForElement(container, ".chat-virtual-row");
       expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe("");
       const attachmentOnly = {
-        testVirtualRow: true,
-        testVirtualKey: "assistant-missing-attachment",
-        testVirtualRole: "assistant",
+        runId: "assistant-missing-attachment",
         role: "assistant",
         content: [
           {
@@ -659,9 +558,7 @@ describe("chat transcript rendering", () => {
       );
 
       const mixed = {
-        testVirtualRow: true,
-        testVirtualKey: "assistant-mixed-attachments",
-        testVirtualRole: "assistant",
+        runId: "assistant-mixed-attachments",
         role: "assistant",
         content: [
           { type: "text", text: "Partial result" },
@@ -714,10 +611,10 @@ describe("chat transcript rendering", () => {
         isStreaming: false,
         runId: "attachment-run",
       };
-      vi.mocked(chatThread.buildCachedChatItems).mockReturnValue([
-        runBoundary,
-        completedFailure,
-      ] as ReturnType<typeof chatThread.buildCachedChatItems>);
+      const buildItems = vi.spyOn(chatThread, "buildCachedChatItems");
+      buildItems.mockReturnValue([runBoundary, completedFailure] as ReturnType<
+        typeof chatThread.buildCachedChatItems
+      >);
       renderChatInto(container, {
         transcript,
         messages: [runBoundary, completedFailure],
@@ -742,7 +639,7 @@ describe("chat transcript rendering", () => {
           isStreaming: flow === "active",
         };
         const items = flow === "ordinary" ? [reply] : [runBoundary, reply];
-        vi.mocked(chatThread.buildCachedChatItems).mockReturnValue(items);
+        buildItems.mockReturnValue(items);
         renderChatInto(container, { transcript, messages: items });
         const announcement = expectDefined(
           container.querySelector(".chat-transcript-announcement")?.textContent,
@@ -755,7 +652,7 @@ describe("chat transcript rendering", () => {
         expect(announcement.length).toBe(index === 0 ? 500 : 499);
         expect(announcement).not.toMatch(/[\uD800-\uDFFF]/u);
 
-        vi.mocked(chatThread.buildCachedChatItems).mockReturnValue([
+        buildItems.mockReturnValue([
           ...items.slice(0, -1),
           { ...reply, messages: [createMessageEntry(`assistant:long-${index}`, mixed)] },
         ]);
@@ -765,7 +662,7 @@ describe("chat transcript rendering", () => {
         );
       }
       expect(mixedAnnouncement).toBe(
-        "settings.toml: Not sent. This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file. Partial result",
+        "settings.toml: Not sent. OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file. Partial result",
       );
     },
   );
@@ -802,8 +699,6 @@ afterEach(() => {
   releaseChatAttachmentPayloads([...registeredAttachmentPayloads.values()]);
   registeredAttachmentPayloads.clear();
   vi.useRealTimers();
-  // Restore defaults even when a case fails with an override installed.
-  buildChatItemsMock.mockReset();
   resetChatViewState();
   replaceSlashCommands(buildFallbackSlashCommands());
   resetTranscriptTestDom();
@@ -874,8 +769,6 @@ describe("chat loading skeleton", () => {
   });
 
   it("releases the embedded status when later work steals ownership from an unchanged reply", async () => {
-    // Rows memoize on their own item identity, so an unchanged reply that
-    // stops owning the status must still re-render without it.
     const replyGroup = {
       kind: "group",
       key: "group:assistant:reply",
@@ -912,10 +805,10 @@ describe("chat loading skeleton", () => {
     };
     const container = createComposerContainer();
 
-    vi.mocked(chatThread.buildCachedChatItems).mockReturnValue([
-      replyGroup,
-      readingIndicator,
-    ] as ReturnType<typeof chatThread.buildCachedChatItems>);
+    const buildItems = vi.spyOn(chatThread, "buildCachedChatItems");
+    buildItems.mockReturnValue([replyGroup, readingIndicator] as ReturnType<
+      typeof chatThread.buildCachedChatItems
+    >);
     renderChatInto(container, props);
     await flushDeferredRowPrune();
     const bubble = requireElement(
@@ -926,11 +819,9 @@ describe("chat loading skeleton", () => {
     const reply = expectDefined(bubble.closest(".chat-group"), "assistant group");
     expect(reply.querySelector(".chat-working-indicator--continuation")).not.toBeNull();
 
-    vi.mocked(chatThread.buildCachedChatItems).mockReturnValue([
-      replyGroup,
-      toolGroup,
-      readingIndicator,
-    ] as ReturnType<typeof chatThread.buildCachedChatItems>);
+    buildItems.mockReturnValue([replyGroup, toolGroup, readingIndicator] as ReturnType<
+      typeof chatThread.buildCachedChatItems
+    >);
     renderChatInto(container, props);
 
     expect(container.querySelector('[data-message-id="message:assistant:reply"]')).toBe(bubble);
@@ -946,8 +837,6 @@ describe("chat loading skeleton", () => {
       selectedSession: createContextUsageSessions().sessions[0],
     });
 
-    // The composer shows no working chrome; the thread spark is the visible
-    // signal and the sr-only region carries the phase announcement.
     const context = container.querySelector(".context-ring");
     const contextUsage = context?.closest(".context-usage");
     expect(container.querySelector(".agent-chat__run-status")).toBeNull();
@@ -1000,8 +889,6 @@ describe("chat loading skeleton", () => {
       selectedSession: createContextUsageSessions().sessions[0],
     });
 
-    // The session provider matches a plan-usage group, so dollar estimates
-    // yield to the subscription windows.
     container.querySelector<HTMLElement>(".context-usage summary")!.click();
     await vi.dynamicImportSettled();
     expect(container.querySelector("[data-chat-usage-account='true']")?.textContent).toBe("OpenAI");
@@ -1365,7 +1252,7 @@ describe("chat slash menu accessibility", () => {
         action: "edit",
         sessionId: "id-a",
         goalId: "goal-a",
-        previousDraft: "Previous session draft",
+        previousDraft: { chatMessage: "Previous session draft" },
       },
       onGoalDraftModeChange: onModeChange,
       onGoalSubmit: () => pending.promise,
@@ -1845,7 +1732,10 @@ describe("chat slash menu accessibility", () => {
     };
     renderSession("replay-a");
     inputDraft(container, "submitted message");
-    container.querySelector<HTMLButtonElement>(".chat-send-btn")!.click();
+    getComposerTextarea(container).dispatchEvent(
+      new InputEvent("beforeinput", { bubbles: true, inputType: "deleteContentForward" }),
+    );
+    keydownComposer(container, "Enter");
     expect(getComposerTextarea(container).value).toBe("");
     const submittedTextarea = getComposerTextarea(container);
     replayInput(submittedTextarea, "submitted message");
@@ -1856,8 +1746,7 @@ describe("chat slash menu accessibility", () => {
     replayInput(submittedTextarea, "submitted message");
     expect(submittedTextarea.value).toBe("submitted message");
     expect(drafts["replay-a"]).toBe("submitted message");
-    // Re-arm the submitted-value marker before checking replay across sessions.
-    container.querySelector<HTMLButtonElement>(".chat-send-btn")!.click();
+    keydownComposer(container, "Enter");
     expect(getComposerTextarea(container).value).toBe("");
     expect(drafts["replay-a"]).toBe("");
     const sessionKey = "replay-b";
@@ -2654,9 +2543,6 @@ describe("chat model controls", () => {
     if (!state.sessionsResult || !session) {
       throw new Error("Expected session fixture");
     }
-    // Defaults row advertises selectable windows, but the active session runs an
-    // override model without any: the switch must not fall back field-by-field
-    // to the defaults row and offer options the session's model cannot honor.
     state.sessionsResult = {
       ...state.sessionsResult,
       defaults: {
@@ -2812,7 +2698,7 @@ describe("chat model controls", () => {
       container.querySelectorAll<HTMLButtonElement>("[data-chat-model-provider-toggle]"),
     );
     expect(providerButtons.map((button) => button.getAttribute("aria-label"))).toEqual(
-      expect.arrayContaining(["Google", "OpenRouter"]),
+      expect.arrayContaining(["Google AI Studio", "OpenRouter"]),
     );
     selectModelProvider(container, "google");
     expect(
@@ -3077,7 +2963,6 @@ describe("chat model controls", () => {
 
       const switching = switchChatModel(host, "openai/gpt-agent-a-new");
       await waitForFast(() => expect(patch).toHaveBeenCalledOnce());
-      // Bare global follows the selector; an explicit agent key retains its conversation owner.
       host.assistantAgentId = "main";
       modelPatch.reject(new Error("agent A patch failed"));
 
@@ -3173,7 +3058,6 @@ describe("chat model controls", () => {
     pendingPatches[1]?.resolve();
     await expect(second).resolves.toBe(true);
 
-    // The newer selection keeps its own validation turn after the older failure.
     const row = host.sessionsResult?.sessions.find((entry) => entry.key === "main");
     expect(row?.fastMode).toBe(false);
   });
@@ -3349,6 +3233,14 @@ describe("right-click Reply", () => {
         document.querySelector('.chat-reply-context-menu [aria-label="Reply to message"] svg'),
       ).toBeNull();
 
+      group.className = "chat-group user chat-group--peer chat-group--inter-session";
+      dispatchContextMenu(bubble);
+      expect(
+        [...document.querySelectorAll(".chat-reply-context-menu button")].map((button) =>
+          button.textContent?.trim(),
+        ),
+      ).toEqual(["Reply", "Copy as markdown"]);
+
       dispatchContextMenu(bubble);
       getContextMenuAction("Copy as markdown").click();
       expect(onCopy).toHaveBeenCalledOnce();
@@ -3409,7 +3301,6 @@ describe("right-click Reply", () => {
   });
 
   it("keeps Reply and composer focus available when the pane rerenders with its menu open", async () => {
-    vi.mocked(chatThread.buildCachedChatItems).mockRestore();
     const onSetReply = vi.fn();
     const transcript = createTestTranscript();
     const messages = [
@@ -3556,6 +3447,7 @@ describe("right-click Reply", () => {
       },
       onClearReply,
     });
+    await vi.dynamicImportSettled();
     const preview = await waitForElement(container, ".chat-reply-preview__text");
     expect(preview.textContent).toBe(`${"x".repeat(119)}...`);
     container.querySelector<HTMLButtonElement>(".chat-reply-preview__dismiss")!.click();
@@ -3741,7 +3633,6 @@ describe("right-click Reply", () => {
     ).toEqual(["Reply", "Copy as markdown"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("chat transcript rendering cache", () => {
   it.each(["history", "stream", "continuation"] as const)(
@@ -3775,7 +3666,7 @@ describe("chat transcript rendering cache", () => {
         startedAt: 2,
         isStreaming: true,
       };
-      buildChatItemsMock.mockReturnValue(
+      vi.spyOn(chatThread, "buildCachedChatItems").mockReturnValue(
         surface === "history" ? [group] : surface === "stream" ? [streamPart] : [group, streamPart],
       );
       const onOpenImage = vi.fn();

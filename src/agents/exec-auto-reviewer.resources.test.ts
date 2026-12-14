@@ -31,7 +31,6 @@ it.for(["late-preparation", "callback-tail", "cancel-tail"] as const)(
   "retains the exec reviewer model through %s",
   async (mode, testContext) => {
     if (mode === "cancel-tail" && process.versions.bun) {
-      // Restore this probe when transformed Fetch bodies forward cancellation under Bun.
       testContext.skip();
     }
     const timesOut = mode === "late-preparation" || mode === "callback-tail";
@@ -208,7 +207,6 @@ it.for(["late-preparation", "callback-tail", "cancel-tail"] as const)(
               if (timesOut) {
                 vi.useRealTimers();
               }
-              // Only project the public decision; prepared objects include runtime environment data.
               expect(decision).toMatchObject({
                 decision: "ask",
                 rationale:

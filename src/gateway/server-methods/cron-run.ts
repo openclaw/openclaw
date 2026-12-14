@@ -18,14 +18,7 @@ export const cronRunHandler = scopedCronJobHandler(
   "cron.run",
   validateCronRunParams,
   async (options, { jobId, callerScope, job }) => {
-    const {
-      params: p,
-      respond,
-      context,
-      client,
-      sessionMutationCommitGuard,
-      hasCurrentClientAuthority,
-    } = options;
+    const { params: p, respond, context, client } = options;
     if (
       p.expectedProcessInstanceId &&
       p.expectedProcessInstanceId !== getGatewayProcessInstanceId()
@@ -38,18 +31,13 @@ export const cronRunHandler = scopedCronJobHandler(
     try {
       assertCronModelJobAllowed(client, cfg, job);
       const commitGuard = resolveCronMutationCommitGuard(
-        client,
-        context,
+        options,
         { callerScope, jobId },
         {
-          sessionMutationCommitGuard,
-          hasCurrentClientAuthority,
           modelJobPolicy: { config: cfg, jobId },
         },
       );
-      result = commitGuard
-        ? await context.cron.enqueueRun(jobId, p.mode ?? "force", { commitGuard })
-        : await context.cron.enqueueRun(jobId, p.mode ?? "force");
+      result = await context.cron.enqueueRun(jobId, p.mode ?? "force", { commitGuard });
     } catch (error) {
       if (error instanceof TypeError) {
         respondInvalidCronParams(respond, "cron.run", formatErrorMessage(error));
@@ -77,8 +65,6 @@ export const cronRunHandler = scopedCronJobHandler(
       }));
     let run: unknown;
     let finished = false;
-    // cron.run stays an enqueue (#40192); waiting is opt-in and bounded by the caller.
-    // The outcome is read through cron.runs so it honors the same history visibility.
     if (p.waitTimeoutMs !== undefined && "enqueued" in result && !runQueuesBehindCaller) {
       finished = await context.cron.waitForManualRun(result.runId, p.waitTimeoutMs, options.signal);
     }
@@ -91,16 +77,12 @@ export const cronRunHandler = scopedCronJobHandler(
             run = ok && isRecord(page) && Array.isArray(page.entries) ? page.entries[0] : undefined;
           },
         });
-        // The mutation response skips the read-response guard, so recheck read authority
-        // with no await between the check and releasing the outcome.
         assertCronReadCurrent(options);
         const identity = client?.internal?.agentRuntimeIdentity;
         if (identity) {
           getCronManagementAuthority(identity)?.();
         }
       } catch {
-        // Authority can lapse during a long wait (grant expiry, revocation). The run is
-        // already accepted, so return only its ack and release nothing about the outcome.
         run = undefined;
         finished = false;
       }

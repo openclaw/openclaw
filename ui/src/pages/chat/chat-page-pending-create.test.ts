@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
-// The page and pending renderer stay real; ordinary panes expose every presented session.
 // mock-isolation: avoid starting Gateway-owned chat controllers for the transcript presentation test.
 vi.mock("./chat-pane.tsx", async () => {
   const { mockChatPagePane } = await import("./chat-page-pane.test-support.ts");
@@ -43,7 +42,6 @@ class TranscriptPane extends HTMLElement {
 }
 customElements.define("openclaw-chat-pane", TranscriptPane);
 
-// These page-only fixtures bypass the selector/router that prepares the pending view.
 beforeAll(async () => {
   await PendingSessionCreate.preload();
 });
@@ -126,7 +124,6 @@ it.each([
     if (!agentCreation) {
       expect(page.textContent).not.toContain("Creating new agent");
     }
-    // Creation is progress, not a fabricated assistant turn.
     expect(page.querySelector(".chat-group.assistant .chat-text")).toBeNull();
     expect(page.textContent).not.toContain("Happy to help.");
     expect(page.textContent).not.toContain("Reconnecting");
@@ -226,7 +223,6 @@ it("previews a background start's prompt and retries its failure in place", asyn
   const indicator = page.querySelector(".chat-thread-inner .chat-working-indicator");
   expect(indicator?.textContent).toContain("Starting");
   expect(indicator?.textContent).toMatch(/2\ds/u);
-  // A background start names itself plainly until the Gateway titles it.
   expect(page.querySelector(".chat-pane__session-title")?.textContent).toBe("New session");
   expect(visiblePane(page)).not.toContain("Transcript:");
 
@@ -244,7 +240,6 @@ it("previews a background start's prompt and retries its failure in place", asyn
   tryAgain?.click();
   expect(retry).toHaveBeenCalledOnce();
 
-  // Admission hands the same route to the real conversation.
   creation.admitted = true;
   preview.clear();
   await settleChatPage(page);

@@ -11,7 +11,6 @@ import type { CronEvent, CronJob } from "../types.js";
 import type { CronRunHistoryWrite } from "./run-history.types.js";
 import type { CronRunFinalizationOutcome } from "./runtime-worker.types.js";
 
-/** The persisted terminal fact and the published event describe the same result. */
 export function cronRunResultEvent(
   job: CronJob,
   result: Omit<CronRunFinalizationOutcome, "errorReason">,
@@ -82,6 +81,7 @@ export function cronRunResultHistory(
             storeKey,
             scriptResult: result,
             triggerEval: result.triggerEval,
+            scriptEvidence: result.scriptEvidence,
           }),
   };
 }

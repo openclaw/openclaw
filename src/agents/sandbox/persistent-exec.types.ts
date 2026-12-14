@@ -3,14 +3,12 @@ import type { SandboxBackendHandle } from "./backend-handle.types.js";
 
 export type DockerPersistentExecExtinctionProof = Readonly<{ kind: "docker-container-extinction" }>;
 
-/** Transport references identify the original daemon; they carry no execution authority. */
 export type DockerPersistentExecTarget = {
   kind: "docker";
   endpoint: string;
   daemonId: string;
 };
 
-/** The parent binding identifies the workspace owner; cleanup targets only its private child. */
 export type DockerPersistentExecCleanupTarget = {
   target: DockerPersistentExecTarget;
   attemptId: string;
@@ -18,7 +16,6 @@ export type DockerPersistentExecCleanupTarget = {
   containerId?: string;
 };
 
-/** Durable cleanup identity carries no authority to start a container. */
 export type DockerPersistentExecReceipt = DockerPersistentExecCleanupTarget & {
   version: 1;
   containerId: string;
@@ -84,12 +81,9 @@ export type SandboxPersistentExecCommand = {
 
 export type SandboxPersistentExecPreparation = {
   receipt: DockerPersistentExecReceipt;
-  /** START is available only to this admitted owner after durable receipt publication. */
-  start(admit: () => Promise<void>): Promise<void>;
-  /** Revalidate the original parent generation while this controller is alive. */
+  start(admit: () => Promise<void>, assertLaunch?: () => void): Promise<void>;
   checkCurrent(): Promise<void>;
   stopped: Promise<SandboxPersistentExecStopped>;
-  /** Removes the exact private container and joins pending output consumption. */
   stop(): Promise<SandboxPersistentExecStopped>;
 };
 
@@ -112,7 +106,6 @@ export type SandboxPersistentExecCapability = {
   }): Promise<SandboxPersistentExecPreparation>;
 };
 
-// Keep provider-specific persistent execution outside the public backend SDK.
 const capabilities = new WeakMap<SandboxBackendHandle, SandboxPersistentExecCapability>();
 
 export function bindSandboxPersistentExecCapability(

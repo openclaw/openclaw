@@ -37,6 +37,7 @@ import {
   resolveSlackApprovalTeamId,
 } from "./approval-auth.js";
 import { resolvePluginApprovalSlackApprovers } from "./approval-plugin-policy.js";
+import { resolveSlackDirectTarget } from "./direct-target.js";
 import {
   getSlackExecApprovalApprovers,
   isSlackExecApprovalClientEnabled,
@@ -59,7 +60,6 @@ type SlackApprovalRequestContext = SlackApprovalContext & {
   approvalKind: ChannelApprovalKind;
 };
 
-// The payload identifies the owner; a separate approvalKind is only a routing hint.
 export function isSlackPluginApprovalRequest(
   request: SlackNativeApprovalRequest,
 ): request is PluginApprovalRequest {
@@ -86,18 +86,11 @@ export async function resolveSlackApproverDmTargets(
         : []
       : getSlackExecApprovalApprovers(params);
   return approvers.map((approver) => {
-    const target = parseSlackTarget(approver, { defaultKind: "user" });
-    if (!target || target.kind !== "user") {
+    const target = resolveSlackDirectTarget({ senderId: approver, teamId });
+    if (target?.kind !== "direct") {
       throw new Error("Slack approval approver target must be a user");
     }
-    return {
-      to: formatSlackTarget({
-        kind: "user",
-        id: target.id,
-        teamId: target.teamId ?? teamId,
-        explicitKind: true,
-      }),
-    };
+    return { to: target.to };
   });
 }
 
@@ -123,8 +116,6 @@ function resolveSlackTurnSourceDefaultKind(
   turnSourceTo: string,
   sessionKey?: string | null,
 ): "user" | "channel" {
-  // Slack app conversations arrive as the concrete D-channel plus the app
-  // thread root, so keep that live target instead of rewriting it to a user id.
   if (SLACK_DM_CHANNEL_ID_RE.test(turnSourceTo)) {
     return "channel";
   }
@@ -345,8 +336,6 @@ function isSlackNativeApprovalAccountEligible(params: SlackApprovalRequestContex
 
 function listSlackNativeApprovalEligibleAccountIds(params: SlackApprovalRequestContext): string[] {
   if (params.approvalKind === "plugin") {
-    // Match Gateway custody's full account set so an unbound request cannot
-    // send reviewer cards from multiple accounts that neither can resolve.
     return listSlackAccountIds(params.cfg).filter((accountId) =>
       isSlackNativeApprovalAccountEligible({ ...params, accountId }),
     );
@@ -394,8 +383,6 @@ export async function shouldHandleSlackNativeApprovalRequest(
       return false;
     }
     if (resolvePluginApprovalSlackApprovers(params.cfg, params.request) !== undefined) {
-      // Selected reviewers always use native DMs; legacy forwarding settings
-      // cannot redirect this request or disable its explicit reviewer policy.
       return shouldHandleSlackViaNativeClientConfig({ ...params, approvalKind });
     }
     return (

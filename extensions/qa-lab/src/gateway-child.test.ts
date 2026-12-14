@@ -1128,9 +1128,7 @@ describe("QA Gateway child preparation", () => {
       write(_chunk, _encoding, callback) {
         callback();
       },
-      final() {
-        // Simulate the stalled filesystem flush observed in the release profile.
-      },
+      final() {},
     });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
@@ -1273,5 +1271,3 @@ describe("QA Gateway child preparation", () => {
     ).toBe(true);
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

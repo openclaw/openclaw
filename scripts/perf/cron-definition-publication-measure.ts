@@ -1,16 +1,3 @@
-/**
- * Synthetic 200-job definition publication; no database, Gateway, or live state.
- * node --import ./scripts/tsx.mjs scripts/perf/cron-definition-publication-measure.ts
- *   [--owner-dir /absolute/base-overlay] [--allocations] [--iterations 1000]
- *   [--runtime-only]
- * Overlay uses the canonical benchmark loader; include baseline service/state.ts
- * and service/runtime-publication.ts.
- * Run base/candidate in alternating order; allocation sampling is a separate pass.
- * Worker preparation is reported separately; cloning/IPC is outside timed windows.
- * Empty and single-row runtime publications include durable wake publication.
- * Acceptance: unchanged notifications, lower runtime publication CPU/allocation,
- * and no main-thread revision derivation on full reload.
- */
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";
@@ -77,7 +64,6 @@ const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
 inspector.connect();
 try {
   const runtimeJob = { ...jobs[0]!, state: { lastRunAtMs: 2, nextRunAtMs: 60_001 } };
-  // Alternate detached snapshots so every publication sees a fresh row identity.
   const runtimeJobs = [runtimeJob, structuredClone(runtimeJob)];
   let runtimeRowIndex = 0;
   for (const phase of ["publication", "preparation", "runtime-empty", "runtime-row"] as const) {

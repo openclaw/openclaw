@@ -1,15 +1,3 @@
-/**
- * Warm admission cost for the shared state owner used by Gateway worker dispatch.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sqlite-owner-dispatch-measure.mjs
- *   [--iterations 2000] [--delay-ms 20] [--baseline --owner /path/to/base-owner.ts]
- * Run unchanged on base/candidate in alternating order. One synthetic serving
- * owner represents the shared authority behind many session/plugin requests.
- * CPU and sampled host/worker allocation are separate passes. The injected delay wraps
- * host synchronous filesystem calls only; real worker-delay proof lives in tests.
- * --baseline selects the prior synchronous captured-access API. --owner can load
- * an exact baseline source snapshot with only relative import URLs adjusted.
- * This measures the admission owner, not Gateway throughput.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

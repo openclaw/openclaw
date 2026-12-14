@@ -266,11 +266,12 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
         ...process.env,
         FROZEN_TARGET: "false",
         HISTORICAL_TARGET: "false",
+        GITHUB_EVENT_NAME: "",
         NARROW_CHECK_PATHS_JSON: "",
         CHECKOUT_BASE_SHA: "",
         CI_CORE_TYPE_GRAPHS_JSON: "",
         CI_TYPE_GRAPHS_JSON: "",
-        FAIL_COMMAND: "check:max-lines-ratchet",
+        FAIL_COMMAND: "check:env-var-count",
         FAIL_SCRIPT: "",
         HAS_BASELINE_RATCHETS: "false",
         ...env,
@@ -280,6 +281,25 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
 }
 
 describe("CI check failure collection", () => {
+  it.each([
+    ["check-shard", "Run check shard"],
+    ["check-additional-shard", "Run independent checks"],
+  ])("blocks PR legacy-store writes through the %s guards row", (job, step) => {
+    const env = {
+      TASK: "guards",
+      CHECKOUT_BASE_SHA: "base",
+      FAIL_COMMAND: "check:database-first-legacy-stores",
+    };
+    const pr = runChecks(job, step, { ...env, GITHUB_EVENT_NAME: "pull_request" });
+    expect(pr.stdout).toContain("CHECK check:database-first-legacy-stores --base base");
+    expect(pr.stdout).toContain("CHECK lint:auth:pairing-account-scope");
+    expect(pr.status, pr.stderr).toBe(1);
+
+    const schedule = runChecks(job, step, { ...env, GITHUB_EVENT_NAME: "schedule" });
+    expect(schedule.status, schedule.stderr).toBe(0);
+    expect(schedule.stdout).not.toContain("CHECK check:database-first-legacy-stores");
+  });
+
   it.each([
     ["native-i18n", "Check native app generated locale parity", "node_setup"],
     ["control-ui-i18n", "Check Control UI locale parity", "node_setup"],
@@ -356,7 +376,8 @@ describe("CI check failure collection", () => {
       RATCHET_PR_HEAD_SHA: "",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout).toContain("CHECK check:max-lines-ratchet --base base");
+    expect(result.stdout).toContain("CHECK check:env-var-count --base base");
+    expect(result.stdout).toContain("CHECK check:lint-disables");
     expect(result.stdout).toContain("CHECK plugins:inventory:check");
     expect(result.stdout.match(/^CHECK /gm)).toHaveLength(9);
   });
@@ -402,10 +423,14 @@ describe("CI check failure collection", () => {
     expect(result.status, result.stderr).toBe(1);
     for (const runtime of ["node", "bun"]) {
       expect(result.stdout.split(`ENV OPENCLAW_VITEST_RUNTIME=${runtime}\n`)).toHaveLength(3);
+      expect(result.stdout).toContain(
+        `::group::${runtime}-shutdown\nENV OPENCLAW_VITEST_RUNTIME=${runtime}\nENV OPENCLAW_VITEST_WORKER_CACHE=1\n`,
+      );
       for (const label of ["shutdown", "lint-suppressions"]) {
         expect(result.stdout).toContain(`::group::${runtime}-${label}`);
       }
     }
+    expect(result.stdout.match(/^ENV OPENCLAW_VITEST_WORKER_CACHE=1$/gm)).toHaveLength(2);
     expect(result.stdout.match(/^CHECK /gm)).toHaveLength(4);
     for (const file of [
       "src/cli/gateway-cli/run-loop.direct-stop-active-work.process.test.ts",
@@ -720,7 +745,6 @@ ${check.run}
       },
       steps,
     };
-    // A failed prerequisite skips the app build, but must still admit both checks.
     const build = row.build ?? "skipped";
     if (row.producer) {
       expect(evaluateWorkflowExpression(ciStep("ios-build", "Build iOS app").if, context)).toBe(
@@ -888,19 +912,13 @@ describe("built artifact proof upload", () => {
 });
 
 describe("workflow fixture reads", () => {
-  it("keeps nested fixture mutations local to each read", () => {
+  it("isolates nested mutations and observes changed source on reread", () => {
     const file = path.join(temporary.make("openclaw-workflow-read-"), "action.yml");
     writeFileSync(file, "runs:\n  steps:\n    - run: original\n");
     const fixture = readWorkflow(file);
     fixture.runs.steps[0].run = "mutated";
     fixture.runs.steps.push({ run: "extra" });
     expect(readWorkflow(file)).toEqual({ runs: { steps: [{ run: "original" }] } });
-  });
-
-  it("observes changed source at a previously read path", () => {
-    const file = path.join(temporary.make("openclaw-workflow-read-"), "action.yml");
-    writeFileSync(file, "name: before\n");
-    expect(readWorkflow(file)).toEqual({ name: "before" });
     writeFileSync(file, "name: after\n");
     expect(readWorkflow(file)).toEqual({ name: "after" });
   });

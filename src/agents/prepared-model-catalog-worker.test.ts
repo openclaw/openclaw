@@ -10,6 +10,27 @@ import { createPreparedModelCatalogWorkerInput } from "./prepared-model-catalog-
 import { catalogAgentFacts } from "./prepared-model-catalog-worker.shared.test-support.js";
 
 describe("prepared model catalog worker input", () => {
+  it("binds the ordered default-source identities into the retained worker context", () => {
+    const input = createPreparedModelCatalogWorkerInput({
+      agentFacts: catalogAgentFacts({ config: {}, agentDir: "/tmp/catalog-agent" }, {}),
+      pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(),
+    });
+    const first = {
+      profileId: "fixture/first",
+      pluginId: "fixture",
+      providerCatalogEntry: "catalog.ts",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "high",
+    };
+    const second = { ...first, profileId: "fixture/second" };
+    const fingerprint = (sources: typeof input.profileDefaultSources) =>
+      fingerprintPreparedModelCatalogPluginContext({ ...input, profileDefaultSources: sources });
+    expect(fingerprint([first, second])).toBe(fingerprint(structuredClone([first, second])));
+    expect(fingerprint([first, second])).not.toBe(fingerprint([second, first]));
+    expect(fingerprint([first])).not.toBe(fingerprint([second]));
+  });
+
   it("reuses inventory fingerprints across admission overlays and replaces them with the inventory", () => {
     withPluginCache(createPluginCache(), () => {
       const makeSnapshot = (manifestHash: string) => {

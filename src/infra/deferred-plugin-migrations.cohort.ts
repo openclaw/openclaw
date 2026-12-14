@@ -75,7 +75,6 @@ function readCohortMigrationRows(database: EngineConnection, pluginIds: readonly
   );
 }
 
-/** Called inside the obligation owner's existing write transaction. */
 export function capturePluginCohortMigrationRowsBeforeWrite(
   db: EngineConnection,
   binding: PluginCohortRecoveryWriteBinding | undefined,
@@ -98,7 +97,6 @@ export function capturePluginCohortMigrationRowsBeforeWrite(
   return { binding, pluginIds, before: readCohortMigrationRows(db, pluginIds) };
 }
 
-/** Journal actual SQL results atomically with the obligation status changes. */
 export function recordPluginCohortMigrationRowsAfterWrite(
   db: EngineConnection,
   observation: ReturnType<typeof capturePluginCohortMigrationRowsBeforeWrite>,
@@ -126,7 +124,6 @@ export function recordPluginCohortMigrationRowsAfterWrite(
   });
 }
 
-/** A rollback restores these rows before it counts settled publications. */
 export function hasRestoredPluginCohortMigrationPublications(
   publications: readonly PluginCohortMigrationPublication[],
   options: { env: NodeJS.ProcessEnv },
@@ -153,10 +150,6 @@ export function hasRestoredPluginCohortMigrationPublications(
   );
 }
 
-/**
- * The lifecycle owner retains the lease, transaction and cache invalidation.
- * Returns the plugin IDs whose later decision was kept instead of restored.
- */
 export function restorePluginCohortMigrationRowsInDatabase(
   db: EngineConnection,
   rows: ReadonlyMap<string, PluginCohortMigrationPublication["rows"][number]>,
@@ -172,7 +165,6 @@ export function restorePluginCohortMigrationRowsInDatabase(
       return false;
     }
     if (!isDeepStrictEqual(present, row.after)) {
-      // A later writer decided this obligation. Keep it; restore the others.
       preserved.push(row.pluginId);
       return false;
     }

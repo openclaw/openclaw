@@ -1,5 +1,4 @@
 import { codexNativeSubagentRunId } from "./native-subagent-assignment.js";
-/** Pure native metadata mutations, invoked inside the binding owner's transaction. */
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import {
   mutateNativePendingAssignments,
@@ -42,7 +41,6 @@ export type CodexNativeSubagentBindingMutation =
       receipt: CodexNativeSubagentSubmission;
     };
 
-/** The caller supplies the transaction's freshly parsed row and current-authority closure. */
 export function mutateNativeSubagentBinding({
   identity,
   current,
@@ -78,7 +76,6 @@ export function mutateNativeSubagentBinding({
       consume: mutation.kind === "consume-native-subagent-assignment",
     });
     if (!changed.applied) {
-      // A committed retirement can lose its reply; absence settles only this current owner.
       return {
         result:
           mutation.kind === "consume-native-subagent-assignment" &&
@@ -92,9 +89,7 @@ export function mutateNativeSubagentBinding({
       let submissions: CodexNativeSubagentSubmissions | undefined;
       try {
         submissions = readCodexNativeSubagentSubmissions(bindingOwner.nativeSubagentSubmissions);
-      } catch {
-        // Preserve unreadable receipts without keeping a terminal assignment alive.
-      }
+      } catch {}
       if (
         submissions &&
         matchesCodexNativeSubagentSubmissionOwner(submissions.owner, mutation.owner)

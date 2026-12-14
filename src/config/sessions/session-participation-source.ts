@@ -16,7 +16,6 @@ function sourceSchema(string: z.ZodString) {
   });
 }
 
-/** Durable restriction evidence, never a live writer lease or an authorization grant. */
 export type SessionParticipationSource = Readonly<z.infer<ReturnType<typeof sourceSchema>>>;
 
 const execPolicySchema = z.strictObject({
@@ -26,13 +25,13 @@ const execPolicySchema = z.strictObject({
 });
 const permissionSchema = z.enum(["read-only", "guarded", "workspace", "full"]);
 
-/** Queued and delegated inputs share this exact bounded durable invitation dialect. */
 export const boundSessionParticipationSchema = z
   .strictObject({
     kind: z.literal("send"),
     profileId: boundedString,
     sessionKey: boundedString,
     tools: z.array(boundedString).max(256),
+    personalAutomationEdits: z.literal(true).optional(),
     toolConstraints: z.array(z.array(boundedString).max(256)).max(32).optional(),
     permission: permissionSchema,
     execPolicy: execPolicySchema.optional(),
@@ -42,12 +41,12 @@ export const boundSessionParticipationSchema = z
     (ceiling) => parseAgentSessionKey(ceiling.sessionKey)?.agentId === ceiling.source.agentId,
   );
 
-/** Publication's retained wire contract keeps its own optional policy fields and bounds. */
 export const publicationSessionParticipationSchema = z.strictObject({
   kind: z.literal("send"),
   profileId: nonEmptyString.max(128),
   sessionKey: nonEmptyString,
   tools: z.array(nonEmptyString).optional(),
+  personalAutomationEdits: z.literal(true).optional(),
   toolConstraints: z.array(z.array(nonEmptyString)).optional(),
   permission: permissionSchema.optional(),
   execPolicy: execPolicySchema.optional(),
@@ -75,7 +74,6 @@ type EntryTarget = {
 };
 type Invitation = { sessionKey: string; source?: SessionParticipationSource };
 
-/** Capture after the admitted input's initial transcript transition, before durable retention. */
 export function captureSessionParticipationSource(
   sessionKey: string,
   target: EntryTarget,
@@ -96,7 +94,6 @@ export function captureSessionParticipationSource(
   });
 }
 
-/** Intersect durable restrictions without adopting a different source from a continuation. */
 export function intersectSessionParticipationSources(
   retained: SessionParticipationSource | undefined,
   current: SessionParticipationSource | undefined,
@@ -116,7 +113,34 @@ export function intersectSessionParticipationSources(
   return source && Object.freeze({ ...source });
 }
 
-/** Current sharing facts must still name the original invitation, including creator and root. */
+export function followSessionParticipationMove(
+  invitation: { sessionKey: string; source: SessionParticipationSource },
+  target: EntryTarget & {
+    entry: { priorWorkspace?: { sessionId: string; workspaceDir: string } };
+  },
+  workspaceDir: string,
+): SessionParticipationSource {
+  const { source } = invitation;
+  const prior = target.entry.priorWorkspace;
+  const root = resolveUserPath(
+    target.entry.sessionRoot ?? target.entry.spawnedWorkspaceDir ?? workspaceDir,
+  );
+  if (
+    root === source.root ||
+    !prior ||
+    prior.sessionId !== source.sessionId ||
+    resolveUserPath(prior.workspaceDir) !== source.root ||
+    !matchesSessionParticipationSource(
+      { sessionKey: invitation.sessionKey, source: { ...source, root } },
+      target,
+      workspaceDir,
+    )
+  ) {
+    return source;
+  }
+  return Object.freeze({ ...source, root });
+}
+
 export function matchesSessionParticipationSource(
   invitation: Invitation,
   target: EntryTarget,
@@ -136,7 +160,6 @@ export function matchesSessionParticipationSource(
   );
 }
 
-/** Route only the original source; child routes require their separately restored envelope. */
 export function isSessionParticipationSourceTarget(
   invitation: Invitation,
   target: EntryTarget,
@@ -170,7 +193,6 @@ export function matchesSessionParticipationTarget(
   );
 }
 
-/** Match persisted queued custody against a committed membership reduction. */
 export function matchesSessionParticipationRevocation(
   invitation: { profileId: string; sessionKey: string; source: SessionParticipationSource },
   target: { profileId: string; sessionKey: string; sessionId: string },

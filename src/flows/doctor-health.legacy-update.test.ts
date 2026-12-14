@@ -1,4 +1,3 @@
-// Install fixture mocks before importing the real maintenance owners.
 import "./doctor-health.test-support.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -11,6 +10,7 @@ import { ensureHeartbeatMonitorJobs } from "../commands/doctor-heartbeat-cadence
 import { decodeDoctorHeartbeatJobRows } from "../commands/doctor-heartbeat-jobs.js";
 import { retireHeartbeatWithDoctor } from "../commands/doctor-heartbeat-retirement.js";
 import { recoverDoctorHeartbeatRun } from "../commands/doctor-heartbeat-run-recovery.js";
+import { assertStaleDoctorGatewayStopped } from "../commands/doctor-maintenance-stale-service.js";
 import * as doctorMaintenance from "../commands/doctor-maintenance.js";
 import { runDoctorSessionSqlite } from "../commands/doctor-session-sqlite.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
@@ -43,6 +43,7 @@ import * as legacyGatewayLock from "../infra/gateway-lock-legacy.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import * as packageJson from "../infra/package-json.js";
+import { createDoctorServiceInspectionBudget } from "../infra/update-doctor-deadline.js";
 import * as builtRuntime from "../infra/update-git-runtime.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
@@ -140,7 +141,6 @@ function managedService(state: OpenClawTestState, events: string[] = []) {
     }),
     readLoadState: async () => ({ status: running ? "loaded" : "not-loaded" }),
     isLoaded: async () => running,
-    // Stopping the process leaves the native autostart policy unchanged.
     isEnabled: async () => true,
     stop,
     restart,
@@ -167,7 +167,6 @@ function inspectStaleBuild() {
   });
 }
 
-// Exercise the published 2026.6.33 parent's markers, not the current updater's builder.
 beforeEach(() => {
   stubDoctorEnv({
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
@@ -272,7 +271,6 @@ it.each([
               : undefined;
           replaceCronRuntimeAuthorityRows({ db, storeKey: key, jobs: [job] });
           const row = loadCronRows(db, key)[0]!;
-          // Reproduce the discriminator written by the published heartbeat owner.
           executeSqliteQuerySync(
             db,
             getCronStoreKysely(db)
@@ -335,8 +333,6 @@ it.each([
       let live: Awaited<ReturnType<typeof acquireGatewayLock>> | undefined;
       try {
         if (!offline) {
-          // Admission has its own live-writer refusal coverage. Reach the migration
-          // guard here with a real live owner or no established offline custody.
           vi.spyOn(doctorMaintenance, "beginDoctorMaintenance").mockResolvedValue(undefined);
           if (ownership === "live") {
             live = await acquireGatewayLock({
@@ -356,7 +352,6 @@ it.each([
             expect(await service.readRuntime()).toMatchObject({ status: "stopped" });
           }
           if (legacyDefault) {
-            // The monitor planner requires an owner. Exercise legacy recovery at its boundary.
             runOpenClawStateWriteTransaction(
               (database) => {
                 const [job] = decodeDoctorHeartbeatJobRows(loadCronRows(database.db, storeKey));
@@ -376,8 +371,6 @@ it.each([
             return;
           }
           if (ownership === "notification-resume-disabled") {
-            // Reproduce a durable pending receipt left by an interrupted Doctor
-            // after payload conversion, before config retirement disabled it.
             await ensureHeartbeatMonitorJobs(cfg, storePath, state.env);
           }
           await retireHeartbeatWithDoctor(
@@ -516,8 +509,16 @@ it("imports retained legacy sessions after verified stop and before any candidat
     await seedCompletedRuntimePinMigration(state.env);
     const events: string[] = [];
     const service = managedService(state, events);
+    const readRuntime = service.readRuntime;
+    const settling = vi.fn(readRuntime).mockResolvedValueOnce({
+      status: "unknown",
+      state: "deactivating",
+      pid: 4200,
+      systemd: { scope: "user" },
+    });
+    service.readRuntime = () => (events.at(-1) === "stop" ? settling() : readRuntime());
     vi.spyOn(legacyGatewayLock, "readLegacyGatewayLockIdentity").mockImplementation(async () => {
-      const runtime = await service.readRuntime();
+      const runtime = await readRuntime();
       return runtime.pid === 4200
         ? { pid: 4200, state: "alive", path: state.path("legacy-gateway.lock") }
         : undefined;
@@ -569,6 +570,39 @@ it("imports retained legacy sessions after verified stop and before any candidat
   });
 });
 
+it.each(["active", "deactivating"])(
+  "verifies an accepted %s stop within the inspection deadline",
+  async (state) => {
+    vi.useFakeTimers();
+    try {
+      const now = performance.now();
+      const pending = {
+        state,
+        status: state === "active" ? "running" : "unknown",
+        pid: 4200,
+        systemd: {},
+      };
+      mocks.service.mockReturnValue({
+        readRuntime: async () => (performance.now() - now < 20 ? pending : { status: "stopped" }),
+      });
+      vi.spyOn(legacyGatewayLock, "readLegacyGatewayLockIdentity").mockResolvedValue(undefined);
+      const verified = expect(
+        assertStaleDoctorGatewayStopped({
+          env: {},
+          stopped: { stopped: true, inspected: true, runtimeInspected: true, running: true },
+          stale: { pid: 4200, port: 19754, version: candidateVersion, buildId: candidateBuildId },
+          stopDeadline: now + 500,
+          remainingServiceInspectionMs: createDoctorServiceInspectionBudget(Date.now() + 60),
+          signal: new AbortController().signal,
+        }),
+      ).resolves.toBeUndefined();
+      await Promise.all([verified, vi.advanceTimersByTimeAsync(60)]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it.each([
   "manager-refused",
   "old-listener-remains",
@@ -585,16 +619,13 @@ it.each([
     } else if (failure === "old-listener-remains") {
       mocks.probePortUsage.mockResolvedValue("busy");
     } else if (failure === "stop-unconfirmed") {
-      // The port is free, but the manager reports an unknown state with the old PID.
       const readRuntime = service.readRuntime;
       service.readRuntime = async () =>
         service.stop.mock.calls.length > service.restart.mock.calls.length
           ? { status: "unknown", pid: 4200 }
           : await readRuntime();
-      // An unknown state restores through a plain start.
       Object.assign(service, { start: service.restart });
     } else {
-      // No user D-Bus: the stop is skipped before the native manager is asked.
       const inspect = serviceMaintenance.maybeStopManagedServiceBeforeMutableUpdate;
       vi.spyOn(serviceMaintenance, "maybeStopManagedServiceBeforeMutableUpdate").mockImplementation(
         async (params) =>
@@ -614,7 +645,6 @@ it.each([
 
     await expectRefusal(run, state.env, facts, "gateway restart", "gateway status --deep");
     if (failure === "identity-uninspectable") {
-      // The message must not claim a stop was attempted for a PID that still runs.
       await expect(run).rejects.toThrow(
         `Stale Gateway PID 4200 was not stopped: ${skipped} Observed: service=running, PID=4200,`,
       );
@@ -623,7 +653,6 @@ it.each([
       expect(service.stop).toHaveBeenCalledOnce();
     }
     if (failure === "stop-unconfirmed") {
-      // A free port and an unknown state do not show the old Gateway still running.
       await expect(run).rejects.toThrow(
         "Stale Gateway PID 4200 could not be confirmed stopped: service=unknown, PID=4200, port 19754=free",
       );
@@ -641,7 +670,6 @@ it.each([
 });
 
 it("records advisory restoration when the service runs without verified readiness", async () => {
-  // Exercise Gateway readiness after repair, not runtime capability admission.
   vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockResolvedValue({
     status: "supported",
     version: "26.8.1",
@@ -708,7 +736,6 @@ it.each([false, true])(
       const lockPath = path.join(lockDir, `gateway.${configHash}.lock`);
       const startTime = getFileLockProcessStartTime(process.pid);
       expect(startTime).not.toBeNull();
-      // 6.33's lock has no port or role; Linux uses the real /proc starttime.
       const lockBefore = JSON.stringify({
         pid: process.pid,
         startTime,

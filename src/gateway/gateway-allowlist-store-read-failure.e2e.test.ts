@@ -106,7 +106,6 @@ describe("Gateway allowlist command", () => {
         },
       });
 
-      // Pairing reads run in a worker; inject the failure at that existing boundary.
       read.mockImplementation(async (...args) => {
         const request = args[1];
         if (

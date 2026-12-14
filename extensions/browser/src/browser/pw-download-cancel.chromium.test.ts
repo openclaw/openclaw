@@ -72,7 +72,7 @@ function captureOptions(
   outputPath?: string,
   signal?: AbortSignal,
 ) {
-  return { cdpUrl, targetId, rootDir, path: outputPath, timeoutMs: 5_000, signal };
+  return { cdpUrl, targetId, cdpPolicy: {}, rootDir, path: outputPath, timeoutMs: 5_000, signal };
 }
 
 describe.runIf(runChromiumProof)("managed Chromium action and download cancellation", () => {
@@ -121,9 +121,15 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
       const owner = index === 0 ? context.pages()[0]! : await context.newPage();
       await owner.setContent(content);
       const targetId = await readTargetId(owner);
-      const controlled = await getPageForTargetId({ cdpUrl, targetId });
-      const snapshot = await snapshotRoleViaPlaywright({ cdpUrl, targetId });
-      const action = { cdpUrl, targetId, ref: Object.keys(snapshot.refs)[0]!, timeoutMs: 5_000 };
+      const controlled = await getPageForTargetId({ cdpUrl, targetId, cdpPolicy: {} });
+      const snapshot = await snapshotRoleViaPlaywright({ cdpUrl, targetId, cdpPolicy: {} });
+      const action = {
+        cdpUrl,
+        targetId,
+        cdpPolicy: {},
+        ref: Object.keys(snapshot.refs)[0]!,
+        timeoutMs: 5_000,
+      };
       pages.push({ owner, controlled, targetId, refs: snapshot.refs, action });
     }
     return { cdpUrl, pages };
@@ -152,8 +158,8 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
       rootDir,
       `http://localhost:${downloadPort}/`,
     );
-    const controlled = await getPageForTargetId({ cdpUrl, targetId });
-    const snapshot = await snapshotRoleViaPlaywright({ cdpUrl, targetId });
+    const controlled = await getPageForTargetId({ cdpUrl, targetId, cdpPolicy: {} });
+    const snapshot = await snapshotRoleViaPlaywright({ cdpUrl, targetId, cdpPolicy: {} });
     const trigger = `${allowed ? "Allowed" : "Denied"} download`;
     const ref = Object.entries(snapshot.refs).find(([, entry]) => entry.name === trigger)?.[0];
     if (!ref) {
@@ -174,7 +180,6 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     );
     if (mode === "waiter") {
       await expect.poll(() => ensurePageState(controlled).downloadWaiterDepth).toBe(1);
-      // Policy denial can settle the capture before the native click returns.
       await Promise.race([page.getByRole("link", { name: trigger }).click(), captureSettled]);
     }
     return { outputPath, pending, payload, downloadRequestCount: () => downloadRequestCount };
@@ -184,8 +189,6 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     const started = Promise.withResolvers<void>();
     const settled = Promise.withResolvers<void>();
     const observedFrames = new WeakSet<Frame>();
-    // Discovery of another target can replace the cached connection. Observe the
-    // exact Page returned to the action, not a Frame retained during fixture setup.
     actionObservers.set(targetId, (page) => {
       const frame = page.mainFrame();
       if (observedFrames.has(frame)) {
@@ -318,6 +321,7 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     const controller = new AbortController();
     const reason = new Error("direct upload cancelled");
     const upload = setInputFilesViaPlaywright({
+      cdpPolicy: {},
       cdpUrl,
       targetId: page.targetId,
       element: "input[type=file]",
@@ -351,6 +355,7 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
       settled = true;
     });
     const result = await executeActViaPlaywright({
+      cdpPolicy: {},
       cdpUrl,
       targetId: page.targetId,
       action: { kind: "click", ref: Object.keys(page.refs)[0]! },
@@ -362,7 +367,7 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     });
     expect(settled).toBe(false);
     expect(page.controlled.context().browser()?.isConnected()).toBe(true);
-    await armDialogViaPlaywright({ cdpUrl, targetId: page.targetId, accept: true });
+    await armDialogViaPlaywright({ cdpUrl, cdpPolicy: {}, targetId: page.targetId, accept: true });
     await native.settled;
     await expect(page.owner.locator("button").textContent()).resolves.toBe("Accepted");
   }, 20_000);
@@ -426,7 +431,7 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
       );
       cleanup.push(async () => closeDownloadResponse?.());
 
-      const controlledPage = await getPageForTargetId({ cdpUrl, targetId });
+      const controlledPage = await getPageForTargetId({ cdpUrl, targetId, cdpPolicy: {} });
       const saveStarted = Promise.withResolvers<void>();
       let cancellationCount = 0;
       controlledPage.once("download", (download) => {
@@ -459,7 +464,6 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
         await Promise.race([saveStarted.promise, capture]);
         controller.abort(reason);
         await expect(outcome).resolves.toBe(reason);
-        // Cancellation settles before the real output writer removes its staging files.
         await withinTest(writeSettled.promise, signal);
         expect(await fs.readdir(outputRoot)).toEqual([]);
         await expect(fs.access(outputPath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -501,7 +505,7 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
 
     const url = `http://127.0.0.1:${downloadPort}/`;
     const { context, page, cdpUrl, targetId } = await createDownloadPage(rootDir, url);
-    const target = { cdpUrl, targetId };
+    const target = { cdpUrl, targetId, cdpPolicy: {} };
     const outputRoot = path.join(rootDir, "downloads");
     const waitForDownload = (file?: string, signal?: AbortSignal) =>
       waitForDownloadViaPlaywright(captureOptions(target, outputRoot, file, signal));
@@ -510,7 +514,7 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     const wait = waitForDownload(outputPath, controller.signal);
     const outcome = wait.catch((error: unknown) => error);
 
-    const controlledPage = await getPageForTargetId({ cdpUrl, targetId });
+    const controlledPage = await getPageForTargetId({ cdpUrl, targetId, cdpPolicy: {} });
     await expect.poll(() => ensurePageState(controlledPage).downloadWaiterDepth).toBe(1);
     const reason = new Error("request aborted");
     controller.abort(reason);
@@ -572,7 +576,7 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
 
     const downloadAfterRestart = async () => {
       const pending = waitForDownloadViaPlaywright(captureOptions(restarted, outputRoot));
-      const connected = await getPageForTargetId(restarted);
+      const connected = await getPageForTargetId({ ...restarted, cdpPolicy: {} });
       await expect.poll(() => ensurePageState(connected).downloadWaiterDepth).toBe(1);
       await restarted.page.locator("#download").click();
       return await pending;

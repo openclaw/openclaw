@@ -23,7 +23,6 @@ export function resolveSessionSearchScope(cfg: OpenClawConfig, params: SessionsS
   const agentIds = new Set<string>();
   const rosterAgentIds = new Set(listAgentIds(cfg));
   for (const sessionKey of params.sessionKeys ?? []) {
-    // Store ownership, not an ACP-shaped suffix, admits an existing qualified transcript.
     const configuredStoreKey =
       requestedAgentId &&
       !rosterAgentIds.has(requestedAgentId) &&
@@ -47,7 +46,7 @@ export function resolveSessionSearchScope(cfg: OpenClawConfig, params: SessionsS
             !isConfiguredSessionStoreAgentId(cfg, requestedAgentId) &&
             resolvePersistedSessionStoreOwnerForKey(cfg, sessionKey).kind === "none"
           ? ({ ok: true, agentId: requestedAgentId } as const)
-          : resolveRequestedSessionAgentId(cfg, sessionKey, requestedAgentId);
+          : resolveRequestedSessionAgentId(cfg, sessionKey, requestedAgentId, "read");
     if (!requestedAgent.ok) {
       return requestedAgent;
     }
@@ -68,7 +67,7 @@ export function resolveSessionSearchScope(cfg: OpenClawConfig, params: SessionsS
   }
   let agentId = requestedAgentId ?? agentIds.values().next().value;
   if (!agentId) {
-    const fallbackAgent = resolveRequestedSessionAgentId(cfg, "main");
+    const fallbackAgent = resolveRequestedSessionAgentId(cfg, "main", undefined, "read");
     if (!fallbackAgent.ok) {
       return fallbackAgent;
     }

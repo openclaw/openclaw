@@ -12,7 +12,6 @@ import type { TranscriptReadRequests } from "./store-worker-contract.js";
 import type { TranscriptExportWriteKey } from "./store-worker.types.js";
 import type { TranscriptWriteOperations } from "./store-write.worker-contract.js";
 
-/** One captured database generation spans planning, filesystem work, and persistence. */
 export function createTranscriptStoreOperation(
   options: Pick<OpenClawStateDatabaseOptions, "env" | "path" | "readOnly">,
   assertOwner?: () => void,
@@ -32,7 +31,6 @@ export function createTranscriptStoreOperation(
       consume: (chunk: TranscriptExportChunk, signal: AbortSignal) => Promise<void>,
       signal?: AbortSignal,
     ) {
-      // Existing canonical schema already includes meeting tables. Only an absent store needs creation.
       if (!context.admission.identity.key.startsWith("file:") && !readOnly) {
         await runOpenClawStateWorkerOperation(context, async () => undefined, { assertCurrent });
       }

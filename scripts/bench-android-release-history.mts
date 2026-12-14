@@ -1,5 +1,3 @@
-// Read-only acquisition benchmark; never invokes a build, model, or store API.
-// node --import ./scripts/tsx.mjs scripts/bench-android-release-history.mts --platform ios --remote <URL> --source <SHA> --base <SHA> --baseline-ref <public-ref>
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -58,7 +56,6 @@ const results: {
 }[] = [];
 let expectedEvidence: string | undefined;
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "mobile-release-history-bench-"));
-// Load the committed baseline collector, so equality is independent of the candidate.
 fs.writeFileSync(
   path.join(temporary, "baseline.ts"),
   git(root, "show", `${values.base}:scripts/lib/mobile-release-evidence.ts`),
@@ -95,7 +92,6 @@ try {
       fs.mkdirSync(checkout);
       try {
         git(checkout, "init");
-        // Auto abbreviation changes with object count; hold patch formatting constant.
         git(checkout, "config", "core.abbrev", "12");
         git(checkout, "remote", "add", "origin", remote);
         git(checkout, "fetch", "--no-tags", "--filter=blob:none", "--depth=1", "origin", sourceSha);
