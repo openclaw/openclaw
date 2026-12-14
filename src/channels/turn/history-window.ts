@@ -24,7 +24,6 @@ export type ChannelHistoryWindow<T extends HistoryEntry = HistoryEntry> = {
     historyKey: string;
     limit: number;
   }) => HistoryEntry[] | undefined;
-  capture: (params: { historyKey: string; limit: number }) => HistoryEntryRecording<T>[];
   clear: (params: {
     historyKey: string;
     limit: number;
@@ -34,7 +33,9 @@ export type ChannelHistoryWindow<T extends HistoryEntry = HistoryEntry> = {
 
 export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
   historyMap: Map<string, T[]>;
-}): ChannelHistoryWindow<T> {
+}): ChannelHistoryWindow<T> & {
+  capture: (params: { historyKey: string; limit: number }) => HistoryEntryRecording<T>[];
+} {
   const { historyMap } = params;
   return {
     record: (recordParams) => recordChannelHistoryEntryIfEnabled({ ...recordParams, historyMap }),

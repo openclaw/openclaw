@@ -187,7 +187,9 @@ also accept `historyKind: "recent"`. Their default `"pending"` framing is
 unchanged; use these helpers instead of inventing command-sensitive markers.
 
 For pending channel history, call `createChannelHistoryWindow(...).capture(...)`
-when assembling context, before asynchronous work. It returns a snapshot of
+when assembling context, before asynchronous work. The factory return type
+guarantees `capture`; the existing `ChannelHistoryWindow` type still accepts
+implementations of the original five methods. Capture returns a snapshot of
 recording handles, each exposing its current row as `entry`. Filter those handles
 alongside any channel-specific context selection, then pass them as
 `history.capturedEntries` to the turn finalizer, or as `capturedEntries` to the

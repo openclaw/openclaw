@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
+import type { ChannelHistoryWindow } from "../../plugin-sdk/reply-history.js";
 import { createChannelHistoryWindow } from "./history-window.js";
 
 describe("createChannelHistoryWindow", () => {
   it("records, formats, exposes, and clears a channel history window", async () => {
     const historyMap = new Map<string, HistoryEntry[]>();
-    const history = createChannelHistoryWindow({ historyMap });
+    const created = createChannelHistoryWindow({ historyMap });
+    const history: ChannelHistoryWindow = {
+      record: created.record,
+      recordWithMedia: created.recordWithMedia,
+      buildPendingContext: created.buildPendingContext,
+      buildInboundHistory: created.buildInboundHistory,
+      clear: created.clear,
+    };
 
     history.record({
       historyKey: "room-1",

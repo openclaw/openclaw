@@ -3,10 +3,7 @@ import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-i
 import { isRecentOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
-import {
-  createChannelHistoryWindow,
-  type ChannelHistoryWindow,
-} from "openclaw/plugin-sdk/reply-history";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
 import { getGuildMember, Message, MessageType } from "../internal/discord.js";
 import {
@@ -37,7 +34,9 @@ export async function recoverDiscordChannelHistory(params: {
   isSenderAllowed: Parameters<typeof filterDiscordHistoryEntriesForContext>[0]["isSenderAllowed"];
 }): Promise<{
   entries: DiscordHistoryEntry[];
-  capturedEntries: ReturnType<ChannelHistoryWindow<DiscordHistoryEntry>["capture"]>;
+  capturedEntries: ReturnType<
+    ReturnType<typeof createChannelHistoryWindow<DiscordHistoryEntry>>["capture"]
+  >;
 }> {
   const { ctx, isCurrent } = params;
   if (ctx.historyLimit <= 0 || !isCurrent()) {
