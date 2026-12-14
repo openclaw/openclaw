@@ -216,6 +216,70 @@
       "childRole": "releaseChecksIndependent",
       "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
       "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.11. This shared job fails only on Google/Gemini provider permission denials (HTTP 403 PERMISSION_DENIED / Google decision unavailable); the release owner verifies each FRV that no non-Google case failed before accepting it."
+    },
+    {
+      "targetVersion": "2026.12.11",
+      "targetSha": "15f856ab7c63f5817ca790b51c387292725127cb",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (1/3)",
+      "step": "Test Control UI",
+      "reason": "Dallin Romney approved waiving the observed failures for 2026.12.11 stable FRV #22 (parent 49224854766, attempt 1) only. Job 151437797155: Bun UI shard failed only chat-composer-solid.test.tsx: publishes attachment read progress through the composer owner without a draft edit."
+    },
+    {
+      "targetVersion": "2026.12.11",
+      "targetSha": "15f856ab7c63f5817ca790b51c387292725127cb",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "Dallin Romney approved waiving the observed failures for 2026.12.11 stable FRV #22 (parent 49224854766, attempt 1) only. Job 151459910883: aggregate of the waived Control UI shard failure, not a grant for any other CI lane."
+    },
+    {
+      "targetVersion": "2026.12.11",
+      "targetSha": "15f856ab7c63f5817ca790b51c387292725127cb",
+      "childRole": "stableClientCompatibility",
+      "jobName": "android / qualify",
+      "step": "Qualify phone and controlled Wear boundary",
+      "reason": "Dallin Romney approved waiving the observed failures for 2026.12.11 stable FRV #22 (parent 49224854766, attempt 1) only. Job 151437855318: Android release validation failed at wear-relaunch. No waiver for iOS or other steps."
+    },
+    {
+      "targetVersion": "2026.12.11",
+      "targetSha": "15f856ab7c63f5817ca790b51c387292725127cb",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "step": "Require both native runtime proofs",
+      "reason": "Dallin Romney approved waiving the observed failures for 2026.12.11 stable FRV #22 (parent 49224854766, attempt 1) only. Job 151447067930: aggregate of the waived Android Wear relaunch failure; stable client selection and iOS passed."
+    },
+    {
+      "targetVersion": "2026.12.11",
+      "targetSha": "15f856ab7c63f5817ca790b51c387292725127cb",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-4 (node)",
+      "step": "Run extension shard",
+      "reason": "Dallin Romney approved waiving the observed failures for 2026.12.11 stable FRV #22 (parent 49224854766, attempt 1) only. Job 151437925434: failed only voice-capture-retention.perf.test.ts: releases four full-size partial recordings after packet inactivity. No grant for other plugin jobs."
+    },
+    {
+      "targetVersion": "2026.12.11",
+      "targetSha": "15f856ab7c63f5817ca790b51c387292725127cb",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "step": "Verify plugin prerelease suite",
+      "reason": "Dallin Romney approved waiving the observed failures for 2026.12.11 stable FRV #22 (parent 49224854766, attempt 1) only. Job 151466391768: aggregate of the waived independent Discord extension shard failure."
+    },
+    {
+      "targetVersion": "2026.12.11",
+      "targetSha": "15f856ab7c63f5817ca790b51c387292725127cb",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "step": "Run Native live test harnesses",
+      "reason": "Dallin Romney approved waiving the observed failures for 2026.12.11 stable FRV #22 (parent 49224854766, attempt 1) only. Job 151438965439: the approved additional cases are fal:generate and fal:edit in test/image-generation.runtime.live.test.ts (HTTP 403, exhausted balance). The other observed failures were Google generate/edit and Google research acceptance HTTP 403s already covered by the Google grant. No other provider failures are granted."
+    },
+    {
+      "targetVersion": "2026.12.11",
+      "targetSha": "15f856ab7c63f5817ca790b51c387292725127cb",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Dallin Romney approved waiving the observed failures for 2026.12.11 stable FRV #22 (parent 49224854766, attempt 1) only. Job 151462964301: aggregate of the observed waived Google live failures and the mixed Google/fal native harness step only. No waiver for any Linux, installer, or other release-check failure."
     }
   ]
 }
