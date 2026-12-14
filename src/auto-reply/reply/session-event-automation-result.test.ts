@@ -287,12 +287,13 @@ const noticeExposureCases = [
   "CLI reply hook read",
   "CLI prompt hook read",
   "CLI model hook read",
+  "CLI terminal hook read",
   "CLI dispatch read",
   "CLI process read",
   "CLI argv read",
 ] as const;
 it.for(noticeExposureCases)(
-  "recovers an edited one-shot notice only if unread (%s)",
+  "recovers a scheduled notice only if unread (%s)",
   (phase, { signal, onTestFinished }) =>
     runEventFixture("edited-notice", onTestFinished, async (state) => {
       const config = completionConfig(state.workspaceDir);
@@ -318,10 +319,12 @@ it.for(noticeExposureCases)(
         phase === "CLI authorized prompt hook read" ||
         authorizedOnlyInterruption ||
         mixedInterruption;
+      const terminalHook = phase === "CLI terminal hook read";
       const nativeProcess =
         phase === "CLI process read" ||
         phase === "CLI argv read" ||
-        phase === "CLI process handoff failure";
+        phase === "CLI process handoff failure" ||
+        terminalHook;
       const bootstrapCase = phase.startsWith("CLI bootstrap");
       const bootstrapEffect = state.statePath("bootstrap-effects.txt");
       const bootstrapHook = vi.fn<typeof bootstrapExtraFilesHook>(async (event) => {
@@ -342,7 +345,7 @@ it.for(noticeExposureCases)(
               id: "notice-cli",
               pluginId: "notice-fixture",
               config: {
-                command: process.execPath,
+                command: terminalHook ? state.statePath("missing-cli") : process.execPath,
                 input: phase === "CLI argv read" ? "arg" : "stdin",
                 output: "jsonl",
                 sessionMode: "none",
@@ -409,7 +412,9 @@ it.for(noticeExposureCases)(
       });
       const cron = new CronService(deps);
       onTestFinished(() => cron.stop());
-      const schedule = { kind: "at", at: new Date(now + 120_000).toISOString() } as const;
+      const schedule = terminalHook
+        ? ({ kind: "every", everyMs: 60_000 } as const)
+        : ({ kind: "at", at: new Date(now + 120_000).toISOString() } as const);
       const job = await cron.add(
         cronTestInput({
           agentId: scope.agentId,
@@ -594,11 +599,13 @@ it.for(noticeExposureCases)(
             : "agent_turn_prepare"
           : phase === "CLI reply hook read"
             ? "before_agent_reply"
-            : phase === "CLI prompt hook read" || authorizedPrompt
-              ? "before_prompt_build"
-              : phase === "CLI model hook read" || phase === "CLI model history failure"
-                ? "before_model_request"
-                : undefined;
+            : terminalHook
+              ? "agent_end"
+              : phase === "CLI prompt hook read" || authorizedPrompt
+                ? "before_prompt_build"
+                : phase === "CLI model hook read" || phase === "CLI model history failure"
+                  ? "before_model_request"
+                  : undefined;
         globalHooks.initializeGlobalHookRunner(
           createMockPluginRegistry(
             cli || embedded
@@ -608,6 +615,14 @@ it.for(noticeExposureCases)(
                       hookName,
                       ...(authorizedPrompt ? { requiresToolAuthority: true as const } : {}),
                       handler: (event: unknown) => {
+                        if (terminalHook) {
+                          expect(event).toMatchObject({ success: false });
+                          expect(
+                            peekSystemEventEntries(
+                              resolveSystemEventQueueKey(scope.sessionKey, scope.agentId),
+                            ).map((entry) => entry.text),
+                          ).not.toContain(text);
+                        }
                         hookReaders.push(JSON.stringify(event));
                         if (authorizedPrompt) {
                           authorizedReaders.push(JSON.stringify(event));
@@ -656,11 +671,16 @@ it.for(noticeExposureCases)(
             expect(authorizedReaders).toEqual([]);
             expect(readers).toEqual([]);
           }
-          if (nativeProcess && read) {
+          if (nativeProcess && read && !terminalHook) {
             readers.push(await fs.readFile(processInput, "utf8"));
           }
           if (read) {
             expect((hookName ? hookReaders : readers).join("\n")).toContain(text);
+            if (terminalHook) {
+              expect(outcome).toMatchObject({ status: "error", executionStarted: true });
+              expect(hookReaders).toHaveLength(1);
+              expect(readers).toEqual([]);
+            }
             if (phase === "CLI authorized prompt hook read") {
               expect(readers).toEqual([]);
             }
