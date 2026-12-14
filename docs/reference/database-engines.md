@@ -751,10 +751,23 @@ engines. PostgreSQL batches explicitly cast bound watermark values to `bigint`;
 this does not change the schema or the existing history retention limits.
 
 Writers use `READ COMMITTED` and a transaction-scoped advisory lock derived from
-the store identity. Every PostgreSQL write, including a single statement, uses
-the adapter's `runTransaction` so it retains that lock and publishes its write
-token. A single-statement read may use autocommit; multi-statement snapshot reads
-use `REPEATABLE READ READ ONLY`. OpenClaw uses the server's `synchronous_commit`
+the store identity. Transactions take the exclusive lock by default. Audited
+single-statement shared-state writes and lease renewals take its shared form, so
+independent atomic writes can overlap. PostgreSQL still locks conflicting rows.
+Read-modify-write transactions, source fences, and maintenance retain exclusive
+access; a pending exclusive lock can also hold up later shared-lock writers.
+
+The generic single-statement helper remains exclusive unless its caller explicitly
+opts into concurrency. This mode is only for atomic mutations whose correctness
+does not depend on a preceding read or a cross-row predicate. Concurrent statement
+callbacks cannot contain nested transactions. A concurrent statement inside an
+existing exclusive transaction retains that outer transaction's protection.
+
+Every write still uses the adapter's `runTransaction`, retaining its lock through
+commit and publishing its write token. This does not remove application worker
+queues or permit multiple Gateway owners. A single-statement read may use
+autocommit; multi-statement snapshot reads use `REPEATABLE READ READ ONLY`.
+OpenClaw uses the server's `synchronous_commit`
 setting. PostgreSQL's default `on` makes acknowledged commits durable across
 PostgreSQL or operating-system crashes. For SQLite WAL `synchronous=NORMAL`-like
 throughput, operators can opt in with

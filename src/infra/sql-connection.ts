@@ -32,6 +32,7 @@ export interface SqlConnection {
 const postgresConnectionBrand = Symbol.for("openclaw.postgres-sync-connection");
 
 export type PostgresTransactionOptions = {
+  concurrent?: true;
   withCommit?: (commit: () => void) => void;
   maintenance?: boolean;
 };

@@ -186,4 +186,115 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     expect((await second.wait("read")).value).toBe(1);
     expect(await rows(`SELECT value FROM "${identity.schema}".counter`)).toEqual([{ value: 2 }]);
   });
+
+  it("lets independent atomic writers commit while a sibling holds its transaction", async () => {
+    const identity = await fixture();
+    const first = launch({ ...identity, mode: "concurrent", id: "first", holdStatement: true });
+    const second = launch({ ...identity, mode: "concurrent", id: "second", lockTimeoutMs: 1_000 });
+    workers.push(first, second);
+    await Promise.all([first.wait("ready"), second.wait("ready")]);
+    first.release(0);
+    await first.wait("statement");
+    expect(await lockIsFree(identity.key)).toBe(false);
+    second.release(0);
+    const committedSecond = await second.wait("done");
+    expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([{ id: "second" }]);
+    expect(committedSecond.after).not.toBe(committedSecond.before);
+    first.release(2);
+    const committedFirst = await first.wait("done");
+    expect(committedFirst.after).not.toBe(committedSecond.after);
+    expect(await rows(`SELECT id FROM "${identity.schema}".events ORDER BY id`)).toEqual([
+      { id: "first" },
+      { id: "second" },
+    ]);
+  });
+
+  it("keeps both increments when atomic writers update the same row", async () => {
+    const identity = await fixture();
+    await admin.query(
+      `CREATE TABLE "${identity.schema}".counter (value INTEGER); INSERT INTO "${identity.schema}".counter VALUES (0)`,
+    );
+    const first = launch({ ...identity, mode: "increment", id: "first", holdStatement: true });
+    const second = launch({
+      ...identity,
+      mode: "increment",
+      id: "second",
+      holdStatement: true,
+      lockTimeoutMs: 1_000,
+    });
+    workers.push(first, second);
+    await Promise.all([first.wait("ready"), second.wait("ready")]);
+    first.release(0);
+    await first.wait("statement");
+    second.release(0);
+    await second.wait("statement");
+    first.release(2);
+    second.release(2);
+    await Promise.all([first.wait("done"), second.wait("done")]);
+    expect(await rows(`SELECT value FROM "${identity.schema}".counter`)).toEqual([{ value: 2 }]);
+  });
+
+  it.each(["exclusive", "shared"] as const)(
+    "preserves the %s-lock exclusion boundary",
+    async (held) => {
+      const identity = await fixture();
+      await admin.query("BEGIN");
+      const lock = held === "shared" ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
+      await admin.query(`SELECT ${lock}($1::bigint)`, [identity.key]);
+      const writer = launch({
+        ...identity,
+        mode: held === "shared" ? "single" : "concurrent",
+        id: "blocked",
+        lockTimeoutMs: 100,
+      });
+      workers.push(writer);
+      await writer.wait("ready");
+      writer.release(0);
+      await expect(writer.wait("done")).rejects.toThrow(/lock timeout/);
+      await expect(writer.exited).rejects.toThrow(/lock timeout/);
+      workers.splice(workers.indexOf(writer), 1);
+      expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([]);
+    },
+  );
+
+  it("renews owned leases beside a concurrent writer without reviving other owners", async () => {
+    const identity = await fixture();
+    const expiry = Date.now() + 300_000;
+    await admin.query(`CREATE TABLE "${identity.schema}".state_leases (
+      scope TEXT NOT NULL, lease_key TEXT NOT NULL, owner TEXT NOT NULL,
+      expires_at BIGINT, heartbeat_at BIGINT, updated_at BIGINT, payload_json TEXT,
+      PRIMARY KEY (scope, lease_key)
+    )`);
+    await admin.query(
+      `INSERT INTO "${identity.schema}".state_leases VALUES
+        ('test', 'current', 'held', $1, 0, 0, 'preserved'),
+        ('test', 'replaced', 'successor', $1, 0, 0, 'preserved'),
+        ('test', 'expired', 'held', 1, 0, 0, 'preserved')`,
+      [expiry],
+    );
+    await admin.query("BEGIN");
+    await admin.query("SELECT pg_advisory_xact_lock_shared($1::bigint)", [identity.key]);
+    const renewing = ["current", "replaced", "expired"].map((id) =>
+      launch({ ...identity, mode: "renewal", id, lockTimeoutMs: 1_000 }),
+    );
+    workers.push(...renewing);
+    await Promise.all(renewing.map((writer) => writer.wait("ready")));
+    renewing.forEach((writer) => writer.release(0));
+    const outcomes = await Promise.all(renewing.map((writer) => writer.wait("done")));
+    expect(outcomes.map((outcome) => outcome.value)).toEqual([
+      expect.any(Number),
+      undefined,
+      undefined,
+    ]);
+    expect(outcomes[0]?.value).toBeGreaterThanOrEqual(expiry);
+    expect(
+      await rows(
+        `SELECT lease_key, owner, payload_json FROM "${identity.schema}".state_leases ORDER BY lease_key`,
+      ),
+    ).toEqual([
+      { lease_key: "current", owner: "held", payload_json: "preserved" },
+      { lease_key: "expired", owner: "held", payload_json: "preserved" },
+      { lease_key: "replaced", owner: "successor", payload_json: "preserved" },
+    ]);
+  });
 });

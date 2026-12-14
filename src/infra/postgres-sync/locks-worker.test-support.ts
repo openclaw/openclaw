@@ -1,4 +1,6 @@
 import { parentPort, workerData } from "node:worker_threads";
+import { runManagedStateTransaction } from "../../state/openclaw-state-db-transaction.js";
+import { createStateLeaseRenewalScheduler } from "../../state/openclaw-state-lease-renewal.worker.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import {
   installSqliteDatabaseAdmissions,
@@ -18,7 +20,8 @@ export type PostgresLockWorkerInput = Record<
 > & {
   gates: SharedArrayBuffer;
   admissions: SqliteDatabaseAdmissions;
-  mode: "single" | "worker" | "deferred";
+  mode: "single" | "worker" | "deferred" | "concurrent" | "increment" | "renewal";
+  lockTimeoutMs?: number;
   holdStatement?: boolean;
   holdAdmission?: boolean;
   holdRead?: boolean;
@@ -43,6 +46,9 @@ try {
   using anchor = openNodeSqliteDatabase(input.path);
   const db = new PostgresSyncConnection(input.connection, input.schema, anchor, input.storeId);
   try {
+    if (input.lockTimeoutMs !== undefined) {
+      db.exec(`SET lock_timeout = '${input.lockTimeoutMs}ms'`);
+    }
     post("ready");
     wait(0);
     const before = token();
@@ -55,10 +61,40 @@ try {
         wait(3);
         return db.prepare("UPDATE counter SET value = ?").run(value + 1);
       }
+      if (input.mode === "increment") {
+        return db.prepare("UPDATE counter SET value = value + 1").run();
+      }
       return db.prepare("INSERT INTO events (id) VALUES (?)").run(input.id);
     };
-    if (input.mode === "single") {
+    if (input.mode === "renewal") {
+      const scheduler = createStateLeaseRenewalScheduler(() => db);
+      const outcome = await new Promise<number | undefined>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("Lease renewal did not settle")), 10_000);
+        scheduler.schedule(
+          {
+            identity: { scope: "test", key: input.id, owner: "held" },
+            leaseMs: 300_000,
+            intervalMs: 0,
+            execute: (operation) => operation(),
+            complete(result) {
+              clearTimeout(timeout);
+              if ("error" in result) {
+                reject(
+                  result.error instanceof Error ? result.error : new Error("Lease renewal failed"),
+                );
+              } else {
+                resolve(result.expiresAt);
+              }
+            },
+          },
+          Date.now() + 300_000,
+        );
+      });
+      post("done", { before, after: token(), value: outcome });
+    } else if (input.mode === "single") {
       runSqliteSingleStatementSync(db, statement);
+    } else if (input.mode === "concurrent" || input.mode === "increment") {
+      runManagedStateTransaction(db, statement, { singleStatement: true });
     } else if (input.mode === "deferred") {
       post("admission");
       runSqliteDeferredTransactionSync(db, statement);
@@ -77,7 +113,9 @@ try {
         statement,
       );
     }
-    post("done", { before, after: token() });
+    if (input.mode !== "renewal") {
+      post("done", { before, after: token() });
+    }
   } finally {
     db.close();
   }

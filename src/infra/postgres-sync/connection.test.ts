@@ -8,6 +8,7 @@ import {
   runSqliteImmediateTransaction as prepared,
   runSqliteImmediateTransactionSync as immediate,
   runSqliteReservedTransactionSync as reserved,
+  runSqliteSingleStatementSync as single,
   runSqliteWorkerTransactionSync as worker,
 } from "../sqlite-transaction.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
@@ -463,6 +464,41 @@ it.each(["reserved", "worker"] as const)(
     );
   },
 );
+
+it("refuses nested transactions in an opted-in concurrent statement and releases its scope", () => {
+  const { db, statements } = transactionFixture();
+  const nested = vi.fn();
+  expect(() => single(db, () => immediate(db, nested), { concurrent: true })).toThrow(
+    "A concurrent PostgreSQL statement cannot contain a nested transaction",
+  );
+  expect(nested).not.toHaveBeenCalled();
+  expect(db.isTransaction).toBe(false);
+  expect(statements.at(-1)).toBe("ROLLBACK");
+  expect(immediate(db, () => 7)).toBe(7);
+});
+
+it("keeps concurrent statements inside their exclusive outer rollback", () => {
+  const { db, statements } = transactionFixture();
+  const published = vi.fn();
+  expect(() =>
+    immediate(db, () => {
+      single(
+        db,
+        () =>
+          stageSqliteTransactionState(db, {
+            commit: published,
+            rollback: () => {},
+            invalidate: () => {},
+          }),
+        { concurrent: true },
+      );
+      throw new Error("outer refused");
+    }),
+  ).toThrow("outer refused");
+  expect(published).not.toHaveBeenCalled();
+  expect(statements[0]).toBe(writeBegin);
+  expect(statements.at(-1)).toBe("ROLLBACK");
+});
 
 it("runs the commit authority guard and rolls back when it refuses", () => {
   const { db, statements } = transactionFixture();

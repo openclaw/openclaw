@@ -93,7 +93,10 @@ export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnec
           withSqliteDatabaseWriteScope(
             db,
             due.map((entry) => stateLeaseWriteScope(entry.identity)),
-            () => runSqliteSingleStatementSync(db, () => executeSqliteQuerySync(db, query).rows),
+            () =>
+              runSqliteSingleStatementSync(db, () => executeSqliteQuerySync(db, query).rows, {
+                concurrent: true,
+              }),
           );
         const rows = isPostgresSqlConnection(db)
           ? renew()

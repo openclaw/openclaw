@@ -35,7 +35,7 @@ export function runManagedStateTransaction<T>(
       }
       try {
         return options.singleStatement
-          ? runSqliteSingleStatementSync(database, operation)
+          ? runSqliteSingleStatementSync(database, operation, { concurrent: true })
           : runSqliteImmediateTransactionSync(database, operation, options);
       } finally {
         if (outer) {

@@ -10,6 +10,8 @@ import { beginPostgresReadSnapshotScope } from "../sqlite-schema-facts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { currentSqliteWorkerOperationAdmission } from "../sqlite-worker-operation-settlement.js";
 
+const concurrentStatements = new WeakSet<PostgresSqlConnection>();
+
 function assertPostgresOperationCurrent(): void {
   const scope = currentSqliteWorkerOperationAdmission.getStore();
   if (scope && (!scope.active || scope.owner.refusal)) {
@@ -36,6 +38,9 @@ export function runPostgresTransactionSync<T>(
   const anchor = sqlPublicationAnchor(db);
   return withSqlitePostCommitPublications(anchor, () => {
     const nested = db.isTransaction && !reserved;
+    if (nested && concurrentStatements.has(db)) {
+      throw new Error("A concurrent PostgreSQL statement cannot contain a nested transaction");
+    }
     let writeCommitted = false;
     let closeReadScope: (() => void) | undefined;
     try {
@@ -45,11 +50,16 @@ export function runPostgresTransactionSync<T>(
       if (nested) {
         db.exec("SAVEPOINT openclaw_tx_nested");
       } else if (!db.isTransaction) {
+        const concurrent = !readOnly && !options?.maintenance && options?.concurrent === true;
+        const lock = concurrent ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
         db.exec(
           readOnly
             ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-            : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(${db.advisoryLockKey})`,
+            : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT ${lock}(${db.advisoryLockKey})`,
         );
+        if (concurrent) {
+          concurrentStatements.add(db);
+        }
       }
       const previousTimeout =
         options?.maintenance && nested
@@ -106,6 +116,9 @@ export function runPostgresTransactionSync<T>(
       }
       throw error;
     } finally {
+      if (!nested) {
+        concurrentStatements.delete(db);
+      }
       closeReadScope?.();
     }
   });
