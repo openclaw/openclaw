@@ -85,7 +85,7 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
-  options?: { includeObservedSeqs?: boolean },
+  kind: "model" | "messages",
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
@@ -137,6 +137,50 @@ export function readCompactedModelContextNavigation(
           activeRows.where("active.active_position", ">=", start),
         ),
       );
+      const rows = new Map([[boundary.seq, boundaryRow]]);
+      const readEntries = (identities: typeof window) => {
+        for (const batch of chunkItems(
+          identities.filter((row) => !rows.has(row.event_seq)),
+          MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
+        )) {
+          for (const row of readRows(
+            -1,
+            projection.state.indexedSeq,
+            batch.map((identity) => identity.event_seq),
+          )) {
+            rows.set(row.entry.seq, row);
+          }
+        }
+        const entries: ContextEntry[] = [];
+        let ids: Set<string | null> | undefined;
+        for (const identity of identities) {
+          const entry = rows.get(identity.event_seq)?.entry;
+          if (!entry || entry.id !== identity.event_id || entry.type !== identity.event_type) {
+            return undefined;
+          }
+          let placement: BackgroundResultPlacement | undefined;
+          try {
+            placement = readBackgroundResultPlacement(entry);
+          } catch {
+            return undefined;
+          }
+          if (placement) {
+            const available = (ids ??= new Set(identities.map((row) => row.event_id)));
+            if (placement.resultEntryIds.some((id) => !available.has(id))) {
+              return undefined;
+            }
+          }
+          entry.parentId = entries.at(-1)?.id ?? null;
+          entries.push(entry);
+        }
+        return entries;
+      };
+      if (kind === "messages") {
+        const entries = readEntries(window);
+        if (entries) {
+          return { rows, entries, observedSeqs: [] };
+        }
+      }
       const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
         "facts.dependency_navigation_json",
       );
@@ -223,18 +267,12 @@ export function readCompactedModelContextNavigation(
       const carried = [...(thinking ? [thinking] : []), ...pending.values()].toSorted(
         (left, right) => left.active_position - right.active_position,
       );
-      const rows = new Map([[boundary.seq, boundaryRow]]);
-      for (const batch of chunkItems(
-        [...carried, ...window].filter((row) => row.event_seq !== boundary.seq),
-        MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
-      )) {
-        for (const row of readRows(
-          -1,
-          projection.state.indexedSeq,
-          batch.map((identity) => identity.event_seq),
-        )) {
-          rows.set(row.entry.seq, row);
-        }
+      const entries = readEntries([...carried, ...window]);
+      if (!entries) {
+        return undefined;
+      }
+      if (kind === "messages") {
+        return { rows, entries, observedSeqs: [] };
       }
       const hasModel = window.some((identity) => {
         const entry = rows.get(identity.event_seq)?.entry;
@@ -248,38 +286,16 @@ export function readCompactedModelContextNavigation(
       if (!hasModel) {
         return undefined;
       }
-      const ids = new Set([...carried, ...window].map((row) => row.event_id));
-      const entries: ContextEntry[] = [];
-      for (const identity of [...carried, ...window]) {
-        const entry = rows.get(identity.event_seq)?.entry;
-        if (!entry || entry.id !== identity.event_id || entry.type !== identity.event_type) {
-          return undefined;
-        }
-        let placement: BackgroundResultPlacement | undefined;
-        try {
-          placement = readBackgroundResultPlacement(entry);
-        } catch {
-          return undefined;
-        }
-        if (placement?.resultEntryIds.some((id) => !ids.has(id))) {
-          return undefined;
-        }
-        entry.parentId = entries.at(-1)?.id ?? null;
-        entries.push(entry);
-      }
       return {
         rows,
         entries,
-        observedSeqs:
-          options?.includeObservedSeqs === false
-            ? []
-            : readCompactedModelContextPageSequences(
-                database,
-                sessionId,
-                start,
-                projection.state.indexedSeq,
-                window,
-              ),
+        observedSeqs: readCompactedModelContextPageSequences(
+          database,
+          sessionId,
+          start,
+          projection.state.indexedSeq,
+          window,
+        ),
       };
     });
     return result.kind === "value" ? result.value : undefined;

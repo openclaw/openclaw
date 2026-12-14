@@ -32,6 +32,14 @@ import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fen
 const timestamp = "2026-01-01T00:00:00.000Z";
 const header = { type: "session", version: 3, timestamp, cwd: "/synthetic" };
 
+function readMessages(scope: CompactedContextWorkerInput["scope"]) {
+  return readSessionTranscriptContextMessages(scope, (messages, sessionHeader, version) => ({
+    messages: [...messages],
+    header: sessionHeader,
+    version,
+  }));
+}
+
 async function readWorker(
   input: CompactedContextWorkerInput,
   afterRead?: (index: number) => Promise<void>,
@@ -279,10 +287,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
+    if (kind === "placed" || kind === "prefix-model") {
+      requests.push({ mode: "messages" });
+    }
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
       JSON.stringify(
         runWithSessionTranscriptReadFence(request.admission, () =>
-          readSessionTranscriptModelContext(scope, request.through, request.limits),
+          request.mode === "messages"
+            ? readMessages(scope)
+            : readSessionTranscriptModelContext(scope, request.through, request.limits),
         ),
       );
     const expected = requests.map(read);
@@ -294,6 +307,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       }
     });
     expect(actual.map((result) => result.json)).toEqual(expected);
+    if (kind === "placed" || kind === "prefix-model") {
+      expect(actual[2]!.navigationRows).toBeLessThan(20);
+    }
     if (kind === "compaction" || kind === "prefix-rewrite") {
       expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
     }
@@ -401,6 +417,10 @@ it("skips compacted history for messages and admitted-key seed reads while prese
             parentId = id;
           };
           for (let turn = 0; turn < 80; turn++) {
+            add(`thinking-${turn}`, {
+              type: "thinking_level_change",
+              thinkingLevel: turn % 2 ? "high" : "low",
+            });
             add(`user-${turn}`, {
               type: "message",
               message: {
@@ -426,6 +446,11 @@ it("skips compacted history for messages and admitted-key seed reads while prese
             summary: "Compacted earlier turns",
             firstKeptEntryId: "user-79",
             tokensBefore: 1000,
+          });
+          add("restart", {
+            type: "custom",
+            customType: "openclaw.system-prompt",
+            data: { restart: true },
           });
           add("user-admitted", {
             type: "message",
@@ -464,19 +489,13 @@ it("skips compacted history for messages and admitted-key seed reads while prese
       ],
     });
     expect(unbounded!.json).toBe(JSON.stringify(readSessionTranscriptModelContext(scope)));
-    expect(messages!.json).toBe(
-      JSON.stringify(
-        readSessionTranscriptContextMessages(scope, (items, hdr, version) => ({
-          messages: [...items],
-          header: hdr,
-          version,
-        })),
-      ),
-    );
+    expect(messages!.json).toBe(JSON.stringify(readMessages(scope)));
     expect(seed!.json).toBe(JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest)));
     expect(unbounded!.navigationRows).toBeGreaterThan(150);
     expect(messages!.navigationRows).toBeLessThan(20);
     expect(seed!.navigationRows).toBeLessThan(20);
+    expect(messages!.rows).toBeLessThan(30);
+    expect(seed!.rows).toBeLessThan(30);
     expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
     expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
   }));
