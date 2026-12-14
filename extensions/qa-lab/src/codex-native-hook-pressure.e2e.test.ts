@@ -177,18 +177,19 @@ it("preserves live executable links when another process observation disappears"
 describe.skipIf(process.platform !== "linux")(
   "Codex native-hook pressure real Gateway proof",
   () => {
+    let bundledCodexLauncher: string;
     let sandboxSkipReason: string | undefined;
     beforeAll(async () => {
+      const requireCodex = createRequire(path.join(REPO_ROOT, "extensions/codex/package.json"));
+      bundledCodexLauncher = requireCodex.resolve("@openai/codex/bin/codex.js");
       try {
         const cwd = tempDirs.make("openclaw-codex-sandbox-probe-");
         const codexHome = path.join(cwd, "codex-home");
         await fs.mkdir(codexHome);
-        const require = createRequire(path.join(REPO_ROOT, "extensions/codex/package.json"));
-        const launcher = require.resolve("@openai/codex/bin/codex.js");
         const result = spawnSync(
           process.execPath,
           [
-            launcher,
+            bundledCodexLauncher,
             "sandbox",
             "-c",
             'sandbox_mode="workspace-write"',
@@ -431,7 +432,13 @@ export default {
                 ...plugins.entries,
                 codex: {
                   enabled: true,
-                  config: { appServer: { sandbox: "workspace-write" } },
+                  config: {
+                    appServer: {
+                      command: process.execPath,
+                      args: [bundledCodexLauncher, "app-server", "--listen", "stdio://"],
+                      sandbox: "workspace-write",
+                    },
+                  },
                 },
                 [PLUGIN_ID]: { enabled: true },
               };
