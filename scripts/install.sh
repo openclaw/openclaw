@@ -4081,7 +4081,7 @@ prepare_stopped_git_gateway() {
                 const command = read(status)?.service?.command;
                 if (!command) process.exit(0);
                 const previous = before && fs.statSync(before, {throwIfNoEntry:false})?.size && read(before)?.service;
-                if (previous?.targetRole === "diagnostic-only" || (previous?.loaded && previous.runtime?.status !== "stopped")) process.exit(0);
+                if (previous?.targetRole === "diagnostic-only") process.exit(0);
                 const root = previous?.layout?.packageRootReal;
                 if (root && root !== owner) throw new Error("The saved Gateway release changed. Check the service and retry.");
                 const script = command.programArguments?.find(arg => path.basename(arg) === "openclaw-launcher.mjs");

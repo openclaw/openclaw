@@ -3601,7 +3601,9 @@ CLI
       rm prepared "$prefix/releases/.trial"
       cp service-env.json matching-profile.json
       node -e 'const env=require("./service-env.json"); delete env.OPENCLAW_PROFILE; require("fs").writeFileSync("service-env.json",JSON.stringify(env))'
-      EXPECT_PROFILE=1 prepare_stopped_git_gateway node "$PWD/linked"
+      node -e 'const s=require("./status.json");s.service.runtime.status="unknown";require("fs").writeFileSync("unknown.json",JSON.stringify(s))'
+      gateway_status_before="$PWD/unknown.json" EXPECT_PROFILE=1 prepare_stopped_git_gateway node "$PWD/linked"
+      test -s prepared || { echo "skipped confirmed stopped Gateway"; exit 1; }
       test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
       mv matching-profile.json service-env.json
       rm "$release/src/update/git-reinstall.ts"
