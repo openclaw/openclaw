@@ -27,6 +27,7 @@ import {
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
+  createRestartResumeMarker,
   isCompletedRequesterSettleTurn,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
@@ -574,10 +575,27 @@ async function resumeRestartStore(
             const childResume =
               skip === "subagent" && Boolean(parked || selected.resumeAfterRestart || orphanedRun);
             skipReason = reason ?? skipReason;
+            const parkedSource =
+              parked === "waiting" &&
+              !skip &&
+              selected.lifecycleRunId &&
+              selected.resumeAfterRestart &&
+              !isRestartResumeEntryOutOfScope(selected) &&
+              restartResumeMarkerMatchesRun(selected.resumeAfterRestart, selected.lifecycleRunId)
+                ? (selected.resumeAfterRestart.admittedSource ??
+                  selected.resumeAfterRestart.operatorSource)
+                : undefined;
             const entry = {
               ...selected,
               resumeAfterRestart:
-                (!parked || parked === "resume") && (!skip || childResume) ? marker : undefined,
+                (!parked || parked === "resume") && (!skip || childResume)
+                  ? marker
+                  : parkedSource && parkedSource.kind !== "unavailable"
+                    ? createRestartResumeMarker({
+                        sourceRunId: selected.lifecycleRunId,
+                        admittedSource: parkedSource,
+                      })
+                    : undefined,
               mainRestartRecovery: undefined,
               ...(orphanedRun
                 ? derivePersistedSessionLifecyclePatch({

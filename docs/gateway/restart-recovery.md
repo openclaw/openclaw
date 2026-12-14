@@ -796,6 +796,14 @@ recovery path. Its single resume input reconciles the stopped children's work;
 it is not re-parked waiting for their old executions. A stopped child also needs
 reconciliation when other children still have reachable waits.
 
+A requester parked on a run with an admitted source keeps that source while
+startup leaves it parked. The next clean shutdown saves it again, so the work
+can still be recovered under the original requester after more than one
+restart. Startup rechecks it against current access each time. The kept source
+is cleared when that run resumes, settles, or is refused. After an unclean
+shutdown it counts only inside a crash window, so the crash-loop breaker still
+suppresses it.
+
 Startup admits pending completion custody from the child's recorded requester
 source, session ID, and lifecycle revision. It never reuses the previous
 process's authority. This covers nested yielded requesters and captured results
