@@ -632,16 +632,13 @@ extension OpenClawChatViewModel {
         guard self.canPerformMessageSessionAction else { return }
         let initiatingSession = self.currentSessionSnapshot()
         let textRevision = self.composerRevision(for: initiatingSession.key)
-        #if os(iOS)
-        guard self.pendingRewindRevisions == nil else { return }
-        #endif
         guard await self.beginOutboxSessionMutation(initiatingSession) else { return }
         guard self.isCurrentSession(initiatingSession) else {
             await self.cancelOutboxSessionMutation(initiatingSession)
             return
         }
         #if os(iOS)
-        self.pendingRewindRevisions = []
+        if self.pendingRewindRevisions == nil { self.pendingRewindRevisions = [] }
         #endif
         do {
             self.invalidateHistoryCursor(replacingCanonicalHistory: true)

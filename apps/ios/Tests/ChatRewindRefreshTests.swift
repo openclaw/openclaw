@@ -83,6 +83,21 @@ final class ChatRewindRefreshTests: XCTestCase {
         }
     }
 
+    func testSecondConfirmedRewindWhileListingBranchesStillReachesGateway() async {
+        let transport = Transport()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        let older = OpenClawChatMessage(role: "user", content: [], timestamp: nil, transcriptMessageID: "older")
+        transport.beforeFirstBranchResponse = { [weak model, weak transport] in
+            transport?.revision = "second"
+            await model?.rewindToMessage(older)
+        }
+        await model.rewindToMessage(self.target)
+        XCTAssertEqual(transport.targets, ["target", "older"])
+        XCTAssertEqual(model.messages.last?.rawText, "second")
+        XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "second")
+    }
+
     func testForegroundReadCannotConfirmFailedRewind() async throws {
         let transport = Transport()
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
@@ -206,6 +221,8 @@ final class ChatRewindRefreshTests: XCTestCase {
         var revision = "local"
         var failure: Phase?
         var beforeRewind: (() async -> Void)?
+        var beforeFirstBranchResponse: (() async -> Void)?
+        var targets: [String] = []
         var emptyPath = false
 
         func record(_ step: Phase) throws {
@@ -218,7 +235,8 @@ final class ChatRewindRefreshTests: XCTestCase {
             }
         }
 
-        func rewindSession(sessionKey _: String, entryId _: String) async throws -> OpenClawChatRewindResponse {
+        func rewindSession(sessionKey _: String, entryId: String) async throws -> OpenClawChatRewindResponse {
+            self.targets.append(entryId)
             await self.beforeRewind?()
             try self.record(.rewind)
             return .init(editorText: "returned", editorAttachments: nil)
@@ -238,9 +256,14 @@ final class ChatRewindRefreshTests: XCTestCase {
             sessionKey _: String,
             agentID _: String?) async throws -> OpenClawChatSessionBranchesResponse
         {
+            let leaf = self.revision
             try self.record(.branches)
+            if let beforeFirstBranchResponse = self.beforeFirstBranchResponse {
+                self.beforeFirstBranchResponse = nil
+                await beforeFirstBranchResponse()
+            }
             return .init(branches: [.init(
-                leafEntryId: self.revision, headline: "Current", messageCount: 1, updatedAt: nil,
+                leafEntryId: leaf, headline: "Current", messageCount: 1, updatedAt: nil,
                 active: !self.emptyPath)])
         }
 
