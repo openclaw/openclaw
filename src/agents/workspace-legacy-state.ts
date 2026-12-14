@@ -65,7 +65,12 @@ export function resolveLegacyWorkspaceSourcePaths(
 function createLegacyWorkspaceSourcePaths(
   workspaceDir: string,
   canonicalDirectoryPath: string,
-  options?: { env?: NodeJS.ProcessEnv; homedir?: () => string; stateDir?: string },
+  options?: {
+    env?: NodeJS.ProcessEnv;
+    homedir?: () => string;
+    stateDir?: string;
+    stateDirOnly?: boolean;
+  },
 ): LegacyWorkspaceSourcePaths {
   const workspacePath = path.resolve(resolveUserPath(workspaceDir));
   const canonicalIdentity = createWorkspaceStateIdentity(
@@ -77,9 +82,12 @@ function createLegacyWorkspaceSourcePaths(
   ];
   const workspacePaths = [workspacePath, canonicalDirectoryPath];
   const env = options?.env ?? process.env;
-  const stateDirs = options?.stateDir
-    ? [options.stateDir]
-    : [resolveStateDir(env, options?.homedir), ...resolveLegacyStateDirs(options?.homedir)];
+  // Known workspaces retain historical-root cleanup; discovered names only
+  // authorize claims inside the state root selected for this operation.
+  const stateDirs = [
+    options?.stateDir ?? resolveStateDir(env, options?.homedir),
+    ...(options?.stateDirOnly ? [] : resolveLegacyStateDirs(options?.homedir)),
+  ];
   return {
     workspacePath,
     setupStatePaths: [path.join(canonicalDirectoryPath, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME)],

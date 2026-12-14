@@ -93,7 +93,7 @@ describe("legacy workspace reset cleanup", () => {
     await writeCandidates([selected, other], "truncated marker\n");
 
     const result = await removeLegacyWorkspaceStateForReset(
-      await prepareLegacyWorkspaceStateReset(workspaceDir, { stateDir }),
+      await prepareLegacyWorkspaceStateReset(workspaceDir, { stateDir, stateDirOnly: true }),
     );
 
     expect(result.warnings).toEqual([]);

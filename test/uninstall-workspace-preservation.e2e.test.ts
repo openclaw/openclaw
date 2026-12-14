@@ -76,10 +76,19 @@ it.for(["missing", "reduced", "dangling"] as const)(
     const before = await contents(fixture.files);
     const stateFile = path.join(fixture.state, "retired-state.bin");
     await fs.writeFile(stateFile, "remove selected state");
+    const historicalClaim = path.join(
+      fixture.home,
+      ".clawdbot",
+      "workspace-attestations",
+      `${createHash("sha256").update(fixture.support).digest("hex")}.attested.doctor-importing`,
+    );
+    await fs.mkdir(path.dirname(historicalClaim), { recursive: true });
+    await fs.writeFile(historicalClaim, "truncated configured-workspace claim");
 
     expect(fixture.run().stdout).toContain("CLI removal instructions:");
     await expectMissing(fixture.config);
     await expectMissing(stateFile);
+    await expectMissing(historicalClaim);
     expect(await contents(fixture.files)).toEqual(before);
     if (kind === "reduced") {
       await fixture.writeConfig(false);

@@ -544,7 +544,10 @@ async function resolveStateCleanupWorkspaces(
     }),
   );
   return {
-    workspaceTargets: [...workspaceTargets].map(([path, stateDirOnly]) => ({ path, stateDirOnly })),
+    workspaceTargets: [...workspaceTargets].map(([workspacePath, stateDirOnly]) => ({
+      path: workspacePath,
+      stateDirOnly,
+    })),
     entries: [...new Set(entries.flat())],
   };
 }
@@ -835,13 +838,15 @@ async function removePreservedWorkspaceState(
   assertCurrent?: () => void,
 ): Promise<void> {
   const failures = await removeWorkspaceEntries(
-    workspaceTargets.map(({ path }) => path),
+    workspaceTargets.map(({ path: workspacePath }) => workspacePath),
     runtime,
     { dryRun, preserveWorkspace: true },
     {
       stateDir,
       stateDirOnly: new Set(
-        workspaceTargets.filter((target) => target.stateDirOnly).map(({ path }) => path),
+        workspaceTargets
+          .filter((target) => target.stateDirOnly)
+          .map(({ path: workspacePath }) => workspacePath),
       ),
       assertCurrent,
     },

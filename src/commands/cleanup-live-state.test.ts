@@ -640,6 +640,54 @@ it.for([
   },
 );
 
+it.each([true, false])(
+  "only cleans historical-root claims for configured workspaces (configured=%s)",
+  async (configured) => {
+    const state = await makeState({
+      OPENCLAW_WORKSPACE_DIR: undefined,
+      OPENCLAW_PROFILE: undefined,
+    });
+    const workspace = state.statePath("workspace-support");
+    const notes = path.join(workspace, "MEMORY.md");
+    await fs.mkdir(workspace);
+    await fs.writeFile(notes, "Retained workspace notes");
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: { main: {}, ...(configured ? { support: { workspace } } : {}) },
+      },
+    });
+    const historical = resolveLegacyWorkspaceSourcePaths(workspace, {
+      env: state.env,
+      homedir: () => state.home,
+    }).stateDirAttestationPaths.find(
+      (candidate) => !candidate.startsWith(`${state.stateDir}${path.sep}`),
+    )!;
+    const claim = `${historical}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`;
+    await fs.mkdir(path.dirname(claim), { recursive: true });
+    await fs.writeFile(claim, "truncated historical claim");
+    const runtime = quietRuntime();
+    const options = { state: true, yes: true, nonInteractive: true };
+
+    await expect(uninstallCommand(runtime, { ...options, dryRun: true })).resolves.toBeUndefined();
+    await expect(fs.readFile(claim, "utf8")).resolves.toBe("truncated historical claim");
+    await expect(uninstallCommand(runtime, options)).resolves.toBeUndefined();
+    await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained workspace notes");
+    if (configured) {
+      await expect(fs.lstat(claim)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(() =>
+        assertWorkspaceStateMigrationReady({
+          workspaceDirs: [workspace],
+          env: state.env,
+          homedir: () => state.home,
+        }),
+      ).not.toThrow();
+    } else {
+      await expect(fs.readFile(claim, "utf8")).resolves.toBe("truncated historical claim");
+    }
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "preserves an unconfigured looping workspace link during state-only cleanup",
   async () => {
