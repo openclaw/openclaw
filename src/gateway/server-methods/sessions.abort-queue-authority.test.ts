@@ -202,19 +202,36 @@ it("Stop all (clearQueued) clears owned lane entries through their signals and p
   }
 });
 
-it("Stop without clearQueued ends the active turn and keeps queued input", async () => {
-  const fixture = await setup({});
-  const ownFollowup = followup("owned");
-  await fixture.stop();
-  expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
-    true,
-    { ok: true, abortedRunId: "active", status: "aborted" },
-  ]);
-  expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
-  expect(getRpcSource("queued")).toBe(fixture.queued);
-  expect(ownFollowup.settled).not.toHaveBeenCalled();
-  expect(readQueue()?.items).toEqual([ownFollowup.run]);
-});
+it.each(["waiting", "steering"])(
+  "Stop without clearQueued ends the active turn and keeps %s input",
+  async (phase) => {
+    const fixture = await setup({});
+    const ownFollowup = followup("owned");
+    const injection =
+      phase === "steering"
+        ? beginSessionControllerSourceInjection(fixture.queued.input)
+        : undefined;
+    if (injection) {
+      expect(await injection.admit()).toBe(true);
+      fixture.queued.input.abortSignal.addEventListener("abort", () => injection.finish(false), {
+        once: true,
+      });
+    }
+    try {
+      await fixture.stop();
+      expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
+        true,
+        { ok: true, abortedRunId: "active", status: "aborted" },
+      ]);
+      expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
+      expect(getRpcSource("queued")).toBe(fixture.queued);
+      expect(ownFollowup.settled).not.toHaveBeenCalled();
+      expect(readQueue()?.items).toEqual([ownFollowup.run]);
+    } finally {
+      injection?.finish(false);
+    }
+  },
+);
 
 it.each([false, true])("Stop during a pending steer honors clearQueued=%s", async (clearQueued) => {
   const fixture = await setup(clearQueued ? { clearQueued } : {});

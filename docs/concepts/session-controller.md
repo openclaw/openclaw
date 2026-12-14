@@ -244,6 +244,10 @@ table:
 | `operator-revocation`                                          | Abort                              | Cancel selected pending inputs                                              | Keep                                                        | Skip                                    | No                  |
 | `watchdog`, `supersede`                                        | Abort                              | Keep                                                                        | Keep                                                        | Skip                                    | No                  |
 
+Key-only `sessions.abort` also preserves input whose steering attempt is still
+in progress. If the runtime declines that attempt, the input can run as a
+follow-up after Stop.
+
 A Stop that targets a subagent session with no running turn, but with a paused
 (`sessions_yield`) or queued registry row, kills that exact row. The kill retires
 the row's owed inputs; a later follow-up registers its own obligation.
