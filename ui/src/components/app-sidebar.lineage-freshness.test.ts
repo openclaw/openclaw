@@ -166,7 +166,10 @@ it.each(["before", "after"] as const)(
     const parent = mainRow("agent:main:parent", "parent-session", 1, { spawnedBy: root.key });
     const child = mainRow("agent:main:child", "child-session", 1, { spawnedBy: parent.key });
     const pendingParent = deferred<{ session: GatewaySessionRow }>();
-    const rejection = new GatewayRequestError({ code: "FORBIDDEN", message: "Session read denied" });
+    const rejection = new GatewayRequestError({
+      code: "FORBIDDEN",
+      message: "Session read denied",
+    });
     const describe = vi.fn((params: Params) => {
       if (params.key === parent.key) {
         if (arrival === "before") {
