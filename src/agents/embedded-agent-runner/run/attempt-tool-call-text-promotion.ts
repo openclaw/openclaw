@@ -11,6 +11,7 @@ import {
 } from "../../../../packages/tool-call-repair/src/index.js";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
 import { createCodeRegionResolver } from "../../../shared/text/code-regions.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { createStreamIteratorWrapper } from "../../stream-iterator-wrapper.js";
 import { isThinkingLikeBlock } from "../../thinking-block.js";
@@ -18,6 +19,10 @@ import { couldNormalizeToolNamePrefixToAllowedTool } from "../../tool-policy.js"
 import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
 
 type AssistantStream = Awaited<ReturnType<StreamFn>>;
+type ToolCallGuard = {
+  reservedToolNames?: readonly string[];
+  isCallable?: (name: string) => boolean | undefined;
+};
 
 const STANDALONE_TEXT_TOOL_CALL_PROMOTION_STOP_REASONS = new Set<unknown>(["stop", "toolUse"]);
 
@@ -26,15 +31,16 @@ function wrapStreamPromoteStandaloneTextToolCalls(
   context: Parameters<StreamFn>[1],
   allowedToolNames: Set<string>,
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
-  guard?: { reservedToolNames?: readonly string[] },
+  guard?: ToolCallGuard,
 ): AssistantStream {
   const resolveToolName = (name: string) => {
     const requested = name.trim();
-    if (
-      !allowedToolNames.has(requested) &&
-      (guard?.reservedToolNames?.includes(requested) ||
-        context.tools?.some((tool) => tool.name === requested))
-    ) {
+    const declared = context.tools?.find((tool) => tool.name === requested);
+    if (declared) {
+      const callable = guard?.isCallable?.(requested) ?? isAgentToolExecutionAvailable(declared);
+      return callable ? requested : null;
+    }
+    if (guard?.reservedToolNames?.includes(requested)) {
       return null;
     }
     return resolveToolCallName(requested, allowedToolNames, undefined, true);
@@ -157,7 +163,7 @@ export function wrapStreamFnPromoteStandaloneTextToolCalls(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
-  guard?: { reservedToolNames?: readonly string[] },
+  guard?: ToolCallGuard,
 ): StreamFn {
   if (!allowedToolNames || allowedToolNames.size === 0) {
     return baseFn;

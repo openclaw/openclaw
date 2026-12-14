@@ -5,6 +5,7 @@ import {
   getPluginToolMeta,
   getPluginToolSideEffectOwnerKey,
 } from "../../../plugins/tool-metadata.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { toClientToolDefinitions, toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { isCodeModeExecTool } from "../../code-mode-control-tools.js";
@@ -103,7 +104,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
       )
     : [];
   const buildSurface = (search: ToolSearchConfig) => {
-    const effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
+    let effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
     const builtinToolNames = new Set<string>();
     const trustedLocalMediaToolNames = new Set<string>();
     for (const tool of params.uncompactedEffectiveTools) {
@@ -185,6 +186,12 @@ export function prepareEmbeddedAttemptClientTools(params: {
 
     if (clientToolDefs.length > 0) {
       const directClientNames = collectRegisteredToolNames(clientToolDefs);
+      effectiveTools = effectiveTools.filter(
+        (tool) =>
+          !directClientNames.has(tool.name) ||
+          builtinToolNames.has(tool.name) ||
+          isAgentToolExecutionAvailable(tool),
+      );
       const finalClientToolNameConflicts = findClientToolNameConflicts({
         tools: (params.clientTools ?? []).filter((tool) =>
           directClientNames.has((tool.function?.name ?? "").trim()),

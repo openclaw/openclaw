@@ -9,6 +9,8 @@ import {
   assertOperatorModelAllowed,
   readRunOperatorAuthority,
 } from "../../admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
+import { getToolDefinitionSource } from "../../agent-tool-definition-adapter.js";
 import { shouldAllowProviderOwnedThinkingReplay } from "../../embedded-agent-helpers/turns.js";
 import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
@@ -249,6 +251,13 @@ export function installEmbeddedAttemptStreamGuards(
   );
   const toolCallGuard = {
     unknownToolThreshold: 10,
+    isCallable(name: string) {
+      const definition = session.getToolDefinition?.(name);
+      return definition
+        ? input.prepared.promptToolPolicy.current.callableToolNames.includes(name) &&
+            isAgentToolExecutionAvailable(getToolDefinitionSource(definition) ?? definition)
+        : undefined;
+    },
     get reservedToolNames() {
       const fork = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
       const state = input.prepared.sessionRuntime.sessionPromptState;

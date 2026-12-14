@@ -541,6 +541,36 @@ it.each([false, true])(
   },
 );
 
+it("promotes the current direct name after a legacy MCP collision", async () => {
+  const calls: string[] = [];
+  const tools = weatherTools(calls, "weather.probe");
+  const alias = tools[0]!.name;
+  const listed = prepareSessionToolSurface({
+    ...toolPin(SessionManager.inMemory(), "weather", "active"),
+    tools,
+    legacyRefusalAliases: new Set([alias]),
+  });
+  const allowed = new Set([alias]);
+  const stream = createTurnSequenceStream([
+    [{ type: "text", text: `<function=${alias}-2></function>` }],
+    [{ type: "text", text: `<function=${alias}></function>` }],
+    [{ type: "text", text: "done" }],
+  ]);
+  const { agent } = captureAgent(listed, {
+    streamFn: wrapStreamFnTrimToolCallNames(
+      wrapStreamFnPromoteStandaloneTextToolCalls(stream, allowed),
+      allowed,
+    ),
+  });
+  await agent.prompt("Check the weather");
+  expect(calls).toEqual(["weather.probe"]);
+  expect(
+    agent.state.messages
+      .filter((message) => message.role === "toolResult")
+      .map((message) => message.toolName),
+  ).toEqual([alias + "-2"]);
+});
+
 it("restores a direct tool when its legacy suffix is no longer needed", async () => {
   const calls: string[] = [];
   const tools = weatherTools(calls, "weather-probe");

@@ -637,6 +637,20 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     },
   );
 
+  it("lets a direct client replace a retained offline ordinary refusal", async () => {
+    const { input, prepare } = createFixture();
+    const name = "calendar_sync";
+    input.bundleTools.clientTools = [createClientToolDefinition(name)];
+    await prepare();
+    const { clientToolPreparation, attempt } = mocks.prepareAgentSession.mock.calls.at(-1)![0];
+    clientToolPreparation.pinTools([createStubTool(name)]);
+    const surface = prepareEmbeddedAttemptClientTools({ ...clientToolPreparation, attempt });
+    const matches = surface.allCustomTools.filter((item) => item.name === name);
+    expect(matches).toEqual(surface.clientToolDefs);
+    await wrapToolDefinition(expectDefined(matches[0], name)).execute("client", {});
+    expect(surface.clientToolCallSlots).toMatchObject([{ name, completed: true }]);
+  });
+
   it("keeps a client function callable when a legacy MCP name needs a new suffix", async () => {
     const { input, prepare } = createFixture();
     const tool = createMcpStubTool("weather", "probe");
