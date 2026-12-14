@@ -25,7 +25,6 @@ import {
 import { setChatError } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
-import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
@@ -136,7 +135,6 @@ export async function dispatchCapturedChatSlashCommand(
 
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
   const steerTargetRunId = host.chatRunId ?? undefined;
-  const busy = name === "steer" && hasDirectSessionRun(host);
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
     const { executeSlashCommand } = await retryControlUiImport(
@@ -186,14 +184,12 @@ export async function dispatchCapturedChatSlashCommand(
   const pendingRunId = result.pendingInputRunId;
   if (pendingRunId && targetIsCurrent()) {
     const inputs = getChatPendingInputs(host)?.page.items;
-    const pending = inputs?.find((input) => input.runId === pendingRunId);
     const message = buildLocalUserMessage(
       {
         text: args,
         attachments,
         runId: pendingRunId,
         steerTargetRunId,
-        pendingSteer: !steerTargetRunId && (busy || Boolean(pending?.steerNow)),
         pending: { state: "sending" },
         createdAt: Date.now(),
       },

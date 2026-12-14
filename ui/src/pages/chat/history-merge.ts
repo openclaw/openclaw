@@ -33,6 +33,7 @@ import {
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
+import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
 
@@ -91,10 +92,7 @@ function isInitialSubmissionReceipt(
 }
 
 function awaitsSteerTranscript(message: unknown): boolean {
-  return (
-    Boolean(persistedSteerTargetRunId(message)) ||
-    asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.pendingSteer === true
-  );
+  return Boolean(persistedSteerTargetRunId(message)) || isPendingSendMessage(message);
 }
 
 function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: SessionProjectionScope) {
@@ -502,7 +500,6 @@ export function reconcileChatInputCustody(
   );
   retireChatSubmissionDisplay(owner, acceptedRunIds, {
     awaitTranscriptReceipt: true,
-    inputs: page?.items,
     receipts,
   });
   const retiredDisplayRunIds = new Set(
@@ -527,7 +524,6 @@ export function retireChatSubmissionDisplay(
   acceptedRunIds: ReadonlySet<string>,
   options: {
     awaitTranscriptReceipt?: boolean;
-    inputs?: ChatPendingInputsPage["items"];
     receipts?: ChatInputReceipts;
   } = {},
 ): void {
@@ -535,46 +531,23 @@ export function retireChatSubmissionDisplay(
     agentId: resolveUiSelectedSessionAgentId(owner),
   });
   const submissions = readChatSubmissionBatch(owner, scope);
-  for (const input of options.inputs ?? []) {
-    if (input.steerNow && input.runId && !input.queued) {
-      const submission = submissions?.deliveredInScope(input.runId);
-      if (submission?.pending && !awaitsSteerTranscript(submission.message)) {
-        const message = submission.message;
-        submission.message = {
-          ...message,
-          __openclaw: { ...message["__openclaw"], pendingSteer: true },
-        };
-      }
-    }
-  }
-  let displayRunIds: Set<string> | undefined;
   for (const receipt of options.receipts ?? []) {
-    const submission = submissions?.deliveredInScope(receipt.runId);
-    const pending = submission?.message["__openclaw"];
-    if (!submission?.pending || pending?.kind !== "pending-send" || !pending.state) {
+    if (receipt.state !== "consumed") {
       continue;
     }
-    if (receipt.state === "consumed") {
+    const submission = submissions?.deliveredInScope(receipt.runId);
+    const pending = submission?.message["__openclaw"];
+    if (submission?.pending && pending?.kind === "pending-send" && pending.state) {
       const { state: _state, ...metadata } = pending;
-      submission.message = {
-        ...submission.message,
-        __openclaw: { ...metadata, pendingSteer: true },
-      };
-    } else if (
-      !receipt.cancelled &&
-      !receipt.queued &&
-      !options.inputs?.some((item) => item.runId === receipt.runId)
-    ) {
-      (displayRunIds ??= new Set(acceptedRunIds)).delete(receipt.runId);
+      submission.message = { ...submission.message, __openclaw: metadata };
     }
   }
-  const observed = displayRunIds ?? acceptedRunIds;
-  submissions?.accept(observed, options.awaitTranscriptReceipt);
-  if (observed.size) {
+  submissions?.accept(acceptedRunIds, options.awaitTranscriptReceipt);
+  if (acceptedRunIds.size) {
     const projection = getChatSessionProjection(owner, scope);
     const retired = retirePendingUserEntries(
       projection,
-      observed,
+      acceptedRunIds,
       options.awaitTranscriptReceipt,
       submissions?.deliveredInScope,
     );

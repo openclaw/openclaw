@@ -22,6 +22,7 @@ import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
 import { fallbackSpeedLabel } from "./chat-fallback-speed.ts";
+import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import {
   buildCompactionActivityItem,
   buildLiveCompactionActivity,
@@ -203,6 +204,23 @@ export function buildChatItems(
     }
     const raw = asRecord(msg) ?? {};
     const marker = asRecord(raw["__openclaw"]);
+    if (marker?.kind === "pending-send" && marker.state && props.pendingInputs?.length) {
+      const runId = readChatThreadMessageIdentity(msg)?.sendId;
+      const staged =
+        runId &&
+        props.pendingInputs.find(
+          (input) =>
+            input.runId === runId && input.state === "queued" && !input.queued && !input.steerNow,
+        );
+      const prepared = staged && buildPendingInputItems([staged], props);
+      if (prepared && prepared.some((part) => part.kind === "notice")) {
+        for (const part of prepared) {
+          hideSearchMiss(msg, part.key);
+          items.push(part);
+        }
+        continue;
+      }
+    }
     if (facts && msg === facts.probe) {
       facts.modelBefore = projectSubmittedModel.state();
       facts.fallbackBefore = lastModelTransition;

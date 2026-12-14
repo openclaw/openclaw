@@ -15,6 +15,7 @@ import { row } from "./chat-outbox-recovery.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
+import { buildItems } from "./chat-thread.test-support.ts";
 import { reconcileChatInputCustody, reduceChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
@@ -80,10 +81,17 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
       return pane;
     };
     const reopened = reopen();
-    if (mode === "idle") {
+    if (mode === "idle" || mode === "local" || mode === "late steer") {
       reconcileChatInputCustody(reopened, { items: [input], total: 1 });
-      expect(reopened.chatMessages).toEqual([]);
-      return;
+      const items = buildItems({
+        messages: reopened.chatMessages,
+        pendingInputs: [input],
+        workerSetupPending: true,
+      });
+      expect(items.filter((item) => item.kind === "notice").map((item) => item.text)).toEqual([
+        "Received · setting up device",
+      ]);
+      expect(items.filter((item) => item.kind === "group")).toHaveLength(1);
     }
     if (mode === "local") {
       const original = {
