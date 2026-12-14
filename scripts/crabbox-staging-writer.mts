@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, openSync } from "node:fs";
+import { basename } from "node:path";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { stripNodeStartupHooks } from "../node-runtime-env.mjs";
+import { stagingPrefix } from "./crabbox-staging-location.mts";
 
 export type WriterStart = {
   command: string;
@@ -117,7 +119,13 @@ export async function prepareStagingWriter(
           typeof status === "string"
             ? status
             : "Staging writer exited without confirming its closure receipt";
-        throw Object.assign(new Error(reason), { processTreeState: "indeterminate" });
+        const id = basename(root).slice(stagingPrefix.length);
+        throw Object.assign(
+          new Error(
+            `${reason}. Check with: node scripts/crabbox-wrapper.mjs staging inspect ${id}`,
+          ),
+          { processTreeState: "indeterminate" },
+        );
       }
       onTerminated();
       if (status === writerOwnerStatus.groupFailed) {

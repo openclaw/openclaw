@@ -170,9 +170,9 @@ function writeFakeCrabbox(binDir: string, helpText: string): string {
 import fs from "node:fs";
 let finishing = false;
 for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
+  if (process.env.OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT && signal !== "SIGINT") continue;
   process.on(signal, () => {
     const artifact = process.env.OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT;
-    if (process.env.OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT && signal !== "SIGINT") return;
     if (!artifact || finishing) return;
     finishing = true;
     setTimeout(() => {
@@ -1466,6 +1466,10 @@ child.once("exit", (code, signal) => {
           expect(output).toContain("child cleanup failed");
           if (signalExit) {
             expect(output).toContain("Timed out after 5000 ms");
+            const stage = path.dirname(path.dirname(identity!.cwd));
+            expect(output).toContain(
+              `staging inspect ${readJson(path.join(stage, "staging.json")).id}`,
+            );
           }
           expect(output).toContain("child cleanup is unverified; temporary source retained");
           expect(output).toContain(identity!.cwd);

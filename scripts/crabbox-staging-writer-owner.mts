@@ -64,6 +64,7 @@ async function ownWriter() {
   let cancelDeadline: number | undefined;
   let child: ReturnType<typeof spawn> | undefined;
   let group: Promise<string | void> | undefined;
+  let groupSettled = false;
   const finalizeGroup = (root: ReturnType<typeof spawn>, signal?: NodeJS.Signals) =>
     (group ??= finalizeManagedChild(root, signal, {
       platform: "linux",
@@ -77,7 +78,11 @@ async function ownWriter() {
             ? { signal: stopSignal, forceKillDelayMs: graceMs, forceKillOnLeaderExit: false }
             : undefined,
       },
-    }).catch((error: unknown) => (error instanceof Error ? error.message : String(error))));
+    })
+      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)))
+      .finally(() => {
+        groupSettled = true;
+      }));
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
       if (cancelDeadline === undefined) {
@@ -137,7 +142,9 @@ async function ownWriter() {
         ? undefined
         : performance.now() >= cancelDeadline
           ? "SIGKILL"
-          : "SIGTERM",
+          : groupSettled
+            ? "SIGTERM"
+            : undefined,
     )
   ) {
     await delay(process.connected || cancelDeadline !== undefined ? 20 : 1_000);
