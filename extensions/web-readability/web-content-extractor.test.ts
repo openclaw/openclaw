@@ -42,6 +42,10 @@ const LISTING_WITH_PROMO_HTML =
   LISTING_PREFIX.replace('<div class="listing">', PROMO_HTML + '<div class="listing">') +
   filmRows() +
   LISTING_SUFFIX;
+const UNWRAPPED_LISTING_WITH_PROMO_HTML =
+  LISTING_PREFIX.replace('<div class="listing">', PROMO_HTML) +
+  filmRows() +
+  LISTING_SUFFIX.replace("</div></article>", "</article>");
 
 const PROSE = [
   "The survey crew walked the ridge at first light and logged every marker they passed, noting the condition of each post and the state of the trail beneath it before moving on to the next stretch.",
@@ -176,6 +180,19 @@ describe("web readability extractor", () => {
   it("keeps a listing but drops an unrelated promo card on the same page", async () => {
     for (const mode of ["text", "markdown"] as const) {
       const extracted = await extractArticle(LISTING_WITH_PROMO_HTML, mode);
+      for (const film of FILMS) {
+        expect(extracted.text).toContain(film);
+      }
+      expect(extracted.text.split(SHOWTIMES)).toHaveLength(FILMS.length + 1);
+      expect(extracted.text).not.toContain(PROMO_TITLE);
+      expect(extracted.text).not.toContain("/weekend");
+    }
+  });
+
+  it("drops a promo card that shares a parent with the listing rows", async () => {
+    expect(UNWRAPPED_LISTING_WITH_PROMO_HTML).not.toContain('class="listing"');
+    for (const mode of ["text", "markdown"] as const) {
+      const extracted = await extractArticle(UNWRAPPED_LISTING_WITH_PROMO_HTML, mode);
       for (const film of FILMS) {
         expect(extracted.text).toContain(film);
       }

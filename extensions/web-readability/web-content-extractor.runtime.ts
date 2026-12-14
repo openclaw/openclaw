@@ -142,9 +142,13 @@ function hasPlainText(element: Element): boolean {
   return plain >= LISTING_MIN_PLAIN_TEXT_CHARS;
 }
 
-function findListingContainers(document: Document): Set<Element> {
+// Readability counts a link whose href is only a fragment at this weight (its REGEXPS.hashUrl).
+const HASH_LINK_PATTERN = /^#.+/;
+const HASH_LINK_WEIGHT = 0.3;
+
+// The rows of a listing: 3+ same-shape siblings that each carry plain text and a fully linked heading.
+function findListingRows(document: Document): Set<Element> {
   const entriesByContainer = new Map<Element, Map<string, Set<Element>>>();
-  const containers = new Set<Element>();
   for (const heading of document.querySelectorAll(HEADING_SELECTOR)) {
     if (!isFullyLinkedHeading(heading)) {
       continue;
@@ -163,33 +167,64 @@ function findListingContainers(document: Document): Set<Element> {
         entries.add(entry);
         byShape.set(shape, entries);
         entriesByContainer.set(container, byShape);
-        if (entries.size >= LISTING_MIN_ENTRIES) {
-          containers.add(container);
-        }
       }
       entry = container;
     }
   }
-  return containers;
+  const rows = new Set<Element>();
+  for (const byShape of entriesByContainer.values()) {
+    for (const entries of byShape.values()) {
+      if (entries.size >= LISTING_MIN_ENTRIES) {
+        for (const entry of entries) {
+          rows.add(entry);
+        }
+      }
+    }
+  }
+  return rows;
 }
 
-function isInsideListing(element: Element, containers: Set<Element>): boolean {
+function isInsideRow(element: Element, rows: Set<Element>): boolean {
   for (let node: Element | null = element; node; node = node.parentElement) {
-    if (containers.has(node)) {
+    if (rows.has(node)) {
       return true;
     }
   }
   return false;
 }
 
-function ignoreListingLinkDensity(reader: object, containers: Set<Element>): void {
+// The rows' own links stop counting toward link density wherever readability measures them: a row
+// and everything in it read as unlinked, and an element around rows is judged on its other links
+// only, so a linked promo card beside the rows, even under the same parent, is still cleaned up.
+function ignoreListingRowLinks(reader: object, rows: Set<Element>): void {
   const getLinkDensity = Reflect.get(reader, LINK_DENSITY_METHOD);
   if (typeof getLinkDensity !== "function") {
     return;
   }
-  Reflect.set(reader, LINK_DENSITY_METHOD, (element: Element): number =>
-    isInsideListing(element, containers) ? 0 : (getLinkDensity.call(reader, element) as number),
-  );
+  const rowLinks = new Set<Element>();
+  for (const row of rows) {
+    for (const anchor of row.querySelectorAll("a")) {
+      rowLinks.add(anchor);
+    }
+  }
+  Reflect.set(reader, LINK_DENSITY_METHOD, (element: Element): number => {
+    if (isInsideRow(element, rows)) {
+      return 0;
+    }
+    const density = getLinkDensity.call(reader, element) as number;
+    let rowLinkLength = 0;
+    for (const anchor of element.querySelectorAll("a")) {
+      if (rowLinks.has(anchor)) {
+        const href = anchor.getAttribute("href");
+        const weight = href && HASH_LINK_PATTERN.test(href) ? HASH_LINK_WEIGHT : 1;
+        rowLinkLength += normalizedTextLength(anchor) * weight;
+      }
+    }
+    const textLength = normalizedTextLength(element);
+    return rowLinkLength > 0 && textLength > 0
+      ? Math.max(0, density - rowLinkLength / textLength)
+      : density;
+  });
 }
 
 export async function extractReadabilityContent(
@@ -207,9 +242,9 @@ export async function extractReadabilityContent(
     const { document } = parseHTML(cleanHtml, { location: { href: request.url } });
     resolveDocumentBase(document, request.url);
     const reader = new Readability(document);
-    const listingContainers = findListingContainers(document);
-    if (listingContainers.size > 0) {
-      ignoreListingLinkDensity(reader, listingContainers);
+    const listingRows = findListingRows(document);
+    if (listingRows.size > 0) {
+      ignoreListingRowLinks(reader, listingRows);
     }
     const parsed = reader.parse();
     if (!parsed) {
