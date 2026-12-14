@@ -402,6 +402,36 @@ describe("Browser panel streaming", () => {
     expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
   });
 
+  it.each([false, true])(
+    "keeps a newer close recoverable when the selected tab closes (empty: %s)",
+    async (empty) => {
+      const closing = createDeferred();
+      const lists = [both, { running: true, tabs: empty ? [] : both.tabs.slice(1) }];
+      const { controller } = setup(async ({ path }) => {
+        if (path === "/tabs/tab-b") {
+          return closing.promise;
+        }
+        return path === "/tabs" ? lists.shift() : undefined;
+      });
+      await start(controller);
+      const first = controller.closeTab("tab-a");
+      const second = controller.closeTab("tab-b");
+      await flush();
+      if (!empty) {
+        const socket = sockets.at(-1)!;
+        socket.receive(nextReady);
+        socket.receive(screencastFrame(NEXT_URL));
+      }
+      const dismiss = await first;
+      closing.reject(new Error("Close unconfirmed"));
+      await second;
+      if (empty) {
+        expect(dismiss).toBe(false);
+      }
+      expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+    },
+  );
+
   it("selects the survivor when a background close supersedes a disconnected page's list", async () => {
     const close = createDeferred();
     const prior = createDeferred<unknown>();

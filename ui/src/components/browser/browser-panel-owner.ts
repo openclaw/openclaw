@@ -72,6 +72,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return stream;
     },
     suspendView(): void {
+      pendingClose = undefined;
       native.cancelCapture();
       native.presentation.hide();
       input.resetCaptureState();
@@ -137,7 +138,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!panel.unavailableTabText) {
         return false;
       }
-      invalidateViewOperations({ passive: true });
+      invalidateViewOperations();
       panel.setState("view", null);
       panel.setState("loading", false);
       panel.setState("urlDraft", "");
@@ -149,6 +150,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     resetBrowserState(): void {
+      pendingClose = undefined;
       invalidateViewOperations();
       panel.setState("running", null);
       panel.setState("canAutoResizeViewport", false);
@@ -270,7 +272,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("view", null);
         }
         if (panel.activeTargetId !== null && !selected) {
-          invalidateViewOperations({ passive: true });
+          invalidateViewOperations();
           invocation.epoch = operations.epoch;
           if (recovery) {
             recovery.resolvedEpoch = invocation.epoch;
@@ -481,6 +483,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       native.cancelPendingActivation(targetId);
       const nativeTab = native.tabs.find((tab) => tab.id === targetId);
       if (nativeTab) {
+        pendingClose = undefined;
         invalidateViewOperations();
         panel.exitCaptureModes();
         panel.setState("activeTargetId", targetId);
@@ -516,6 +519,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("view", null);
       panel.exitCaptureModes();
       if (!route && panel.clearUnavailableView()) {
+        pendingClose = undefined;
         panel.setState("errorText", null);
         return;
       }
@@ -632,7 +636,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       };
       await panel.runAction(closeRemoteTab, false, { close });
       await host.updateComplete;
-      return close.confirmed;
+      return close.confirmed && !pendingClose && !panel.closeRecovery;
     },
 
     toggleControl(): void {
@@ -782,10 +786,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   const viewport = new BrowserPanelViewportOwner(panel);
   const snapshots = createBrowserPanelSnapshot(panel);
 
-  function invalidateViewOperations({ passive = false } = {}): void {
-    if (!passive) {
-      pendingClose = undefined;
-    }
+  function invalidateViewOperations(): void {
     download.cancel();
     stream.close();
     operations.invalidate();
