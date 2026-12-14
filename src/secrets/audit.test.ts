@@ -363,7 +363,7 @@ module.exports = { secretTargetRegistryEntries: [] };`,
       expect(
         report.findings
           .filter(({ code }) => code === "PLAINTEXT_FOUND")
-          .map(({ file, jsonPath }) => [file, jsonPath]),
+          .map(({ file: findingFile, jsonPath }) => [findingFile, jsonPath]),
       ).toEqual([
         [fixture.configPath, "models.providers.other.apiKey"],
         [file, "models.providers.openai.apiKey"],
