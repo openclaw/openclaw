@@ -1,15 +1,3 @@
-/**
- * Synthetic session-list SQL owner benchmark, including its read transaction.
- * Seed with session-read-transactions-fixture.mjs. Run timing/allocation separately:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-entry-list-measure.mjs \
- *   --root .local/lane2035/fixture --output result.json [--baseline frozen-owner.ts]
- * Freeze the original entry-list owner with relative imports resolved to source paths.
- * Without --baseline both arms use identical code (A/A). Five counterbalanced pairs;
- * imports, warmup and explicit GC excluded. CPU/allocation cover the SQL isolate,
- * not Gateway transport or native SQLite allocation. --mode sql records actual queries
- * and plans separately; returned rows count native-to-JS delivery, not VM scan visits.
- * --all-sessions --projection list exercises participant-free sidebar listings.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

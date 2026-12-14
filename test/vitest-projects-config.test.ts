@@ -57,7 +57,7 @@ const scopedGatewayMethodsIsolatedTestFiles = `chat-metadata-runtime.cache agent
   agent.visitor-access board.runtime-boundaries chat.reset-visible-yield
   environments.pairing-snapshot health.owner-routing sessions.send-yield-resume
   system-agent-nested-inference.integration system-agent-setup-control-ui transcripts
-  users-preferences users-role.worker usage usage.sessions-usage`
+  users-preferences users-role.worker usage usage.sessions-usage usage.row-attribution`
   .split(/\s+/u)
   .map((name) => `server-methods/${name}.test.ts`);
 
@@ -350,7 +350,6 @@ describe("projects vitest config", () => {
     const previousIncludes = contractTestConfigs.map((config) => config.include);
 
     try {
-      // A CLI path outside the contract patterns caches these defaults with empty includes.
       for (const config of contractTestConfigs) {
         config.include = [];
       }
@@ -436,7 +435,6 @@ describe("projects vitest config", () => {
           : undefined,
       })),
     );
-    // Keep real CLI/config resolution, but pay for its isolated process only once.
     runConfigScript(
       `
         import assert from "node:assert/strict";

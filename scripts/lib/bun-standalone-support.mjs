@@ -141,7 +141,6 @@ function stageSupportRuntime({ runtimeRoot, outputRoot, bunExecutable, omittedDi
       if (!fs.lstatSync(source).isSymbolicLink() || fs.existsSync(source)) {
         return true;
       }
-      // Selecting plugins removes their workspace directories; omit only those dangling aliases.
       const target = path.resolve(path.dirname(source), fs.readlinkSync(source));
       const relative = path.relative(runtimeRoot, target).split(path.sep).join("/");
       if (
@@ -212,7 +211,6 @@ export async function compileStandaloneArtifacts({
       sha256: await sha256File(source),
     });
   }
-  // Hash the unstamped graph once; both flavors share this immutable identity.
   const id = createHash("sha256")
     .update("openclaw-standalone-build-v1\0")
     .update(
@@ -281,7 +279,6 @@ export async function compileStandaloneArtifacts({
       if (artifact.mode === "aot" && compileAot) {
         await compileAot({ outfile: path.join(artifact.outputRoot, "openclaw"), buildInfo });
       } else {
-        // Keep the module inventory out of argv and native compilation in a child process.
         const driver = path.join(artifact.outputRoot, "compile-standalone.mjs");
         const options = {
           entrypoints: [
@@ -292,7 +289,6 @@ export async function compileStandaloneArtifacts({
           target: "bun",
           splitting: true,
           format: "esm",
-          // Bun otherwise resolves leftover package names from node_modules above the output.
           packages: "external",
           external,
           ...(artifact.mode === "bytecode" ? { bytecode: true } : {}),
@@ -354,7 +350,6 @@ await import(entry.href);
  * manifestInputs: Omit<Parameters<typeof createStandaloneManifest>[0], "outputRoot" | "mode" | "build" | "debug">}} options
  */
 export async function publishStandaloneArtifacts({ artifacts, runtimeRoot, manifestInputs }) {
-  // Copy all sidecars before moving the standard one out of the staging directory.
   for (const artifact of artifacts) {
     if (artifact.flavor === "support") {
       fs.cpSync(runtimeRoot, path.join(artifact.outputRoot, "runtime"), {

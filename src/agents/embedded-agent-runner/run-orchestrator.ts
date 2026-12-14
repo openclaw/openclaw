@@ -52,7 +52,10 @@ import {
   runOutsidePreparedModelRuntimePluginGenerationScope,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../prepared-model-runtime-generation-scope.js";
-import { PreparedModelRuntimePublicationSupersededError } from "../prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "../prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
@@ -339,6 +342,14 @@ async function runEmbeddedAgentForSession(
               }
               throwIfAborted();
               return admitRuntime(configuredGeneration);
+            })
+            .catch((error: unknown) => {
+              if (!refreshed && error instanceof PreparedModelRuntimeOwnerNotPublishedError) {
+                if (error.admissionBlocked) {
+                  params.releaseUnstartedProbe?.();
+                }
+              }
+              throw error;
             })
             .finally(() => {
               noteLaneTaskProgress();

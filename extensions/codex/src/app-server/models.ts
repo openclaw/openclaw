@@ -166,9 +166,9 @@ function readCodexModel(value: CodexModel): CodexAppServerModel {
       : {}),
     isDefault: value.isDefault,
     inputModalities: value.inputModalities ?? ["text", "image"],
-    serviceTiers: normalizeUniqueTrimmedStringList(
-      (value.serviceTiers ?? []).map((tier) => tier.id),
-    ),
+    ...(value.serviceTiers && {
+      serviceTiers: normalizeUniqueTrimmedStringList(value.serviceTiers.map((tier) => tier.id)),
+    }),
     supportedReasoningEfforts: normalizeUniqueTrimmedStringList(
       value.supportedReasoningEfforts.map((entry) => entry.reasoningEffort),
     ),
