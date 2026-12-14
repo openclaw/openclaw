@@ -38,6 +38,7 @@ import {
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { isJsonObject, type CodexThread } from "./protocol.js";
+import { instructionPathKey } from "./remote-workspace-path.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import {
@@ -355,6 +356,17 @@ export async function tryReuseCodexLiveThread(
     throwIfAborted,
   } = options;
   const incognito = isIncognitoSessionKey(params.params.sessionKey);
+  const reuseInstructionSources = (
+    sources: CodexAppServerThreadLifecycleBinding["preparedInstructionSources"],
+  ) => {
+    if (
+      instructionPathKey(binding.cwd) !== instructionPathKey(params.cwd) ||
+      binding.environmentSelectionFingerprint !== environmentSelectionFingerprint
+    ) {
+      return null;
+    }
+    return sources && !("observedPaths" in sources) ? { observedPaths: sources } : sources;
+  };
   const creationPolicy = incognito
     ? readCodexLiveThreadEphemeralPolicy(params.client, binding.threadId)
     : undefined;
@@ -392,6 +404,7 @@ export async function tryReuseCodexLiveThread(
         binding: {
           ...binding,
           preparedOpenClawBaseInstructions: creationPolicy?.baseInstructions,
+          preparedInstructionSources: reuseInstructionSources(creationPolicy?.instructionSources),
           lifecycle: { action: "resumed" },
         },
       };
@@ -683,6 +696,7 @@ export async function tryReuseCodexLiveThread(
     });
     const liveThreadEphemeralPolicy = ephemeralPolicy && {
       ...ephemeralPolicy,
+      instructionSources: reuseInstructionSources(ephemeralPolicy.instructionSources),
       refreshableInstructions: params.refreshableInstructions,
     };
     ownershipTransferred = true;
@@ -704,6 +718,7 @@ export async function tryReuseCodexLiveThread(
         ...(!incognito && retainedThread.serviceTier && resumeParams.serviceTier === undefined
           ? { clearInheritedServiceTier: true }
           : {}),
+        preparedInstructionSources: liveThreadEphemeralPolicy?.instructionSources,
         lifecycle: { action: "resumed" },
       },
     };

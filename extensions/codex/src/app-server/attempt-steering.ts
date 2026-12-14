@@ -3,7 +3,7 @@ import {
   type AgentMessage,
   cancelPendingAgentQuestionForSession,
   claimPendingAgentQuestionAnswer,
-  type queueAgentHarnessMessage,
+  type setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { NativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -19,7 +19,8 @@ import type { CodexAppServerRequestParams, CodexUserInput } from "./protocol.js"
 
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
 const CODEX_STEER_TERMINAL_DRAIN_MS = 1_000;
-type AgentHarnessQueueMessageOptions = NonNullable<Parameters<typeof queueAgentHarnessMessage>[2]>;
+type Injection = NonNullable<Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]>;
+type AgentHarnessQueueMessageOptions = NonNullable<Parameters<Injection["queueMessage"]>[1]>;
 export type CodexSteeringPreparation = Parameters<
   NonNullable<NativeSessionBindingAuthority["withPreparedCurrent"]>
 >[1][number];

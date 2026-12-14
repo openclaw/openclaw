@@ -8,7 +8,6 @@ import { createDeferred } from "./helpers/promise.js";
 const dashboardSource = readFileSync(new URL("../apps/linux/ui/main.js", import.meta.url), "utf8");
 const manualUpdateMessage = "Install the latest system package from the release page.";
 type Payload = Record<string, unknown>;
-// Let cross-realm promise continuations finish rendering after settlement.
 const settle = (pending: Promise<unknown>) => pending.then(yieldToDashboard);
 
 function fakeElement() {
@@ -245,7 +244,6 @@ test.each([
         h.click("#primary-action");
       }
       h.click("#edit-connection");
-      // Drain the actual click's promise continuations, without changing the handler.
       await yieldToDashboard();
       if (lateRetry) {
         retry.resolve({ phase: "remoteError" });
