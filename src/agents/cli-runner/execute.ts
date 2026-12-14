@@ -527,9 +527,11 @@ export async function executePreparedCliRun(
           resolvePackageVersion: async () => {
             const identity = await resolveCliExecutableIdentity({
               command: backend.command,
-              cwd,
+              cwd: context.cwd ?? context.workspaceDir,
               env,
-              runtimeArtifact: backendResolved.runtimeArtifact,
+              ...(context.backendResolved.runtimeArtifact
+                ? { runtimeArtifact: context.backendResolved.runtimeArtifact }
+                : {}),
             });
             const artifact = identity?.runtimeArtifact;
             return artifact?.kind === "package-tree" ? artifact.packageVersion : undefined;
