@@ -385,7 +385,7 @@ actor VoiceWakeRuntime {
                 transcript: transcript,
                 triggers: config.triggers,
                 config: gateConfig,
-                trimWake: self.diagnostic == nil ? VoiceWakeTextUtils.trimmedAfterTrigger : WakeWordGate.stripWake)
+                trimWake: self.diagnostic == nil ? Self.trimmedAfterTrigger : WakeWordGate.stripWake)
             usedFallback = match != nil
         }
 
@@ -469,7 +469,7 @@ actor VoiceWakeRuntime {
                 transcript: lastText,
                 triggers: config.triggers,
                 config: WakeWordGateConfig(triggers: config.triggers),
-                trimWake: self.diagnostic == nil ? VoiceWakeTextUtils.trimmedAfterTrigger : WakeWordGate.stripWake)
+                trimWake: self.diagnostic == nil ? Self.trimmedAfterTrigger : WakeWordGate.stripWake)
             else { return }
             command = match.command
             triggerEndTime = match.triggerEndTime
@@ -498,7 +498,7 @@ actor VoiceWakeRuntime {
         VoiceWakeTextUtils.isTriggerOnly(
             transcript: transcript,
             triggers: triggers,
-            trimWake: VoiceWakeTextUtils.trimmedAfterTrigger)
+            trimWake: self.trimmedAfterTrigger)
     }
 
     private func beginCapture(
@@ -693,6 +693,18 @@ actor VoiceWakeRuntime {
         }
     }
 
+    static func trimmedAfterTrigger(_ text: String, triggers: [String]) -> String {
+        for trigger in triggers {
+            let token = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { continue }
+            guard let range = text.range(
+                of: token,
+                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) else { continue }
+            return text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
+    }
+
     private static func commandAfterTrigger(
         transcript: String,
         segments: [WakeWordSegment],
@@ -700,12 +712,12 @@ actor VoiceWakeRuntime {
         triggers: [String]) -> String
     {
         guard let triggerEndTime else {
-            return VoiceWakeTextUtils.trimmedAfterTrigger(transcript, triggers: triggers)
+            return self.trimmedAfterTrigger(transcript, triggers: triggers)
         }
         let trimmed = WakeWordGate.commandText(
             transcript: transcript,
             segments: segments,
             triggerEndTime: triggerEndTime)
-        return trimmed.isEmpty ? VoiceWakeTextUtils.trimmedAfterTrigger(transcript, triggers: triggers) : trimmed
+        return trimmed.isEmpty ? self.trimmedAfterTrigger(transcript, triggers: triggers) : trimmed
     }
 }
