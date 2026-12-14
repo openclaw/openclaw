@@ -336,7 +336,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
   );
   await writeCommand(
     "env",
-    "/usr/bin/env NODE_ENV=production node ./openclaw/dist/entry.js gateway run\nWorkingDirectory=%h/apps",
+    "/usr/bin/env NODE_ENV=production node ./openclaw/dist/entry.js gateway run\nWorkingDirectory=%h/apps\n[Install]\nWorkingDirectory=/opt\nExecStart=",
   );
   await write("/lib/systemd/system", "unreadable service directory");
 
@@ -592,13 +592,16 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
   );
   await write(path.join(home, "openclaw/package.json"), '{"name":"clawdbot"}');
   await write(path.join(home, "tools/package.json"), '{"name":"clawdbot"}');
-  await writePlist("org.example.status", [
-    "node",
-    path.join(home, "tools/dist/entry.js"),
-    "gateway",
-    "--verbose",
-    "status",
-  ]);
+  await write(
+    path.join(userDir, "com.clawdbot.status.plist"),
+    plist("org.example.status", [
+      "node",
+      path.join(home, "tools/dist/entry.js"),
+      "gateway",
+      "--verbose",
+      "status",
+    ]),
+  );
   await writePlist("com.clawdbot.gateway", [
     "/usr/bin/node",
     "--import",

@@ -28,7 +28,7 @@ import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveServiceEntrypoint } from "./service-layout.js";
 import type { GatewayServiceCommandSnapshot } from "./service-types.js";
 import { expandSystemdSpecifier } from "./systemd-environment-files.js";
-import { parseSystemdExecStart, splitSystemdLogicalLines } from "./systemd-unit.js";
+import { parseSystemdExecStart, type parseSystemdServiceDirectives } from "./systemd-unit.js";
 
 export const EXTRA_MARKERS = ["openclaw", "clawdbot"] as const;
 
@@ -120,10 +120,10 @@ function detectGatewayCommandMarker(
   environment?: unknown,
   cwd?: string,
   hint?: string,
-): Marker | null {
+): Marker | "maintenance" | null {
   const command = classifyGatewayCommand(args, cwd, environment);
   if (typeof command === "string") {
-    return null;
+    return command === "maintenance" ? command : null;
   }
   if (command.marker) {
     return command.marker;
@@ -132,31 +132,24 @@ function detectGatewayCommandMarker(
   return EXTRA_MARKERS.find((marker) => text.includes(marker)) ?? null;
 }
 
-export function detectMarkerLineWithGateway(
-  contents: string,
-  environment: Record<string, string>,
+export function detectSystemdServiceMarker(
+  { execStart, environment, workingDirectory }: ReturnType<typeof parseSystemdServiceDirectives>,
   userHome?: string,
 ): Marker | null {
   const expand = (value: string) =>
     userHome ? expandSystemdSpecifier(value, { HOME: userHome }) : value;
-  const lines = splitSystemdLogicalLines(contents);
-  const cwd = lines
-    .findLast((line) => /^\s*WorkingDirectory\s*=/u.test(line))
-    ?.replace(/^\s*WorkingDirectory\s*=\s*-?/u, "")
-    .trimEnd();
-  const reset = lines.findLastIndex((line) => /^\s*ExecStart\s*=\s*$/iu.test(line));
-  for (let i = reset + 1; i < lines.length; i++) {
-    const match = /^ExecStart\s*=(.*)$/iu.exec(lines[i]!.trim());
-    if (!match) {
-      continue;
-    }
+  const cwd =
+    !workingDirectory || (workingDirectory === "~" && userHome)
+      ? (userHome ?? "/")
+      : expand(workingDirectory);
+  for (const command of execStart) {
     const marker = detectGatewayCommandMarker(
-      parseSystemdExecStart(match[1]!.trim()).map(expand),
+      parseSystemdExecStart(command).map(expand),
       environment,
-      cwd && !(cwd === "~" && userHome) ? expand(cwd) : (userHome ?? "/"),
-      match[1],
+      cwd,
+      command,
     );
-    if (marker) {
+    if (marker && marker !== "maintenance") {
       return marker;
     }
   }
@@ -177,7 +170,7 @@ export function detectSystemdGatewayExecutionMarker(
   if (commands.length === 1) {
     const command = commands[0]!;
     const marker = detectGatewayCommandMarker([command.path, ...command.programArguments.slice(1)]);
-    if (marker) {
+    if (marker && marker !== "maintenance") {
       return marker;
     }
   }
@@ -198,7 +191,9 @@ export function areSystemdCommandsMaintenance(commands: readonly SystemdExecutio
   );
 }
 
-export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknown>): Marker | null {
+export function detectLaunchdGatewayExecutionMarker(
+  plist: Record<string, unknown>,
+): Marker | "maintenance" | null {
   const args = plist.ProgramArguments;
   if (!Array.isArray(args) || !args.every((arg): arg is string => typeof arg === "string")) {
     return null;

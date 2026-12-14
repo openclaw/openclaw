@@ -226,20 +226,36 @@ export function parseSystemdEnvAssignments(raw: string): Array<{ key: string; va
 }
 
 export function parseSystemdInlineEnvironment(content: string): Record<string, string> {
+  return parseSystemdServiceDirectives(content).environment;
+}
+
+export function parseSystemdServiceDirectives(content: string) {
   let environment: Record<string, string> = {};
+  let workingDirectory = "";
+  const execStart: string[] = [];
   let section = "";
   for (const rawLine of splitSystemdLogicalLines(content)) {
     const line = rawLine.trim();
-    const separator = line.indexOf("=");
     if (line.startsWith("[")) {
       section = line;
-    } else if (
-      section === "[Service]" &&
-      separator > 0 &&
-      line.slice(0, separator).trim() === "Environment"
-    ) {
-      const value = line.slice(separator + 1);
-      if (!value.trim()) {
+      continue;
+    }
+    const separator = line.indexOf("=");
+    if (section !== "[Service]" || separator <= 0) {
+      continue;
+    }
+    const key = line.slice(0, separator).trim();
+    const value = line.slice(separator + 1).trim();
+    if (key === "WorkingDirectory") {
+      workingDirectory = value.replace(/^-/, "");
+    } else if (key === "ExecStart") {
+      if (value) {
+        execStart.push(value);
+      } else {
+        execStart.length = 0;
+      }
+    } else if (key === "Environment") {
+      if (!value) {
         environment = {};
       }
       for (const assignment of parseSystemdEnvAssignments(value)) {
@@ -247,7 +263,7 @@ export function parseSystemdInlineEnvironment(content: string): Record<string, s
       }
     }
   }
-  return environment;
+  return { environment, workingDirectory, execStart };
 }
 
 export function splitSystemdLogicalLines(content: string): string[] {
