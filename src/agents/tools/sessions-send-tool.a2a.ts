@@ -107,6 +107,15 @@ function remainingStreamText(
     const matches = (value: typeof source, from: number) => {
       const end = from + (typeof value === "string" ? Array.from(value).length : value.length);
       const candidate = chars.slice(from, end).join("").replace(/\s+/gu, "");
+      if (
+        typeof value !== "string" &&
+        !fallback &&
+        !boundaries.includes(end) &&
+        /[\p{L}\p{N}]$/u.test(candidate) &&
+        /^[\p{L}\p{N}]/u.test(chars[end] ?? "")
+      ) {
+        return undefined;
+      }
       return (
         typeof value === "string" ? candidate === value : sha256Hex(candidate) === value.digest
       )
@@ -245,7 +254,7 @@ function resolveSelfReplyParts(
     });
     const caption =
       block.mediaUrls.length && !matched.has(block) && !replyPartOutcome(block.delivery, target)
-        ? (approvedCaption(block) ?? "")
+        ? (approvedCaption(block) ?? (typeof block.sourceText === "string" ? block.sourceText : ""))
         : "";
     if (mediaUrls.length || caption) {
       extra.push({ text: caption, mediaUrls, audioAsVoice: block.audioAsVoice });

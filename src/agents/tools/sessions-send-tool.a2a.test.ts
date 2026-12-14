@@ -317,7 +317,7 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
-  it.each(["block veto", "final veto", "added caption", "rewritten caption"])(
+  it.each(["block veto", "final veto", "added caption", "rewritten caption", "unchanged caption"])(
     "keeps approved parts independent with %s",
     async (mode) => {
       const veto = { status: "rejected" as const };
@@ -328,9 +328,14 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
           ...visibleReply("Done"),
           streamedParts: [
             {
-              sourceText: mode === "rewritten caption" ? "Original" : "",
+              sourceText:
+                mode === "rewritten caption"
+                  ? "Original"
+                  : mode === "unchanged caption"
+                    ? "Log"
+                    : "",
               mediaUrls: [file],
-              approvedText: caption ? "Log" : undefined,
+              approvedText: caption && mode !== "unchanged caption" ? "Log" : undefined,
               delivery: mode === "block veto" ? veto : undefined,
             },
           ],
@@ -424,6 +429,26 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject([
       { params: { mediaUrls: [remaining] } },
     ]);
+  });
+
+  it("keeps an approved word that starts like a vetoed stream", async () => {
+    const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+    const text = "Building finished";
+    await runFlow({
+      ...topic,
+      reply: {
+        ...visibleReply(text),
+        streamedParts: [
+          {
+            sourceText: { length: 5, digest: sha256Hex("Build") },
+            mediaUrls: [],
+            delivery: { status: "rejected" },
+          },
+        ],
+        finalParts: [{ text }],
+      },
+    });
+    expect(requireGatewayCall("send").params).toMatchObject({ message: text });
   });
 
   it("limits a stream veto to the matching occurrence", async () => {
