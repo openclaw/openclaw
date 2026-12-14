@@ -1,10 +1,12 @@
 import type { Locator } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import { expect, it } from "vitest";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { chatDelta, sendChat } from "./chat-flow-fixtures.test-support.ts";
 import {
   chatMessage,
   chatThreadDistanceFromBottom,
+  controlUiSessionUrl,
   createChatFlowE2eSuite,
   installMockGateway,
   requireString,
@@ -312,6 +314,76 @@ suite.define(() => {
       await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
       await pane.getByRole("textbox", { name: "Search loaded messages" }).fill(query);
       await browserExpect(match).toBeInViewport({ ratio: 1 });
+    });
+  });
+
+  it.each([
+    { query: "before √", panned: false, digit: "" },
+    { query: "before √", panned: true, digit: "" },
+    { query: "before √8", panned: false, digit: "8" },
+  ])("reveals $query (already panned: $panned)", async ({ query, panned, digit }) => {
+    await suite.withPage({ viewport: { width: 390, height: 800 } }, async ({ page }) => {
+      const label = "Calibrated reference signal for a narrow panel ".repeat(8).trim();
+      const sessionId = "find-radical-reveal";
+      const key = `agent:main:${sessionId}`;
+      const question = "What did the instruments record?";
+      const radicand = digit || String.raw`\text{${label}}`;
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [{ key, kind: "direct", label: "Instrument readings", sessionId }],
+        historyMessages: [
+          chatMessage("user", question),
+          chatMessage("assistant", String.raw`before \(\sqrt{${radicand}}\) after`),
+        ],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      await waitForControlUiGatewayReady(page);
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const thread = pane.locator(".chat-thread");
+      const clip = thread.locator(".markdown-math-inline-group");
+      const sign = clip.locator(".mord.sqrt svg");
+      const prompt = thread.getByText(question, { exact: true });
+      await prompt.waitFor();
+      await sign.waitFor({ state: "attached" });
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const geometry = () =>
+        sign.evaluate((svg) => {
+          const viewport = svg.closest(".markdown-math-inline-group")!;
+          const left = viewport.getBoundingClientRect().left + viewport.clientLeft;
+          const right = left + viewport.clientWidth;
+          const ranges = Array.from(CSS.highlights.get("openclaw-chat-search") ?? []).flatMap(
+            (range) => (range instanceof Range ? [range] : []),
+          );
+          const signEdge = svg.getBoundingClientRect().left;
+          return {
+            signVisible: signEdge >= left && signEdge < right,
+            signMarked: ranges.some((range) => range.startContainer === svg.parentElement),
+            text: ranges.map((range) => range.toString()).join(""),
+            innerTextFits: ranges
+              .filter((range) => viewport.contains(range.startContainer) && range.toString())
+              .every((range) => {
+                const bounds = range.getBoundingClientRect();
+                return bounds.left >= left && bounds.right <= right;
+              }),
+          };
+        });
+      expect((await geometry()).signVisible).toBe(true);
+      if (panned) {
+        await clip.hover();
+        await page.mouse.wheel(500, 0);
+        await expect.poll(async () => (await geometry()).signVisible).toBe(false);
+      }
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      await pane.getByRole("textbox", { name: "Search loaded messages" }).focus();
+      await page.keyboard.insertText(query);
+      await prompt.waitFor({ state: "detached" });
+      await waitForTranscriptScrollIdle(thread);
+      await expect.poll(geometry).toEqual({
+        signVisible: true,
+        signMarked: true,
+        text: `before ${digit}`,
+        innerTextFits: true,
+      });
     });
   });
 

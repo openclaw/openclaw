@@ -276,7 +276,7 @@ function matchText(
   return [...matched.values()];
 }
 
-type MathRevealRange = { range: Range; clip: Element };
+type MathRevealRange = { range: Range; clip: Element; inlineTarget?: InlineScrollTarget };
 type FindMatch = {
   range: Range;
   clip: Element | null;
@@ -284,7 +284,7 @@ type FindMatch = {
   inlineTarget?: InlineScrollTarget;
 };
 
-function radicalInlineTarget(node: HTMLElement, range: Range): InlineScrollTarget | undefined {
+function radicalInlineBounds(node: HTMLElement): Pick<DOMRect, "left" | "right"> | undefined {
   const wrapper = node.firstElementChild?.firstElementChild?.firstElementChild;
   const radicand = wrapper?.lastElementChild;
   if (
@@ -294,39 +294,74 @@ function radicalInlineTarget(node: HTMLElement, range: Range): InlineScrollTarge
   ) {
     return undefined;
   }
+  const advance = Number.parseFloat(getComputedStyle(radicand).paddingLeft);
+  if (advance > 0) {
+    const { left } = radicand.getBoundingClientRect();
+    return { left, right: left + advance };
+  }
+  return undefined;
+}
+
+function mathInlineTarget(matches: NodeMatches[], range: Range): InlineScrollTarget | undefined {
+  if (!matches.some(({ node }) => node instanceof HTMLElement && node.matches(ROOT_BODY))) {
+    return undefined;
+  }
   return {
     getBoundingClientRect() {
-      const advance = Number.parseFloat(getComputedStyle(radicand).paddingLeft);
-      if (!(advance > 0)) {
-        return range.getBoundingClientRect();
+      let probe: Range | undefined;
+      let left = Infinity;
+      let right = -Infinity;
+      for (const {
+        node,
+        matches: [match],
+      } of matches) {
+        if (!match) {
+          continue;
+        }
+        let bounds =
+          node instanceof HTMLElement && node.matches(ROOT_BODY)
+            ? radicalInlineBounds(node)
+            : undefined;
+        if (!bounds) {
+          probe ??= range.cloneRange();
+          probe.setStart(node, match.from);
+          probe.setEnd(node, match.to);
+          bounds = probe.getBoundingClientRect();
+        }
+        if (bounds.right > bounds.left) {
+          left = Math.min(left, bounds.left);
+          right = Math.max(right, bounds.right);
+        }
       }
-      const { left } = radicand.getBoundingClientRect();
-      return { left, right: left + advance };
+      return right > left ? { left, right } : range.getBoundingClientRect();
     },
   };
 }
 
 function mathRevealRanges(matches: NodeMatches[]): MathRevealRange[] {
-  const ranges: MathRevealRange[] = [];
-  for (const {
-    node,
-    matches: [match],
-    clip,
-  } of matches) {
+  const ranges: (MathRevealRange & { parts: NodeMatches[] })[] = [];
+  for (const part of matches) {
+    const { node, clip } = part;
+    const [match] = part.matches;
     if (!match || !clip?.matches(MATH_SCROLL_REGION)) {
       continue;
     }
     const previous = ranges.at(-1);
     if (previous?.clip === clip) {
       previous.range.setEnd(node, match.to);
+      previous.parts.push(part);
     } else {
       const range = node.ownerDocument.createRange();
       range.setStart(node, match.from);
       range.setEnd(node, match.to);
-      ranges.push({ range, clip });
+      ranges.push({ range, clip, parts: [part] });
     }
   }
-  return ranges;
+  return ranges.map(({ range, clip, parts }) => ({
+    range,
+    clip,
+    inlineTarget: mathInlineTarget(parts, range),
+  }));
 }
 
 export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
@@ -478,21 +513,12 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
                 range.compareBoundaryPoints(Range.START_TO_START, first.range) < 0)))
         ) {
           first = { range, clip };
-          if (
-            clip &&
-            matches.length === 1 &&
-            match?.node instanceof HTMLElement &&
-            match.node.matches(ROOT_BODY) &&
-            "√".search(pattern) === 0
-          ) {
-            first.inlineTarget = radicalInlineTarget(match.node, range);
-          }
-          if (
-            content.rendered &&
-            clip?.matches(MATH_SCROLL_REGION) &&
-            matches.at(-1)?.clip !== clip
-          ) {
-            first.mathClips = mathRevealRanges(matches);
+          if (clip?.matches(MATH_SCROLL_REGION)) {
+            if (content.rendered && matches.at(-1)?.clip !== clip) {
+              first.mathClips = mathRevealRanges(matches);
+            } else {
+              first.inlineTarget = mathInlineTarget(matches, range);
+            }
           }
           firstMeasured = measured;
         }

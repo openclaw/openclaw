@@ -141,13 +141,12 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                     }
                     pendingReveal = undefined;
                     const { match } = first;
-                    const { range } = match.mathClips?.[0] ?? match;
-                    const inlineTarget = match.inlineTarget ?? range;
+                    const { range, inlineTarget = range } = match.mathClips?.[0] ?? match;
                     let { clip } = match;
                     let { rect } = first;
                     if (match.mathClips) {
                       for (const part of match.mathClips) {
-                        revealInlineInScrollRegion(part.clip, part.range);
+                        revealInlineInScrollRegion(part.clip, part.inlineTarget ?? part.range);
                       }
                       clip = clip?.parentElement?.closest(".markdown-table__viewport") ?? null;
                       rect = range.getBoundingClientRect();
