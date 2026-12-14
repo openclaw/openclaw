@@ -1235,10 +1235,7 @@ it("keeps owner-only standing within the retained scope and fences control edits
           },
         },
       );
-      for (const [patch, client] of [
-        [{ description: "Refreshed sign-in" }, broad.client],
-        [{ enabled: false, name: job.name, payload: job.payload }, narrow.client],
-      ] as const) {
+      for (const client of [broad.client, narrow.client]) {
         const storePath = path.join(stateDir, "cron", "jobs.json");
         const stored = await loadCronStore(storePath);
         const staleJob = expectDefined(
@@ -1262,12 +1259,18 @@ it("keeps owner-only standing within the retained scope and fences control edits
         expect((await cron.readJob(job.id))?.sourceConversation).toEqual(
           staleJob.sourceConversation,
         );
+        await dispatchGatewayRequestInProcess(
+          "cron.update",
+          { id: job.id, patch: { description: "Paused notes" } },
+          { client, context, hasCurrentClientAuthority: () => true },
+        );
+        expect((await cron.readJob(job.id))?.operatorSource).toEqual(staleSource);
         await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(
           /sign-in.*Automations/i,
         );
         await dispatchGatewayRequestInProcess(
           "cron.update",
-          { id: job.id, patch },
+          { id: job.id, patch: { enabled: false, name: job.name, payload: job.payload } },
           { client, context, hasCurrentClientAuthority: () => true },
         );
         job = expectDefined(await cron.readJob(job.id), "saved authorization");

@@ -271,6 +271,18 @@ it("keeps stale conversation seals on enabled metadata edits without authorizing
       (await loadCronStore(storePath)).jobs.find(({ id }) => id === job.id),
       "saved job",
     );
+  const dashboardUpdate = async (patch: CronJobPatch) => {
+    const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
+    try {
+      await dispatchGatewayRequestInProcess(
+        "cron.update",
+        { id: job.id, patch },
+        { client: author.client, context, hasCurrentClientAuthority: capture.isCurrent },
+      );
+    } finally {
+      capture.release();
+    }
+  };
   await withAgentManagement(async (identity, management) => {
     const client = createSyntheticPluginRuntimeClient({
       operatorRunAuthority: createTestOperatorAuthority({
@@ -287,9 +299,14 @@ it("keeps stale conversation seals on enabled metadata edits without authorizing
       return dispatchGatewayRequestInProcess<T>(method, params, { client, context });
     };
     const update = (patch: CronJobPatch) => rpc("cron.update", { id: job.id, patch });
-    for (const patch of [{ description: "Operator notes" }, { displayName: "Readable label" }]) {
+    for (const [edit, patch] of [
+      [update, { description: "Operator notes" }],
+      [update, { displayName: "Readable label" }],
+      [dashboardUpdate, { description: "Dashboard notes" }],
+      [dashboardUpdate, { displayName: "Dashboard label" }],
+    ] as const) {
       const before = await read();
-      await update(patch);
+      await edit(patch);
       const after = await read();
       expect(after).toEqual({ ...before, ...patch, updatedAtMs: after.updatedAtMs });
       expect(after.operatorSource?.executionRevision).not.toBe(
@@ -302,10 +319,18 @@ it("keeps stale conversation seals on enabled metadata edits without authorizing
       { enabled: true, description: "Compound resume" },
       { schedule: beforeControls.schedule },
       { name: beforeControls.name, displayName: "Compound name" },
+      { payload: { kind: "agentTurn" }, description: "No instructions" },
+    ];
+    for (const patch of unchangedControls) {
+      await expect(dashboardUpdate(patch)).rejects.toThrow(/sign-in.*Automations/i);
+      expect(await read()).toEqual(beforeControls);
+    }
+    const unreviewed = [
+      ...unchangedControls,
       { payload: beforeControls.payload, description: "Compound executable" },
     ];
     for (const patch of [
-      ...unchangedControls,
+      ...unreviewed,
       { schedule: { kind: "every", everyMs: 7_200_000 } },
       { name: "Different model-facing task" },
       { payload: { kind: "agentTurn", message: "Different executable" } },
@@ -313,7 +338,7 @@ it("keeps stale conversation seals on enabled metadata edits without authorizing
       await expect(update(patch)).rejects.toThrow(/sign-in.*Automations/i);
       expect(await read()).toEqual(beforeControls);
     }
-    for (const patch of unchangedControls) {
+    for (const patch of unreviewed) {
       await expect(service.update(job.id, patch)).rejects.toThrow(/sign-in.*Automations/i);
       expect(await read()).toEqual(beforeControls);
     }
@@ -323,19 +348,7 @@ it("keeps stale conversation seals on enabled metadata edits without authorizing
     expect(headless).not.toHaveBeenCalled();
     expect(payload).not.toHaveBeenCalled();
     expect((await read()).operatorSource).toEqual(beforeControls.operatorSource);
-    const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
-    try {
-      await dispatchGatewayRequestInProcess(
-        "cron.update",
-        {
-          id: job.id,
-          patch: { payload: { kind: "agentTurn", message: "Reviewed fresh work" } },
-        },
-        { client: author.client, context, hasCurrentClientAuthority: capture.isCurrent },
-      );
-    } finally {
-      capture.release();
-    }
+    await dashboardUpdate({ payload: { kind: "agentTurn", message: "Reviewed fresh work" } });
     const renewed = await read();
     expect(renewed.operatorSource?.executionRevision).toBe(
       resolveCronOperatorExecutionRevision(renewed),

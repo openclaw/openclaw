@@ -468,23 +468,15 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
-      const scriptCopyResave =
-        currentJob.requiresOperatorSource &&
-        Object.keys(patch).some(
-          (key) =>
-            ![
-              "name",
-              "description",
-              "displayName",
-              "schedule",
-              "enabled",
-              "deleteAfterRun",
-              "pacing",
-              "activeHours",
-              "idleOnly",
-              "ownerProfileId",
-            ].includes(key),
-        );
+      const savesExecution =
+        (patch.payload !== undefined &&
+          ("message" in patch.payload ||
+            "text" in patch.payload ||
+            "script" in patch.payload ||
+            "argv" in patch.payload)) ||
+        ((currentJob.payload.kind === "script" || currentJob.payload.kind === "command") &&
+          patch.sessionTarget !== undefined &&
+          patch.wakeMode !== undefined);
       const authenticatedSave =
         !creatorScope &&
         isDirectGatewayUserClient(client) &&
@@ -492,7 +484,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         (touchesToolRuntime || "name" in patch || "description" in patch || "displayName" in patch);
       if (
         sealed &&
-        !authenticatedSave &&
+        (!authenticatedSave || !savesExecution) &&
         !takingOwnership &&
         currentJob.ownerProfileId === nextJob.ownerProfileId &&
         sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob) &&
@@ -503,7 +495,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       const renewScriptCopy =
         authenticatedSave &&
         currentJob.requiresOperatorSource &&
-        (scriptCopyResave ||
+        (savesExecution ||
           sealed?.executionRevision === resolveCronOperatorExecutionRevision(currentJob)) &&
         currentJob.createdActor?.type === "human" &&
         currentJob.createdActor.source === "profile" &&
@@ -520,7 +512,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         (currentJob.requiresOperatorSource
           ? renewScriptCopy ||
             (authenticatedSave &&
-              scriptCopyResave &&
+              savesExecution &&
               sealed?.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) ||
             resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
               resolveCronOperatorExecutionRevision(currentJob)
