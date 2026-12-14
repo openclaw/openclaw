@@ -61,7 +61,6 @@ describe("OpenRouter static catalog preparation", () => {
         resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
       });
 
-    // Unscoped validation (doctor) must not contact OpenRouter.
     await runStatic();
     await runStatic(["anthropic"]);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -69,7 +68,6 @@ describe("OpenRouter static catalog preparation", () => {
     await runStatic(["openrouter"]);
     expect(fetchMock).toHaveBeenCalledOnce();
 
-    // Static completion and thinking profiles are synchronous memory reads.
     const model = provider.resolveDynamicModel?.({
       config: {},
       provider: "openrouter",

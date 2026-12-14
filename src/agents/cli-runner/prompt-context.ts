@@ -52,10 +52,7 @@ export function finalizeCliSystemPrompt(
     systemPrompt,
     run.backendResolved.textTransforms?.input,
   );
-  // A blind child's prompt never names its own model.
   const model = run.params.sessionEntry?.blindPrompt ? undefined : run.modelDisplay;
-  // Identity belongs after the cache boundary even for marker-free hook overrides.
-  // Otherwise idle and active turns would place it on different sides of the prefix.
   return appendModelIdentitySystemPrompt({
     systemPrompt:
       buildModelIdentityPromptLine(model) && replaced.trim().length > 0
@@ -90,6 +87,21 @@ export function buildCliVisibleReplyGuidance(
   });
 }
 
+export function splitCliRuntimeFacts(
+  systemPrompt: string,
+  run: {
+    runtimeFactsInTurn?: boolean;
+    backendId: string;
+    privateContext: boolean;
+    hookResult?: ResolvedPromptBuildHookResult;
+  },
+) {
+  return run.runtimeFactsInTurn ||
+    (run.backendId === "claude-cli" && run.privateContext && !run.hookResult?.systemPrompt?.trim())
+    ? splitSystemPromptRelocatableBoundary(systemPrompt)
+    : undefined;
+}
+
 export async function prepareCliTurnPromptContext(
   params: Parameters<typeof buildMediaTaskRuntimeContext>[0] & {
     backend: CliBackendConfig;
@@ -117,14 +129,7 @@ export async function prepareCliTurnPromptContext(
   promptContext?: CliBackendPromptContext;
   promptForHooks?: string;
 }> {
-  // The local Claude plugin delivers current facts privately, outside its reusable system prompt.
-  const runtimeFacts =
-    params.runtimeFactsInTurn ||
-    (params.backendId === "claude-cli" &&
-      params.privateContext &&
-      !params.hookResult?.systemPrompt?.trim())
-      ? splitSystemPromptRelocatableBoundary(params.systemPrompt)
-      : undefined;
+  const runtimeFacts = splitCliRuntimeFacts(params.systemPrompt, params);
   let systemPrompt = runtimeFacts?.remainingPrompt ?? params.systemPrompt;
   const prependContext = params.prependContext
     .filter((value): value is string => Boolean(value?.trim()))
@@ -132,7 +137,6 @@ export async function prepareCliTurnPromptContext(
   const turnContext = params.runtimeContextFragments?.length
     ? labelRuntimeContextText(projectRuntimeContextFragments(params.runtimeContextFragments))
     : undefined;
-  // Optional context failures must not erase Runtime facts, delivery or this turn's instructions.
   let appendContext = [runtimeFacts?.relocatable, params.deliveryGuidance, turnContext]
     .filter((value): value is string => Boolean(value?.trim()))
     .join("\n\n");
@@ -166,7 +170,6 @@ export async function prepareCliTurnPromptContext(
         }),
       ),
       mediaTaskMessage ? labelRuntimeContextText(mediaTaskMessage.content) : undefined,
-      // Native-prompt owners and first-only resumes do not receive the current runtime line.
       resolveSystemPromptUsage({ ...params, systemPrompt })
         ? undefined
         : buildActiveNodeContextText(params.requesterProfileId),
@@ -189,7 +192,6 @@ export async function prepareCliTurnPromptContext(
   }
   const logicalPrompt = composeCliPromptContext(params.prompt, { prependContext, appendContext });
   if ((prependContext || appendContext) && params.privateContext) {
-    // The plugin transports private context separately; policy hooks still see all of it.
     return {
       prompt: params.prompt,
       systemPrompt,
@@ -203,7 +205,6 @@ export async function prepareCliTurnPromptContext(
   return { prompt: logicalPrompt, systemPrompt };
 }
 
-/** Logical input for raw transports, policy hooks, and bounded diagnostics. */
 export function composeCliPromptContext(prompt: string, context?: CliBackendPromptContext): string {
   const prepended = context?.prependContext ? `${context.prependContext}\n\n${prompt}` : prompt;
   return context?.appendContext ? `${prepended}\n\n${context.appendContext}` : prepended;
@@ -237,7 +238,6 @@ export async function prepareCliSystemPrompt({
       borrowed &&
       borrowed.agentId === params.agentId &&
       borrowed.workspaceDir === params.workspaceDir &&
-      // Channel turns run on an equivalent config clone; match by fingerprint like lease borrowing.
       preparedModelRuntimeConfigsMatch(borrowed.config, params.config)
     ) {
       preparedModelRuntime = borrowed;
@@ -309,9 +309,6 @@ export function buildCliCurrentPrompt(
       : { text: note };
   }
   return {
-    // Private transports use producer fragments, as steering does, so metadata
-    // cannot become authored text or promote quoted data into host instructions.
-    // Legacy compact/inline rendering remains the raw transport contract.
     prependContext: privateContext
       ? [
           notes.sessionGapContext,

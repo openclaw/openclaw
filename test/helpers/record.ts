@@ -23,8 +23,6 @@ type LabeledRecordRequirementMessage = Exclude<
   FixedRecordRequirementMessage
 >;
 
-// Keyed registry keeps the message union exhaustively checked: adding a
-// variant without a formatter is a compile error, and the return stays string.
 const RECORD_REQUIREMENT_ERRORS = {
   "expected-label": (label) => `expected ${label}`,
   "expected-label-object": (label) => `expected ${label} to be an object`,

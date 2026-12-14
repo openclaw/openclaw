@@ -22,7 +22,6 @@ const OPERATOR_COMMANDS = [
 
 export type McpViewProps = {
   linkedSetting?: string | null;
-  /** Schema editor for what is not one server's; it owns autosave status and the restart banner. */
   editor: JSX.Element;
   renderServerEditor?: McpServerEditorRenderer;
 };

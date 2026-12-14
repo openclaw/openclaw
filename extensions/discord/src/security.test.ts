@@ -1,4 +1,3 @@
-// Discord tests cover the security adapter's entry-authentication classification.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { resolveDiscordAccount } from "./accounts.js";

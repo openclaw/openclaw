@@ -38,8 +38,6 @@ type ProjectGroup = {
   originUrl?: string;
 };
 
-// This buffer must cover the largest possible response/checkouts while remaining independent of
-// session history. Identity resolution has its own lower subprocess ceiling within this bound.
 const PROJECTS_LIST_MAX_RAW_CANDIDATES = Math.max(
   PROJECTS_LIST_DEFAULT_LIMIT,
   PROJECTS_LIST_MAX_CHECKOUTS_PER_PROJECT,
@@ -194,7 +192,6 @@ export async function listObservedProjects(
     if (visibilityFilter && !isVisible(sessionKey)) {
       continue;
     }
-    // Host sessions persist their task cwd separately from node-only execCwd.
     const checkoutPath = entry.spawnedCwd?.trim();
     if (
       checkoutPath &&
@@ -217,8 +214,6 @@ export async function listObservedProjects(
       continue;
     }
     if (!canSeeAll) {
-      // Session-owned worktrees use their canonical session key as ownerId, so the same
-      // visibility policy that admitted the session also owns its managed checkout.
       const ownerId = worktree.ownerKind === "session" ? worktree.ownerId?.trim() : undefined;
       const ownerEntry = ownerId ? store[ownerId] : undefined;
       if (!ownerId || !ownerEntry || !isVisible(ownerId)) {
@@ -235,7 +230,6 @@ export async function listObservedProjects(
     });
   }
 
-  // Admit newest-first paths before canonicalizing the shared discovery pass's key.
   diagnostics?.mark("identityProbes");
   const probePaths = [
     ...new Set(
@@ -266,7 +260,6 @@ export async function listObservedProjects(
     if (raw.kind === "session" || !canSeeAll) {
       usedSessions.add(raw.sessionKey!);
     }
-    // Registry facts survive a missing source checkout or exhausted probe budget.
     candidates.push({
       ...checkout,
       lastUsedAt: raw.lastUsedAt,
@@ -274,7 +267,6 @@ export async function listObservedProjects(
     });
   }
 
-  // M5: merge operator-enabled device checkout advertisements at this seam.
   return {
     projects: projectCandidatesToSummaries(candidates),
     usedSessions,

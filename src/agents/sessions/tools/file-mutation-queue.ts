@@ -1,11 +1,6 @@
 import { createHash } from "node:crypto";
 import { getAgentToolExecutionContext } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
-/**
- * Per-file mutation queue.
- *
- * Serializes reads and mutations targeting the same real file while allowing independent files to run in parallel.
- */
 import { resolveIdentityPathViaExistingAncestor } from "../../../infra/path-existence.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { enqueueKeyedTask } from "../../../plugin-sdk/keyed-async-queue.js";
@@ -14,8 +9,6 @@ import { ToolInputError } from "../../tool-input-error.js";
 
 type FileMutationTail = Promise<void> & { runningSince: () => number | undefined };
 const log = createSubsystemLogger("agents/file-queue");
-// File operations should take seconds. Surface contention well before the
-// 15-minute reply watchdog, without releasing a still-running writer.
 const FILE_QUEUE_WAIT_MS = 3 * 60_000;
 
 const fileMutationTails = resolveGlobalMap<string, FileMutationTail>(
@@ -36,10 +29,6 @@ export async function resolveFileMutationQueueKey(
     resolveIdentityPathViaExistingAncestor(filePath));
 }
 
-/**
- * Preserve source-call admission while backend-owned physical identities resolve concurrently.
- * Registration is ordered per assistant message; file operations still use only fileMutationTails.
- */
 export async function withFileMutationQueueKeyResolution<T>(
   keyResolution: Promise<string>,
   fn: () => Promise<T>,

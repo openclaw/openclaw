@@ -1,16 +1,3 @@
-/**
- * Measure the real cron continuation owner after one acknowledged SQLite write.
- * Synthetic fixture: 64 allowed tools, account policy, CLI binding, and 2 KiB prompt.
- * Repeated unchanged syncs must not enter the persistence guard. This is an owner
- * workload, not Gateway throughput or a claim about the frequency of cron turns.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-continuation-snapshot-measure.ts \
- *   --mode timing --operations 5000 --output .local/cron-continuation/base.json
- * --owner accepts a baseline module with relative imports resolving in this checkout.
- * Run counterbalanced base/candidate arms. Use separate allocation and counts modes:
- * allocation includes collected objects; counts wraps structuredClone outside timing.
- * Each invocation creates and removes its own synthetic state beside --output.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

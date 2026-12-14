@@ -269,6 +269,14 @@ prefix separately, and consume the marker before sending any payload.
 Use `stripSystemPromptCacheBoundary` when caching is disabled. By default,
 OpenClaw strips the marker before invoking a custom transport.
 
+Set `transportIgnoresBaseUrl: true` on a provider registration only when its
+`createStreamFn` transport never dials the configured `baseUrl` (native IPC,
+a local SDK, or another non-HTTP transport). The configured address may then
+be a placeholder, so cron endpoint preflight skips its reachability probe and
+any cached probe failure for that provider and leaves reachability to
+inference. HTTP-backed custom transports (for example ollama or LM Studio)
+must leave this unset so local endpoint checks keep running.
+
 Google-family transports can use `buildGoogleSimpleThinking` and
 `buildGoogleGenerationConfig` from the same runtime entrypoint. They share the
 Gemini/Vertex thinking policy, including the output-token reservation; pass the
@@ -331,9 +339,10 @@ Cancelled preparation must reject after cleanup, not report a missing login.
 | `refreshOAuth`                    | Custom OAuth refresh                                                                        |
 | `buildAuthDoctorHint`             | Auth repair guidance                                                                        |
 | `matchesContextOverflowError`     | Provider-owned overflow detection                                                           |
-| `classifyFailoverReason`          | Provider-owned rate-limit/overload classification                                           |
+| `classifyFailoverReason`          | Provider-owned failure classification and bounded retry schedules                           |
 | `formatUserFacingError`           | Safe display text for a recognized provider error                                           |
 | `isCacheTtlEligible`              | Prompt cache TTL gating                                                                     |
+| `resolvePromptCacheLifetimeMs`    | Implicit prompt-cache lifetime                                                              |
 | `buildMissingAuthMessage`         | Custom missing-auth hint                                                                    |
 | `augmentModelCatalog`             | Synthetic forward-compat rows (deprecated - prefer `registerModelCatalogProvider`)          |
 | `resolveThinkingProfile`          | Model-specific `/think` option set                                                          |
@@ -352,6 +361,13 @@ Cancelled preparation must reject after cleanup, not report a missing login.
 | `validateReplayTurns`             | Strict replay-turn validation before the embedded runner                                    |
 | `onModelSelected`                 | Post-selection callback (e.g. telemetry)                                                    |
 
+`classifyFailoverReason` can return a reason string or an object with `reason` and
+an optional `retryDelaysMs` array. Each array entry is the exact wait before the
+next same-model retry, in milliseconds. Its length caps the retries. Core owns
+the count and waits; providers must not add a second retry loop. The count is
+shared across transient failures until a model response succeeds. User retry
+limits, cancellation, and request deadlines can stop retries sooner.
+
 Replay sanitation and validation hooks receive writable message copies. In-place
 edits remain part of replay when a hook returns `null` or `undefined`; validation
 then continues through the built-in validators. Return a replacement message
@@ -365,11 +381,12 @@ provider request and releases the request lease.
 Runtime fallback notes:
 
 - `isCacheTtlEligible(ctx)` receives `provider`, `modelId`, optional `modelApi`, and the resolved route facts `baseUrl` and `supportsPromptCacheKey`. The same bounded context is used when installing cache-TTL pruning and recording cache touches; it does not include the full model, headers, or extra request parameters. OpenAI defaults to eligible on official Platform and Codex endpoints, honors an explicit `supportsPromptCacheKey: false`, and requires explicit opt-in for custom proxy routes. This controls client-side idle pruning, not a guarantee of a provider cache hit.
+- `resolvePromptCacheLifetimeMs(ctx)` receives `provider`, `modelId`, optional `modelApi` and `baseUrl`, and the session's `cacheRetention` (`"short"` or `"long"`; absent means the transport default). Return how long an idle cache entry survives on that route, in milliseconds, when a read restarts its clock. Idle [keep-warm](/reference/prompt-caching#idle-keep-warm) and the Control UI cache countdown use it when the route reports no cache-write tier of its own. Return `undefined` for routes you did not measure (proxies, other regions, other hosts serving the same weights), when reads do not restart the clock, or when the cache outlives an idle hour. Keep-warm only warms lifetimes from 5 minutes to an hour; a shorter one still drives the countdown. A wrong lifetime costs at most one missed prewarm per idle stretch, which ends that session's series.
 - Error classification uses the prepared provider owner or already loaded provider hooks. `matchesContextOverflowError` and `classifyFailoverReason` never trigger plugin discovery while handling an error; provider preparation owns loading those hooks.
 - `formatUserFacingError(ctx)` runs on the prepared provider for embedded assistant errors, regardless of failover reason. Return only safe text intended for users, or return `undefined` to keep the default copy. The hook affects display copy and leaves retry and failover decisions to the classifiers.
 - Config assembly calls `normalizeConfig` only through the owning bundled provider's lightweight policy surface, without loading provider runtime or scanning other providers. Google's own hook normalizes `google` / `google-vertex` / `google-antigravity` config entries through that surface.
 - Config assembly likewise uses the lightweight policy surface for `resolveConfigApiKey`. Amazon Bedrock keeps AWS env-marker resolution in its provider plugin; runtime auth itself still uses the AWS SDK default chain when configured with `auth: "aws-sdk"`.
-- `resolveThinkingProfile(ctx)` receives the selected `provider`, `modelId`, optional catalog route facts `api` and `baseUrl`, optional merged `reasoning` catalog hint, and optional merged model `compat` facts. Use `compat` only to select the provider's thinking UI/profile. Without this hook, the ladder is the base levels plus any `xhigh` or `max` declared in catalog `compat.supportedReasoningEfforts` or `thinkingLevelMap`; `supportedReasoningEfforts` alone never removes base levels, while a `thinkingLevelMap` entry set to `null` does. To expose exactly the advertised efforts, return `resolveEffortThinkingProfile(ctx.compat?.supportedReasoningEfforts)` from `openclaw/plugin-sdk/provider-thinking-runtime` instead of a hard-coded level list.
+- `resolveThinkingProfile(ctx)` receives the selected `provider`, `modelId`, optional catalog route facts `api` and `baseUrl`, optional merged `reasoning` catalog hint, and optional merged model `compat` facts. Use `compat` only to select the provider's thinking UI/profile. Without this hook, the ladder is the base levels plus any `xhigh` or `max` declared in catalog `compat.supportedReasoningEfforts` or `thinkingLevelMap`; `supportedReasoningEfforts` alone never removes base levels, while a `thinkingLevelMap` entry set to `null` does. To expose exactly the advertised efforts, return `resolveEffortThinkingProfile(ctx.compat?.supportedReasoningEfforts)` from `openclaw/plugin-sdk/provider-thinking-runtime` instead of a hard-coded level list. When `catalogReasoningEfforts` is `true`, the row's effort metadata (`compat.supportedReasoningEfforts`, `compat.supportsReasoningEffort`, and `thinkingLevelMap`) was copied from the provider's live model catalog rather than authored in operator config; a provider that owns a runtime capability cache may replace those fields with currently loaded capabilities, and explicit declarations never carry the flag.
 - `normalizeResolvedModel(ctx)` can set `compactionThinkingDefault` on the returned `ProviderRuntimeModel` when the provider has a preferred embedded-summary effort. This is prepared runtime metadata, not an operator setting or catalog field. The host uses this preference, otherwise `low`. The chosen effort is still clamped to the actual compaction candidate.
 - `resolveSystemPromptContribution` lets a provider inject cache-aware system-prompt guidance for a model family. Prefer it over the legacy plugin-wide `before_prompt_build` hook when the behavior belongs to one provider/model family and should preserve the stable/dynamic cache split.
 

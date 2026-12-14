@@ -1,4 +1,3 @@
-// Worker-only instrumentation for scripts/perf/usage-rollup-write-measure.ts.
 const { isMainThread } = require("node:worker_threads");
 if (!isMainThread && process.env.ROLLUP_MEASURE_SOURCE) {
   const fs = require("node:fs");

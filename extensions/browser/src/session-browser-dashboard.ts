@@ -205,7 +205,6 @@ async function createResource(
   }
 }
 
-/** Same-widget requests serialize before allocation, so competing viewers never create shared-profile tabs. */
 export async function accessSessionBrowserDashboard(
   request: BrowserDashboardRequest,
   authority: SessionBrowserAuthority,
@@ -253,8 +252,6 @@ export async function accessSessionBrowserDashboard(
     key: operationKey,
     task: async () => {
       assertOperationCurrent();
-      // The first read selects the queue, not authority to replace its resource.
-      // A delayed reader must not close a newer collaborator's context or visit an old URL.
       const currentDefinition = await readBrowserDashboardDefinition(
         { ...request, instanceId: definition.instanceId },
         getBrowserControlState()?.resolved.defaultProfile,

@@ -21,7 +21,6 @@ import type { ImmutableInstallRecord } from "./update-immutable-install-schema.j
 import { gitCleanCheckArgs } from "./update-runner-git-commands.js";
 import type { CommandRunner } from "./update-runner-types.js";
 
-/** The activation owner and its diagnostics compare the same three contracts. */
 export async function readImmutableSchemaContracts(record: ImmutableInstallRecord) {
   const read = async (root: string) =>
     parsePackageOpenClawSchemaVersions(
@@ -53,7 +52,6 @@ export async function readImmutableSchemaContracts(record: ImmutableInstallRecor
 
 type GenerationEntry = { file: string; stat: Stats };
 
-/** Record provenance in the private materialized artifact before its digest and seal. */
 export async function recordImmutableOperatorBuild(
   root: string,
   account: { account: string; uid: number; gid: number },
@@ -71,7 +69,6 @@ export async function recordImmutableOperatorBuild(
   await writePackageDistInventory(root);
 }
 
-/** Call only after the build cgroup is extinct; the private copy becomes root-owned. */
 export async function copyImmutableGeneration(source: string, destination: string): Promise<void> {
   const parent = await fs.lstat(path.dirname(destination));
   if (!parent.isDirectory() || parent.uid !== 0 || (parent.mode & 0o077) !== 0) {
@@ -91,8 +88,6 @@ export async function copyImmutableGeneration(source: string, destination: strin
 }
 
 async function assertImmutableGitConfig(root: string): Promise<void> {
-  // A build can edit Git configuration. Privileged verification must never run
-  // its clean filters, fsmonitor, includes, credential helpers or transport hooks.
   const metadata = path.join(root, ".git");
   const commonDirectory = await fs
     .lstat(path.join(metadata, "commondir"))
@@ -135,7 +130,6 @@ async function assertImmutableGitConfig(root: string): Promise<void> {
   }
 }
 
-/** Check the installed physical generation, never the candidate's claim about its predecessor. */
 export async function assertImmutableGenerationControlVersion(root: string, version: number) {
   if (version < 3) {
     return;
@@ -150,7 +144,6 @@ export async function assertImmutableGenerationControlVersion(root: string, vers
   }
 }
 
-/** Preparation and verification must inspect their selected tree, not the caller's Git context. */
 export function resolveImmutableGenerationEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
@@ -211,7 +204,6 @@ async function inspectGenerationTree(root: string, sealed: boolean): Promise<Gen
   return entries;
 }
 
-/** Seal a private, fully materialized tree; never chmod pnpm's shared store or symlink targets. */
 export async function sealImmutableGeneration(root: string): Promise<void> {
   const entries = await inspectGenerationTree(root, false);
   for (const { file, stat } of entries) {
@@ -266,7 +258,6 @@ async function verifyPluginSdkExports(root: string): Promise<void> {
   }
 }
 
-/** Artifact facts only; this cannot authorize publication or a service restart. */
 export async function verifyImmutableGeneration(
   root: string,
   expectedSha: string,
@@ -292,7 +283,6 @@ export async function verifyImmutableGeneration(
       throw new Error("A sealed generation must not borrow another repository's Git objects.");
     }
   }
-  // Git status ordinarily refreshes the index. A sealed release is always read-only.
   const commandOptions = {
     cwd: root,
     timeoutMs: 60_000,
@@ -319,7 +309,6 @@ export async function verifyImmutableGeneration(
   return { buildDigest: artifact.distDigest, identity: `${stat.dev}:${stat.ino}` };
 }
 
-// Exact shipped launchers; only their shebang is installation-specific.
 const IMMUTABLE_LAUNCHER_SHA256 = {
   1: "7e3bcd5e1143c2b054ab2bd184b159143b2d2a45893fc462741b8f51780ad5d3",
   2: "7560684fecb6c47585bb1c87cbdb938c09e7746e1fa4cbf0592acd4833de71bc",

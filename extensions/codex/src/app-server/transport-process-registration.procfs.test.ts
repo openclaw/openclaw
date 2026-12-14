@@ -68,12 +68,10 @@ let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
 let store: ReturnType<typeof createPluginStateSyncKeyedStore<typeof registration>>;
 let kill: MockInstance<typeof process.kill>;
 
-// Real SQLite workers and procfs inspection must observe the same native platform.
 describe.skipIf(process.platform !== "linux")("Codex procfs registration", () => {
   beforeEach(async () => {
     state = await createOpenClawTestState({ prefix: "codex-registration-procfs-" });
     store = createPluginStateSyncKeyedStore("codex", registrationStoreOptions);
-    // Synthetic PIDs must never reach the real signal syscall, even on regression.
     kill = vi.spyOn(process, "kill").mockImplementation(() => {
       throw new Error("unexpected signal");
     });
@@ -219,7 +217,6 @@ describe.skipIf(process.platform !== "linux")("Codex procfs registration", () =>
     kill.mockImplementation((pid, signal) => {
       if (pid === child.pid && signal === "SIGSTOP") {
         addProcess(child.pid, process.pid, "T");
-        // An exiting task can lose its group before its PID disappears from procfs.
         procfs.files.set(
           procFile(neighbor),
           `${neighbor} (exiting) Z 0 -1${" 0".repeat(16)} 12345\n`,

@@ -14,7 +14,6 @@ import {
 import { getUpdateRunHistoryStatusAsync, listUpdateRunsAsync } from "./update-run-reader.js";
 import { isAcknowledgedAbandonedUpdateRun, toPublicUpdateRun } from "./update-run-record.js";
 
-/** Status observes the ledger; maintenance owns it until the fence is released. */
 export function formatUpdateStatusInspectionError(error: unknown): string {
   if (!(error instanceof StateDatabaseOfflineMaintenanceError)) {
     return formatErrorMessage(error);
@@ -23,7 +22,6 @@ export function formatUpdateStatusInspectionError(error: unknown): string {
   return `Temporarily unavailable during offline SQLite maintenance${holder}. Retry after maintenance finishes.`;
 }
 
-/** Owed steps enrich status from the same post-healing view; `onStatus` keeps it if enrichment stalls. */
 export async function readUpdateRunStatusWithOwedSteps(
   onStatus: (status: UpdateRunStatus) => void,
 ): Promise<UpdateRunStatus & { owedSteps?: UpdateOwedStep[] }> {
@@ -35,7 +33,6 @@ export async function readUpdateRunStatusWithOwedSteps(
   if (!("lastRun" in status) || !status.lastRun) {
     return status;
   }
-  // An earlier run can still owe a step after a later one replaced it as the last run.
   const owedSteps = await listUpdateRunsAsync(
     { limit: UPDATE_OWED_STEP_HISTORY },
     {},
@@ -46,7 +43,6 @@ export async function readUpdateRunStatusWithOwedSteps(
 
 type UpdateRunStatus = Awaited<ReturnType<typeof readUpdateRunStatus>>;
 
-/** Status heals expired admissions and proven handoff death; other driver loss stays descriptive. */
 export async function readUpdateRunStatus(onHealed?: () => void) {
   let runReconciliationError: string | undefined;
   let healed = false;
@@ -59,7 +55,6 @@ export async function readUpdateRunStatus(onHealed?: () => void) {
     runReconciliationError = formatUpdateStatusInspectionError(error);
   }
   try {
-    // An enclosing inspection image predates this healing commit; report the healed rows.
     const {
       activeRun,
       lastRun,
@@ -89,7 +84,6 @@ export async function readUpdateRunStatus(onHealed?: () => void) {
               {
                 runId: expired.runId,
                 reason: LEGACY_UPDATE_RUN_EXPIRED_REASON,
-                // Retain historical notices without prescribing a retry for another current run.
                 message:
                   expired.runId === (activeRun ?? lastRun)?.runId
                     ? LEGACY_UPDATE_RUN_ADVISORY
@@ -100,7 +94,6 @@ export async function readUpdateRunStatus(onHealed?: () => void) {
         : {}),
     };
   } catch (error) {
-    // An unavailable history read is not an empty ledger.
     return {
       runStatusError: formatUpdateStatusInspectionError(error),
       ...(error instanceof StateDatabaseOfflineMaintenanceError

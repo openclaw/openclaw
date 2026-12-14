@@ -1,4 +1,3 @@
-// Stage release assets for npm packaging. This script is never loaded by the Gateway.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -124,7 +123,6 @@ async function main() {
   }
   const native = values.prefetch ? null : await outputChild(plugin, "native");
   if (native) {
-    // Packing a previously staged dist must not publish stale, unpinned native assets.
     await assertExpectedChildren(native, expected);
   }
   const offline = values.offline || process.env.npm_config_offline === "true";

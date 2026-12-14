@@ -204,7 +204,6 @@ describe("ManagedWorktreeService canonical paths", () => {
       expect(await git(canonicalLiveRepo, "branch", "--list", created.branch)).toBe("");
       expect(await git(repo, "rev-parse", snapshotRef)).toBe(staleHead);
       expect(await git(repo, "rev-parse", created.branch)).toBe(staleHead);
-      // The repaired record no longer depends on the stale repository's continued availability.
       await fs.rename(repo, path.join(root, "stale-repository"));
     } finally {
       admission.mockRestore();

@@ -48,7 +48,6 @@ async function installGuestGateway(
     workspace: "/synthetic/visitor-publication",
     communityInvite: false,
     operatorScopes: ["operator.sessions.write"],
-    // Guests do not receive the broad PR watcher; publication must work without its branch event.
     featureMethods: publicationMethods.filter(
       (method) => method !== SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
     ),
@@ -191,7 +190,6 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
         if (hasWorkspace) {
-          // The Gateway has qualified the supported worktree rebind before rediscovery.
           await gateway.setMethodResponse("sessions.github.options", options);
           const previousOptions = (await gateway.getRequests("sessions.github.options")).length;
           await reconnectMockGateway(page, gateway);

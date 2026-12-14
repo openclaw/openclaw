@@ -5,11 +5,10 @@ export { AGENT_TOOL_USAGE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 export const AGENT_TOOL_USAGE_SQL = extractSqliteTableSchema(
   OPENCLAW_AGENT_SCHEMA_SQL,
   "agent_tool_usage",
-  { endMarker: "-- END AGENT TOOL USAGE", includeEndMarker: false },
 );
 
 export function withoutAgentToolUsage(schema: string): string {
-  return schema.replace(`${AGENT_TOOL_USAGE_SQL}-- END AGENT TOOL USAGE\n\n`, "");
+  return schema.replace(`${AGENT_TOOL_USAGE_SQL}\n\n`, "");
 }
 
 const postgresTable = /CREATE TABLE "agent_tool_usage" \([\s\S]*?\n\);/u;

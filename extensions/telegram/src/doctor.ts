@@ -385,9 +385,7 @@ async function maybeRepairTelegramAllowFromUsernames(cfg: OpenClawConfig): Promi
         if (id) {
           return id;
         }
-      } catch {
-        // ignore and try next account
-      }
+      } catch {}
     }
     return null;
   };

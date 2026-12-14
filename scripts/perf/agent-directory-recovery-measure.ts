@@ -1,9 +1,3 @@
-// Replay one synchronous ancestor recovery sweep through real registry subscriptions.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-directory-recovery-measure.ts
-//   --owner <bundled-registry.mjs> --state-dir <new-directory> [--allocations]
-// Bundle each revision with esbuild --bundle --platform=node --format=esm --packages=external.
-// Forty prepared agents, 100 warmup sweeps and 1,000 measured sweeps. This measures
-// owner work, not native event frequency or whole-Gateway throughput.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";

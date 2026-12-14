@@ -68,20 +68,14 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     busy: false,
     snapshot: { entries: [], nextCursor: null, error: null, loaded: false },
   }));
-  // A transient transport loss retains the same client and its last admitted presentation.
   const [historyOpen, setHistoryOpen] = createSignal(() => {
     historyConnection();
     return false;
   });
-  const [historyReceipt, setHistoryReceipt] = createSignal<{
-    owner: ReturnType<typeof historyOwner>;
-    reset: boolean;
-    result: Promise<HistorySnapshot>;
-  } | null>(() => {
-    historyOwner();
-    return null;
-  });
-  // Setup mode keeps its row for Exit setup, so History stays beside it.
+  const [historyRead, setHistoryRead] = createSignal<{
+    snapshot: HistorySnapshot;
+    loading: "reset" | "more" | null;
+  }>(() => ({ snapshot: historyOwner().snapshot, loading: null }));
   const [shellLayout, setShellLayout] = createSignal<ShellLayoutOwner>();
   const topbarSlot = createMemo(() =>
     !props.onboarding ? shellLayout()?.headerActionsSlot() : undefined,
@@ -118,7 +112,6 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       refreshChannelInventory();
     });
     store.replaceSource(host.store);
-    // Setup and channel receipts admit missing onboarding inventory before another refresh.
     const subscriptions = [store, channels].map((source) =>
       source.subscribe(refreshChannelInventory),
     );
@@ -159,7 +152,8 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       return;
     }
     owner.busy = true;
-    const completion = client
+    setHistoryRead({ snapshot: owner.snapshot, loading: reset ? "reset" : "more" });
+    void client
       .request<SystemChangesListResult>("openclaw.changes.list", {
         limit: 50,
         ...(cursor ? { beforeCursor: cursor } : {}),
@@ -167,7 +161,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       .catch(() => null)
       .then((result) => {
         if (disposed || historyOwner() !== owner || context.gateway.snapshot.client !== client) {
-          return owner.snapshot;
+          return;
         }
         owner.busy = false;
         owner.snapshot = {
@@ -181,9 +175,8 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
               }
             : {}),
         };
-        return owner.snapshot;
+        setHistoryRead({ snapshot: owner.snapshot, loading: null });
       });
-    setHistoryReceipt({ owner, reset, result: completion });
   }
   const channelResult = createMemo(() => {
     const state = channels.read();
@@ -220,7 +213,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       }
     >
       <Loading fallback={<PendingChannelInventory />}>
-        {/* Retained errors must not hide the pending reconnect or retry state. */}
+        {}
         <Show when={!isPending(channelResult)} fallback={<PendingChannelInventory />}>
           <Errored
             fallback={(_error, reset) =>
@@ -340,8 +333,8 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
         historyContent={
           <Show when={historyOpen() && historyAvailable()}>
             <CustodianChangeHistory
-              request={historyReceipt()}
-              previous={historyOwner().snapshot}
+              snapshot={historyRead().snapshot}
+              loading={historyRead().loading}
               canLoad={historyCanLoad()}
               onLoad={loadHistory}
             />

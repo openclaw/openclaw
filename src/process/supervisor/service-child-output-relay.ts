@@ -55,7 +55,6 @@ export function createOutputRelay(
       pendingBytes += chunkBytes;
     }
     if (stream && pendingBytes >= stream.readableHighWaterMark) {
-      // POSIX can retain later output in its native pipe until subscription.
       stream.pause();
     }
     return true;
@@ -68,8 +67,6 @@ export function createOutputRelay(
       unsubscribe = onDecodedOutput(stream, push, push);
     }
     stream.once("end", end);
-    // Only end proves EOF. Keep raw failures connected through final cleanup,
-    // independently of decoded subscription and awaited-consumer settlement.
     stream.on("error", fail);
     stream.once("close", () => {
       if (!ended) {

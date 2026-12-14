@@ -847,7 +847,6 @@ describe("persisted image replay", () => {
   });
   it("keeps omitted images omitted and resized inline images included on later requests", async () => {
     const imagePath = path.join(workspaceDir, "late.png");
-    // A steered inline copy above the model limit is resized again on every request.
     const inline = image(createSolidPngBuffer(40, 100, { r: 255, g: 0, b: 0 }).toString("base64"));
     const text = { type: "text" as const, text: "inspect" };
     const message = persistedMessage([text, inline], [{ kind: "image" }, ...mediaAt(imagePath)]);
@@ -855,7 +854,6 @@ describe("persisted image replay", () => {
       ...options(),
       workspaceOnly: true,
       maxDimensionPx: 50,
-      // Every request of an embedded run passes this callback (attempt-setup).
       onCurrentTurnImageFailure: () => {},
       imageSessionKey: promptImageSessionKey({ sessionId: "first", agentId: "main", workspaceDir }),
     };

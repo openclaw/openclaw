@@ -4,7 +4,6 @@ import { resolveSchemaMigrationIntegrityTables } from "./schema-migration-integr
 
 type SchemaMigration = Parameters<typeof resolveSchemaMigrationIntegrityTables>[0];
 
-/** Missing steps and same-version repairs retain the full-file recovery contract. */
 export function resolveSchemaMigrationBackupTables(
   migration: SchemaMigration,
 ): readonly string[] | undefined {
@@ -21,14 +20,12 @@ export function resolveSchemaMigrationBackupTables(
       tables.add(table);
     }
   }
-  // Older update drivers can defer publication while content migrations advance.
   if (migration.kind === "state") {
     tables.add("config_machine_state");
   }
   return [...tables].toSorted();
 }
 
-/** Backup format does not select integrity coverage, including same-version repair. */
 export function resolveSchemaMigrationIntegrityCheck(
   migration: SchemaMigration,
   check: "quick" | "full" = "quick",
@@ -39,8 +36,6 @@ export function resolveSchemaMigrationIntegrityCheck(
   return {
     check,
     tables: resolveSchemaMigrationIntegrityTables(migration),
-    // An agent version step reads and writes only its declared tables. A large store must
-    // not stay offline for a whole-file scan; the next Gateway start owes that check.
     ...(migration.kind === "agent" &&
     migration.foundVersion > 0 &&
     migration.foundVersion < migration.supportedVersion

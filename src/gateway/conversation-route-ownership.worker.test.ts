@@ -181,7 +181,6 @@ it.each(["final", "queued"] as const)(
       await expect(attempt(async () => undefined)).resolves.toBeUndefined();
     } finally {
       sql.restore();
-      // Existing shared-state route-owner checks are a separate authority boundary.
       expect(
         sql.queries.filter((query) =>
           /\b(?:conversations|conversation_deliveries|session_conversations)\b/i.test(query),
@@ -222,7 +221,6 @@ it.each(["final", "queued"] as const)(
         phase === "final" ? { conversationRef } : { operationId },
         (facts) => () => {
           expect(facts.conversation?.nativeChannelId).toBe("native-original");
-          // Another connection cannot supersede the selected route before attempt admission.
           expect(() => changeRoute.run("native-racing", conversationRef)).toThrow(/locked|busy/i);
         },
       );
@@ -288,7 +286,6 @@ it.each(["final", "queued"] as const)(
           }, attachment);
           return admission;
         });
-      // An illicit dispatch must settle so the regression fails without blocking cleanup.
       sendText.mockResolvedValueOnce({ channel: "reef", messageId: `refused-${phase}` });
       try {
         await expect(handler.sendText("refused before dispatch")).rejects.toThrow();
@@ -332,11 +329,9 @@ it.each(["final", "queued"] as const)(
         .catch((error: unknown) => error);
       try {
         await awaitGateBeforeSettlement(entered.promise, pending, "Authority reply was not held");
-        // The physical method starts under the grant, before its worker reply can be delayed.
         expect(sendText).toHaveBeenCalledOnce();
         changeRoute.run("native-revoked", conversationRef);
         release.resolve();
-        // The worker and FIFO release before the in-flight transport settles.
         await runOpenClawAgentWriteAdmission({ agentId: "main", path: storePath }, async () => {});
         expect(settled).toBe(false);
         effect.resolve({ channel: "reef", messageId: `sent-${phase}` });
@@ -446,7 +441,6 @@ it("allows owned delivery, rejects another agent's conversation, and fences a re
     );
     expect(sendText).toHaveBeenCalledTimes(1);
 
-    // Only the runtime binding changes; the retained config, plugin, and conversation stay current.
     const replacement = await bindings.bind({
       conversation: bindingRef,
       targetSessionKey: "agent:other:reef:channel:replacement",

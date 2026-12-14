@@ -25,8 +25,6 @@ export function buildCommandsPaginationKeyboard(
     buildPaginationRow(currentPage, totalPages, (page) => {
       const data = `commands_page_${page ?? "noop"}`;
       const withAgent = `${data}:${agentId}`;
-      // Telegram rejects the whole message when one callback_data exceeds 64 bytes, and
-      // agent ids go up to 64 characters. Without the suffix, a tap uses the chat's agent.
       return agentId && fitsTelegramCallbackData(withAgent) ? withAgent : data;
     }),
   ];

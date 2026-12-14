@@ -6,6 +6,7 @@ import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.i18n.NativeText
+import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.verbatimText
 import android.util.Log
@@ -144,12 +145,18 @@ internal class ProviderAuthController(
             put("agentId", agentId)
           },
         )
+      val saved =
+        if (result["warning"] != null) nativeText("API key saved. Tap Refresh to apply it.") else nativeText("API key saved")
+      // Billing-route notices come from the Gateway and describe a successful save.
+      val billingNotices =
+        (result["billingRouteWarnings"] as? JsonArray)
+          .orEmpty()
+          .mapNotNull { notice -> (notice as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let(::verbatimText) }
       publish {
         it.copy(
           wizard = null,
           apiKeySaveRevision = it.apiKeySaveRevision + 1,
-          noticeText =
-            if (result["warning"] != null) nativeText("API key saved. Tap Refresh to apply it.") else nativeText("API key saved"),
+          noticeText = if (billingNotices.isEmpty()) saved else joinedNativeText("\n", listOf(saved) + billingNotices),
         )
       }
       refreshPublishedAuthStatus()

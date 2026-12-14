@@ -7,8 +7,6 @@ export function createChatAttachmentViewportRef(onVisible: () => void) {
   return elementRef((element: Element) => observeChatAttachmentViewport(element, onVisible));
 }
 
-// Start bounded media work just before its card or image enters view so decoding
-// stays offscreen until the operator is likely to need it.
 export function observeChatAttachmentViewport(
   element: Element,
   onVisible: () => void,

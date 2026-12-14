@@ -1,7 +1,6 @@
 import { watch, lstatSync, realpathSync, type FSWatcher } from "node:fs";
 import path from "node:path";
 
-/** Notifications contain no record data. Reconciliation always uses an authorized read. */
 export class LiveState {
   private watchers: FSWatcher[] = [];
   private timer?: ReturnType<typeof setTimeout>;
@@ -92,7 +91,6 @@ export class LiveState {
     if (this.stopped || this.timer) {
       return;
     }
-    // A fixed coalescing window (not reset on each event) avoids starvation.
     this.timer = setTimeout(() => {
       this.timer = undefined;
       if (!this.stopped) {

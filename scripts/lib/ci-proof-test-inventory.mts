@@ -1,7 +1,5 @@
 import { isOwnerSelectedUiE2eTest } from "./ci-test-tier-policy.mts";
 
-// TV1 high-value inventory from 2026-09-27, plus verified post-window regressions.
-// Owner-area changes retain these tests alongside ordinary targeted PR coverage.
 export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "apps/android/app/src/test/java/ai/openclaw/app/AndroidLicenseNoticesTest.kt",
   "apps/android/app/src/test/java/ai/openclaw/app/AndroidScreenshotFixtureRuntimeTest.kt",
@@ -697,12 +695,12 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "extensions/whatsapp/src/send.delivery-recovery.test.ts",
   "extensions/whatsapp/src/send.voice-delivery.test.ts",
   "extensions/whatsapp/src/text-runtime.test.ts",
-  "extensions/workboard/browser/components/toast.test.ts",
   "extensions/workboard/browser/pages/workboard/view-actions.test.ts",
   "extensions/workboard/browser/pages/workboard/view-card-time.test.ts",
   "extensions/workboard/browser/pages/workboard/view-details.test.ts",
   "extensions/workboard/browser/pages/workboard/view-editors.test.ts",
   "extensions/workboard/browser/pages/workboard/view-filters.test.ts",
+  "extensions/workboard/browser/pages/workboard/workboard-page.test.ts",
   "extensions/workboard/doctor-contract-api.test.ts",
   "extensions/workboard/src/cli.test.ts",
   "extensions/workboard/src/command.test.ts",
@@ -1561,7 +1559,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/cli/skills-library-cli.test.ts",
   "src/cli/state-dir-gateway-check.server.test.ts",
   "src/cli/update-cli.admission-ledger.test.ts",
-  "src/cli/update-cli.already-current.test.ts",
   "src/cli/update-cli.candidate-activation.test.ts",
   "src/cli/update-cli.deferred-completion.test.ts",
   "src/cli/update-cli.fresh-doctor.test.ts",
@@ -2214,7 +2211,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/gateway/gateway.chat-redaction.test.ts",
   "src/gateway/github-personal-publication-outcomes.test.ts",
   "src/gateway/github-publication-admission.test.ts",
-  "src/gateway/github-publication-boundaries.test.ts",
   "src/gateway/github-publication-deferred-profile.test.ts",
   "src/gateway/github-publication-personal-pending.test.ts",
   "src/gateway/github-publication-requester-aliases.test.ts",
@@ -3328,6 +3324,7 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/tui/tui-command-handlers.test.ts",
   "src/tui/tui-pty-local.e2e.test.ts",
   "src/update/prepare-failure.test.ts",
+  "src/update/prepare.test.ts",
   "src/video-generation/runtime.test.ts",
   "src/web-fetch/runtime.test.ts",
   "src/wizard/setup.migration-stage.test.ts",
@@ -3752,7 +3749,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "ui/src/lib/sessions/session-roster-refresh.test.ts",
   "ui/src/lib/sessions/swarm-activity.integration.test.ts",
   "ui/src/lib/toast.test.ts",
-  "ui/src/pages/activity/current-work.test.ts",
   "ui/src/pages/activity/session-activity-view.browser.test.ts",
   "ui/src/pages/agents-home/agents-home-page-orphans.test.ts",
   "ui/src/pages/agents-home/agents-home-page.test.ts",
@@ -3835,7 +3831,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "ui/src/pages/chat/components/chat-transcript-follow-continuity.test.tsx",
   "ui/src/pages/chat/components/chat-transcript-geometry.test.tsx",
   "ui/src/pages/chat/components/chat-transcript-invalidation.test.ts",
-  "ui/src/pages/chat/components/chat-transcript-prepend-anchor.test.ts",
   "ui/src/pages/chat/components/chat-transcript-recovery.test.ts",
   "ui/src/pages/chat/components/chat-transcript-scroll-ownership.test.tsx",
   "ui/src/pages/chat/components/session-diff-panel.test.ts",

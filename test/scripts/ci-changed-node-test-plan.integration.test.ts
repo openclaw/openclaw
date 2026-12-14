@@ -20,12 +20,29 @@ import { fallbackGroups, selectedFiles } from "./ci-changed-node-test-plan.test-
 
 afterEach(() => vi.unstubAllEnvs());
 
-// Real-checkout compositions share the planner's process-scoped import-graph cache.
-// Small synthetic graphs and canonical process selection remain in the unit file.
 it("selects the forced-cron process owner through its runtime-worker descriptor", () => {
   expect(resolveChangedNodeTestTargets(["src/cron/service/run-queue.ts"])).toContain(
     "src/cli/gateway-cli/run-loop.forced-cron.process.test.ts",
   );
+});
+
+it("keeps cron recovery suites in bounded scheduler-worker plans", () => {
+  const files = selectedFiles(
+    createChangedNodeTestShards(["src/cron/store/scheduler-actor.worker.ts"], {
+      selectionMode: "aggressive",
+      preferNamedTestFamilies: true,
+      runnerBackend: "hybrid",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    }),
+  );
+  expect(files).toEqual(
+    expect.arrayContaining([
+      "src/cron/service/ops.test.ts",
+      "src/cron/service.one-shot-schedule-ownership.test.ts",
+    ]),
+  );
+  expect(files).not.toContain("src/cron/isolated-agent.model-preflight.test.ts");
 });
 
 it("keeps the aggressive fixed smoke within two Node rows", () => {
@@ -127,7 +144,6 @@ it("retains package and plugin consumers together in a mixed diff", () => {
 it.each(["packages/markdown-core/src/render-aware-chunking.ts"])(
   "selects channel chunk-contract suites when %s changes",
   (source) => {
-    // Channels import the chunker through the Plugin SDK facade, below the PR import-walk depth.
     expect(
       resolveChangedNodeTestTargets([source], {
         selectionMode: "aggressive",
@@ -138,8 +154,6 @@ it.each(["packages/markdown-core/src/render-aware-chunking.ts"])(
   },
 );
 
-// Moving transcript layout completion to a microtask can freeze the renderer. PR selection omitted
-// these mocked-Gateway cases, so the regression first surfaced on main.
 it.each([
   {
     name: "the #170662 diff",
@@ -194,8 +208,6 @@ it.each(["node", "bun-all"])("keeps exact UI and core owners with %s timings", (
       .every((file) => PR_PROTECTED_RUNTIME_TEST_FILES.includes(file)),
   ).toBe(true);
   expect(shards?.some((shard) => shard.requiresDist)).toBe(false);
-  // Resource projection is covered by the unit suite's precise-process ownership and >96-target cases.
-  // Missing ui/src/AGENTS.md models a deleted path, so retain its QA reference check.
   const deletedDocumentationPaths = [paths[1]!, "ui/src/AGENTS.md"];
   expect(createChangedNodeTestShards(deletedDocumentationPaths, options)).toEqual(
     createChangedNodeTestShards(deletedDocumentationPaths, {
@@ -217,8 +229,6 @@ it.each(["node", "bun-all"])("keeps exact UI and core owners with %s timings", (
 });
 
 it("keeps new-plugin, core, and manifest changes within the complete PR matrix cap", () => {
-  // Representative changes for the global, new-plugin, catalog,
-  // core-source, explicit-test, and generated-tooling routes.
   const changedPaths = [
     "package.json",
     "extensions/slack-huddles/openclaw.plugin.json",
@@ -244,7 +254,6 @@ it("keeps new-plugin, core, and manifest changes within the complete PR matrix c
   expect(new Set(shards.map((shard) => shard.checkName)).size).toBe(shards.length);
   const files = selectedFiles(shards);
   expect(files).toContain("src/plugins/official-external-plugin-catalog.test.ts");
-  // Global inputs keep protection for suites split out of protected owners.
   for (const split of [
     "src/cli/run-main.bare-root.test.ts",
     "src/cli/run-main.command-dispatch.test.ts",
@@ -263,8 +272,6 @@ it("keeps new-plugin, core, and manifest changes within the complete PR matrix c
   ).toBe(true);
 });
 
-// The aggressive walk still keeps same-directory consumers; cross-boundary
-// suites are selected only when their behavior owner changes.
 it.each([
   [
     "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
@@ -304,7 +311,7 @@ it.each([
     expect(selected).not.toContain(behaviorTests.cancellation);
   }
   if (source.startsWith("src/gateway/")) {
-    return; // Gateway source uses the normal bounded import walk.
+    return;
   }
   const directory = source.replace(/[^/]+$/u, "");
   const importers = resolveAffectedTestsFromImportGraph(source, process.cwd(), {
@@ -319,8 +326,6 @@ it.each([
   expect(importers.filter((file) => !selected.has(file))).toEqual([]);
 });
 
-// Changes to src/sessions/owed.ts must select the exec completion tests in src/agents
-// that deliver its rows.
 it("selects the exec completion tests when the owed-result owner changes", () => {
   const selected = new Set(
     resolveChangedNodeTestTargets(["src/sessions/owed.ts"], {

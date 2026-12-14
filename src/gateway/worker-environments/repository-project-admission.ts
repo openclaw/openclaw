@@ -32,12 +32,9 @@ import { readRepositoryWorkerProjectSnapshot } from "./repository-project-source
 import type { RepositoryWorkerProjectSnapshot } from "./repository-project-source.schema.js";
 
 const GitObject = /^[a-f0-9]{40}$/u;
-// Commit lookup requests one changed file; trees are nonrecursive and inspect
-// only the root and recipe directories. Oversized/truncated metadata is not absence.
 const METADATA_MAX_BYTES = 1024 * 1024;
 const METADATA_READ_RETRY = { attempts: 3, minDelayMs: 500, maxDelayMs: 2_000, jitter: 0.2 };
 const log = createSubsystemLogger("worker-environments");
-// Bind object resolution to the immutable repository, never its reusable name.
 const PINNED_REPOSITORY_QUERY = `query PinnedRepository($repositoryId: ID!, $commit: GitObjectID!) {
   node(id: $repositoryId) {
     __typename
@@ -52,7 +49,6 @@ const PINNED_REPOSITORY_QUERY = `query PinnedRepository($repositoryId: ID!, $com
     }
   }
 }`;
-/** Admitted public content only; credentials and caller lifetime are never retained. */
 export type RepositorySourceFacts = {
   metadata: { repositoryId: string; defaultBranch: unknown; private: boolean };
   tree: string;
@@ -85,7 +81,6 @@ function objectSha(value: unknown): string {
   return value.sha;
 }
 
-// Quota errors keep their own cooldown; a retry there would only replay the cached failure.
 function isTransientGitHubReadError(error: unknown): boolean {
   return (
     error instanceof gitHubPublicApi.ControlUiGitHubError &&
@@ -100,7 +95,6 @@ function sourceChanged(): never {
   );
 }
 
-/** Admit source before capacity selection; credentials remain with this Gateway owner. */
 export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequest) {
   let githubReads = 0;
   let sourceReused = false;
@@ -182,7 +176,6 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
       allowAnonymous: true,
     }).catch(async (error: unknown) => {
       await assertAgentPrepared();
-      // Native credential subprocess diagnostics must never enter provider errors.
       throw error instanceof GitHubIdentityError ? error : new GitHubIdentityError("unverified");
     });
     if (identity.revoke) {
@@ -224,8 +217,6 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     sourceReused = true;
   }
   const endpoint = `${gitHubPublicApi.GITHUB_API_BASE_URL}/repos${repositoryPath}`;
-  // A GitHub blip must not discard a provisioned machine, but these reads prove current
-  // access: each attempt rechecks its owner, and exhausted attempts still fail closed.
   const read = (
     suffix: string,
     readIdentity: typeof identity,
@@ -324,8 +315,6 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
         variables: { repositoryId, commit: baseCommit },
       });
     } catch (error) {
-      // Native classic tokens can read public REST metadata without the
-      // public_repo scope required by GraphQL. Preserve the full REST fence.
       if (!(error instanceof gitHubPublicApi.GitHubGraphQLUnavailableError)) {
         throw error;
       }
@@ -339,7 +328,6 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     }
     const metadata = repositoryMetadata(node, readIdentity);
     const commit = node.object;
-    // Missing objects return null without GraphQL errors, including absent SHAs.
     if (!isRecord(commit) || commit.__typename !== "Commit" || objectSha(commit) !== baseCommit) {
       sourceChanged();
     }
@@ -393,14 +381,9 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     sourceChanged();
   }
   const source = { kind: "repository" as const, url, repositoryId, owner };
-  // GitHub Enterprise can report internal repositories as non-private even
-  // though anonymous Git transport is unavailable. Keep credential-free worker
-  // clones limited to public github.com repositories; enterprise source always
-  // uses the temporary authenticated pack path on the Gateway.
   const requiresGitPack = metadata.private || new URL(url).hostname !== "github.com";
   const project = readRepositoryWorkerProjectSnapshot({
     key: createHash("sha256")
-      // Preserve public cache keys, but never reinterpret them as private content.
       .update(
         stableStringify(
           metadata.private
@@ -461,10 +444,8 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
   if (knownRecipe?.recipe && knownRecipe.recipe.identity !== knownRecipe.setupRecipe) {
     sourceChanged();
   }
-  // Reusing admitted recipe facts never substitutes for current source access.
   let setupRecipe = knownRecipe?.setupRecipe;
   let recipe = knownRecipe?.recipe;
-  // Older devcontainer parsing did not record secret requests, including an empty selection.
   if (
     knownRecipe === undefined ||
     (recipe?.source === "devcontainer" && recipe.secretNames === undefined)
@@ -523,8 +504,6 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     );
     setupRecipe = recipe.identity;
   }
-  // A name can be deleted and recreated while immutable objects are being read.
-  // Confirm the repository instance again before advertising reusable capacity.
   diagnostics?.mark("repositoryConfirmation");
   const confirmed = retained
     ? metadata
@@ -533,8 +512,6 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     sourceChanged();
   }
   assertAdmission();
-  // Private/enterprise access can change without rotating the credential. Keep
-  // its access verification live; previously admitted public content needs no poll.
   if (params.retainedSources && !retained && !requiresGitPack) {
     const entries = params.retainedSources.entries;
     entries.set(retainedKey(baseCommit), { metadata, tree, setupRecipe, recipe });

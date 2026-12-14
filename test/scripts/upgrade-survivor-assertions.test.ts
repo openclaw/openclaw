@@ -1,4 +1,3 @@
-// Upgrade Survivor Assertions tests cover upgrade survivor assertions script behavior.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,7 +26,6 @@ import {
 } from "./plugin-inspect.test-support.js";
 
 const testNodeExecPath = resolveTestNodeExecPath();
-// Extracted and sourced snippets do not execute the production Darwin Bash fallback.
 const testBashExecPath = process.platform === "darwin" ? "/bin/bash" : "bash";
 
 const ASSERTIONS_PATH = "scripts/e2e/lib/upgrade-survivor/assertions.mjs";
@@ -381,7 +379,6 @@ function missingCodexUpdateResult(source: "npm" | "clawhub" | "fallback") {
 }
 
 describe("upgrade recovery result assertions", () => {
-  // Scoped projection of the recovery receipt from Actions artifact 14890042643.
   const lifecycle = {
     runId: "00000000-0000-4000-8000-000000000000",
     phase: "finished",
@@ -939,7 +936,6 @@ function seedSessionSourceFixture(stateDir: string, scenario = "base", missingPa
     OPENCLAW_UPGRADE_SURVIVOR_MISSING_LOAD_PATH_SEEDED: "",
   };
   writeJson(env.OPENCLAW_CONFIG_PATH, { plugins: { allow: [], entries: {} } });
-  // Use the production shell seed boundary before the same assertions seed used by artifact-only.
   env.OPENCLAW_UPGRADE_SURVIVOR_MISSING_LOAD_PATH_SEEDED = execFileSync(
     testBashExecPath,
     [
@@ -1420,7 +1416,6 @@ publishDiagnostics(artifacts, destination, value => value, "passed");`,
             },
           },
         });
-        // An undeclared sibling file must not become a guessed declaration fallback.
         writeFileSync(
           join(packageRoot, "runtime-doctor.d.ts"),
           "export declare function createPluginStateSyncKeyedStore(): unknown;\n",
@@ -1854,7 +1849,7 @@ process.stdout.write(sessionDir + "\\n");
       mkdirSync(join(stateDir, "state"), { recursive: true });
       const db = new DatabaseSync(join(stateDir, "state", "openclaw.sqlite"));
       db.exec("CREATE TABLE cron_jobs(job_id TEXT PRIMARY KEY, job_json TEXT NOT NULL)");
-      for (let index = 0; index < 5; index++) {
+      for (let index = 0; index < 6; index++) {
         db.prepare("INSERT INTO cron_jobs VALUES (?, ?)").run(`cron-${index}`, "{}");
       }
       const baseline = run("assert-state");

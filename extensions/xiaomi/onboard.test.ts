@@ -7,7 +7,6 @@ import {
 } from "./onboard.js";
 import { buildXiaomiProvider, buildXiaomiTokenPlanProvider } from "./provider-catalog.js";
 
-// Onboarding writes catalog rows as authored config, which cannot carry the catalog family.
 function withoutCatalogFamilies<T extends { models: Array<{ family?: string }> }>(provider: T): T {
   return { ...provider, models: provider.models.map(({ family: _family, ...model }) => model) };
 }

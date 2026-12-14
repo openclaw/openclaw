@@ -284,7 +284,6 @@ describe("cloud worker milestone 2 fault injection", () => {
         expect(placement()?.lastLiveEventAckCursor).toBe(finishing[0]!.seq);
         finishingGate.release.resolve();
         if (deniedOwner === "credential") {
-          // Bun reports the containing directory's ENOTEMPTY until oven-sh/bun#42446 lands.
           await expect.soft(command).rejects.toMatchObject({
             code: process.versions.bun
               ? expect.stringMatching(/^(?:EACCES|ENOTEMPTY)$/u)
@@ -353,7 +352,6 @@ describe("cloud worker milestone 2 fault injection", () => {
         input.end();
         await Promise.allSettled([command]);
         try {
-          // Keep deletion blocked until the command's enclosing teardown has settled.
           if (protectedDirectory) {
             await fs.chmod(protectedDirectory, 0o700);
           }
@@ -505,7 +503,6 @@ describe("cloud worker milestone 2 fault injection", () => {
     const fencedInference = expect(inference).rejects.toMatchObject(invalidHandshake);
     await commitEntered.promise;
     previews(current, RUN_ID, "tail-a", "tail-b");
-    // Admit the stale tail before restart to prove recovery fences it.
     await vi.waitFor(() =>
       expect(harness.requestParams("worker.live-event").length).toBeGreaterThanOrEqual(3),
     );

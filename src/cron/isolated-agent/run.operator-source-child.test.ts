@@ -98,8 +98,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// A Control UI turn creates a detached child job; each occurrence rechecks the
-// creator's device and role grant through the stored operator source.
 it.each([
   "valid",
   "device revoked",
@@ -147,7 +145,6 @@ it.each([
     recovery.entry.createdActor = requesterActor();
   }
   await accessor.replaceSessionEntry(recovery.target, recovery.entry);
-  // Without operator admission the creating turn stores only its profile attribution.
   const original =
     scenario === "no operator source"
       ? undefined
@@ -249,7 +246,6 @@ it.each([
   if (scenario === "no operator source") {
     expect(job.operatorSource).toBeUndefined();
   } else {
-    // The source links its conversation by key; it records no transcript id.
     expect(job.operatorSource?.source).not.toHaveProperty("sessionId");
     expect(job.operatorSource?.source).toMatchObject({
       agentId: "main",
@@ -297,7 +293,6 @@ it.each([
     const operator = readAdmittedRunOperatorAuthority(admitted);
     operatorAdmitted = operator !== undefined;
     if (scenario === "device revoked during the run") {
-      // This child has already crossed runtime admission, not merely joined a queue.
       persistDevicePairingStoreState({ pendingById: {}, pairedByDeviceId: {} }, stateDir, "both");
       invalidateGatewayDeviceRevocation(context, DEVICE.deviceId, "operator");
       const targets = expectDefined(readScheduledToolTargets(admitted), "admitted child targets");
@@ -324,7 +319,6 @@ it.each([
       }
     },
   });
-  // Production wires the occurrence owner; the shared fixture leaves it to each test.
   state.deps.admitScheduledOccurrence = ({ job: occurrenceJob }) =>
     admitScheduledOccurrence({ cfg: config, job: occurrenceJob, agentId: "main", trigger: "cron" });
   context.cron = execution;
@@ -345,7 +339,6 @@ it.each([
       expect(targets.assertCurrent).toThrow(/settled/);
       expect(expectDefined(targets.assertOwnerCurrent, "finished owner guard")).toThrow(/settled/);
 
-      // The next occurrence is a new start and cannot reuse the admitted child's grant.
       clock.setTime(expectDefined(after.state.nextRunAtMs, "next child occurrence"));
       await onTimer(state);
       await execution.waitForIdle();
@@ -357,7 +350,6 @@ it.each([
       expect(entered).toBe(1);
       expect(operatorAdmitted).toBe(scenario !== "no operator source");
       if (scenario === "parent reset") {
-        // The key-only link keeps the child bound to the parent's current incarnation.
         expect(memoryParent).toMatchObject({
           sessionKey: SESSION,
           sessionId: "reset-session",
@@ -366,10 +358,8 @@ it.each([
         });
       } else if (scenario === "valid") {
         expect(memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: true });
-        // An owner run is an internal turn: it carries no sender bit.
         expect(runSenderIsOwner).toBeUndefined();
       } else {
-        // The stored member can run its automation with non-owner permissions.
         expect(job.createdActor).toEqual({
           ...requesterActor(),
           delegatedBy: { type: "agent", id: "main" },
@@ -382,7 +372,6 @@ it.each([
     expect(entered).toBe(scenario === "device revoked during the run" ? 1 : 0);
     expect(after.state.lastRunStatus).toBe("error");
     expect(after.state.lastError).toEqual(expect.any(String));
-    // The refused source cannot recover through retries, so the job stops.
     expect(after.enabled).toBe(false);
     expect(after.state.nextRunAtMs).toBeUndefined();
     expect(finished).toHaveBeenLastCalledWith(expect.objectContaining({ status: "error" }));

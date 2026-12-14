@@ -25,7 +25,6 @@ type MemoryDeadline = {
   expiresAt: number;
 };
 
-/** Deadlines come from committed actor state; deletion owns transport and session cleanup. */
 function startIncognitoActorSessionLifetime(params: {
   owner: MemoryOwner;
   scheduler: GatewayScheduler;
@@ -61,7 +60,6 @@ function startIncognitoActorSessionLifetime(params: {
             return;
           }
           const binding = { actor, authority, agentId: owner.agentId, path: owner.path };
-          // Deletion checks expectedSessionId at its effect; metadata edits do not renew expiry.
           await runWithSessionActorStorage(binding, () => params.deleteSession(deadline, binding));
           if (deadlines.get(deadline.sessionKey) === retained) {
             forget(deadline.sessionKey);
@@ -70,9 +68,7 @@ function startIncognitoActorSessionLifetime(params: {
           let entry: SessionEntry | undefined;
           try {
             entry = owner.readSession(deadline.sessionKey, authority)?.entry;
-          } catch {
-            // Closing the memory owner already discarded these sessions.
-          }
+          } catch {}
           if (deadlines.get(deadline.sessionKey) !== retained) {
             return;
           }
@@ -137,7 +133,6 @@ function startIncognitoActorSessionLifetime(params: {
   };
 }
 
-/** Follow existing memory owners without creating sessions or retaining database workers. */
 export function startIncognitoSessionLifetime(params: {
   context: GatewayRequestContext;
   scheduler: GatewayScheduler;

@@ -91,14 +91,12 @@ function prepareStream(
     | { assistant: AssistantHistoryMessage; presentation: MessagePresentation }
     | undefined;
   let activeQueueAdmissions = 0;
+  const isRunStoppedState = (state: ReturnType<typeof input.getRunState>) =>
+    !admission.accepting || state.aborted || input.runAbortController.signal.aborted;
+  const isRunStopped = () => isRunStoppedState(input.getRunState());
   const isSteeringAdmissionOpen = () => {
     const state = input.getRunState();
-    return (
-      admission.accepting &&
-      !state.aborted &&
-      !state.yieldDetected &&
-      !input.runAbortController.signal.aborted
-    );
+    return !isRunStoppedState(state) && !state.yieldDetected;
   };
   const canRevise = attempt.operation !== "settled-tool-finalization";
   const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
@@ -157,8 +155,6 @@ function prepareStream(
                 `attempts=${attempt.beforeAgentFinalizeRevisionAttempts ?? 0}/${maxRevisionAttempts}`,
             );
           }
-          // A queued user message wins over finalization. Close admission before
-          // awaiting the hook so no later steer can become a child of the draft.
           admission.accepting = false;
           if (
             activeQueueAdmissions > 0 ||
@@ -247,7 +243,6 @@ function prepareStream(
               }
             };
             if (outcome.action === "finalize") {
-              // An explicit plugin finalization also ends the saved plan's follow-up check.
               if (attempt.completionCheck) {
                 attempt.completionCheck.unfinishedPlan = false;
               }
@@ -322,11 +317,8 @@ function prepareStream(
       undefined,
       registration,
     );
-  // Terminal callbacks run after queue construction; keep the queue in this
-  // phase so active-run clearing and subscription teardown share one owner.
   let deferredLifecycleOwner: EmbeddedAttemptDeferredLifecycleOwner | undefined;
   const streamSubscription = subscribeEmbeddedAgentSession({
-    // Keep the transcript session key; the sandbox key is only authority context.
     runId: attempt.runId,
     sessionId: attempt.sessionId,
     sessionKey: attempt.sessionKey,
@@ -401,7 +393,6 @@ function prepareStream(
         ? AGENT_RUN_RESTART_ABORT_STOP_REASON
         : undefined,
     onBeforeLifecycleTerminal: async () => {
-      // Clear active-run state before terminal events and post-completion cleanup.
       if (!deferredLifecycleOwner) {
         clearActiveRun();
       }
@@ -439,8 +430,6 @@ function prepareStream(
 
   let externalAbortAccepted = false;
   const abortActiveRunExternally = (reason?: "user_abort" | "restart" | "superseded") => {
-    // Reply cancellation can synchronously re-enter through this same backend.
-    // Latch before callbacks so the first reason owns every abort side effect.
     if (externalAbortAccepted) {
       return;
     }
@@ -461,8 +450,6 @@ function prepareStream(
     isCurrentEmbeddedRunAttachment(registration) &&
     ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(attempt.runId) === registration;
   const hasCurrentRegistration = () => {
-    // The session awaits transcript/question preparation after the global queue
-    // check. Revalidate this exact publication and its live scope at the effect.
     registration?.toolAuthority?.assertActive();
     return isCurrentRegistration();
   };
@@ -486,8 +473,6 @@ function prepareStream(
     ) {
       throw new Error("Accepted user input lost its reply owner");
     }
-    // The operation outlives this run, so delivery and failure handling still see the person.
-    // A person who joins an automatic run is owed a result: an authored NO_REPLY is no answer.
     markReplyOperationUserReplyAccepted(
       attempt.replyOperation,
       options.terminalReplyExpectation === "result-required" ||
@@ -513,7 +498,6 @@ function prepareStream(
       }
     },
   });
-  // The shipped V1 entry retains backend-only authority; V2 requires the host assertion.
   const queueMessage = async (
     text: string,
     options?: EmbeddedAgentQueueMessageOptions,
@@ -540,7 +524,7 @@ function prepareStream(
         questionAuthority(assertCurrent, authorityKind, toolAuthorityPreparation),
         prepareCurrent,
         supportsUserReplyPromotion ? () => recordUserReply(options) : undefined,
-        admission.closedSignal,
+        admission,
       );
     } finally {
       activeQueueAdmissions--;
@@ -578,6 +562,7 @@ function prepareStream(
     });
   const messageInjection = {
     version: 2 as const,
+    supportsDeferredContext: true,
     isAvailable: canInject,
     steerNow: createPendingSteerToolControl(activeSession, canInject),
     queueMessage,
@@ -621,7 +606,6 @@ function prepareStream(
             await applyPermissionMode(mode, revokeApprovals);
             return canApplyPermissionMode();
           } catch (error) {
-            // A partially rebuilt surface must never resume its revoked tools.
             input.abortRun(false, error);
             throw error;
           }
@@ -636,7 +620,7 @@ function prepareStream(
     readSessionForkContext: () =>
       isCurrentRegistration() ? readSessionForkContext(attempt) : undefined,
     isAborted: () => input.getRunState().aborted,
-    isStopped: () => !isSteeringAdmissionOpen(),
+    isStopped: isRunStopped,
     isCompacting: () => subscription.isCompacting(),
     supportsTranscriptCommitWait: true,
     supportsQueueMessageImages: true,
@@ -649,8 +633,6 @@ function prepareStream(
     recoverStalledModelCall: recoverStalledModelCall
       ? () => {
           if (stalledModelRecoveryAccepted) {
-            // Keep recovery eligible during settlement, but stop shielding a
-            // parent cancelled by Stop or bounded lane reclamation.
             return (
               !externalAbortAccepted && !attempt.abortSignal?.aborted && isCurrentRegistration()
             );
@@ -702,7 +684,6 @@ function prepareStream(
     try {
       attempt.onDeferredLifecycleOwner(deferredLifecycleOwner);
     } catch (error) {
-      // Release ownership synchronously; the cleanup scope tracks the diagnostic flush.
       void deferredLifecycleOwner.discard();
       throw error;
     }
@@ -721,5 +702,6 @@ function prepareStream(
         ? finalPresentationCandidate.presentation
         : undefined,
     stopAcceptingSteerMessages: admission.stop,
+    withdrawnYieldMail: admission.withdrawnYieldMail,
   };
 }

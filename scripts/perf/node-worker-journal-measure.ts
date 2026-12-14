@@ -1,4 +1,3 @@
-// Synthetic journal claims and predecessor recovery, with Gateway custody.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -89,7 +88,6 @@ if (values.prepare) {
     await journal.drain();
     await closeOpenClawStateDatabaseAsync();
   }
-  // Exclusive offline predecessor: it knows the physical journal, not the turn table.
   if (!launchFlow) {
     const predecessor = new DatabaseSync(resolveOpenClawStateSqlitePath());
     try {

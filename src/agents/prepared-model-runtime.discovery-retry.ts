@@ -6,14 +6,9 @@ import type {
   PreparedModelCatalogRefreshOptions,
 } from "./prepared-model-runtime.types.js";
 
-// Failed discovery keeps saved rows; its catalog owner retries off the read path with capped backoff.
 const FAILED_DISCOVERY_RETRY_MS = 30_000;
 const FAILED_DISCOVERY_RETRY_MAX_MS = 30 * 60_000;
 const MODEL_CATALOG_FOREGROUND_WAIT_MS = 5_000;
-// A picker read relists a live listing once it is this old and its response cache has expired, so
-// a newly launched provider model appears without a restart. The floor keeps short HTTP cache TTLs
-// from renewing inventory on almost every read; a longer TTL still wins, so the
-// relist never re-stamps a cached response as fresh.
 const LIVE_LISTING_MIN_AGE_MS = 15 * 60_000;
 
 export function waitForDiscovery(
@@ -35,7 +30,6 @@ function failedDiscoveryFacts(previous: PreparedModelCatalogProviderFacts | unde
   };
 }
 
-/** A successful live listing keeps its cache deadline, but no less than the listing age floor; a failed one gets a backed-off retry deadline. */
 export function discoveryDeadline(
   failed: boolean | undefined,
   expiresAt: number | undefined,
@@ -49,7 +43,6 @@ export function discoveryDeadline(
     : { expiresAt: Math.max(expiresAt, Date.now() + LIVE_LISTING_MIN_AGE_MS) };
 }
 
-/** Failed renewal retains rows, but replaces a successful deadline with its retry deadline. */
 export function recordFailedDiscovery(
   inventory: PreparedModelCatalogInventory,
   providerIds: Iterable<string> = inventory.providers.keys(),
@@ -64,11 +57,6 @@ export function recordFailedDiscovery(
   return { ...inventory, providers };
 }
 
-/**
- * Keeps one timer at the earliest failed-provider deadline of the current catalog owner.
- * Every settled acquisition re-arms it, so a retry never joins the acquisition that failed.
- * `readIdleInventory` returns nothing while an acquisition is pending.
- */
 export function createFailedDiscoveryRetry(
   retirementSignal: AbortSignal,
   readIdleInventory: () => PreparedModelCatalogInventory | undefined,
@@ -98,14 +86,12 @@ export function createFailedDiscoveryRetry(
           arm();
           return;
         }
-        // The acquisition re-arms when it settles.
         void acquire({ providerIds, refresh: true }).catch(() => undefined);
       },
       Math.max(0, due - Date.now()),
     ).unref();
   };
   retirementSignal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-  // A compatible reload retains failed facts; its new owner resumes their retry.
   arm();
   return arm;
 }

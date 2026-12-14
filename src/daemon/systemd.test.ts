@@ -75,7 +75,6 @@ import {
   startSystemdService,
   stageSystemdService,
   stopSystemdService,
-  uninstallLegacySystemdUnits,
   uninstallSystemdService,
   isSystemUnitActiveAndEnabled,
   uninstallUserSystemdGatewayUnit,
@@ -361,7 +360,6 @@ let testFixtureId = 0;
 beforeEach(() => {
   vi.restoreAllMocks();
   execFileMock.mockReset();
-  // Host-installed system units must not override the fixture's absent-service default.
   vi.spyOn(fs, "access").mockImplementation(async (pathname, mode) => {
     if (/^\/(?:etc|usr\/lib|lib)\/systemd\/system\//.test(pathLikeToString(pathname))) {
       throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
@@ -1672,6 +1670,69 @@ describe("systemd service install and uninstall", () => {
     ]);
   });
 
+  it("disables and removes the installed legacy profile unit", async () => {
+    const { env, unitPath } = await fixture("user");
+    env.OPENCLAW_PROFILE = "work";
+    const name = "openclaw-work.service";
+    const installed = path.join(path.dirname(unitPath), name);
+    await writeUnit(installed, legacyGatewayUnit("2026.6.35"));
+    execFileMock.mockResolvedValue(nativeExit());
+
+    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+    const disable = ["--user", "disable", "--now", name];
+    expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
+    await expectFiles({ [installed]: null });
+  });
+
+  it("removes the manager-reported unit rather than a stale shell-path unit", async () => {
+    const { env, stateDir, unitPath } = await fixture("user");
+    const installed = path.join(stateDir, "custom config/systemd/user", GATEWAY_SERVICE);
+    await writeUnit(installed, "[Service]\nExecStart=/usr/bin/sleep infinity\n");
+    await writeUnit(`${installed}.bak`, "previous definition");
+    await writeUnit(unitPath, "stale shell-path definition");
+    execFileMock.mockImplementation(async (_command, args) =>
+      nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : ""),
+    );
+
+    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+    await expectFiles({ [installed]: null, [`${installed}.bak`]: null });
+    await expect(fs.readFile(unitPath, "utf8")).resolves.toBe("stale shell-path definition");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "removes an authored mask without deleting /dev/null",
+    async () => {
+      const { env, unitPath } = await fixture("user");
+      await fs.symlink("/dev/null", unitPath);
+      execFileMock.mockImplementation(async (_command, args) =>
+        nativeExit(args.includes("--property=FragmentPath") ? "/dev/null\n" : ""),
+      );
+
+      await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+      await expect(fs.lstat(unitPath)).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await fs.stat("/dev/null")).isCharacterDevice()).toBe(true);
+    },
+  );
+
+  it("keeps a shared template when uninstalling one instance", async () => {
+    const { env, unitPath } = await fixture("user");
+    env.OPENCLAW_SYSTEMD_UNIT = "openclaw@prod";
+    const template = path.join(path.dirname(unitPath), "openclaw@.service");
+    await writeUnit(template, "shared template");
+    await writeUnit(`${template}.bak`, "previous shared template");
+    execFileMock.mockImplementation(async (_command, args) =>
+      nativeExit(args.includes("--property=FragmentPath") ? `${template}\n` : ""),
+    );
+
+    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+    await expect(fs.readFile(template, "utf8")).resolves.toBe("shared template");
+    await expect(fs.readFile(`${template}.bak`, "utf8")).resolves.toBe("previous shared template");
+  });
+
   it("refuses to remove the unit when systemctl disable fails", async () => {
     const detail =
       "Failed to disable unit: Access denied.\nUnit openclaw-node.service is not active.";
@@ -1680,6 +1741,9 @@ describe("systemd service install and uninstall", () => {
     await writeUnit(nodeEnvFilePath, "OPENCLAW_GATEWAY_TOKEN=preserved-token\n", 0o600);
     execFileMock
       .mockImplementationOnce(userCommand("status"))
+      .mockImplementationOnce(
+        userCommand("show", "--property=FragmentPath", "--value", NODE_SERVICE),
+      )
       .mockImplementationOnce(userFailure(detail, "disable", "--now", NODE_SERVICE));
 
     const { stdout } = captureOutput();
@@ -1696,6 +1760,9 @@ describe("systemd service install and uninstall", () => {
     const { env } = await fixture("node");
     execFileMock
       .mockImplementationOnce(userCommand("status"))
+      .mockImplementationOnce(
+        userCommand("show", "--property=FragmentPath", "--value", NODE_SERVICE),
+      )
       .mockImplementationOnce(userFailure(detail, "disable", "--now", NODE_SERVICE));
 
     const { write, stdout } = captureOutput();
@@ -1738,7 +1805,11 @@ describe("systemd service install and uninstall", () => {
       } else {
         await fs.writeFile(nodeEnvFilePath, previous, { encoding: "utf8", mode: 0o600 });
       }
-      queueUserCommands(["status"], ["disable", "--now", NODE_SERVICE]);
+      queueUserCommands(
+        ["status"],
+        ["show", "--property=FragmentPath", "--value", NODE_SERVICE],
+        ["disable", "--now", NODE_SERVICE],
+      );
       if (scenario === "unlink-refused") {
         vi.spyOn(fs, "unlink").mockRejectedValueOnce(
           Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
@@ -1780,10 +1851,10 @@ describe("systemd service install and uninstall", () => {
         }
       }
       expect(execFileMock).toHaveBeenCalledTimes(
-        scenario === "unlink-refused" || scenario === "read-refused" ? 2 : 3,
+        scenario === "unlink-refused" || scenario === "read-refused" ? 3 : 4,
       );
       if (scenario !== "unlink-refused" && scenario !== "read-refused") {
-        expectActions("status", "disable", "daemon-reload");
+        expectActions("status", "show", "disable", "daemon-reload");
       }
     },
   );
@@ -1825,60 +1896,6 @@ describe("isSystemUnitActiveAndEnabled", () => {
       expect(execFileMock).toHaveBeenCalledTimes(active ? 1 : 2);
     },
   );
-});
-
-describe("uninstallLegacySystemdUnits", () => {
-  it.each([
-    ["", "EACCES"],
-    [".bak", "EIO"],
-  ])("reports legacy %s inspection failure %s before cleanup", async (suffix, code) => {
-    const env = { HOME: tempDirs.make("openclaw-legacy-inspection-") };
-    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
-    const inspectedPath = `${unitPath}${suffix}`;
-    const definition = "[Unit]\nDescription=Legacy inspection fixture\n";
-    await writeUnit(inspectedPath, definition);
-    const inspectionError = Object.assign(new Error("legacy inspection failed"), { code });
-    vi.spyOn(fs, "access").mockImplementation(async (pathname, mode) => {
-      if (pathLikeToString(pathname) === inspectedPath) {
-        throw inspectionError;
-      }
-      return access(pathname, mode);
-    });
-    execFileMock.mockImplementation(async (_command, args) =>
-      args[0] === "--version"
-        ? nativeExit("systemd 252")
-        : failure("disabled", { stdout: "disabled" }),
-    );
-    const { write, stdout } = captureOutput();
-
-    await expect(uninstallLegacySystemdUnits({ env, stdout })).rejects.toBe(inspectionError);
-    await expect(fs.readFile(inspectedPath, "utf8")).resolves.toBe(definition);
-    expect(write).not.toHaveBeenCalled();
-  });
-
-  it("discovers and removes an orphaned legacy backup", async () => {
-    const tempHomeRoot = tempDirs.make("openclaw-legacy-backup-");
-    const env = { HOME: path.join(tempHomeRoot, "home") };
-    const backupPath = path.join(
-      env.HOME,
-      ".config",
-      "systemd",
-      "user",
-      "clawdbot-gateway.service.bak",
-    );
-    await writeUnit(backupPath, "Environment=OPENCLAW_GATEWAY_TOKEN=legacy-token\n", 0o600);
-    execFileMock.mockImplementation(async (_command, args) =>
-      args[1] === "is-enabled" ? failure("disabled", { stdout: "disabled" }) : nativeExit(),
-    );
-
-    const units = await uninstallLegacySystemdUnits({
-      env,
-      stdout: captureOutput().stdout,
-    });
-
-    expect(units).toMatchObject([{ name: "clawdbot-gateway" }]);
-    await expectFiles({ [backupPath]: null });
-  });
 });
 
 it.each(["absent", "reload-failed"] as const)(

@@ -108,7 +108,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   const inheritedRunId = env[UPDATE_RUN_ID_ENV];
   let admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId);
   const reconcileUnderRepairOwnership = async (repairOwnership: UpdateRecoveryFence) => {
-    // Settle independently: an unresolved sibling must not discard proven progress.
     for (const run of activeRuns) {
       const reconciled = await reconcileAbandonedUpdateRunsAsync(
         { explicit: true, runIds: [run.runId] },
@@ -152,7 +151,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   const validChannel = opts.channel === undefined || normalizeUpdateChannel(opts.channel) !== null;
   let retained: RetainedUpdateCustodyReport | undefined;
   const prepareHandoffRepair = async () => {
-    // Admission keys custody by the canonical installation, not a lexical slot.
     const root = resolveUpdateInstallRoot(await resolveUpdateRoot());
     try {
       const packageLease = await readPackageActivationRepairLease(root);
@@ -171,7 +169,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       if (packageLease || repair || !legacy || !fs.existsSync(legacy)) {
         return repair;
       }
-      // An earlier macOS Gateway's handoff stays in its own store until repaired.
       const store = await prepareManagedHandoffLeaseStore({
         databasePath: legacy,
         serviceManagerEnv: resolveServiceManagerEnv(),
@@ -181,7 +178,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       if (!(error instanceof ManagedHandoffCustodyRetainedError)) {
         throw error;
       }
-      // Retained custody blocks the next update, not this repair's own maintenance.
       retained = reportRetainedUpdateCustody(error.custody, env);
       defaultRuntime.error(`Warning: ${error.message}`);
       return null;
@@ -201,7 +197,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     );
   }
   if (validChannel) {
-    // Repair's claim now owns the installation; fresh admission would be refused.
     const settlement = await settlePendingPackageActivation(
       resolveUpdateInstallRoot(discoveredRoot),
       (settled) => {
@@ -213,8 +208,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
           }${settled.detail ? ` ${settled.detail}` : ""}`,
         );
         if (settled.detail) {
-          // The operation UUID identifies this repair receipt, not the original failed run.
-          // Replaying it after interrupted reporting preserves the original update outcome.
           createUpdateRun(
             {
               runId: settled.operationId,
@@ -234,7 +227,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     if (settlement?.warning) {
       defaultRuntime.error(`Warning: ${settlement.warning}`);
     }
-    // Includes the healthy-history shortcut below; diagnostics never enter this repair path.
     const { repairLegacyGitReleaseLauncher } = await import("../../update/repair-launcher.js");
     const launcher = await repairLegacyGitReleaseLauncher({ root: discoveredRoot, env });
     if (launcher) {
@@ -243,8 +235,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       );
     }
   }
-  // Capture Doctor-visible history before finalization admits its own newer run.
-  // Terminal age limits the shortcut below, not successful repair acknowledgment.
   const recentRuns = listUpdateRuns({ limit: 100 }, options);
   const historicalRuns = recentRuns.filter(
     (run) => isAbandonedUpdateRun(run) && !isAcknowledgedAbandonedUpdateRun(run),
@@ -286,7 +276,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
           ? (await resolveTargetVersion(lastRun.target.tag, timeoutMs, { env })).version
           : (await resolveNpmChannelTag({ channel, timeoutMs, env })).version);
       await assertUpdateRecoveryAdmission(options);
-      // Registry resolution awaited I/O; inspect the installed version again before recording recovery.
       const currentVersion = await readPackageVersion(root);
       const comparison = compareSemverStrings(currentVersion, targetVersion);
       if (comparison !== null && comparison >= 0) {
@@ -323,7 +312,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   }
   const finalizeRepair = async () => {
     try {
-      // Driver death is a historical fact; maintenance completion is acknowledged separately.
       await reconcileAbandonedUpdateRunsAsync({ runIds: recoveryRunIds }, options);
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
@@ -346,7 +334,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     recoveryRuns.some(needsPostCoreRepair) ||
     history.postCoreRuns.length > 0 ||
     history.incomplete ||
-    // Finalization verifies a recorded data-at-risk mark before acknowledging it.
     listUnverifiedDataAtRisk(recentRuns).length > 0
   ) {
     return await finalizeRepair();
@@ -372,8 +359,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     readPackageVersion(root),
     readBuiltGatewayBuildId(root),
   ]);
-  // An old Gateway can remain healthy after the package changed on disk, before
-  // the interrupted updater recorded any post-core work.
   if (
     !gateway.reachable ||
     !expectedVersion ||
@@ -386,8 +371,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     return await finalizeRepair();
   }
 
-  // Health probes await network I/O. Recheck current rows before the ledger's
-  // transaction revalidates each captured run's inactivity and driver identity.
   assertConfigWriteAllowedInCurrentMode({ env });
   const currentRuns = listUpdateRuns({ active: true, limit: 100 }, options);
   const currentAdmission = inspectUpdateRepairDriverAdmission(currentRuns, inheritedRunId);
