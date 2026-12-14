@@ -79,9 +79,13 @@ describe("history media recording", () => {
     ]);
   });
 
-  it.each([undefined, [], [{ path: "https://example.com/a.png", kind: "image" as const }]])(
+  it.each([
+    { unavailableMedia: undefined },
+    { unavailableMedia: [] },
+    { unavailableMedia: [{ path: "https://example.com/a.png", kind: "image" as const }] },
+  ])(
     "preserves readable text and custom fields when deferred media is unavailable: %j",
-    async (unavailableMedia) => {
+    async ({ unavailableMedia }) => {
       class Entry {
         sender = "Alice";
         topic = "schedule";
