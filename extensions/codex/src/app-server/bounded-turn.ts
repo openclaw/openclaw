@@ -227,22 +227,6 @@ async function resolveUserOwnedCodexControlSocket(
   try {
     const namedParent = path.dirname(socket);
     const parent = await fs.realpath(namedParent);
-    for (const start of new Set([namedParent, parent])) {
-      for (let dir = start; ; dir = path.dirname(dir)) {
-        const component = await fs.lstat(dir);
-        if (
-          (component.uid !== uid && component.uid !== 0) ||
-          (!component.isSymbolicLink() &&
-            (!component.isDirectory() ||
-              ((component.mode & 0o022) !== 0 && (component.mode & 0o1000) === 0)))
-        ) {
-          return undefined;
-        }
-        if (dir === path.dirname(dir)) {
-          break;
-        }
-      }
-    }
     const advertised = path.join(parent, path.basename(socket));
     const [root, directory, entry] = await Promise.all([
       fs.lstat(home),
@@ -254,17 +238,38 @@ async function resolveUserOwnedCodexControlSocket(
       root.uid !== uid ||
       (root.mode & 0o022) !== 0 ||
       !directory.isDirectory() ||
+      (directory.uid !== uid && directory.uid !== 0) ||
+      ((directory.mode & 0o022) !== 0 && (directory.mode & 0o1000) === 0) ||
       entry.uid !== uid
     ) {
       return undefined;
     }
     if (entry.isSocket()) {
-      return allowLegacySocket &&
-        directory.uid === uid &&
-        (directory.mode & 0o077) === 0 &&
-        (entry.mode & 0o077) === 0
-        ? advertised
-        : undefined;
+      if (
+        !allowLegacySocket ||
+        directory.uid !== uid ||
+        (directory.mode & 0o077) !== 0 ||
+        (entry.mode & 0o077) !== 0
+      ) {
+        return undefined;
+      }
+      for (const start of new Set([namedParent, parent])) {
+        for (let dir = start; ; dir = path.dirname(dir)) {
+          const component = await fs.lstat(dir);
+          if (
+            (component.uid !== uid && component.uid !== 0) ||
+            (!component.isSymbolicLink() &&
+              (!component.isDirectory() ||
+                ((component.mode & 0o022) !== 0 && (component.mode & 0o1000) === 0)))
+          ) {
+            return undefined;
+          }
+          if (dir === path.dirname(dir)) {
+            break;
+          }
+        }
+      }
+      return advertised;
     }
     if (!entry.isSymbolicLink() || process.geteuid?.() !== uid) {
       return undefined;
@@ -278,7 +283,7 @@ async function resolveUserOwnedCodexControlSocket(
     const daemonDir = path.join(tmp, `codex-daemon-${uid}`);
     const digest = createHash("sha256")
       .update(canonicalParent)
-      .update("/")
+      .update(canonicalParent.at(-1) === 0x2f ? "" : "/")
       .update(path.basename(socket))
       .digest("hex");
     const endpoint = path.join(daemonDir, digest);

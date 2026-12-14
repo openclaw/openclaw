@@ -822,6 +822,8 @@ describe("isolated completion account and daemon ownership", () => {
       "other socket",
       "custom private no-limit",
       "native alias via linked parent",
+      "protected alias beneath shared ancestor",
+      "raw socket beneath shared ancestor",
       "default raw preferred",
       "other home",
       "remote workspace",
@@ -830,7 +832,13 @@ describe("isolated completion account and daemon ownership", () => {
     const home = await fs.mkdtemp("/tmp/c-");
     const server = createServer();
     try {
-      const actualDir = path.join(home, "app-server-control");
+      const sharedAncestor = selection.endsWith("beneath shared ancestor");
+      const shared = path.join(home, "shared");
+      if (sharedAncestor) {
+        await fs.mkdir(shared);
+        await fs.chmod(shared, 0o770);
+      }
+      const actualDir = path.join(sharedAncestor ? shared : home, "app-server-control");
       await fs.mkdir(actualDir, { mode: 0o700 });
       const dir =
         selection === "native alias via linked parent" ? path.join(home, "current") : actualDir;
@@ -841,13 +849,14 @@ describe("isolated completion account and daemon ownership", () => {
         selection === "custom native alias" ||
         selection === "custom sticky alias" ||
         selection === "custom replaceable alias" ||
-        selection === "native alias via linked parent";
-      const socket = path.join(
-        dir,
-        selection === "other socket" || selection === "custom private no-limit" || customAlias
-          ? "other.sock"
-          : "app-server-control.sock",
-      );
+        selection === "native alias via linked parent" ||
+        selection === "protected alias beneath shared ancestor";
+      const configured =
+        selection === "other socket" ||
+        selection === "custom private no-limit" ||
+        sharedAncestor ||
+        customAlias;
+      const socket = path.join(dir, configured ? "other.sock" : "app-server-control.sock");
       const alias =
         selection === "native alias" || customAlias || selection === "wrong-target alias";
       let endpoint = socket;
@@ -862,7 +871,9 @@ describe("isolated completion account and daemon ownership", () => {
             ? 0o1777
             : selection === "custom replaceable alias"
               ? 0o777
-              : 0o755,
+              : sharedAncestor
+                ? 0o700
+                : 0o755,
         );
         const daemonDir = path.join(home, `codex-daemon-${process.geteuid!()}`);
         await fs.mkdir(daemonDir, { mode: 0o700 });
@@ -893,12 +904,7 @@ describe("isolated completion account and daemon ownership", () => {
             appServer: {
               transport: "unix",
               homeScope: "user",
-              url:
-                selection === "other socket" ||
-                selection === "custom private no-limit" ||
-                customAlias
-                  ? `unix://${socket}`
-                  : "unix://",
+              url: configured ? `unix://${socket}` : "unix://",
               ...(selection === "remote workspace" ? { remoteWorkspaceRoot: "/remote" } : {}),
             },
           },
@@ -910,7 +916,8 @@ describe("isolated completion account and daemon ownership", () => {
         selection === "custom native alias" ||
         selection === "custom sticky alias" ||
         selection === "custom private no-limit" ||
-        selection === "native alias via linked parent"
+        selection === "native alias via linked parent" ||
+        selection === "protected alias beneath shared ancestor"
       ) {
         await expect(pending).resolves.toMatchObject({
           assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
