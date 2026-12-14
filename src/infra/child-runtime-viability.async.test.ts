@@ -87,3 +87,40 @@ it("diagnoses a failed launch without synchronous runtime filesystem checks", as
   expect(error).toMatchObject({ code: "EACCES", path: process.execPath });
   expect(calls).toEqual([]);
 });
+
+it("hides the probe console window on the direct probe path", async () => {
+  const directory = directories.make("openclaw-runtime-probe-hide-direct-");
+  const execPath = path.join(directory, "node");
+  await fs.symlink(process.execPath, execPath);
+  vi.mocked(execFile).mockClear();
+  expect((await prepareChildRuntimeViability({ execPath })).publish().available).toBe(true);
+  expect(execFile).toHaveBeenCalledWith(
+    execPath,
+    ["--version"],
+    expect.objectContaining({ windowsHide: true }),
+    expect.any(Function),
+  );
+});
+
+it.skipIf(!supportsSpawnBrokerCommandTransport())(
+  "hides the probe console window on the broker probe path",
+  async () => {
+    const directory = directories.make("openclaw-runtime-probe-hide-broker-");
+    const execPath = path.join(directory, "node");
+    await fs.symlink(process.execPath, execPath);
+    const broker = createSpawnBrokerHost();
+    try {
+      await broker.ready();
+      const probes = vi.spyOn(broker, "spawnExeca");
+      await runWithSpawnBroker(broker, async () => {
+        expect((await prepareChildRuntimeViability({ execPath })).publish().available).toBe(true);
+      });
+      expect(probes).toHaveBeenCalledWith(
+        [execPath, "--version"],
+        expect.objectContaining({ windowsHide: true }),
+      );
+    } finally {
+      await broker.close();
+    }
+  },
+);
