@@ -172,20 +172,35 @@ it("keeps the selected user unit but checks its current system name before write
     `${legacy}.service`,
     `${current}.service`,
   ]);
+  const separate = {
+    programArguments: ["/opt/deployment/wrapper", "gateway"],
+    environment: { ...env, OPENCLAW_STATE_DIR: "/var/lib/separate" },
+    sourcePath: systemPath(current),
+  };
   check.mockResolvedValueOnce();
-  read.mockRejectedValueOnce(new ServiceOwnershipRefusalError("systemd-account-refused"));
+  read.mockResolvedValueOnce(separate);
   await expect(assertNoSystemGatewayOwnership(env)).resolves.toBeUndefined();
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
     ownership: { unitName: `${legacy}.service` },
   });
-  marker(`${current}@gateway`);
+  check.mockResolvedValueOnce();
   read.mockRejectedValueOnce(new ServiceOwnershipRefusalError("systemd-account-refused"));
+  await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
+    reason: "systemd-competing-managers",
+  });
+  check.mockResolvedValueOnce();
+  read.mockResolvedValueOnce({ ...separate, stateIdentityUnverified: true });
+  await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
+    reason: "systemd-competing-managers",
+  });
+  marker(`${current}@gateway`);
+  read.mockResolvedValueOnce({ ...separate, foreignServiceAccount: "other" });
   await expect(findSystemdGatewayInstallation(env, ownership)).resolves.toMatchObject({
     kind: "dueling",
     system: { unitName: `${current}@gateway.service` },
   });
   check.mockResolvedValueOnce();
-  read.mockRejectedValueOnce(new ServiceOwnershipRefusalError("systemd-account-refused"));
+  read.mockResolvedValueOnce({ ...separate, foreignServiceAccount: "other" });
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
     reason: "systemd-competing-managers",
   });

@@ -336,12 +336,14 @@ async function readSystemdGatewayCommand(
   options?: SystemdDiscoveryOptions,
 ): Promise<(GatewayServiceCommandConfig & { environment: GatewayServiceEnv }) | null> {
   let command: GatewayServiceCommandConfig | null;
-  const { onAccountMismatch, ...readOptions } = options ?? {};
+  const { onAccountMismatch, requireExclusiveState, ...readOptions } = options ?? {};
+  const inspectStateIdentity = requireExclusiveState && target.scope === "system";
   try {
     command = await readSystemdServiceExecStart(env, {
       ...readOptions,
       systemdReadTarget: target,
-      requireEffective: true,
+      inspectStateIdentity,
+      requireEffective: !inspectStateIdentity,
     });
   } catch (error) {
     if (findServiceOwnershipRefusal(error)?.reason === "systemd-account-refused") {
@@ -349,9 +351,19 @@ async function readSystemdGatewayCommand(
       if (mismatch) {
         onAccountMismatch?.(mismatch);
       }
-      return null;
+      if (!requireExclusiveState) {
+        return null;
+      }
+      command = null;
+    } else {
+      throw error;
     }
-    throw error;
+  }
+  if (requireExclusiveState && (!command || command.stateIdentityUnverified)) {
+    throw new ServiceOwnershipRefusalError(
+      "systemd-competing-managers",
+      "OpenClaw couldn’t verify whether the Gateway services share state. Check both service definitions before trying again.",
+    );
   }
   if (!command) {
     return null;
@@ -554,6 +566,7 @@ async function systemdUnitsShareInstallation(
       );
     }
     const command = await readSystemdGatewayCommand(env, target, {
+      requireExclusiveState: options?.requireExclusiveState,
       requireLoaded: true,
       timeoutMs: remaining,
     });
@@ -571,9 +584,9 @@ async function systemdUnitsShareInstallation(
     if (identity !== selected) {
       return false;
     }
-    await inspectSystemdGatewayCommandLayout(command);
-    assertCurrent();
     if (!options?.requireExclusiveState) {
+      await inspectSystemdGatewayCommandLayout(command);
+      assertCurrent();
       const commandPort = systemdGatewayCommandPort(command);
       if (port !== undefined && port !== commandPort) {
         return false;
@@ -724,8 +737,9 @@ async function findCompetingSystemGateway(
     if (seen.has(system.unitName)) {
       return false;
     }
+    const competing = await systemdUnitsShareInstallation(env, user, system, options, deadline);
     seen.add(system.unitName);
-    return systemdUnitsShareInstallation(env, user, system, options, deadline);
+    return competing;
   });
 }
 
