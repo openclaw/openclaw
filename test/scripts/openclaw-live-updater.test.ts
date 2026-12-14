@@ -1579,12 +1579,10 @@ console.log(JSON.stringify(result));
     mkdirSync(path.join(mirror, "node_modules"));
     const commands = fakeCommands(mirror);
     let elapsedMs = 0;
-    let proofAttempts = 0;
 
     const output = await run({
       runCommand: commands.runCommand,
       proveGatewayStopped: () => {
-        proofAttempts += 1;
         if (elapsedMs < 12_000) {
           throw new Error("launchd is still releasing the stopped job");
         }
