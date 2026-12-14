@@ -66,6 +66,19 @@ async function selectSettingAction(row: Element, value: "ask" | "reset") {
   flush();
 }
 
+it("keeps the missing connection notice when a single app has a separate ID", async () => {
+  const restoreDialog = installDialogPolyfill();
+  const abort = new AbortController();
+  onTestFinished(() => {
+    abort.abort();
+    restoreDialog();
+  });
+  void showPluginMcpPreview({ name: "workspace", app: { name: "Workboard" } }, abort.signal);
+  const { dialog } = await getRenderedModalDialog(document.body);
+  expect(dialog.textContent).toContain("workspace");
+  expect(dialog.textContent).toContain("Connection details are not included");
+});
+
 it.each([
   "multiple-servers",
   "unavailable-server",

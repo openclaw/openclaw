@@ -12,7 +12,6 @@ export type PluginMcpPreview = NonNullable<
 export function showPluginMcpPreview(server: PluginMcpPreview, signal: AbortSignal): Promise<void> {
   const title = server.app?.name.trim() || server.name;
   const fields = [
-    [t("pluginsPage.mcpDetails.appId"), title !== server.name ? server.name : undefined],
     [
       t("pluginsPage.mcpDetails.endpoint"),
       server.endpointRedacted ? t("pluginsPage.mcpDetails.endpointRedacted") : server.url,
@@ -27,7 +26,10 @@ export function showPluginMcpPreview(server: PluginMcpPreview, signal: AbortSign
     ],
     [t("pluginsPage.mcpDetails.scope"), server.scope],
   ].filter(([, value]) => value);
-  const setup = server.setup;
+  const missingConnection = !fields.length && !server.setup;
+  if (title !== server.name) {
+    fields.unshift([t("pluginsPage.mcpDetails.appId"), server.name]);
+  }
   return withPromiseModalHost<undefined>({ signal, value: undefined }, ({ render, finish }) => {
     render(() => (
       <openclaw-modal-dialog
@@ -65,10 +67,8 @@ export function showPluginMcpPreview(server: PluginMcpPreview, signal: AbortSign
                 </For>
               </dl>
             ) : undefined}
-            {setup ? <p>{setup}</p> : undefined}
-            {!fields.length && !setup ? (
-              <p>{t("pluginsPage.mcpDetails.unavailable")}</p>
-            ) : undefined}
+            {server.setup ? <p>{server.setup}</p> : undefined}
+            {missingConnection ? <p>{t("pluginsPage.mcpDetails.unavailable")}</p> : undefined}
           </div>
         </article>
       </openclaw-modal-dialog>
