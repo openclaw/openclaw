@@ -14,6 +14,7 @@ let estimateRenderedLlmBoundaryTokenPressure: typeof import("./preemptive-compac
 let formatPrePromptPrecheckLog: typeof import("./preemptive-compaction.js").formatPrePromptPrecheckLog;
 let shouldPreemptivelyCompactBeforePrompt: typeof import("./preemptive-compaction.js").shouldPreemptivelyCompactBeforePrompt;
 let resolveProjectedRequestPressure: typeof import("./preemptive-compaction.js").resolveProjectedRequestPressure;
+let resolvePersistedRequestAnchor: typeof import("./preemptive-compaction.js").resolvePersistedRequestAnchor;
 
 beforeAll(async () => {
   vi.resetModules();
@@ -25,6 +26,7 @@ beforeAll(async () => {
     formatPrePromptPrecheckLog,
     shouldPreemptivelyCompactBeforePrompt,
     resolveProjectedRequestPressure,
+    resolvePersistedRequestAnchor,
   } = await import("./preemptive-compaction.js"));
 });
 
@@ -258,6 +260,130 @@ describe("preemptive-compaction", () => {
 
   const verboseHistory =
     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(40);
+
+  it("prices a model-switch request locally instead of another model's measured request", () => {
+    const model = makeProviderModelFixture({
+      id: "gpt-5.5",
+      provider: "openai",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 272_000,
+    });
+    // The view replays the previous model's last reply, measured over its full 257k request.
+    const measured = (provider: string, id: string): AgentMessage =>
+      Object.assign(makeProviderAssistant({ promptTokens: 257_000, totalTokens: 257_100 }), {
+        provider,
+        model: id,
+      });
+    const decide = (reply: AgentMessage) =>
+      shouldPreemptivelyCompactBeforePrompt({
+        messages: [
+          { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+          reply,
+          { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
+        ],
+        model,
+        systemPrompt: "sys",
+        prompt: "",
+        contextTokenBudget: 272_000,
+        reserveTokens: 20_000,
+      });
+
+    const switched = decide(measured("anthropic", "claude-opus-5-5"));
+    expect(switched).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
+    expect(switched.estimatedPromptTokens).toBeLessThan(5_000);
+    expect(decide(measured("openai", "gpt-5.5"))).toMatchObject({
+      pressureSource: "provider_context_usage",
+      route: "compact_only",
+    });
+    // Returning after another model's turn that reported no context usage: this model's own
+    // older measurement saw a different request, so neither scan reuses it.
+    const returning: AgentMessage[] = [
+      { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+      measured("openai", "gpt-5.5"),
+      { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
+      Object.assign(makeUnavailableAssistant({ totalTokens: 4_000 }), {
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+      }),
+      { role: "user", content: "back again", timestamp: timestamp++ } as AgentMessage,
+    ];
+    expect(
+      shouldPreemptivelyCompactBeforePrompt({
+        messages: returning,
+        model,
+        systemPrompt: "sys",
+        prompt: "",
+        contextTokenBudget: 272_000,
+        reserveTokens: 20_000,
+      }),
+    ).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
+    expect(resolvePersistedRequestAnchor(returning, model)).toBeUndefined();
+    // The prompt preflight names only the route, and prices the switch the same way.
+    expect(
+      shouldPreemptivelyCompactBeforePrompt({
+        messages: [
+          { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+          measured("anthropic", "claude-opus-5-5"),
+          { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
+        ],
+        route: { provider: "openai", id: "gpt-5.5" },
+        systemPrompt: "sys",
+        prompt: "",
+        contextTokenBudget: 272_000,
+        reserveTokens: 20_000,
+      }),
+    ).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
+  });
+
+  it.each(["empty", "reasoning"] as const)(
+    "keeps this model's measurement past another model's failed attempt (%s)",
+    (output) => {
+      const model = makeProviderModelFixture({
+        id: "gpt-5.5",
+        provider: "openai",
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        contextWindow: 272_000,
+      });
+      const failed = {
+        role: "assistant",
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        content:
+          output === "reasoning" ? [{ type: "thinking", thinking: "Planning the next step." }] : [],
+        usage: createZeroUsageFixture(),
+        stopReason: "error",
+        errorMessage: "overloaded",
+        timestamp: timestamp++,
+      } as AgentMessage;
+      // Another model was tried and failed before answering; this model answers again.
+      const messages: AgentMessage[] = [
+        { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+        Object.assign(makeProviderAssistant({ promptTokens: 257_000, totalTokens: 257_100 }), {
+          api: "openai-responses",
+          provider: "openai",
+          model: "gpt-5.5",
+        }),
+        { role: "user", content: "keep going", timestamp: timestamp++ } as AgentMessage,
+        failed,
+      ];
+      expect(
+        shouldPreemptivelyCompactBeforePrompt({
+          messages,
+          model,
+          systemPrompt: "sys",
+          prompt: "",
+          contextTokenBudget: 272_000,
+          reserveTokens: 20_000,
+        }),
+      ).toMatchObject({ pressureSource: "provider_context_usage", route: "compact_only" });
+      expect(resolvePersistedRequestAnchor(messages, model)).toMatchObject({
+        contextTokens: 257_100,
+      });
+    },
+  );
 
   it("counts the current system prompt after a provider usage boundary", () => {
     const result = shouldPreemptivelyCompactBeforePrompt({

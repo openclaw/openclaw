@@ -30,7 +30,6 @@ import {
   upsertChannelPairingRequest,
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
-import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
 import { isInboundPathAllowed, kindFromMime } from "openclaw/plugin-sdk/media-runtime";
@@ -221,10 +220,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   const textLimit = resolveTextChunkLimit(cfg, "imessage", accountInfo.accountId);
   const allowFrom = normalizeStringEntries(imessageCfg.allowFrom);
   const configuredGroupAllowFrom = imessageCfg.groupAllowFrom;
-  const groupAllowFrom = normalizeStringEntries(
-    configuredGroupAllowFrom ??
-      (imessageCfg.allowFrom && imessageCfg.allowFrom.length > 0 ? imessageCfg.allowFrom : []),
-  );
+  const groupAllowFrom = normalizeStringEntries(configuredGroupAllowFrom ?? imessageCfg.allowFrom);
   const allowLegacyConversationAllowFromForGroup = configuredGroupAllowFrom == null;
   const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
   const { groupPolicy, providerMissingFallbackApplied } = resolveOpenProviderRuntimeGroupPolicy({
@@ -310,24 +306,16 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   const durableRecoveryCursorRowids = new Set<number>();
   const failedRecoveryCursorRowids = new Set<number>();
 
-  function minSetValue(values: ReadonlySet<number>): number | null {
-    let min: number | null = null;
-    for (const value of values) {
-      min = min === null ? value : Math.min(min, value);
-    }
-    return min;
-  }
-
   async function advanceRecoveryCursorAfterDurableEnqueue(rowid: number): Promise<void> {
     if (catchupCfg.enabled) {
       return;
     }
     failedRecoveryCursorRowids.delete(rowid);
     durableRecoveryCursorRowids.add(rowid);
-    const maxDurableRowid = Math.max(...durableRecoveryCursorRowids);
-    const holdFloor = minSetValue(failedRecoveryCursorRowids);
-    const nextCursorRowid =
-      holdFloor !== null && maxDurableRowid >= holdFloor ? holdFloor - 1 : maxDurableRowid;
+    let nextCursorRowid = Math.max(...durableRecoveryCursorRowids);
+    for (const failedRowid of failedRecoveryCursorRowids) {
+      nextCursorRowid = Math.min(nextCursorRowid, failedRowid - 1);
+    }
 
     if (nextCursorRowid >= 0 && nextCursorRowid > latestAdvancedRecoveryCursorRowid) {
       await advanceIMessageRecoveryCursor(
@@ -404,10 +392,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
               await abandon();
               return;
             }
-            const combined =
-              entries.length === 1
-                ? expectDefined(entries[0], "single iMessage dispatch entry").message
-                : combineIMessagePayloads(entries.map((entry) => entry.message));
+            const combined = combineIMessagePayloads(entries.map((entry) => entry.message));
             await handleMessageNow(combined, admissionLifecycle);
             groupHistory.release(entries, true);
             await settle();
@@ -474,20 +459,23 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       }
       return;
     }
+    await advanceLiveCatchupCursor(cursor, "live");
+  }
+
+  async function advanceLiveCatchupCursor(
+    cursor: { lastSeenMs: number; lastSeenRowid: number },
+    source: "live" | "pending live",
+  ): Promise<void> {
     try {
       await advanceIMessageCatchupCursor(accountInfo.accountId, cursor, catchupCfg);
     } catch (err) {
-      runtime.error?.(`imessage catchup: failed to advance live cursor: ${String(err)}`);
+      runtime.error?.(`imessage catchup: failed to advance ${source} cursor: ${String(err)}`);
     }
   }
 
   async function flushPendingLiveCatchupCursorAdvances(): Promise<void> {
     for (const cursor of pendingLiveCatchupCursorAdvances.splice(0)) {
-      try {
-        await advanceIMessageCatchupCursor(accountInfo.accountId, cursor, catchupCfg);
-      } catch (err) {
-        runtime.error?.(`imessage catchup: failed to advance pending live cursor: ${String(err)}`);
-      }
+      await advanceLiveCatchupCursor(cursor, "pending live");
     }
   }
 
@@ -534,14 +522,9 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   }
 
   async function handleMessageNow(
-    rawMessage: IMessagePayload,
+    message: IMessagePayload,
     ingressLifecycle?: IMessageIngressLifecycle,
   ) {
-    const message = await repairMessageConversationAnchor(rawMessage);
-    if (!message) {
-      return;
-    }
-
     const pollFoldAtMs = message.created_at ? Date.parse(message.created_at) : Number.NaN;
     if (message.poll) {
       pollCommentFolder.rememberPoll(message.guid, pollFoldAtMs, message.sender);
@@ -643,10 +626,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     }
 
     if (decision.kind === "pairing") {
-      const sender = (message.sender ?? "").trim();
-      if (!sender) {
-        return;
-      }
       await createChannelPairingChallengeIssuer({
         channel: "imessage",
         accountId: accountInfo.accountId,
@@ -668,7 +647,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           logVerbose(`imessage pairing request sender=${decision.senderId}`);
         },
         sendPairingReply: async (text) => {
-          await sendMessageIMessage(sender, text, {
+          await sendMessageIMessage(senderForKey, text, {
             config: cfg,
             client: getActiveClient(),
             maxBytes: mediaMaxBytes,
@@ -707,10 +686,8 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     const privateApiStatus = await probeIMessagePrivateApi(cliPath, probeTimeoutMs);
     const supportsTyping = imessageRpcSupportsMethod(privateApiStatus, "typing");
     const supportsRead = imessageRpcSupportsMethod(privateApiStatus, "read");
-    if (privateApiStatus.available) {
-      if (!supportsTyping || !supportsRead) {
-        warnIfImsgUpgradeNeeded.fireOnce(privateApiStatus.rpcMethods, runtime);
-      }
+    if (privateApiStatus.available && (!supportsTyping || !supportsRead)) {
+      warnIfImsgUpgradeNeeded.fireOnce(privateApiStatus.rpcMethods, runtime);
     }
     const configuredTypingMode =
       resolveAgentConfig(cfg, decision.route.agentId)?.typingMode ??
@@ -792,7 +769,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         })
       : 0;
     const dmHistory =
-      !decision.isGroup && dmHistoryLimit > 0 && !previousTimestamp
+      dmHistoryLimit > 0 && !previousTimestamp
         ? await resolveIMessageDmHistoryContext({
             client: getActiveClient(),
             message,
@@ -865,10 +842,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           : undefined,
     });
 
-    const dispatcherOptions = {
-      ...replyPipeline,
-      humanDelay: resolveHumanDelayConfig(cfg, decision.route.agentId),
-    };
     const delivery: ChannelInboundTurnPlan["delivery"] = {
       durable: ctxPayload.To
         ? {
@@ -988,7 +961,8 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           },
           delivery,
           dispatcherOptions: {
-            ...dispatcherOptions,
+            ...replyPipeline,
+            humanDelay: resolveHumanDelayConfig(cfg, decision.route.agentId),
             onSettled: () => stopEarlyDirectTyping?.(),
           },
           replyOptions: {
@@ -1141,9 +1115,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     },
   });
 
-  if (opts.abortSignal?.aborted) {
-    return;
-  }
   const abort = opts.abortSignal;
 
   for (let attempt = 1; attempt <= WATCH_SUBSCRIBE_MAX_ATTEMPTS; attempt++) {
