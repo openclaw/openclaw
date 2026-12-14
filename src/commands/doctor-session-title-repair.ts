@@ -54,24 +54,29 @@ function readLegacySessionTitle(
     if (head.totalMessages !== totalMessages || head.events.length !== head.scannedMessages) {
       return undefined;
     }
+    let firstInput: { legacyWakeTitle?: string } | undefined;
     for (const event of head.events) {
       const message = asOptionalRecord(asOptionalRecord(event.event)?.message);
+      const input = projectSessionDisplayMessage(message, { view: "model-context" });
+      if (input?.role !== "user") {
+        continue;
+      }
+      const provenance = normalizeInputProvenance(message?.provenance);
+      if (provenance?.kind === "inter_session") {
+        continue;
+      }
+      firstInput ??= {
+        legacyWakeTitle:
+          provenance?.kind === "external_user"
+            ? undefined
+            : legacyWakeTitleByPrompt.get(input.text),
+      };
       const projected = projectSessionDisplayMessage(message);
       if (projected?.role === "user") {
-        const provenance = normalizeInputProvenance(message?.provenance);
-        if (provenance?.kind === "inter_session") {
-          continue;
-        }
-        return {
-          displayName: deriveGoalSessionTitle(projected.text) || undefined,
-          legacyWakeTitle:
-            provenance?.kind === "external_user"
-              ? undefined
-              : legacyWakeTitleByPrompt.get(projected.text),
-        };
+        return { ...firstInput, displayName: deriveGoalSessionTitle(projected.text) || undefined };
       }
     }
-    return undefined;
+    return firstInput;
   } catch (error) {
     if (
       isSessionTranscriptProjectionUnavailableError(error) ||
