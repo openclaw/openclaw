@@ -337,7 +337,7 @@ struct ChatMarkdownRenderer: View {
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
                 .accessibilityAddTraits(.isHeader)
         case let .code(code):
-            ChatCodeBlockView(block: code, bodyScale: self.typography.bodyScale)
+            ChatCodeBlockView(block: code, context: self.context, typography: self.typography)
         case let .math(math):
             ChatMathBlockView(block: math, textColor: self.textColor, bodyScale: self.typography.bodyScale)
         case let .table(table):
