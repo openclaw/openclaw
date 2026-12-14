@@ -213,18 +213,18 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
-  it.each(["block veto", "final veto", "added caption"])(
+  it.each(["block veto", "final veto", "added caption", "rewritten caption"])(
     "keeps approved parts independent with %s",
     async (mode) => {
       const veto = { status: "rejected" as const };
-      const caption = mode === "added caption";
+      const caption = mode.endsWith("caption");
       await runFlow({
         ...topic,
         reply: {
           ...visibleReply("Done"),
           streamedParts: [
             {
-              sourceText: "",
+              sourceText: mode === "rewritten caption" ? "Original" : "",
               mediaUrls: [file],
               approvedText: caption ? "Log" : undefined,
               delivery: mode === "block veto" ? veto : undefined,
@@ -248,21 +248,90 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
-  it("keeps a hook-removed caption out of a file retry after a media block", async () => {
+  it.each(["split", "revised"])(
+    "subtracts a confirmed stream prefix from %s finals",
+    async (mode) => {
+      await runFlow({
+        ...topic,
+        reply: {
+          ...visibleReply("alpha beta"),
+          streamedParts: [{ sourceText: "alpha", mediaUrls: [], delivery: sent }],
+          finalParts:
+            mode === "split" ? [{ text: "alpha" }, { text: "beta" }] : [{ text: "alpha revised" }],
+        },
+      });
+      expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject([
+        { params: { message: mode === "split" ? "beta" : "revised" } },
+      ]);
+    },
+  );
+
+  it("keeps a replaced attachment out of terminal recovery", async () => {
+    const remaining = "https://example.org/other.png";
     await runFlow({
       ...topic,
       reply: {
-        ...visibleReply("Removed caption"),
+        ...visibleReply("done\nMEDIA:" + file + "\nMEDIA:" + remaining),
         streamedParts: [
-          { sourceText: "", mediaUrls: ["https://example.org/preview.png"], delivery: sent },
+          {
+            sourceText: "done",
+            mediaUrls: ["https://example.org/new.png"],
+            sourceMediaUrls: [file],
+            delivery: sent,
+          },
         ],
-        finalParts: [{ text: "", mediaUrls: [file] }],
       },
     });
     expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject([
-      { params: { message: "", mediaUrls: [file] } },
+      { params: { mediaUrls: [remaining] } },
     ]);
   });
+
+  it("limits a stream veto to the matching occurrence", async () => {
+    const rejected = { status: "rejected" as const };
+    await runFlow({
+      ...topic,
+      reply: {
+        status: "ok",
+        terminalReply: { disposition: "empty" },
+        streamedParts: [
+          { sourceText: "", mediaUrls: [file], delivery: rejected },
+          { sourceText: "", mediaUrls: [file] },
+        ],
+      },
+    });
+    await runFlow({
+      ...topic,
+      reply: {
+        ...visibleReply("Finished"),
+        streamedParts: [{ sourceText: "Checking", mediaUrls: [], delivery: rejected }],
+        finalParts: [{ text: "Finished" }],
+      },
+    });
+    expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject([
+      { mediaUrls: [file] },
+      { message: "Finished" },
+    ]);
+  });
+
+  it.each([true, false])(
+    "keeps a removed caption out of a file retry (preview %s)",
+    async (preview) => {
+      await runFlow({
+        ...topic,
+        reply: {
+          ...visibleReply("Removed caption"),
+          streamedParts: preview
+            ? [{ sourceText: "", mediaUrls: ["https://example.org/preview.png"], delivery: sent }]
+            : [],
+          finalParts: [{ text: "", mediaUrls: [file] }],
+        },
+      });
+      expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject([
+        { params: { message: "", mediaUrls: [file] } },
+      ]);
+    },
+  );
 
   it("keeps an accepted or vetoed stream prefix out of an eligible final retry", async () => {
     const text = "alpha beta";

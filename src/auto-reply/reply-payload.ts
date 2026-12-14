@@ -242,6 +242,7 @@ export type ReplyPayloadMetadata = {
   precedingInputAnswer?: true;
   blockSourceText?: string;
   blockTextBeforeHook?: string;
+  blockMediaBeforeHook?: string[];
   blockSourceRange?: readonly [start: number, end: number];
   streamedSourceBoundary?: true;
   blockReplySources?: readonly BlockReplySource[];

@@ -15,6 +15,7 @@ export type FollowupReplyPart = {
 export type FollowupStreamedPart = {
   sourceText: string | { length: number; digest: string };
   approvedText?: string;
+  sourceMediaUrls?: string[];
   audioAsVoice?: boolean;
   assistantMessageIndex?: number;
   assistantMessageStartIndex?: number;

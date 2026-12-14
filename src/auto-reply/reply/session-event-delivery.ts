@@ -65,6 +65,7 @@ function createRetainedAnswer() {
         sourceText: removed ? suppressedText(original) : hasText || sourceText ? original : "",
         ...(removed || (hasText && original !== text) ? { approvedText: removed ? "" : text } : {}),
         audioAsVoice: payload.audioAsVoice,
+        sourceMediaUrls: metadata?.blockMediaBeforeHook,
         assistantMessageIndex: metadata?.assistantMessageIndex,
         assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
         mediaUrls,
