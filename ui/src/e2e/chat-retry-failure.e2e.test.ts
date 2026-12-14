@@ -1286,12 +1286,13 @@ suite.define(() => {
     });
   });
 
-  it.each(["continue", "expire", "same provider"] as const)(
-    "offers immediate recovery only on a confirmed replacement route before reset: %s",
+  it.each(["continue", "expire", "same provider", "no reset"] as const)(
+    "offers immediate recovery only on a confirmed replacement route during a limit: %s",
     async (finish) => {
       await suite.withPage({ locale: "en-US" }, async ({ page }) => {
         const now = Date.parse("2026-12-10T14:00:00Z");
         const resetAt = now + 30 * 60_000;
+        const knownReset = finish !== "no reset";
         await page.clock.install({ time: now });
         const limited = { modelProvider: "fixture", model: "example" };
         const sibling = { modelProvider: "fixture", model: "example-small" };
@@ -1329,18 +1330,19 @@ suite.define(() => {
           provider: limited.modelProvider,
           model: limited.model,
           failoverReason: "rate_limit",
-          rateLimitResetAt: resetAt,
+          ...(knownReset ? { rateLimitResetAt: resetAt } : {}),
         };
         const failed = { ...row, updatedAt: now, status: "failed", lastRunId: runId };
         await gateway.setSessionsListResponse({ sessions: [{ ...failed, ...limited }] });
-        await gateway.setHistoryMessages([
+        const historyMessages = [
           message("user", prompt, now - 2, ["input", 1, runId]),
           message("assistant", partial, now - 1, ["partial", 2, runId]),
           message("custom", summary, now, ["failure", 3, runId], {
             customType: "run-failed-before-reply",
             openclawRunError: { runId, summary, cause },
           }),
-        ]);
+        ];
+        await gateway.setHistoryMessages(historyMessages);
         await chat(gateway, runId, "error", { errorMessage: summary, errorDetail: cause });
         const failure = page.locator(".chat-run-failure-row");
         const picker = failure.getByRole("button", { name: "Choose another model", exact: true });
@@ -1354,6 +1356,13 @@ suite.define(() => {
             expect.stringMatching(/^Try at /),
           ]);
           expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
+        };
+        const onLimitedProvider = async () => {
+          if (knownReset) {
+            await scheduled();
+          } else {
+            await expect.poll(() => actions.allTextContents()).toEqual(["Choose another model"]);
+          }
         };
         const select = async (model: typeof limited) => {
           const ref = model.modelProvider + "/" + model.model;
@@ -1379,20 +1388,31 @@ suite.define(() => {
             )
             .toBe(ref);
         };
-        await scheduled();
-        await offer.click();
+        await onLimitedProvider();
         const cancel = failure.getByRole("button", { name: "Cancel", exact: true });
-        await cancel.waitFor();
-        await openChatModelPicker(page);
+        if (knownReset) {
+          await offer.click();
+          await cancel.waitFor();
+          await openChatModelPicker(page);
+        } else {
+          await picker.click();
+          await select(sibling);
+          await onLimitedProvider();
+          await picker.click();
+        }
         const sameProvider = finish === "same provider";
         await select(sameProvider ? sibling : alternate);
         expect(await cancel.count()).toBe(0);
-        if (!sameProvider) {
+        if (knownReset && !sameProvider) {
           await proceed.waitFor();
         }
         if (finish !== "expire" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await failure.locator(".chat-run-failure__description").waitFor();
-          const prefix = sameProvider ? "same-provider-" : "confirmed-route-";
+          const prefix = !knownReset
+            ? "no-reset-"
+            : sameProvider
+              ? "same-provider-"
+              : "confirmed-route-";
           for (const width of [1280, 320]) {
             const frame = await takeControlUiScreenshotFrame(page, failure, [failure], {
               viewport: { width, height: 900 },
@@ -1404,7 +1424,11 @@ suite.define(() => {
         }
         const assertContinuation = async () => {
           expect(await gateway.waitForRequest("chat.send", { after: 1 })).toMatchObject({
-            params: { idempotencyKey: "retry:" + runId },
+            params: {
+              idempotencyKey: "retry:" + runId,
+              message:
+                "Continue from where you stopped. Check which actions already completed before retrying anything.",
+            },
           });
           await failure.waitFor({ state: "detached" });
           await paragraph(page, partial).waitFor();
@@ -1423,11 +1447,13 @@ suite.define(() => {
           await assertContinuation();
           return;
         }
-        expect(await actions.allTextContents()).toEqual(["Choose another model", "Continue"]);
+        await expect
+          .poll(() => actions.allTextContents())
+          .toEqual(["Choose another model", "Continue"]);
         expect(await proceed.evaluate((button) => button.classList.contains("primary"))).toBe(true);
         await picker.click();
         await select(limited);
-        await scheduled();
+        await onLimitedProvider();
         await picker.click();
         await select(alternate);
         await proceed.waitFor();
@@ -1445,6 +1471,22 @@ suite.define(() => {
         if (finish === "continue") {
           await page.clock.fastForward(30 * 60_000 + 1_000);
           expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+        } else if (!knownReset) {
+          await gateway.resolveDeferred("chat.send", {
+            __mockError: { code: "INVALID_REQUEST", message: "Synthetic pre-admission rejection" },
+          });
+          const outgoing = page.locator('.chat-send-status[data-send-state="failed"]');
+          await outgoing.getByText("Not sent", { exact: true }).waitFor();
+          expect(await failure.count()).toBe(0);
+          await outgoing.getByRole("button", { name: "Discard", exact: true }).click();
+          await outgoing.waitFor({ state: "detached" });
+          expect(await failure.count()).toBe(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+          await gateway.setMethodResponse("chat.history", { messages: historyMessages });
+          await page.reload();
+          await paragraph(page, partial).waitFor();
+          expect(await failure.count()).toBe(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         }
       });
     },

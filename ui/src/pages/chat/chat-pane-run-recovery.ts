@@ -145,10 +145,7 @@ export function createChatPaneRunRecoveryActions(
     if (cause.failoverReason === "billing") {
       return canContinueBillingFailure(notice, options.readConfirmedModel?.());
     }
-    if (cause.rateLimitResetAt === undefined) {
-      return false;
-    }
-    if (cause.rateLimitResetAt <= Date.now()) {
+    if (cause.rateLimitResetAt !== undefined && cause.rateLimitResetAt <= Date.now()) {
       return true;
     }
     const route = options.readConfirmedModel?.();

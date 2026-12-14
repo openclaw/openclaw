@@ -53,45 +53,53 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("only offers the model chooser when the rate-limit deadline is unknown", () => {
-  const choose = vi.fn();
-  const send = vi.fn(async () => {});
-  const recovery = createChatPaneRunRecoveryActions(
-    {
-      sessionKey: "session-a",
-      connected: true,
-      chatRunId: null,
-      chatSending: false,
-      handleSendChat: send,
-    },
-    {
-      canSend: true,
-      isCurrent: () => true,
-      latestFailedRunId: () => "run-a",
-      canContinue: () => true,
-      openFailureModelPicker: choose,
-      readConfirmedModel: () => ({ modelProvider: "alternate", model: "other" }),
-    },
-  );
-  const base = failure("Rate limited");
-  const item = {
-    ...base,
-    runError: {
-      ...base.runError,
-      cause: { provider: "acme", model: "large", failoverReason: "rate_limit" },
-    },
-  };
-  drawNotice(item, { ...recovery, failureActionsRunId: "run-a" });
-  const actions = [...container.querySelectorAll(".chat-run-failure__action")];
-  expect(actions.map((action) => action.textContent)).toEqual(["Choose another model"]);
-  expect(actions[0]?.matches(".btn.primary")).toBe(true);
-  expect(actions[0]?.querySelector("svg")).toBeNull();
-  part("action")?.click();
-  expect(choose).toHaveBeenCalledExactlyOnceWith();
-  expect(send).not.toHaveBeenCalled();
-  drawNotice(item, { ...recovery, failureActionsRunId: "run-b" });
-  expect(part("actions")).toBeNull();
-});
+it.each([false, true])(
+  "offers Continue without a rate-limit deadline only on a confirmed replacement (confirmed: %s)",
+  (confirmed) => {
+    const choose = vi.fn();
+    const send = vi.fn(async () => {});
+    const recovery = createChatPaneRunRecoveryActions(
+      {
+        sessionKey: "session-a",
+        connected: true,
+        chatRunId: null,
+        chatSending: false,
+        handleSendChat: send,
+      },
+      {
+        canSend: true,
+        isCurrent: () => true,
+        latestFailedRunId: () => "run-a",
+        canContinue: () => true,
+        openFailureModelPicker: choose,
+        readConfirmedModel: () =>
+          confirmed ? { modelProvider: "alternate", model: "other" } : undefined,
+      },
+    );
+    const base = failure("Rate limited");
+    const item = {
+      ...base,
+      runError: {
+        ...base.runError,
+        cause: { provider: "acme", model: "large", failoverReason: "rate_limit" },
+      },
+    };
+    drawNotice(item, { ...recovery, failureActionsRunId: "run-a" });
+    const actions = [...container.querySelectorAll(".chat-run-failure__action")];
+    expect(actions.map((action) => action.textContent)).toEqual(
+      confirmed ? ["Choose another model", "Continue"] : ["Choose another model"],
+    );
+    expect(actions.map((action) => action.matches(".btn.primary"))).toEqual(
+      confirmed ? [false, true] : [true],
+    );
+    expect(actions[0]?.querySelector("svg")).toBeNull();
+    part("action")?.click();
+    expect(choose).toHaveBeenCalledExactlyOnceWith();
+    expect(send).not.toHaveBeenCalled();
+    drawNotice(item, { ...recovery, failureActionsRunId: "run-b" });
+    expect(part("actions")).toBeNull();
+  },
+);
 
 it("offers the existing model picker for the provider-app-only free tier only when available", () => {
   const choose = vi.fn();

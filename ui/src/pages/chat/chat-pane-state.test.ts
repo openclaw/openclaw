@@ -416,9 +416,13 @@ describe("SessionParticipationTracker", () => {
 });
 
 describe("failed run recovery actions", () => {
-  it.each(["rate_limit", "billing"])(
-    "continues a %s failure after a confirmed provider change and an explicit current click",
-    (failoverReason) => {
+  it.each([
+    { failoverReason: "rate_limit", hasReset: true },
+    { failoverReason: "rate_limit", hasReset: false },
+    { failoverReason: "billing", hasReset: false },
+  ])(
+    "continues $failoverReason (reset: $hasReset) after confirmed switch and explicit current click",
+    ({ failoverReason, hasReset }) => {
       const state = {
         sessionKey: "session-a",
         connected: true,
@@ -434,7 +438,7 @@ describe("failed run recovery actions", () => {
           provider: "openai",
           model: "large",
           failoverReason,
-          rateLimitResetAt: Date.now() + 60_000,
+          ...(hasReset ? { rateLimitResetAt: Date.now() + 60_000 } : {}),
         },
       };
       let modelProvider = "openai";
@@ -456,6 +460,10 @@ describe("failed run recovery actions", () => {
       expect(action()).toBeUndefined();
       modelProvider = " OpenAI-Codex ";
       expect(action()).toBeUndefined();
+      if (failoverReason === "rate_limit") {
+        modelProvider = " ";
+        expect(action()).toBeUndefined();
+      }
       modelProvider = "alternate";
       model = undefined;
       expect(action()).toBeUndefined();
