@@ -46,6 +46,7 @@ const storedRow = () =>
 const download = async (name?: string) =>
   (await saveMediaBuffer(Buffer.from("jpeg"), "image/jpeg", "inbound", undefined, name)).path;
 type Media = { path: string; url?: string; contentType: string; workspaceDir?: string };
+type MediaFact = Media | { kind: "image" | "video" };
 const photo = (location: string): Media => ({
   path: location,
   url: location,
@@ -80,7 +81,7 @@ afterEach(async () => {
 });
 
 // Mirrors get-reply-run-execute for a durable channel turn; each delivery mints a run.
-const attempt = (runId: string, media?: Media[], text = "what is in this photo?") => {
+const attempt = (runId: string, media?: MediaFact[], text = "what is in this photo?") => {
   const recorder = createUserTurnTranscriptRecorder({
     reclaimCancelledSourceTurn: true,
     target: () => ({ ...scope(), sessionEntry: { sessionId, updatedAt: 1 } }),
@@ -88,7 +89,7 @@ const attempt = (runId: string, media?: Media[], text = "what is in this photo?"
   });
   return { recorder, stage: () => recorder.stageApproved!({ runId, assertCurrent: () => {} }) };
 };
-const failFirstAppend = async (media?: Media[], endCause?: "user-stop") => {
+const failFirstAppend = async (media?: MediaFact[], endCause?: "user-stop") => {
   const original = attempt("ingress-attempt-1", media);
   expect(await original.stage()).toBe(true);
   transcriptFault.enable();
@@ -103,7 +104,7 @@ const failFirstAppend = async (media?: Media[], endCause?: "user-stop") => {
   }
   return storedRow();
 };
-const answer = async (media?: Media[]) => {
+const answer = async (media?: MediaFact[]) => {
   const redelivery = attempt("ingress-attempt-2", media);
   expect(await redelivery.stage()).toBe(true);
   return redelivery;
@@ -150,6 +151,30 @@ it.each([
     ]);
   },
 );
+
+it("preserves an unchanged kind-only quote alongside a redownloaded photo", async () => {
+  const first = await saved();
+  const quote = { kind: "image" } as const;
+  const receipt = await failFirstAppend([first, quote]);
+  const retry = await saved();
+  expect(retry.path).not.toBe(first.path);
+  await expect(attempt("ingress-attempt-2", [retry, { kind: "video" }]).stage()).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  expect(storedRow()).toEqual(receipt);
+
+  const redelivery = await answer([retry, quote]);
+  expect(storedRow()).toEqual({ ...receipt, run_id: "ingress-attempt-2", state: "queued" });
+  await redelivery.recorder.persistApproved();
+  await settleUserTurnPendingInput(redelivery.recorder);
+
+  expect((await listSessionPendingInputs(scope())).items).toEqual([]);
+  expect(
+    (await loadTranscriptEvents(scope())).filter(
+      (event) => isRecord(event) && event.type === "message",
+    ),
+  ).toMatchObject([{ message: { __openclaw: { media: [first, quote] } } }]);
+});
 
 it("refuses a redelivery whose source input differs from the accepted attempt", async () => {
   const receipt = await failFirstAppend([await saved("holiday.jpg")]);

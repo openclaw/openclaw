@@ -134,16 +134,16 @@ export function matchRedeliveredSourceTurnMedia(
   for (const [index, entry] of retryMedia.entries()) {
     const retry = asOptionalRecord(entry);
     const original = asOptionalRecord(acceptedMedia[index]);
+    if (!retry || !original) {
+      return undefined;
+    }
+    if (retry.path === original.path && retry.url === original.url) {
+      media.push(retry);
+      continue;
+    }
     const incoming = readGeneratedInboundMediaId(retry);
     const saved = readGeneratedInboundMediaId(original);
-    if (
-      !retry ||
-      !original ||
-      !incoming ||
-      !saved ||
-      incoming.name !== saved.name ||
-      incoming.ext !== saved.ext
-    ) {
+    if (!incoming || !saved || incoming.name !== saved.name || incoming.ext !== saved.ext) {
       return undefined;
     }
     media.push({ ...retry, path: original.path, ...("url" in retry && { url: original.url }) });
