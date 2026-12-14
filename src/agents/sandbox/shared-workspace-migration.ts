@@ -415,6 +415,17 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           }
         }
       }
+      if (
+        params.cfg.workspaceAccess === "ro" &&
+        ownerConfig?.workspaceAccess === "ro" &&
+        layoutOwner?.entry.sessionKey === params.scopeKey
+      ) {
+        intentionalSources.push({
+          source: daemonSource(requestedWorkspace),
+          destination: SANDBOX_AGENT_WORKSPACE_MOUNT,
+          readOnly: true,
+        });
+      }
       // Browser images keep their image workdir, so inspect all mounts
       // rather than infer the legacy workspace from Config.WorkingDir.
       if (

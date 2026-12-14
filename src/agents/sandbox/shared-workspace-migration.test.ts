@@ -706,6 +706,7 @@ it("detects a historical shared mount within the current namespace root", async 
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   const historicalRoot = generatedDirectory();
+  await fs.mkdir(historicalRoot, { recursive: true });
   mounts[0]!.Source = historicalRoot;
   await registerLegacy("shared", "docker", false, { workspaceDir: historicalRoot });
   await expect(prepare()).rejects.toThrow("physical generation is not recorded");
@@ -807,6 +808,7 @@ it("preserves an expressly configured legacy custom bind", async () => {
     agentId: "private",
     workspaceDir: agentWorkspace,
   }).scopeKey;
+  await fs.mkdir(generatedDirectory(), { recursive: true });
   await registerLegacy(scopeKey, "docker", false, { workspaceDir: generatedDirectory() });
   config.agents!.defaults!.sandbox!.docker = { binds: [`${root}:/intentional-share`] };
   mounts = [
@@ -827,6 +829,8 @@ it("reopens its own legacy workspace with protected skill submounts", async () =
     agentId: "private",
     workspaceDir: agentWorkspace,
   });
+  await fs.mkdir(path.join(layout.workspaceDir, ".agents", "skills"), { recursive: true });
+  await fs.mkdir(path.join(layout.workspaceDir, "skills"), { recursive: true });
   await registerLegacy(layout.scopeKey, "docker", false, { workspaceDir: layout.workspaceDir });
   mounts = [
     { Type: "bind", Source: layout.workspaceDir, Destination: "/workspace", RW: true },
