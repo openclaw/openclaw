@@ -101,7 +101,7 @@ export async function writeSharedWorkspaceMigration(
 }
 
 export async function readSharedWorkspaceMigrations(
-  rootDir: string,
+  rootDir?: string,
 ): Promise<SharedWorkspaceMigration[]> {
   const context = captureOpenClawStateReadWorkerContext();
   const reply = await executeExistingOpenClawStateRead(

@@ -505,3 +505,21 @@ it.each(["docker", "podman"] as const)(
     expect((await readRegistry()).entries).toEqual([]);
   },
 );
+
+it("resumes a removed generation after the configured workspace root changes", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
+    async ({ migration, recovered, remove }) => {
+      await recovered({ ...migration, phase: "recovered", files: [] });
+      await remove();
+      throw new Error("interrupted after physical removal");
+    },
+  );
+  await expect(prepare()).rejects.toThrow("interrupted after physical removal");
+  config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "replacement-root");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
+  expect((await readRegistry()).entries).toEqual([]);
+});

@@ -75,7 +75,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
   guard?: WorkspaceStateGuard;
 }): Promise<void> {
   const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
-  const pending = await readSharedWorkspaceMigrations(canonicalRoot);
+  const pending = await readSharedWorkspaceMigrations();
   const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
   params.assertCurrent();
   // Registry workspace paths preserve original recovery custody across config
@@ -192,7 +192,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         runtime,
         engine,
         id: migration.id,
-        rootDir: canonicalRoot,
+        rootDir: migration.rootDir,
         guard: params.guard,
         assertCurrent: params.assertCurrent,
         pending: migration,

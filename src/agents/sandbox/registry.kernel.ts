@@ -596,7 +596,7 @@ export function writeSharedWorkspaceMigrationInDatabase(
 
 export const sandboxRegistryReadOperations = {
   "sandboxRegistry.workspaceMigrations": (
-    { rootDir }: { rootDir: string },
+    { rootDir }: { rootDir?: string },
     db: EngineConnection,
   ) => ({
     type: "sandboxRegistry.workspaceMigrations" as const,
@@ -606,7 +606,7 @@ export const sandboxRegistryReadOperations = {
         .selectFrom("migration_sources")
         .select("report_json")
         .where("migration_kind", "=", SHARED_WORKSPACE_MIGRATION_KIND)
-        .where("source_path", "=", rootDir)
+        .$if(rootDir !== undefined, (query) => query.where("source_path", "=", rootDir!))
         .where("status", "!=", "completed"),
     ).rows.map((row) => parseSharedWorkspaceMigration(row.report_json)),
   }),
