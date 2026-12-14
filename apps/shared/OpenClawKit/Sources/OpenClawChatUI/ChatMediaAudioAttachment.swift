@@ -52,10 +52,10 @@ struct ChatMediaAudioAttachment: View {
 
     @ViewBuilder private var content: some View {
         #if os(iOS)
-        let allowed = self.playbackAllowed()
+        let blocked = !self.playbackAllowed() && !self.isUnavailable
         VStack(alignment: .leading, spacing: 6) {
-            self.row.disabled(!allowed)
-            if !allowed {
+            self.row.disabled(blocked)
+            if blocked {
                 Text(String(localized: "Available after Talk mode or voice input finishes."))
                     .font(OpenClawChatTypography.caption)
                     .foregroundStyle(.secondary)
@@ -65,6 +65,16 @@ struct ChatMediaAudioAttachment: View {
         self.row
         #endif
     }
+
+    #if os(iOS)
+    private var isUnavailable: Bool {
+        switch self.state {
+        case .unavailable: true
+        case let .loaded(player): player.isUnavailable
+        default: false
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var row: some View {
