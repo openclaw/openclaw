@@ -110,6 +110,11 @@ export function placeChatInputs(
   );
   const acceptedKeys = new Map(blocks.map((block) => [block.items[0]!.key, block]));
   const historyItems = new Map<string, ChatItem>();
+  let lookupTurn: ReturnType<typeof createRunTurnLookup> | undefined;
+  const nextTurn = (runId: string) => {
+    lookupTurn ??= createRunTurnLookup(items);
+    return lookupTurn(runId)?.beforeKey;
+  };
   let turnEnd: number | undefined;
   for (const [index, item] of items.entries()) {
     if (
@@ -120,7 +125,7 @@ export function placeChatInputs(
       readSessionMessageIdentity(item.message)?.sendId !== currentRunId
     ) {
       if (turnEnd === undefined) {
-        const before = createRunTurnLookup(items)(currentRunId)?.beforeKey;
+        const before = nextTurn(currentRunId);
         turnEnd =
           before && historyItems.has(before) ? items.findIndex((row) => row.key === before) : -1;
       }
@@ -143,7 +148,11 @@ export function placeChatInputs(
       (key) => historicalKeys.has(key) || acceptedKeys.has(key),
     );
     for (const block of blocks) {
-      block.beforeKey = followingChatInput(block.items[0]!.key, block.targetRunId);
+      const key = block.items[0]!.key;
+      block.beforeKey =
+        block.targetRunId && !orderState.keys.includes(key)
+          ? nextTurn(block.targetRunId)
+          : followingChatInput(key, block.targetRunId);
     }
   }
   for (const queued of queue) {
