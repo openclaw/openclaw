@@ -324,7 +324,14 @@ function Invoke-OpenClawCommand {
     }
     if (-not $selected -or [IO.File]::ReadAllText($selected) -notmatch [regex]::Escape($script:GitEntry)) { throw 'Git CLI was not selected for migration' }
     switch ($args -join ' ') {
-        'daemon status --json' { return '{"service":{"loaded":false}}' }
+        'daemon status --json' {
+            if ($layout -ne 'separate') { return '{"service":{"loaded":false}}' }
+            $owner = if ([IO.File]::ReadAllText($script:SavedCommand) -eq $script:GitEntry) { $GitDir } else { $script:PackageRoot }
+            return (@{ service = @{ loaded = $true; command = @{ startupEntryPaths = @('login.cmd') }; layout = @{ packageRootReal = $owner } } } | ConvertTo-Json -Depth 4)
+        }
+        'gateway install --force' { $script:ForcedRefresh = $true }
+        'gateway start' { return }
+        'gateway status --json' { return '{}' }
         'doctor --fix --non-interactive' {
             $script:DoctorRan = $true
             if ($script:DoctorFails) { throw 'saved task still needs npm' }
@@ -456,7 +463,9 @@ try {
             Remove-Item -LiteralPath $shadow
             $script:InstallExitCode = 0
             $script:UninstallFails = $true
+            $script:ForcedRefresh = $false
             $null = Main
+            if (!$script:ForcedRefresh) { throw 'Startup still bound to npm skipped service refresh' }
             if ($script:InstallExitCode -ne 1 -or (Get-OpenClawCommandPath) -ne $gitWrapper -or !(Test-Path $npmEntry)) { throw 'Partial uninstall did not retain Git and the separate npm package' }
             $script:UninstallFails = $false
             $script:InstallExitCode = 0
@@ -500,7 +509,9 @@ try {
             $script:InstallExitCode = 0
         }
         $script:RefreshReached = $false
+        $script:ForcedRefresh = $false
         $null = Main
+        if ($script:ForcedRefresh) { throw 'Retry forced reinstall of a Git-bound Startup login item' }
         if (-not $script:RefreshReached) { throw "Retry skipped service inspection ($layout)" }
         if ($layout -eq 'shared') {
             foreach ($file in Get-ChildItem -LiteralPath $gitBin -Force -File -Filter '.openclaw-shim-backup-*') {

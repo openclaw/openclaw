@@ -2339,6 +2339,7 @@ import(pathToFileURL(path.join(root, "dist", "cli", "daemon-cli.js")).href)
 }
 
 function Refresh-GatewayServiceIfLoaded {
+    param([string]$PreviousNpmRoot)
     if (-not (Get-OpenClawCommandPath)) {
         return
     }
@@ -2351,7 +2352,11 @@ function Refresh-GatewayServiceIfLoaded {
         return
     }
 
-    if (-not $status.service.command.startupEntryPaths) {
+    if ($status.service.command.startupEntryPaths) {
+        if ($PreviousNpmRoot -and $status.service.layout.packageRootReal -ine $PreviousNpmRoot) {
+            return
+        }
+    } else {
         $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
         if (-not $taskName) {
             $taskName = "OpenClaw Gateway"
@@ -2605,7 +2610,7 @@ function Switch-OpenClawToGit {
             if ($previousNpmRoot) {
                 $null = Resolve-PreviousNpmShim -NpmCommand (Get-NpmCommandPath) -PackageRoot $previousNpmRoot
             }
-            Refresh-GatewayServiceIfLoaded
+            Refresh-GatewayServiceIfLoaded -PreviousNpmRoot $previousNpmRoot
             if ($previousNpmRoot) {
                 $mayRetireNpm = Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
             }
