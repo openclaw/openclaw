@@ -276,6 +276,8 @@ function resolveToolCallId(
 function resolveToolName(item: Record<string, unknown>, message: Record<string, unknown>): string {
   return (
     normalizeOptionalString(item.name) ??
+    normalizeOptionalString(item.toolName) ??
+    normalizeOptionalString(item.tool_name) ??
     normalizeOptionalString(message.toolName) ??
     normalizeOptionalString(message.tool_name) ??
     "tool"
@@ -478,13 +480,10 @@ function extractToolCards(message: unknown): ToolCard[] {
   }
 
   if (isStandaloneToolMessage && cards.length === 0) {
-    const name =
-      (typeof m.toolName === "string" && m.toolName) ||
-      (typeof m.tool_name === "string" && m.tool_name) ||
-      "tool";
+    const name = resolveToolName({}, m);
     const callId = resolveToolCallId({}, m);
     cards.push({
-      id: callId ?? `${resolveToolName({}, m)}:0`,
+      id: callId ?? `${name}:0`,
       ...(callId ? { callId } : {}),
       ...(messageRunId ? { runId: messageRunId } : {}),
       name,

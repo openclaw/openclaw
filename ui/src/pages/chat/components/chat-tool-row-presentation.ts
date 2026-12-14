@@ -3,6 +3,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  isToolCallDispatcherName,
   unwrapToolCallForDisplay,
   unwrapToolResultTextForDisplay,
 } from "../../../../../src/agents/tool-display-call.js";
@@ -38,18 +39,77 @@ function byOutcome<T>(outcome: ToolCardOutcome, running: T, succeeded: T, other:
   return outcome === "running" ? running : outcome === "succeeded" ? succeeded : other;
 }
 
-function isSubagentListInput(args: Record<string, unknown> | null): boolean {
+export function isSubagentListInput(args: Record<string, unknown> | null): boolean {
   return args !== null && (normalizeOptionalString(args.action) ?? "list") === "list";
 }
 
-export function readSessionSendAction(card: ToolCard, outcome: ToolCardOutcome) {
+export function isDeliveryTool(name: string) {
+  return name === "sessions_send" || name === "conversations_send" || name === "conversations_turn";
+}
+
+export function readConversationDelivery(card: ToolCard, name: string, outcome: ToolCardOutcome) {
+  if (
+    name === "sessions_send" ||
+    !isDeliveryTool(name) ||
+    (outcome !== "succeeded" && outcome !== "failed" && outcome !== "unknown")
+  ) {
+    return undefined;
+  }
+  if (outcome === "unknown" && card.toolOutput?.outcome === "unknown") {
+    return "unknown";
+  }
+  const status = deliveryReceipt(card).status;
+  if (name === "conversations_turn" && status === "sent") {
+    return "replyUnavailable";
+  }
+  if (
+    status === "sent" ||
+    status === "queued" ||
+    status === "suppressed" ||
+    status === "unknown" ||
+    (name === "conversations_turn" && (status === "replied" || status === "timeout"))
+  ) {
+    return status;
+  }
+  return outcome === "failed" ? undefined : "unknown";
+}
+
+function deliveryReceipt(card: ToolCard) {
   const details = asNullableRecord(card.details);
-  const result = {
-    ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
-    ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
-  };
-  if (outcome !== "succeeded" && outcome !== "failed") {
+  const inner = asNullableRecord(asNullableRecord(details?.result)?.details);
+  if (inner?.status) {
+    return inner;
+  }
+  if (details?.status && !isToolCallDispatcherName(card.name)) {
+    return details;
+  }
+  return (
+    safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")) ?? details ?? {}
+  );
+}
+
+export function messageDeliveryNotice(card: ToolCard) {
+  const status = deliveryReceipt(card).status;
+  return status === "suppressed"
+    ? "suppressed"
+    : status === "delivery_queued"
+      ? "queued"
+      : undefined;
+}
+
+export function readSessionSendAction(card: ToolCard, outcome: ToolCardOutcome) {
+  if (outcome !== "succeeded" && outcome !== "failed" && outcome !== "unknown") {
     return outcome === "running" ? "sending" : "send";
+  }
+  if (outcome === "unknown" && card.toolOutput?.outcome === "unknown") {
+    return "unconfirmed";
+  }
+  const result = deliveryReceipt(card);
+  if (
+    result.status === "accepted" &&
+    asNullableRecord(result.replyWait)?.status === "unavailable"
+  ) {
+    return "replyUnavailable";
   }
   if (result.status === "error" && asNullableRecord(result.selfHold)?.acceptance === "uncertain") {
     return "unconfirmed";
@@ -73,6 +133,16 @@ export function readSessionSendAction(card: ToolCard, outcome: ToolCardOutcome) 
     asNullableRecord(result.retained)?.acceptance === "not_accepted"
     ? "deferred"
     : "unconfirmed";
+}
+
+export function hasDeliveryOutcome(card: ToolCard, outcome: ToolCardOutcome) {
+  if (outcome !== "failed" && outcome !== "unknown") {
+    return false;
+  }
+  const name = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
+  return name === "sessions_send"
+    ? readSessionSendAction(card, outcome) !== "send"
+    : Boolean(readConversationDelivery(card, name, outcome));
 }
 
 export function resolveToolRowVerb(

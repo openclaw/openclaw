@@ -68,131 +68,117 @@ function prepareActivityGroup(
   } = source;
   const { firstGroup, entries, toolContexts } = data;
   const selectedCards = new Set<ToolCard>();
-  const pending = [...cardGroups];
-  for (const group of pending) {
+  const visibleGroups = [...cardGroups];
+  for (const group of visibleGroups) {
     selectedCards.add(group.card);
     for (const card of group.executionCards ?? []) {
       selectedCards.add(card);
     }
-    pending.push(...group.children);
+    visibleGroups.push(...group.children);
   }
   const cards = [...selectedCards];
-  const preparedByCard = new Map(
-    cards.flatMap((card) => {
-      const item = data.preparedByCard.get(card);
-      return item ? [[card, item] as const] : [];
-    }),
+  const preparedByCard = new Map<ToolCard, ProjectedActivity>();
+  const cardsByActivity = new Map<ProjectedActivity, ToolCard>();
+  for (const card of cards) {
+    const item = data.preparedByCard.get(card);
+    if (item) {
+      preparedByCard.set(card, item);
+      cardsByActivity.set(item, card);
+    }
+  }
+  const visibleActivity = [...source.visibleActivity].filter(
+    (item) => !item.hideFromChannelProgress && !item.suppressChannelProgress,
   );
-  const visibleActivity = [...source.visibleActivity]
-    .filter((item) => !item.hideFromChannelProgress && !item.suppressChannelProgress)
-    .toSorted((left, right) => data.activityOrder.get(left)! - data.activityOrder.get(right)!);
-  const rawFallback = cardGroups.length > 0 && !visibleActivity.some((item) => !item.compaction);
-  const activityKeys = rawFallback ? new Map(data.activityKeys) : data.activityKeys;
-  const currentActivity = [
-    ...new Map(
-      visibleActivity
-        .filter((item) => activeRunActivity.has(item))
-        .map((item) => [activityKeys.get(item)!, item]),
-    ).values(),
-  ];
+  const hasPreparedActivity = visibleActivity.length > 0;
+  let activityKeys = data.activityKeys;
   const activityDisclosureId = `activity:${activityKey}`;
   const activityBodyId = `activity-body-${fnv1aUtf16(activityKey).toString(16)}`;
   const activityExpanded = opts.isToolMessageExpanded?.(activityDisclosureId) ?? false;
-  const summaryByCard = rawFallback ? new Map(preparedByCard) : preparedByCard;
-  const rawSummaryActivity = rawFallback
-    ? cardGroups.map(({ card }) => {
-        const call = unwrapToolCallForDisplay(card);
-        const outcome = resolveToolCardOutcome(card, opts.runActive);
-        const item: ProjectedActivity = {
-          itemId: card.id,
-          sourceOrder: toolContexts.get(card)!.sourceOrder,
-          toolCallId: card.callId,
-          name: call.name,
-          title: resolveToolDisplayIdentity(call.name).label,
-          kind: "tool",
-          phase: card.completed ? "end" : "start",
-          ...projectToolCardActivityOutcome(outcome),
-        };
-        activityKeys.set(
-          item,
-          JSON.stringify([
-            toolContexts.get(card)!.runId,
-            card.callId ?? toolContexts.get(card)!.disclosureId,
-          ]),
-        );
-        summaryByCard.set(card, item);
-        return item;
-      })
-    : [];
-  const summaryActivity = [...visibleActivity, ...rawSummaryActivity];
-  const rawHeadlineActivity = activeGroup ? rawSummaryActivity : [];
-  const raw = { preparedByCard: summaryByCard, label: copy.label };
+  const liveFallback = new Set<ProjectedActivity>();
+  for (const { card } of visibleGroups) {
+    if (preparedByCard.has(card) || data.suppressedCards.has(card)) {
+      continue;
+    }
+    const context = toolContexts.get(card)!;
+    const call = unwrapToolCallForDisplay(card);
+    const outcome = resolveToolCardOutcome(card, opts.runActive);
+    const item: ProjectedActivity = {
+      itemId: card.id,
+      sourceOrder: context.sourceOrder,
+      toolCallId: card.callId,
+      name: call.name,
+      title: resolveToolDisplayIdentity(call.name).label,
+      kind: "tool",
+      phase: card.completed ? "end" : "start",
+      ...projectToolCardActivityOutcome(outcome),
+    };
+    if (activityKeys === data.activityKeys) {
+      activityKeys = new Map(activityKeys);
+    }
+    activityKeys.set(item, JSON.stringify([context.runId, card.callId ?? context.disclosureId]));
+    preparedByCard.set(card, item);
+    cardsByActivity.set(item, card);
+    visibleActivity.push(item);
+    if (
+      activeGroup &&
+      (!opts.activityRunId || !context.runId || context.runId === opts.activityRunId)
+    ) {
+      liveFallback.add(item);
+    }
+  }
+  const order = (item: ProjectedActivity) => data.activityOrder.get(item) ?? item.sourceOrder!;
+  visibleActivity.sort((a, b) => order(a) - order(b));
+  const currentActivity = new Map<string, ProjectedActivity>();
+  for (const item of visibleActivity) {
+    if (activeRunActivity.has(item) || liveFallback.has(item)) {
+      currentActivity.set(activityKeys.get(item)!, item);
+    }
+  }
+  const raw = { cards: cardsByActivity, label: copy.label };
   const headline = selectActivityHeadline(
-    rawHeadlineActivity.length
-      ? [...currentActivity, ...rawHeadlineActivity].toSorted(
-          (left, right) => (left.sourceOrder ?? -1) - (right.sourceOrder ?? -1),
-        )
-      : currentActivity,
+    [...currentActivity.values()],
     raw,
     opts.subagents?.subagentSessions,
     opts.subagents?.recordedStopNames,
   );
-  const cardsByActivity = new Map<ProjectedActivity, ToolCard>();
-  const interruptedCalls = new Set<string>();
-  for (const [card, item] of summaryByCard) {
-    cardsByActivity.set(item, card);
-    const runId = toolContexts.get(card)?.runId;
-    if (
-      runId &&
-      opts.interruptedRunIds?.has(runId) &&
-      resolveToolCardOutcome(card, opts.runActive) === "unrecorded"
-    ) {
-      interruptedCalls.add(activityKeys.get(item)!);
-    }
-  }
-  const continuingExecutions = new Set<string>();
-  if (activeGroup && !visibleActivity.some((item) => item.status === "running")) {
-    for (const group of cardGroups) {
-      if (
-        !group.executionCards?.some(
-          (card) => (preparedByCard.get(card) ?? card.activity)?.status === "running",
-        )
-      ) {
-        continue;
-      }
-      const operations = [group.card, ...descendantCards(group)];
-      for (const card of operations) {
-        const call = unwrapToolCallForDisplay(card);
-        if (resolveToolCallInput(call.name, asNullableRecord(call.args)).kind !== "command") {
+  const summarize = () => {
+    const continuingExecutions = new Set<string>();
+    if (activeGroup && !visibleActivity.some((item) => item.status === "running")) {
+      for (const group of cardGroups) {
+        if (
+          !group.executionCards?.some(
+            (card) => (preparedByCard.get(card) ?? card.activity)?.status === "running",
+          )
+        ) {
           continue;
         }
-        const item = summaryByCard.get(card);
-        const key = item && activityKeys.get(item);
-        if (key) {
-          continuingExecutions.add(key);
+        for (const card of [group.card, ...descendantCards(group)]) {
+          const item = preparedByCard.get(card);
+          const key = item && activityKeys.get(item);
+          if (key) {
+            continuingExecutions.add(key);
+          }
         }
       }
     }
-  }
-  const containerItems = new Set(
-    cardGroups.flatMap((group) =>
-      (group.executionCards ?? []).flatMap((card) => {
-        const item = summaryByCard.get(card);
-        return item ? [item] : [];
-      }),
-    ),
-  );
-  const summary = summarizeToolGroup(
-    summaryActivity.filter((item) => !containerItems.has(item)),
-    {
+    return summarizeToolGroup(visibleActivity, {
       activityKeys,
       cards: cardsByActivity,
       continuingExecutions,
-      interruptedCalls,
-      describe: (operations, files) =>
-        copy.module().summarizeOperations(operations, files, opts.subagents?.subagentSessions),
-    },
-  );
+      interrupted: opts.interruptedRunIds?.size
+        ? (card) => {
+            const runId = toolContexts.get(card)?.runId;
+            return Boolean(
+              runId &&
+              opts.interruptedRunIds?.has(runId) &&
+              resolveToolCardOutcome(card, opts.runActive) === "unrecorded",
+            );
+          }
+        : undefined,
+      describe: (operations, work) =>
+        copy.module().summarizeOperations(operations, work, opts.subagents?.subagentSessions),
+    });
+  };
   const approvalReviews = cards.flatMap((card) => readToolApprovalReviews(card.details));
   const recordedReviewOutcomes = cards.flatMap((card) => {
     const outcome = readToolApprovalReviewOutcome(card.details);
@@ -223,7 +209,7 @@ function prepareActivityGroup(
       cardGroups.length === 1 &&
       step !== undefined &&
       stepCall?.name.trim().toLowerCase() !== "view_image" &&
-      (visibleActivity.length === 0 ||
+      (!hasPreparedActivity ||
         ((step.children.length > 0 || stepInput?.kind !== "edit" || Boolean(stepInput.path)) &&
           visibleCalls.size === 1 &&
           (stepActivity?.status === "completed" || stepActivity?.status === "failed") &&
@@ -234,11 +220,10 @@ function prepareActivityGroup(
     headline,
     resolveHeadline: (key: string) => {
       const matches = (item: ReturnType<typeof readPreparedActivity>[number]) =>
-        activeRunActivity.has(item) && (item.toolCallId ?? item.itemId) === key;
+        (activeRunActivity.has(item) || liveFallback.has(item)) &&
+        (item.toolCallId ?? item.itemId) === key;
       const recorded =
-        visibleActivity.findLast(matches) ??
-        [...preparedByCard.values()].findLast(matches) ??
-        rawHeadlineActivity.findLast((item) => (item.toolCallId ?? item.itemId) === key);
+        visibleActivity.findLast(matches) ?? [...preparedByCard.values()].findLast(matches);
       return selectActivityHeadline(
         recorded ? [recorded] : [],
         raw,
@@ -246,7 +231,7 @@ function prepareActivityGroup(
         opts.subagents?.recordedStopNames,
       );
     },
-    summary,
+    summarize,
     reviewOutcome,
     approvalReviews,
     activityDisclosureId,
@@ -276,6 +261,7 @@ function ActivityGroupBody(props: {
   let disclosureContent: HTMLSpanElement | undefined;
   const syncOverflow = (event: Event) => syncToolDisclosureOverflow(event, disclosureContent);
   const state = () => props.state;
+  const summary = createMemo(() => state().summarize(), { lazy: true });
   const soleStep = () => state().soleStep && !props.options.bubbleMode;
   const exposed = () => soleStep() || props.inline;
   const compact = () => Boolean(props.options.bubbleMode);
@@ -330,8 +316,7 @@ function ActivityGroupBody(props: {
             activity={
               props.headlinePresentation ? props.headlinePresentation.selected() : state().headline
             }
-            summary={state().summary}
-            outcomes={state().summary.outcomes}
+            summary={summary()}
             pluginToolIcons={props.options.pluginToolIcons}
           />{" "}
           <openclaw-chat-tool-review-outcome style={{ display: "contents" }}>

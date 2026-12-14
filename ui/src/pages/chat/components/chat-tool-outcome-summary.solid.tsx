@@ -5,6 +5,7 @@ import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import type { resolveToolApprovalReviewOutcome } from "../../../lib/chat/tool-approval-reviews.ts";
 import { isToolCardError, isToolCardSkipped } from "../../../lib/chat/tool-cards.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { hasDeliveryOutcome } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 
@@ -12,7 +13,7 @@ export function ToolOutcomeSummary(props: { card: ToolCard }) {
   const exitCode = () => props.card.exitCode;
   return (
     <>
-      <Show when={isToolCardError(props.card)}>
+      <Show when={isToolCardError(props.card) && !hasDeliveryOutcome(props.card, "failed")}>
         <span class="chat-tool-failure">
           {exitCode() === undefined || exitCode() === 0
             ? t("chat.toolCards.failed")

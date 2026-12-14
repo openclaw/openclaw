@@ -274,7 +274,7 @@ describe("a launched subagent", () => {
     };
     expect(
       selectActivityHeadline([item], {
-        preparedByCard: new Map([[card, item]]),
+        cards: new Map([[item, card]]),
         label: resolveToolOperationLabel,
       }),
     ).toMatchObject({
@@ -284,7 +284,7 @@ describe("a launched subagent", () => {
     const opened = launch({ args: { ...(card.args as object), visible: true } });
     expect(
       selectActivityHeadline([item], {
-        preparedByCard: new Map([[opened, item]]),
+        cards: new Map([[item, opened]]),
         label: resolveToolOperationLabel,
       }),
     ).toMatchObject({
@@ -314,7 +314,7 @@ describe("a launched subagent", () => {
       };
       return selectActivityHeadline(
         [item],
-        { preparedByCard: new Map([[card, item]]), label: resolveToolOperationLabel },
+        { cards: new Map([[item, card]]), label: resolveToolOperationLabel },
         rows,
       )?.title;
     };

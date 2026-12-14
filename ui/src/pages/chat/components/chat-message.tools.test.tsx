@@ -368,7 +368,7 @@ describe("grouped chat rendering", () => {
     expect(items.filter((item) => item.kind === "stream")).toHaveLength(1);
     renderActivityGroup(groups, { showReasoning: false, isToolMessageExpanded: () => true });
     await settleToolBridges(harness.view);
-    expect(elementText(".chat-activity-group__label")?.trim()).toBe("Ran commands");
+    expect(elementText(".chat-activity-group__label")?.trim()).toBe("Ran echo");
     expectCount(".chat-tool-row", 2);
   });
 
@@ -458,8 +458,8 @@ describe("grouped chat rendering", () => {
   it("distinguishes missing results from unknown outcomes in raw command history", async () => {
     const call = createAssistantMessage(
       [
-        createToolCall("check", "exec", { command: "check-workspace" }),
-        createToolCall("list", "exec", { command: "list-workspace" }),
+        createToolCall("check", "exec", { command: "pnpm test workspace.test.ts" }),
+        createToolCall("list", "exec", { command: "git status --short" }),
       ],
       { timestamp: 1 },
     );
@@ -477,8 +477,8 @@ describe("grouped chat rendering", () => {
     };
 
     await renderRawHistory([call, completed]);
-    expect(elementText(".chat-activity-group__summary")).toContain("Ran commands");
-    expect(elementText(".chat-activity-group__summary")).not.toContain("Outcome unknown");
+    expect(elementText(".chat-activity-group__summary")).toContain("Ran git status");
+    expect(elementText(".chat-activity-group__summary")).not.toContain("Unconfirmed");
     expect(harness.view.textContent).toContain("No result available.");
 
     const unknown = createToolResultMessage("check", "exec", "Execution response.", {
@@ -488,7 +488,8 @@ describe("grouped chat rendering", () => {
       },
     });
     await renderRawHistory([call, completed, unknown]);
-    expect(elementText(".chat-activity-group__summary")).toContain("Outcome unknown");
+    expect(elementText(".chat-activity-group__label")).toBe("pnpm test");
+    expect(elementText(".chat-activity-status")).toContain("Unconfirmed");
   });
 
   it("keeps aggregate expansion and accessibility ids stable when groups append", () => {
@@ -527,6 +528,15 @@ describe("grouped chat rendering", () => {
     expect(requireElement(".chat-activity-group__summary", HTMLButtonElement)).toBe(initialSummary);
     expect(initialSummary.getAttribute("aria-controls")).toBe(initialBodyId);
     expectCount(".chat-tool-msg-summary", 4);
+  });
+
+  it("shows the recorded delivery on a standalone dispatch result", async () => {
+    const message = createToolResultMessage("queued", "dispatch_action", "…", {
+      isError: false,
+      details: { tool: { name: "sessions_send" }, result: { details: { status: "queued" } } },
+    });
+    await renderToolMessage(message, { isToolMessageExpanded: () => false });
+    expect(elementText(".chat-tool-msg-summary")?.trim()).toBe("Message queued");
   });
 
   it("keeps one readable label for standalone tool results with duplicate names", async () => {

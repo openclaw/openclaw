@@ -596,6 +596,10 @@ it.each([
   [undefined, "Delivery unconfirmed · Release review"],
   [{ status: "other" }, "Delivery unconfirmed · Release review"],
   [{ status: "accepted", targetDisposition: "queued" }, "Sent message to Release review"],
+  [
+    { status: "accepted", replyWait: { status: "unavailable" } },
+    "Sent to Release review · reply unavailable",
+  ],
   [{ status: "queued", runStarted: false }, "Queued message to Release review"],
   [
     { status: "started", retained: { acceptance: "not_accepted" } },
@@ -688,8 +692,9 @@ it.each([
   [
     "conversations_turn",
     { isError: true, details: { status: "sent", error: "No reply correlation" } },
-    "Sent to conversation",
+    "Sent · reply unavailable",
   ],
+  ["conversations_turn", { details: { status: "sent" } }, "Sent · reply unavailable"],
   ["conversations_turn", { isError: true, details: { status: "queued" } }, "Message queued"],
   ["conversations_turn", { isError: true, details: { status: "unknown" } }, "Delivery unconfirmed"],
 ] as const)(
@@ -700,6 +705,7 @@ it.each([
       { expanded: false, runActive: true },
     );
     expect(text(container, ".chat-tool-disclosure__content")).toBe(expected);
+    expect(container.querySelector(".chat-tool-failure")).toBeNull();
   },
 );
 

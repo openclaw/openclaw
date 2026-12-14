@@ -5,9 +5,14 @@ import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { addressedSession } from "../chat-spawned-subagent.ts";
 import type { resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
+import { hasDeliveryOutcome } from "./chat-tool-row-presentation.ts";
 
-export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"> & {
+export type ActivityHeadline = Pick<
+  AgentActivityItem,
+  "name" | "commandBearing" | "unpairedCall"
+> & {
   compaction?: boolean;
+  delivery?: boolean;
   key: string;
   title: string;
   status: AgentActivityItem["status"];
@@ -16,7 +21,7 @@ export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"
 export function selectActivityHeadline(
   activity: readonly AgentActivityItem[],
   raw?: {
-    preparedByCard: ReadonlyMap<ToolCard, AgentActivityItem>;
+    cards: ReadonlyMap<AgentActivityItem, ToolCard>;
     label: typeof resolveToolOperationLabel;
   },
   subagentSessions?: readonly GatewaySessionRow[],
@@ -31,45 +36,41 @@ export function selectActivityHeadline(
     return undefined;
   }
   const status = operation.status;
-  const callId = operation.toolCallId;
+  const card = raw?.cards.get(operation);
   let operationLabel: string | undefined;
-  let hasRawCard = false;
-  if (callId && raw) {
-    for (const [card, recorded] of raw.preparedByCard) {
-      if (recorded !== operation) {
-        continue;
-      }
-      hasRawCard = true;
-      const addressed = addressedSession(card, subagentSessions, recordedStopNames);
-      const toolName = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
-      const outcome =
-        status === "completed"
-          ? "succeeded"
-          : (status ?? (operation.unpairedCall ? "unrecorded" : "unknown"));
-      operationLabel =
-        addressed &&
-        !addressed.name &&
-        toolName !== "sessions_history" &&
-        toolName !== "agents_wait"
-          ? operation.title
-          : raw.label(card, outcome, addressed, operation.meta);
-      if (operationLabel) {
-        break;
-      }
-    }
+  let delivery = false;
+  if (card && raw) {
+    const addressed = addressedSession(card, subagentSessions, recordedStopNames);
+    const toolName = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
+    const outcome =
+      status === "completed"
+        ? "succeeded"
+        : (status ?? (operation.unpairedCall ? "unrecorded" : "unknown"));
+    delivery = hasDeliveryOutcome(card, outcome);
+    operationLabel =
+      !delivery &&
+      addressed &&
+      !addressed.name &&
+      !(toolName === "sessions_send" && outcome === "succeeded") &&
+      toolName !== "sessions_history" &&
+      toolName !== "agents_wait"
+        ? operation.title
+        : raw.label(card, outcome, addressed, operation.meta);
   }
   return operation.title.trim()
     ? {
         key: operation.toolCallId ?? operation.itemId,
         title:
           operationLabel ??
-          (operation.name === "exec" || !hasRawCard ? operation.meta : undefined) ??
+          (operation.name === "exec" || !card ? operation.meta : undefined) ??
           (operation.status && operation.title === resolveToolDisplayIdentity(operation.name).label
             ? ""
             : operation.title),
         name: operation.name,
         commandBearing: operation.commandBearing,
-        status: urgent ? status : operation.status,
+        status,
+        delivery,
+        unpairedCall: operation.unpairedCall,
         compaction: operation.kind === "compaction",
       }
     : undefined;

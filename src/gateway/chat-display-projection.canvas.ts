@@ -72,8 +72,12 @@ function projectOperationReceipt(
     } else {
       return;
     }
+  } else if (name === "message" && (status === "suppressed" || status === "delivery_queued")) {
+    retained.status = status;
   } else if (name === "sessions_send") {
-    if (status === "error" && readRecord(receipt.selfHold)?.acceptance === "uncertain") {
+    if (status === "accepted" && readRecord(receipt.replyWait)?.status === "unavailable") {
+      retained.replyWait = { status: "unavailable" };
+    } else if (status === "error" && readRecord(receipt.selfHold)?.acceptance === "uncertain") {
       retained.selfHold = { acceptance: "uncertain" };
     } else if (
       status === "started" &&

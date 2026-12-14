@@ -15,7 +15,6 @@ export type ChatActivityHeadlineProps = {
   activity: ActivityHeadline | undefined;
   summary: ActivityTitle;
   pluginToolIcons?: PluginToolIcons;
-  outcomes?: readonly string[];
 };
 
 export function createActivityHeadlinePresentation(props: {
@@ -110,8 +109,19 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
   const shown = () => props.activity;
   const name = () =>
     shown()?.title ? (shown()?.compaction ? undefined : shown()?.name) : props.summary.tool;
-  const issue = () => !shown()?.title && !props.bubbleMode && props.summary.issue;
-  const outcome = () => [issue(), ...(props.outcomes ?? [])].filter(Boolean).join(" · ");
+  const outcome = () => {
+    const active = shown();
+    if (!active?.title) {
+      return !props.bubbleMode && props.summary.issue;
+    }
+    if (active.delivery) {
+      return undefined;
+    }
+    if (active.status === "blocked") {
+      return t("chat.toolCards.blocked");
+    }
+    return !active.status && !active.unpairedCall && t("chat.toolCards.activity.unconfirmed");
+  };
   return (
     <>
       <Show
@@ -175,7 +185,10 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
         <Show when={outcome()}>
           {(text) => (
             <span
-              class={["chat-tool-msg-summary__label chat-activity-status", { muted: !issue() }]}
+              class={[
+                "chat-tool-msg-summary__label chat-activity-status",
+                { muted: Boolean(shown()?.title) },
+              ]}
             >
               · {text()}
             </span>
@@ -183,7 +196,11 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
         </Show>
       </span>
       <Show
-        when={shown()?.title && (shown()?.status === "failed" || shown()?.status === "skipped")}
+        when={
+          shown()?.title &&
+          !shown()?.delivery &&
+          (shown()?.status === "failed" || shown()?.status === "skipped")
+        }
       >
         <span class="chat-activity-group__outcome muted">
           {t(shown()?.status === "failed" ? "chat.toolCards.failed" : "chat.toolCards.skipped")}

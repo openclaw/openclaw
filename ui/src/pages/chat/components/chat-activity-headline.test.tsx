@@ -13,6 +13,7 @@ import {
   createMessageEntry,
   createToolCall,
   createToolGroup,
+  createToolResultBlock,
   createToolResultMessage,
 } from "./chat-message.test-support.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
@@ -81,7 +82,13 @@ it.each([
     "Delivery unconfirmed",
   ],
   [{ status: "queued" }, "Sent to Design", "Queued for QA"],
+  [
+    { status: "started", retained: { acceptance: "not_accepted" } },
+    "Sent to Design",
+    "Message to QA deferred",
+  ],
   [{ status: "timeout", sentBeforeError: true }, "2 sent", "QA reply timed out"],
+  [{ status: "accepted", replyWait: { status: "unavailable" } }, "2 sent", "QA reply unavailable"],
   [{ status: "ok" }, "Sent to Design and QA", undefined],
 ] as const)(
   "summarizes delivery to both chats from the actual receipts (%j)",
@@ -106,6 +113,68 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["dispatch_action", "accepted", "Sent message"],
+  ["toolName", "queued", "Message queued"],
+  ["tool_name", "error", "Couldn’t send message"],
+] as const)(
+  "recovers the %s delivery receipt from history without the original call",
+  async (field, status, expected) => {
+    const details = { status };
+    const output =
+      field === "dispatch_action"
+        ? createToolResultMessage("send", field, "…", {
+            details: { tool: { name: "sessions_send" }, result: { details } },
+          })
+        : createAssistantMessage([
+            {
+              type: "toolResult",
+              toolCallId: "send",
+              [field]: "sessions_send",
+              details,
+              isError: status === "error",
+              content: "…",
+            },
+          ]);
+    const messages = [
+      output,
+      createAssistantMessage([createToolCall("read", "read", { path: "release.md" })]),
+      createToolResultMessage("read", "read", "Release notes", { isError: false }),
+    ];
+    const groups = buildChatItems(createProps({ messages })).filter(
+      (item) => item.kind === "group",
+    );
+    await renderActivityFixture(groups, { showToolCalls: true, showReasoning: false });
+    expect(query("summary")?.textContent?.trim()).toBe(expected);
+  },
+);
+
+it("keeps the latest workboard operation when only one entry has prepared activity", async () => {
+  const create = entryGroup(
+    "create",
+    createToolResultMessage("create", "workboard_create", "Created", { isError: false }),
+  );
+  const complete = group("complete", [
+    { ...prepared("complete", "completed"), name: "workboard_complete" },
+  ]);
+  await renderActivityFixture([create, complete], { showToolCalls: true, showReasoning: false });
+  expect(label()).toBe("Completed workboard card");
+  await renderActivityFixture([complete, create], { showToolCalls: true, showReasoning: false });
+  expect(label()).toBe("Created workboard card");
+});
+
+it("keeps an unannotated send failure visible alongside a prepared read", async () => {
+  const result = createToolResultMessage("send", "sessions_send", "…", {
+    isError: true,
+    details: { status: "error" },
+  });
+  await renderActivityFixture(
+    [group("read", [prepared("read", "completed")]), entryGroup("send", result)],
+    { showToolCalls: true, showReasoning: false },
+  );
+  expect(query("summary")?.textContent?.trim()).toBe("Couldn’t send message");
+});
 
 it.each([
   [
@@ -349,6 +418,55 @@ it.each([
   },
 );
 
+it.each([
+  ["conversations_turn", { status: "queued" }, true, "Message queued"],
+  ["conversations_turn", { status: "sent" }, true, "Sent · reply unavailable"],
+  [
+    "sessions_send",
+    { status: "accepted", replyWait: { status: "unavailable" } },
+    false,
+    "Sent · reply unavailable",
+  ],
+  ["dispatch_action", { status: "timeout", sentBeforeError: true }, true, "Sent · reply timed out"],
+] as const)(
+  "shows the delivery outcome of %s while the parent run is still active (%j)",
+  async (name, receipt, isError, expected) => {
+    const destination = {
+      sessionKey: "agent:main:dashboard:review",
+      message: "Please check the release",
+    };
+    const dispatch = name === "dispatch_action";
+    const args = dispatch ? { id: "openclaw:core:sessions_send", args: destination } : destination;
+    const item = projectAgentToolActivity({
+      name,
+      args,
+      toolCallId: "turn",
+      phase: "result",
+      isError,
+    });
+    await renderActivityFixture(
+      [
+        entryGroup(
+          "current",
+          createAssistantMessage(
+            [
+              createToolCall("turn", name, args),
+              createToolResultBlock("turn", name, JSON.stringify(receipt), {
+                isError,
+                details: dispatch ? { status: "timed_out" } : receipt,
+              }),
+            ],
+            { runId: "active-run", activity: [item] },
+          ),
+        ),
+      ],
+      liveOptions,
+    );
+    advanceTimersByTime(200);
+    expect(query("summary")?.textContent?.trim()).toBe(expected);
+  },
+);
+
 it("keeps the icon paired with the current action as the group settles", async () => {
   const exec = toolActivity("exec", { title: "Inspect source", code: "return null" });
   const search = toolActivity("web_search", { query: "API docs" });
@@ -555,6 +673,20 @@ it.each(["failed", "blocked"] as const)(
   },
 );
 
+it.each(["failed", "blocked"] as const)(
+  "keeps the script's own %s outcome after a successful child step",
+  async (status) => {
+    const parent = { ...prepared("parent", status), name: "exec", title: "Run script" };
+    await renderActivityFixture(
+      [nestedStep("write", parent, { ...prepared("child", "completed"), name: "write" })],
+      { ...liveOptions, runActive: false },
+    );
+    expect(query("summary")?.textContent).toMatch(
+      status === "failed" ? /Script failed/ : /Script.*Blocked/,
+    );
+  },
+);
+
 it("gates newly mounted live groups without hiding durable or urgent activity", async () => {
   const liveGroup = () => container.querySelector<HTMLElement>(".chat-activity-group");
   await renderActivityFixture([group("current", [prepared("durable")])], liveOptions);
@@ -688,5 +820,5 @@ it("keeps an expanded execution's disclosure and live label between child comman
   expect(label()).toBe("Running commands");
   draw("completed");
   expect(query("summary")).toBe(disclosure);
-  expect(label()).toBe("Ran commands");
+  expect(label()).toBe("Ran printf");
 });

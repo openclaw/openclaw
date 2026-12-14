@@ -8,17 +8,25 @@ import {
 import { resolveWebSearchDetail } from "../../../../../src/agents/tool-display-web-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
-import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat-tool-operations.ts";
+import {
+  operationRole,
+  registerChatToolOperationsEnglish,
+} from "../../../i18n/locales/en-chat-tool-operations.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { toolOperationLabel } from "./chat-tool-row-presentation.ts";
+import {
+  messageDeliveryNotice,
+  readConversationDelivery,
+  toolOperationLabel,
+} from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolOperationsEnglish);
 
 export const resolveToolOperationLabel = toolOperationLabel.bind(null, catalogToolOperation);
 
-const catalog: Readonly<Record<string, object>> =
+type Operation = { [operationRole]?: "result" | "request"; action?: string };
+const catalog: Readonly<Record<string, Readonly<Record<string, Operation>>>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
 
 export function defaultAutomationLabel() {
@@ -163,35 +171,6 @@ function knowledgePublicationQualifier(
   return "operationUnknown";
 }
 
-const changeActions = new Set([
-  "add",
-  "archive",
-  "attach",
-  "complete",
-  "create",
-  "delete",
-  "edit",
-  "enable",
-  "disable",
-  "forget",
-  "generate",
-  "import",
-  "install",
-  "move",
-  "publish",
-  "remove",
-  "rename",
-  "restore",
-  "save",
-  "uninstall",
-  "set",
-  "start",
-  "stop",
-  "store",
-  "update",
-  "write",
-]);
-
 export function catalogToolOperation(
   card: ToolCard,
   outcome: ToolCardOutcome,
@@ -201,12 +180,8 @@ export function catalogToolOperation(
       label: string;
       hasTarget?: boolean;
       showOutcome?: true;
-      delivery?: "sent" | "queued" | "suppressed" | "replied" | "timeout" | "unknown";
       publication?: "published" | "unchanged" | ReturnType<typeof knowledgePublicationQualifier>;
-      operation?: string;
-      changed?: boolean;
-      requested?: boolean;
-      attemptedChange?: boolean;
+      role?: Operation[typeof operationRole] | "notice";
     }
   | undefined {
   const call = unwrapToolCallForDisplay(card);
@@ -252,28 +227,23 @@ export function catalogToolOperation(
       }),
       hasTarget: true,
       showOutcome: true,
+      role: outcome === "succeeded" ? "result" : undefined,
     };
   }
   if (
-    (outcome === "succeeded" || outcome === "failed") &&
-    (name === "conversations_send" || name === "conversations_turn")
+    name === "message" &&
+    outcome === "succeeded" &&
+    (!args?.action || args.action === "send") &&
+    !args?.dryRun
   ) {
-    const status =
-      operationDetails(card)?.status ??
-      safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? ""))?.status;
-    const delivery =
-      status === "sent" ||
-      status === "queued" ||
-      status === "suppressed" ||
-      status === "unknown" ||
-      (name === "conversations_turn" && (status === "replied" || status === "timeout"))
-        ? status
-        : outcome === "succeeded"
-          ? "unknown"
-          : undefined;
-    if (delivery) {
-      return { label: t(`chat.toolCards.conversationDelivery.${delivery}`), delivery };
+    const notice = messageDeliveryNotice(card);
+    if (notice) {
+      return { label: t(`chat.toolCards.conversationDelivery.${notice}`), role: "notice" };
     }
+  }
+  const delivery = readConversationDelivery(card, name, outcome);
+  if (delivery) {
+    return { label: t(`chat.toolCards.conversationDelivery.${delivery}`) };
   }
   let labelName = name;
   if (name === "knowledge_merge" && args?.undo === true) {
@@ -488,22 +458,15 @@ export function catalogToolOperation(
     ? t("chat.toolCards.namedOperation", { action: label, name: target })
     : label;
   const hasTarget = Boolean(query || target);
-  const identifier = operation === "default" || name === "update_goal" ? name : operation;
-  const attemptedChange =
-    !preview &&
-    operation !== "preview" &&
-    (remember ||
-      knowledgePublicationTools.has(name) ||
-      identifier.split("_").some((part) => changeActions.has(part)));
-  const requested =
-    phase === "requested" ||
-    (phase === "done" &&
-      attemptedChange &&
-      (name === "openclaw" || (name === "gateway" && operation === "update_run")));
-  const changed =
-    phase === "reused" ||
-    phase === "linked" ||
-    (phase === "done" && attemptedChange && !requested && publication !== "unchanged");
+  let role =
+    phase === "done" && !publication && operation !== "preview"
+      ? labels[operation]?.[operationRole]
+      : undefined;
+  if (phase === "requested") {
+    role = "request";
+  } else if (phase === "linked" || phase === "reused" || publication === "published") {
+    role = "result";
+  }
   return qualifier
     ? {
         label: t(`chat.toolCards.${qualifier}`, { action: named }),
@@ -514,10 +477,7 @@ export function catalogToolOperation(
         label: named,
         hasTarget,
         showOutcome: true,
-        operation,
         publication,
-        changed,
-        requested,
-        attemptedChange,
+        role,
       };
 }

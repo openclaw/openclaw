@@ -39,6 +39,8 @@ import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolWorkspacePath, type ToolRenderOptions } from "./chat-tool-render-model.ts";
 import {
   formatSessionLaunchLimit,
+  hasDeliveryOutcome,
+  isDeliveryTool,
   resolveToolRowVerb,
   SESSION_LAUNCH_LIMIT_STYLE,
 } from "./chat-tool-row-presentation.ts";
@@ -404,26 +406,36 @@ function ToolMessageSummary(props: {
   const summary = createMemo(() => {
     const { singleToolCard, toolCards, markdown, images, isStandaloneToolMessage } = props.state;
     const hasImages = images.length > 0;
-    const toolNames = [...new Set(toolCards.map((card) => card.name))];
-    const singleToolDisplay = singleToolCard
+    const call = singleToolCard && unwrapToolCallForDisplay(singleToolCard);
+    const singleToolDisplay = call
       ? resolveToolDisplay({
-          name: singleToolCard.name,
-          args: singleToolCard.args,
+          name: call.name,
+          args: call.args,
           detailMode: "explain",
         })
       : null;
-    if (singleToolCard && unwrapToolCallForDisplay(singleToolCard).name === "view_image") {
+    if (singleToolCard && call && (call.name === "view_image" || isDeliveryTool(call.name))) {
       const outcome = resolveToolCardOutcome(singleToolCard, props.options.runActive);
+      let toolMessageLabel: string;
+      if (call.name === "view_image" && outcome === "succeeded" && images.length > 1) {
+        toolMessageLabel = t("chat.toolCards.viewedImages", { count: String(images.length) });
+      } else if (
+        call.name !== "view_image" &&
+        outcome === "failed" &&
+        !hasDeliveryOutcome(singleToolCard, outcome)
+      ) {
+        toolMessageLabel = t("chat.toolCards.group.couldNotSend");
+      } else {
+        toolMessageLabel = resolveToolOperationLabel(singleToolCard, outcome);
+      }
       return {
         singleToolDisplay,
-        toolMessageLabel:
-          outcome === "succeeded" && images.length > 1
-            ? t("chat.toolCards.viewedImages", { count: String(images.length) })
-            : resolveToolOperationLabel(singleToolCard, outcome),
+        toolMessageLabel,
         toolSummaryLabel: undefined,
         toolPreview: "",
       };
     }
+    const toolNames = [...new Set(toolCards.map((card) => card.name))];
     const singleToolDisplayDetail =
       singleToolCard && singleToolDisplay
         ? resolveCollapsedToolDetail(singleToolCard, singleToolDisplay.detail)

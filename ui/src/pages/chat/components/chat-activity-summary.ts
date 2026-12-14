@@ -1,18 +1,24 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
-import type {
-  ActivityTitle,
-  FileWork,
-  GroupOperation,
+import {
+  combineActivityTitles,
+  describeActivityIssue,
+  type ActivityTitle,
+  type GroupOperation,
+  type GroupWork,
 } from "../../../lib/chat/tool-call-grouping.ts";
 import { resolveToolDisplayIcon } from "../../../lib/chat/tool-display-icon.ts";
 import { getLocale, t } from "../../../lib/reactive/i18n.ts";
 import { addressedSession, resolveSessionLaunchPresentation } from "../chat-spawned-subagent.ts";
 import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
-import { catalogToolOperation, resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
-import { commonOperationLabel, readSessionSendAction } from "./chat-tool-row-presentation.ts";
+import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
+import {
+  commonOperationLabel,
+  isDeliveryTool,
+  isSubagentListInput,
+  readConversationDelivery,
+  readSessionSendAction,
+} from "./chat-tool-row-presentation.ts";
 
 export { catalogToolOperation, defaultAutomationLabel } from "./chat-tool-operation-copy.ts";
 
@@ -28,268 +34,388 @@ function title(label: string, tool?: string, compact?: string): ActivityTitle {
   return icon === "puzzle" ? { label, compact } : { label, compact, tool, icon };
 }
 
-type Receipt =
-  | { sent: true; target?: string; issue?: string }
-  | { sent?: false; issue: string; failed?: boolean; target?: string };
+function recipient({ args, card }: GroupOperation, sessions?: readonly GatewaySessionRow[]) {
+  return (
+    (args?.sessionKey ? addressedSession(card, sessions)?.name : undefined) ??
+    normalizeOptionalString(args?.label)
+  );
+}
 
-function messageReceipt(
-  { card, name, outcome }: GroupOperation,
-  sessions?: readonly GatewaySessionRow[],
-): Receipt {
-  const args = asNullableRecord(unwrapToolCallForDisplay(card).args);
-  const target = addressedSession(card, sessions)?.name ?? normalizeOptionalString(args?.label);
-  const action =
+function deliveryState({ card, name, outcome }: GroupOperation) {
+  if (outcome !== "succeeded" && outcome !== "failed" && outcome !== "unknown") {
+    return outcome;
+  }
+  const state =
     name === "sessions_send"
       ? readSessionSendAction(card, outcome)
-      : catalogToolOperation(card, outcome)?.delivery;
-  switch (action) {
-    case "sent":
-    case "replied":
-      return { sent: true, target };
-    case "replyTimedOut":
-    case "timeout":
-      return {
-        sent: true,
-        target,
-        issue: target ? groupLabel("timedOutNamed", { name: target }) : groupLabel("timedOut"),
-      };
-    case "queued":
-      return {
-        issue: target
-          ? groupLabel("queuedNamed", { name: target })
-          : t("chat.toolCards.sessionSend.queued"),
-      };
-    case "suppressed":
-      return { issue: t("chat.toolCards.conversationDelivery.suppressed") };
-    case "deferred":
+      : readConversationDelivery(card, name, outcome);
+  switch (state) {
+    case "send":
+    case undefined:
+      return "failed";
+    case "sending":
+      return "running";
     case "unconfirmed":
-    case "unknown":
-      return { issue: resolveToolOperationLabel(card, outcome, { name: target }) };
+      return "unknown";
+    case "replyTimedOut":
+      return "timeout";
+    case "replied":
+      return "sent";
     default:
-      if (outcome === "failed" || outcome === "succeeded") {
+      return state;
+  }
+}
+
+type DeliveryIssue = Exclude<ReturnType<typeof deliveryState>, "sent">;
+
+function deliveryProblem(status: DeliveryIssue, count: number, target?: string): ActivityTitle {
+  const total = { count: String(count) };
+  switch (status) {
+    case "failed":
+      if (target) {
+        const name = { name: target };
         return {
-          failed: true,
-          issue: target
-            ? groupLabel("couldNotSendNamed", { name: target })
-            : groupLabel("couldNotSend"),
+          label: groupLabel("couldNotSendNamed", name),
+          compact: groupLabel("notSentNamed", name),
         };
       }
-      return { issue: resolveToolOperationLabel(card, outcome, { name: target }) };
+      return { label: groupLabel(count > 1 ? "failedMessages" : "couldNotSend", total) };
+    case "queued":
+      if (target) {
+        return {
+          label: groupLabel("queuedNamed", { name: target }),
+          compact: groupLabel("queueTarget", { name: target }),
+        };
+      }
+      return {
+        label:
+          count > 1
+            ? groupLabel("queuedCount", total)
+            : t("chat.toolCards.conversationDelivery.queued"),
+      };
+    case "unknown":
+      return {
+        label:
+          count > 1
+            ? groupLabel("deliveryCount", total)
+            : target
+              ? t("chat.toolCards.sessionSend.unconfirmedNamed", { name: target })
+              : t("chat.toolCards.sessionSend.unconfirmed"),
+      };
+    case "timeout":
+      return {
+        label: target ? groupLabel("timedOutNamed", { name: target }) : groupLabel("timedOut"),
+      };
+    case "replyUnavailable":
+      return {
+        label: target
+          ? groupLabel("replyUnavailableNamed", { name: target })
+          : groupLabel("replyUnavailable"),
+      };
+    case "suppressed":
+      return { label: t("chat.toolCards.conversationDelivery.suppressed") };
+    case "deferred":
+      return {
+        label: target
+          ? t("chat.toolCards.sessionSend.deferredNamed", { name: target })
+          : t("chat.toolCards.sessionSend.deferred"),
+      };
+    case "running":
+      return { label: t("chat.toolCards.sessionSend.sending") };
+    default:
+      return {
+        label: t("chat.toolCards.sessionSend.send") + " · " + t("chat.toolCards." + status),
+      };
   }
 }
 
 function messageTitle(
-  operations: GroupOperation[],
+  messages: GroupOperation[],
   sessions: readonly GatewaySessionRow[] | undefined,
-  changes?: ActivityTitle,
-) {
-  const messages = operations.map((op) => messageReceipt(op, sessions));
-  const sent = messages.filter((receipt) => receipt.sent);
-  const issues = messages.filter((receipt) => receipt.issue);
-  const names = sent.flatMap(({ target }) => (target ? [target] : []));
-  const count = String(sent.length);
-  const targets =
-    names.length === sent.length && names.length === 2 && names[0] !== names[1]
-      ? new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(names)
-      : sent.length === 1
-        ? names[0]
+  work: GroupWork,
+  result?: ActivityTitle,
+): ActivityTitle {
+  const first = messages[0]!.name;
+  const tool = messages.every((message) => message.name === first) ? first : undefined;
+  const groups = Object.groupBy(messages, deliveryState);
+  const sent = (groups.sent ?? []).concat(groups.timeout ?? [], groups.replyUnavailable ?? []);
+  const target = sent.length === 1 ? recipient(sent[0]!, sessions) : undefined;
+  const count = { count: String(sent.length) };
+  const issues: ActivityTitle[] = [];
+  let countedAttempts = false;
+  for (const status of [
+    "failed",
+    "unknown",
+    "suppressed",
+    "timeout",
+    "replyUnavailable",
+    "deferred",
+    "queued",
+    "skipped",
+    "running",
+    "blocked",
+  ] as const) {
+    const group = groups[status];
+    if (!group) {
+      continue;
+    }
+    const reply = status === "timeout" || status === "replyUnavailable";
+    const name =
+      group.length === 1 && (messages.length > 1 || !reply)
+        ? recipient(group[0]!, sessions)
         : undefined;
-  const tool =
-    !changes && operations.every((op) => op.name === operations[0]?.name)
-      ? operations[0]?.name
-      : undefined;
-  const sentCount = groupLabel("sentCount", { count });
-  const delivery = targets ? groupLabel("sentTo", { name: targets }) : sentCount;
+    if (status === "failed" && name && sent.some((op) => recipient(op, sessions) === name)) {
+      const label = groupLabel("partialSend", {
+        sent: String(sent.length),
+        total: String(messages.length),
+      });
+      countedAttempts = true;
+      issues.push({ label });
+      continue;
+    }
+    issues.push(deliveryProblem(status, group.length, name));
+  }
   if (issues.length) {
-    const first = issues[0]!;
-    const problem =
-      issues.length === 1
-        ? first.issue
-        : issues.every((receipt) => !receipt.sent && receipt.failed)
-          ? groupLabel("failedMessages", { count: String(issues.length) })
-          : groupLabel("messageOutcomes");
+    if (issues.length > 1 || countedAttempts || work.issues.length) {
+      if (sent.length && !countedAttempts) {
+        issues.unshift({ label: groupLabel("sentCount", count) });
+      }
+      const issue = combineActivityTitles(issues);
+      return describeActivityIssue(work, issue) ?? title(issue.label, tool, issue.compact);
+    }
+    const issue = issues[0]!;
     if (!sent.length) {
-      return title([problem, changes?.label].filter(Boolean).join(" · "), tool);
+      return result ? { label: result.label, issue: issue.label } : title(issue.label, tool);
     }
-    const issue = messages.length === 1 && first.sent ? groupLabel("timedOut") : problem;
-    const prefix = first.sent && messages.length > 1 ? sentCount : delivery;
-    return { ...title(prefix, tool, prefix === sentCount ? undefined : sentCount), issue };
-  }
-  if (changes) {
-    if (changes.compact) {
-      return title(delivery + " · " + changes.label, undefined, delivery + " · " + changes.compact);
+    if (!target && sent.length === 1 && groups.replyUnavailable) {
+      return title(t("chat.toolCards.conversationDelivery.replyUnavailable"), tool);
     }
-    return { ...title(delivery, undefined, sentCount), issue: changes.label };
+    const compact = groupLabel("sentCount", count);
+    const summary = target
+      ? title(groupLabel("sentTo", { name: target }), tool, compact)
+      : title(compact, tool);
+    return { ...summary, issue: issue.label };
   }
-  if (sent.length === 1) {
-    return title(
-      t("chat.toolCards.sessionSend.sent" + (targets ? "Named" : ""), { name: targets ?? "" }),
-      tool,
-    );
+  const primary = describeActivityIssue(work) ?? result;
+  if (primary) {
+    return primary;
   }
-  return title(targets ? delivery : groupLabel("sentMessages", { count }), tool);
+  if (messages.length === 2) {
+    const left = recipient(messages[0]!, sessions);
+    const right = recipient(messages[1]!, sessions);
+    if (left && right && left !== right) {
+      const name = new Intl.ListFormat(getLocale(), { type: "conjunction" }).format([left, right]);
+      return title(groupLabel("sentTo", { name }), tool);
+    }
+  }
+  if (target) {
+    return title(groupLabel("sentTo", { name: target }), tool);
+  }
+  return title(
+    sent.length === 1 ? t("chat.toolCards.sessionSend.sent") : groupLabel("sentMessages", count),
+    tool,
+  );
 }
 
 const knowledgeIssues = {
   operationNotApplied: "knowledgeNotApplied",
   operationPendingPublication: "knowledgePending",
   operationUnknown: "knowledgeUnconfirmed",
+  unchanged: "knowledgeUnchanged",
 };
 
-function unique(choices: Map<string, ActivityTitle>) {
-  return choices.size === 1 ? choices.values().next().value : undefined;
+const chatChecks = new Set([
+  "sessions_list",
+  "sessions_history",
+  "sessions_search",
+  "session_status",
+]);
+const helpers = new Set(["toolsearch", "tool_search", "tool_describe", "wait"]);
+
+function operationTitle({ name, card, args, outcome }: GroupOperation) {
+  const label =
+    commonOperationLabel(name, args, outcome) ?? catalogToolOperation(card, outcome)?.label;
+  return label ? title(label, name) : undefined;
 }
 
 export function summarizeOperations(
   operations: GroupOperation[],
-  files: FileWork,
+  work: GroupWork,
   sessions?: readonly GatewaySessionRow[],
 ): ActivityTitle | undefined {
   const messages: GroupOperation[] = [];
-  const results = new Map<string, ActivityTitle>();
-  const checks = new Map<string, ActivityTitle>();
-  const requests = new Map<string, ActivityTitle>();
-  const issues = new Map<string, ActivityTitle>();
-  let tooling: ActivityTitle | undefined;
-  let incomplete: ActivityTitle | undefined;
-  let chats = false;
-  let subagents = false;
+  const checks = new Set<string>();
+  let result: ActivityTitle | undefined;
+  let request: ActivityTitle | undefined;
+  const { issues } = work;
+  let observation: ActivityTitle | GroupOperation | undefined;
+  let helper: GroupOperation | undefined;
+  let published = false;
   let images = 0;
-  let pages = 0;
-  let memory = false;
-  let unchanged = false;
+  let chatCount = 0;
   for (const op of operations) {
-    const { card, name, outcome } = op;
-    if (
-      name === "sessions_send" ||
-      name === "conversations_send" ||
-      name === "conversations_turn"
-    ) {
+    const { card, name, args, outcome } = op;
+    if (outcome === "blocked") {
+      if (
+        name === "sessions_spawn" &&
+        resolveSessionLaunchPresentation(card, outcome)?.kind === "chat"
+      ) {
+        return title(t("chat.toolCards.openChildChat"), name);
+      }
+      return name === "sessions_send"
+        ? title(t("chat.toolCards.sessionSend.send"), name)
+        : operationTitle(op);
+    }
+    if (isDeliveryTool(name)) {
       messages.push(op);
       continue;
     }
     if (name === "sessions_spawn") {
       const launch = resolveSessionLaunchPresentation(card, outcome);
-      if (launch?.phase === "succeeded" && launch.kind === "chat" && !files.label) {
-        results.set(name, title(t("chat.toolCards.launch.chat.succeeded"), name));
+      if (launch?.kind === "chat") {
+        const launchTitle = title(t("chat.toolCards.launch.chat." + launch.phase), name);
+        if (launch.phase === "running") {
+          return launchTitle;
+        }
+        if (launch.phase !== "succeeded") {
+          issues.push({ ...launchTitle, state: launch.phase === "failed" ? "failed" : "notice" });
+        } else if (!work.label) {
+          observation = launchTitle;
+        }
       }
       continue;
     }
-    const args = asNullableRecord(unwrapToolCallForDisplay(card).args);
-    const action = catalogToolOperation(card, outcome);
-    const label = action?.label ?? commonOperationLabel(name, args, outcome);
-    if (!label) {
+    if (outcome === "running") {
+      return operationTitle(op);
+    }
+    if (outcome === "skipped") {
       continue;
     }
-    const current = title(label, name);
-    const id =
-      action?.operation && action.operation !== "default" ? name + "." + action.operation : name;
-    if (
-      name === "toolsearch" ||
-      name === "tool_search" ||
-      name === "tool_describe" ||
-      name === "wait" ||
-      (name === "process" && args?.action === "poll")
-    ) {
-      tooling = current;
+    if (outcome === "failed" && (name === "view_image" || name === "web_search")) {
+      const issue = groupLabel(name === "view_image" ? "imageFailed" : "webSearchFailed");
+      issues.push({
+        ...title(issue, name, name === "web_search" ? groupLabel("searchFailed") : undefined),
+        state: "failed",
+        context: work.label,
+      });
       continue;
     }
-    if (
-      outcome === "succeeded" &&
-      name === "session_status" &&
-      normalizeOptionalString(args?.model)
-    ) {
-      results.set(id, current);
-    } else if (action?.publication === "unchanged") {
-      unchanged = true;
-    } else if (action?.publication && action.publication !== "published") {
-      issues.set(action.publication, title(groupLabel(knowledgeIssues[action.publication]), name));
-    } else if (outcome === "failed" && action?.attemptedChange) {
-      issues.set(id, title(label + " · " + t("chat.toolCards.failed"), name));
-    } else if (outcome !== "succeeded") {
-      incomplete = current;
-    } else if (action?.requested) {
-      requests.set(id, current);
-    } else if (action?.changed || name === "ask_user") {
-      if (name === "knowledge_save_page") {
-        pages++;
+    if (outcome === "succeeded") {
+      if (helpers.has(name) || (name === "process" && args?.action === "poll")) {
+        helper = op;
+        continue;
       }
-      if (name === "memory_store" || name === "knowledge_remember") {
-        memory = true;
-      }
-      results.set(id, current);
-    } else {
       if (name === "view_image") {
         images++;
+        continue;
       }
       if (
-        name === "sessions_list" ||
-        name === "session_status" ||
-        name === "sessions_history" ||
-        name === "sessions_search"
+        (chatChecks.has(name) &&
+          !(name === "session_status" && normalizeOptionalString(args?.model))) ||
+        (name === "subagents" && isSubagentListInput(args)) ||
+        name === "memory_get" ||
+        name === "web_search" ||
+        name === "web_fetch"
       ) {
-        chats = true;
+        if (chatChecks.has(name) && !checks.has(name)) {
+          chatCount++;
+        }
+        checks.add(name);
+        observation = op;
+        continue;
       }
-      if (name === "subagents" && !action) {
-        subagents = true;
+    }
+    const action = catalogToolOperation(card, outcome);
+    const label = action?.label ?? commonOperationLabel(name, args, outcome);
+    if (action?.publication && action.publication !== "published") {
+      const note = title(
+        groupLabel(knowledgeIssues[action.publication]),
+        name,
+        action.publication === "operationPendingPublication"
+          ? groupLabel("pendingPublication")
+          : undefined,
+      );
+      if (action.publication === "unchanged") {
+        observation = note;
+      } else {
+        issues.push({
+          ...note,
+          state: action.publication === "operationNotApplied" ? "failed" : "notice",
+        });
       }
-      checks.set(id, current);
+    } else if (outcome === "unknown") {
+      issues.push({
+        ...title(label ?? t("chat.toolCards.activity.otherPending"), name),
+        state: "unconfirmed",
+      });
+    } else if (outcome === "failed") {
+      issues.push({
+        ...title(label ?? t("chat.toolCards.activity.otherPending"), name),
+        state: "failed",
+        issue: t("chat.toolCards.failed"),
+      });
+    } else if (action?.role === "notice") {
+      issues.push({ ...title(action.label, name), state: "notice" });
+    } else if (action?.role === "request") {
+      request =
+        request && request.label !== label
+          ? title(groupLabel("requests"))
+          : title(action.label, name);
+    } else if (label && (action?.role === "result" || name === "ask_user")) {
+      published ||= action?.publication === "published";
+      result = title(label, name);
+    } else if (label) {
+      observation = title(label, name);
     }
   }
-  let changes = unique(results);
-  if (files.updated && pages === 1 && results.size === 1 && files.singleFile) {
-    changes = title(groupLabel("savedPageAndFile"), undefined, groupLabel("savedChanges"));
-  } else if ((files.updated && results.size) || results.size > 1) {
-    changes = title(groupLabel("changes"));
-  } else if (files.updated) {
-    changes = title(files.label);
-  } else if (changes && (pages || memory) && checks.has("memory_get")) {
-    changes = title(groupLabel("updatedMemory"), "memory_get");
-  }
-  const issue = unique(issues) ?? (issues.size ? title(groupLabel("multipleIssues")) : undefined);
-  if (messages.length) {
-    return messageTitle(messages, sessions, issue ?? changes);
-  }
-  if (issue) {
-    return changes ? title(issue.label + " · " + changes.label) : issue;
-  }
-  if (changes) {
-    return changes;
-  }
-  if (requests.size) {
-    return unique(requests) ?? title(groupLabel("requests"));
-  }
-  if (unchanged) {
-    return title(groupLabel("knowledgeUnchanged"), "knowledge_remember");
-  }
-  if (images && files.label && checks.size === 1) {
-    return undefined;
-  }
-  if (images > 1 && checks.size === 1) {
-    return title(groupLabel("viewedImages"), "view_image");
-  }
-  if (chats && subagents) {
-    return title(groupLabel("checkedChatsAndSubagents"));
-  }
-  if (
-    chats &&
-    checks.size > 1 &&
-    [...checks.keys()].every((key) => key.startsWith("sessions_") || key === "session_status")
+  if (work.updated) {
+    result = { label: published ? groupLabel("filesAndKnowledge") : work.label };
+  } else if (
+    checks.has("memory_get") &&
+    (result?.tool === "memory_store" || result?.tool === "knowledge_remember")
   ) {
-    return title(groupLabel("checkedChats"));
+    result = title(groupLabel("updatedMemory"), result.tool);
+  }
+  if (result && issues[0]?.state === "notice" && issues[0].tool === "message") {
+    issues[0].context = result.label;
+  }
+  if (messages.length) {
+    return messageTitle(messages, sessions, work, result);
+  }
+  if (issues.length) {
+    return describeActivityIssue(work);
+  }
+  if (result || request) {
+    return result ?? request;
+  }
+  if (checks.has("subagents") && chatCount) {
+    return title(groupLabel("checkedChatsAndSubagents"));
   }
   if (checks.has("web_fetch")) {
     if (checks.has("web_search")) {
       return title(groupLabel("exploredWeb"));
     }
-    if (files.read) {
+    if (work.read) {
       return title(groupLabel("readAndFetched"));
     }
   }
-  return (
-    unique(checks) ??
-    (checks.size
-      ? title(groupLabel("checkedActivity"))
-      : (incomplete ?? (files.label ? undefined : tooling)))
-  );
+  if (observation) {
+    if ("label" in observation) {
+      return observation;
+    }
+    if (chatCount > 1 && chatCount === checks.size) {
+      return title(groupLabel("checkedChats"));
+    }
+    return operationTitle(observation);
+  }
+  if (work.label) {
+    return undefined;
+  }
+  if (images) {
+    return title(
+      images === 1 ? t("chat.toolCards.viewedImage") : groupLabel("viewedImages"),
+      "view_image",
+    );
+  }
+  return helper && operationTitle(helper);
 }

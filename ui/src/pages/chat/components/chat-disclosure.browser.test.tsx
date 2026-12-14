@@ -186,8 +186,10 @@ describe("chat disclosure activation", () => {
         <button class="chat-inline-disclosure chat-activity-group__summary">
           <ChatActivityHeadline
             activity={undefined}
-            summary={{ label: "Search the web for " + "a long query ".repeat(10) }}
-            outcomes={["Blocked", "Outcome unknown", "Interrupted actions"]}
+            summary={{
+              label: "Search the web for " + "a long query ".repeat(10),
+              issue: "Blocked",
+            }}
           />
           <span class="chat-tool-row__chevron">›</span>
         </button>
@@ -201,12 +203,7 @@ describe("chat disclosure activation", () => {
         button.querySelector(".chat-activity-group__label")!.getBoundingClientRect().width,
       ).toBeGreaterThan(0);
       const status = view.getByText(/^· Blocked/);
-      const first = document.createRange();
-      first.setStart(status.firstChild!, 0);
-      first.setEnd(status.lastChild!, "Blocked".length);
-      expect(first.getBoundingClientRect().right).toBeLessThanOrEqual(
-        status.getBoundingClientRect().right,
-      );
+      expect(status.scrollWidth).toBeLessThanOrEqual(status.clientWidth);
     } finally {
       view.unmount();
     }

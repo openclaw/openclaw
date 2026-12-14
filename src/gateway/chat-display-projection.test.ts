@@ -584,7 +584,9 @@ it.each([
   ["sessions_send", { status: "ok" }],
   ["mcp__openclaw__sessions_send", { status: "timeout", sentBeforeError: true }],
   ["sessions_send", { status: "error", selfHold: { acceptance: "uncertain" } }],
-  ["dispatch_action", { status: "accepted" }],
+  ["dispatch_action", { status: "accepted", replyWait: { status: "unavailable" } }],
+  ["message", { status: "suppressed" }],
+  ["message", { status: "delivery_queued" }],
   ["conversations_turn", { status: "timeout" }],
   ["conversations_send", { status: "queued" }],
   ["conversations_turn", { status: "unknown" }],
@@ -594,6 +596,7 @@ it.each([
   const reply = "long reply ".repeat(100);
   const details = {
     ...receipt,
+    ...("replyWait" in receipt ? { replyWait: { ...receipt.replyWait, reason: reply } } : {}),
     reply,
     candidates: [{ text: reply }],
     requesterOrigin: { endpoint: "private endpoint" },

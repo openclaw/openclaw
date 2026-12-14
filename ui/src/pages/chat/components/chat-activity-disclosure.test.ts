@@ -291,9 +291,9 @@ it.each([
 
 it.each([
   { source: "prepared outcome", expected: "Blocked" },
-  { source: "paginated shell results", expected: "Ran commands" },
-  { source: "code failed after dispatch", dispatched: true, expected: "Ran commands" },
-  { source: "code rejected before dispatch", dispatched: false, expected: "Commands" },
+  { source: "paginated shell results", expected: "2 commands" },
+  { source: "code failed after dispatch", dispatched: true, expected: "Script failed" },
+  { source: "code rejected before dispatch", dispatched: false, expected: "Couldn’t start script" },
 ])("renders $source through transcript grouping", async ({ source, dispatched, expected }) => {
   const messages =
     source === "prepared outcome"
