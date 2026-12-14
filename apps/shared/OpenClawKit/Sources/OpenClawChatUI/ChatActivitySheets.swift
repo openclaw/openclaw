@@ -358,7 +358,22 @@ private struct ChatActivityGoalPage: View {
     {
         let resumeBusy = goal.status != .active && (self.viewModel.hasBlockingRunActivity || self.viewModel.isSending)
         let showsControls = self.controls.update || self.controls.clear
+        let footer = self.editing || showsControls ? self.footer(goal: goal, retry: retry, resumeBusy: resumeBusy) : nil
         return VStack(alignment: .leading, spacing: 0) {
+            // The sentence that explains the state sits on top of the action it describes.
+            if let footer {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.circle")
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                    Text(verbatim: footer)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(OpenClawChatTypography.settingsFootnote)
+                .padding(.horizontal, 4)
+                .padding(.top, 20)
+            }
             if showsControls {
                 HStack {
                     if self.controls.clear, !retry {
@@ -414,18 +429,7 @@ private struct ChatActivityGoalPage: View {
                 }
                 .disabled(self.disabled || self.editing)
                 .opacity(self.editing ? 0.5 : 1)
-                .padding(.top, 20)
-            }
-            if self.editing || showsControls, let footer = self.footer(
-                goal: goal,
-                retry: retry,
-                resumeBusy: resumeBusy)
-            {
-                Text(verbatim: footer)
-                    .font(OpenClawChatTypography.settingsFootnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 10)
+                .padding(.top, footer == nil ? 20 : 12)
             }
         }
     }
@@ -902,13 +906,18 @@ private struct ChatActivitySubagentsPage: View {
             } else if children.isEmpty, activity.load == .pending {
                 ChatActivityLoadingRow().listRowBackground(Color.clear)
             } else if activity.load != .failed || !children.isEmpty {
-                Text(selected == .running ? LocalizedStringKey("No subagents running") :
-                    LocalizedStringKey("No finished subagents"))
-                    .font(OpenClawChatTypography.settingsBody)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                ContentUnavailableView {
+                    Label {
+                        Text(selected == .running ? LocalizedStringKey("No subagents running") :
+                            LocalizedStringKey("No finished subagents"))
+                            .font(OpenClawChatTypography.settingsBody)
+                    } icon: {
+                        Image(systemName: selected == .running ? "checkmark.circle" : "clock")
+                    }
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("chat-activity-subagents-empty")
             }
             if activity.load == .failed {
                 ChatActivityFailedRow(text: String(localized: "Couldn’t load every subagent.")) {
@@ -1058,32 +1067,27 @@ private struct ChatActivityChildRow: View {
         self.child.modelProvider.flatMap(ChatProviderMarks.assetName(for:))
     }
 
+    /// A running child counts up; a finished one shows how long it ran, in the same units.
     @ViewBuilder
     private var rowMetadata: some View {
-        let isFinished = self.child.state.isFinished
-        if let timestamp = isFinished ? self.child.endedAt : self.child.startedAt {
-            TimelineView(.periodic(from: .now, by: isFinished ? 60 : 1)) { context in
-                self.metadata(time: self.timeLabel(since: timestamp, at: context.date))
+        if self.child.state.isFinished {
+            self.metadata(time: ChatActivityChildFacts.elapsedMs(self.child)
+                .flatMap { ChatWorkingDurationFormatter.completed(milliseconds: $0) })
+        } else if let started = self.child.startedAt {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                self.metadata(time: ChatWorkingDurationFormatter.compact(
+                    milliseconds: context.date.timeIntervalSince1970 * 1000 - started))
             }
         } else {
             self.metadata(time: nil)
         }
     }
 
-    private func timeLabel(since timestamp: Double, at date: Date) -> String {
-        let elapsed = date.timeIntervalSince1970 * 1000 - timestamp
-        if !self.child.state.isFinished {
-            return ChatWorkingDurationFormatter.compact(milliseconds: elapsed)
-        }
-        let age = Duration.seconds(max(0, elapsed / 1000)).formatted(.units(
-            allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 1))
-        return String(format: String(localized: "%@ ago"), age)
-    }
-
+    /// Every state but Working is named first, so each finished row says how it ended. Only Failed is red.
     private func metadata(time: String?) -> some View {
         let model = self.modelChoice?.name ?? self.child.model
         let facts = [model, time].compactMap(\.self).joined(separator: " · ")
-        let showsStatus = self.child.state != .done && self.child.state != .working
+        let showsStatus = self.child.state != .working
         let mark = model == nil ? nil : self.markAsset
         return HStack(spacing: 0) {
             if showsStatus {
@@ -1134,10 +1138,14 @@ enum ChatActivityChildFacts {
     }
 
     static func duration(_ child: ChatActivityChild, now: Date = Date()) -> String? {
-        if let runtime = child.runtimeMs, child.state != .working { return ChatActivityFormat.duration(ms: runtime) }
+        self.elapsedMs(child, now: now).map { ChatActivityFormat.duration(ms: $0) }
+    }
+
+    static func elapsedMs(_ child: ChatActivityChild, now: Date = Date()) -> Double? {
+        if let runtime = child.runtimeMs, child.state != .working { return runtime }
         guard let started = child.startedAt else { return nil }
         let end = child.endedAt ?? (child.state == .working ? now.timeIntervalSince1970 * 1000 : nil)
-        return end.map { ChatActivityFormat.duration(ms: $0 - started) }
+        return end.map { $0 - started }
     }
 }
 

@@ -66,11 +66,10 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
     return { appendParentId: this.appendParentId, path: this.getBranch() };
   }
 
-  readCustomBranch(
+  customBranchSequences(
     leafEntryId: string | null,
-    customType: string,
-    readEvent: (seq: number) => Record<string, unknown> | undefined,
-  ): Iterable<Record<string, unknown>> | undefined {
+    candidates?: ReadonlySet<number>,
+  ): Iterable<number> | undefined {
     if (leafEntryId === null) {
       return [];
     }
@@ -80,10 +79,28 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
     const branch = this.getBranch(leafEntryId);
     return (function* () {
       for (const entry of branch) {
-        if (entry.type !== "custom") {
-          continue;
+        if (entry.type === "custom" && (!candidates || candidates.has(entry.seq))) {
+          yield entry.seq;
         }
-        const event = readEvent(entry.seq);
+      }
+    })();
+  }
+
+  readCustomBranch(
+    leafEntryId: string | null,
+    customType: string,
+    readEvent: (seq: number) => Record<string, unknown> | undefined,
+  ): Iterable<Record<string, unknown>> | undefined {
+    if (leafEntryId === null) {
+      return [];
+    }
+    const sequences = this.customBranchSequences(leafEntryId);
+    if (!sequences) {
+      return undefined;
+    }
+    return (function* () {
+      for (const seq of sequences) {
+        const event = readEvent(seq);
         if (event?.customType === customType) {
           yield event;
         }

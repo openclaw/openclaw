@@ -574,7 +574,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(tabs.buttons["Running 2"].waitForExistence(timeout: 5))
         let tabFrame = tabs.frame
         tabs.buttons["Finished 1"].tap()
-        XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-packing"].exists)
+        let packing = app.buttons["chat-activity-child-agent:main:subagent:activity-packing"]
+        XCTAssertTrue(packing.exists)
+        // A finished row says how it ended and how long it ran.
+        XCTAssertTrue(packing.label.contains("Done"))
+        XCTAssertTrue(packing.label.contains("2m 30s"))
         XCTAssertEqual(tabs.frame, tabFrame)
         tabs.buttons["Running 2"].tap()
         attachScreenshot(named: "activity-sheet-subagents")
