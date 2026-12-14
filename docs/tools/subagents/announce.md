@@ -401,11 +401,15 @@ section is left out when there is nothing to report. It is read when the
 completion is built from the current process records without waiting for cleanup.
 It does not mark a stop as confirmed until the process record shows it. If a
 binding check is still pending, the reply can be delivered without the command
-section. Visible spawned sessions keep their commands. A command started in a bound conversation stays
-with that conversation, even if it is later unbound. An active binding at
-follow-up completion also keeps the command running. A single announce that
-delivers only frozen terminal facts, without reading the child session, leaves it
-out too.
+section. Visible spawned sessions keep their commands. A command started in a
+bound conversation stays with that conversation, even if it is later unbound.
+An active binding at follow-up completion also keeps the command running.
+
+If the launch binding check is still pending, the command can start without a
+task link. OpenClaw records the link once the original check confirms there was
+no active binding. If the Gateway restarts before that link is saved, automatic
+task cleanup can miss the command. Normal process controls still apply. A single
+announce that delivers only frozen terminal facts leaves the command section out.
 
 Command labels come from the child's own command text, so the section is marked
 as child-derived data (`Commands left behind`), the same way as the child's

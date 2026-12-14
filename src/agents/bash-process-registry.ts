@@ -67,7 +67,7 @@ export interface ProcessSession {
   agentId?: string;
   durable?: {
     observe: () => Promise<void>;
-    releaseTask?: () => Promise<void>;
+    setTaskRunId?: (taskRunId: string | undefined) => Promise<void>;
     cancel: (assertCurrent?: () => void) => void;
     remove: () => void;
     finalize: () => Promise<void>;
@@ -75,6 +75,7 @@ export interface ProcessSession {
   };
   startedByRunId?: string;
   startedByTaskRunId?: string;
+  pendingSubagentTask?: Promise<string | undefined>;
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;

@@ -14,12 +14,17 @@ import {
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
+import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import {
   captureExecRequestCancellation,
   stopTaskExecProcesses,
 } from "../../bash-process-control.js";
 import { describeEndedTaskCommands } from "../../bash-process-observation.js";
-import { listRunningSessions, type ProcessSession } from "../../bash-process-registry.js";
+import {
+  listExecSessionsForCancellation,
+  listRunningSessions,
+  type ProcessSession,
+} from "../../bash-process-registry.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import {
@@ -248,19 +253,59 @@ export async function captureSubagentProcessTask(
   ) {
     return undefined;
   }
-  if (entry.spawnMode === "session") {
-    signal?.throwIfAborted();
-    const bound = await raceWithTimeout(
-      () => hasActiveBinding(entry.childSessionKey),
-      TASK_LAUNCH_BINDING_TIMEOUT_MS,
-      () => undefined,
-      { signal },
-    );
-    if (bound) {
-      return undefined;
-    }
+  const taskRunId = entry.taskRunId ?? entry.runId;
+  if (entry.spawnMode !== "session") {
+    return { taskRunId };
   }
-  return entry.taskRunId ?? entry.runId;
+  signal?.throwIfAborted();
+  const binding = hasActiveBinding(entry.childSessionKey);
+  const bound = await raceWithTimeout(
+    binding,
+    TASK_LAUNCH_BINDING_TIMEOUT_MS,
+    () => "pending" as const,
+    { signal },
+  );
+  if (bound === "pending") {
+    return { pendingTask: binding.then((active) => (active === false ? taskRunId : undefined)) };
+  }
+  return bound ? undefined : { taskRunId };
+}
+
+export function settlePendingSubagentProcessTask(session: ProcessSession) {
+  const pendingTask = session.pendingSubagentTask;
+  if (!pendingTask) {
+    return;
+  }
+  runInDetachedAsyncContext(() => {
+    void pendingTask
+      .then((taskRunId) =>
+        runWithGatewayDetachedWorkContinuation(async () => {
+          if (taskRunId) {
+            await session.durable?.setTaskRunId?.(taskRunId);
+            session.startedByTaskRunId = taskRunId;
+          }
+          delete session.pendingSubagentTask;
+          for (const member of listExecSessionsForCancellation()) {
+            if (member.pendingSubagentTask === pendingTask) {
+              member.startedByTaskRunId = taskRunId;
+              delete member.pendingSubagentTask;
+            }
+          }
+          if (taskRunId && session.sessionKey && session.agentId) {
+            reconcileRestoredSubagentProcesses(taskRunId, {
+              sessionKey: session.sessionKey,
+              agentId: session.agentId,
+            });
+          }
+        }, "subagents:late-task-process-owner"),
+      )
+      .catch((error: unknown) => {
+        log.warn("failed to record a subagent command's task owner", {
+          sessionKey: session.sessionKey,
+          error,
+        });
+      });
+  });
 }
 
 function holdsProcesses(run: SubagentRunRecord) {
@@ -295,7 +340,7 @@ async function releaseBoundCommands(taskRunId: string, sessionKey: string) {
   const scopes = new Set([sessionKey]);
   for (const session of listRunningSessions()) {
     if (belongsToTask(session, taskRunId, scopes)) {
-      await session.durable?.releaseTask?.();
+      await session.durable?.setTaskRunId?.(undefined);
     }
   }
 }

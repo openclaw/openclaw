@@ -282,13 +282,15 @@ export async function runExecProcess({
     OPENCLAW_SHELL: "exec",
   };
 
-  let startedByTaskRunId: string | undefined;
-  if (opts.startedByRunId && opts.sessionKey && isSubagentSessionKey(opts.sessionKey)) {
-    const { captureSubagentProcessTask } =
-      await import("./subagents/registry/subagent-registry-execution-cleanup.js");
-    startedByTaskRunId = await captureSubagentProcessTask(opts.startedByRunId, opts, startupSignal);
-    startupSignal?.throwIfAborted();
-  }
+  const taskCleanup =
+    opts.startedByRunId && opts.sessionKey && isSubagentSessionKey(opts.sessionKey)
+      ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
+      : undefined;
+  const task =
+    taskCleanup && opts.startedByRunId
+      ? await taskCleanup.captureSubagentProcessTask(opts.startedByRunId, opts, startupSignal)
+      : undefined;
+  startupSignal?.throwIfAborted();
   const session: ProcessSession = createProcessSession(
     withExecRequestOwners(
       {
@@ -298,7 +300,8 @@ export async function runExecProcess({
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         startedByRunId: opts.startedByRunId,
-        startedByTaskRunId,
+        startedByTaskRunId: task?.taskRunId,
+        pendingSubagentTask: task?.pendingTask,
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),
         agentId: opts.agentId,
@@ -745,6 +748,7 @@ export async function runExecProcess({
     assertSandboxCurrent = undefined;
     prepareSandboxCurrent = undefined;
   }
+  taskCleanup?.settlePendingSubagentProcessTask(session);
   session.processActivity = managedRun.activity;
   if (session.notifySessionTarget) {
     runInProcessContext(() => armExecStallNotice(session, opts.subagentSession === true));
