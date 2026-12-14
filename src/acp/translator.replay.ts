@@ -5,7 +5,6 @@ import type { ChatHistoryCursorResult } from "../../packages/gateway-protocol/sr
 import { missingMessageBoundarySeparator } from "../agents/cli-output-records.js";
 import type { GatewayClient } from "../gateway/client.js";
 
-/** Gateway transcript message shape accepted by ACP replay extraction. */
 type GatewayTranscriptMessage = {
   __openclaw?: {
     id?: string;
@@ -97,7 +96,6 @@ function replayPageContents(page: ReplayPage) {
   const messages = page.messages?.map((message) => {
     const kind = message["__openclaw"]?.kind;
     const marker = message.role === "system" && (kind === "compaction" || kind === "reset");
-    // Undated markers and oversized previews can receive a new display timestamp on every read.
     return marker || needsFullText(message) ? { ...message, timestamp: undefined } : message;
   });
   return [
@@ -116,7 +114,6 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
   const first = await readPage();
   let useOffsets = !first.olderCursor;
   const rechecks: (() => Promise<boolean>)[] = [];
-  // Offsets have no source fence. Remember each additional read without retaining its payload.
   const readForReplay = async <T>(read: () => Promise<T>, contents: (value: T) => unknown) => {
     const result = await read();
     if (useOffsets && first.hasMore && !first.deltaCursor) {
@@ -142,7 +139,6 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
       page = first;
     }
     const rows = (page.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
-    // An exact read returns every fragment of the source row, including its inline siblings.
     const references = new Set(rows.filter(needsFullText).map((m) => m["__openclaw"]?.id));
     const emitted = new Set<string>();
     const chunks: ReplayChunk[] = [];
@@ -198,8 +194,6 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     }
   }
   if (pages.length > 1 || readFullMessage) {
-    // The Gateway validates the original prefix. Appends do not move anchored pages,
-    // but do shift numeric offsets from the tail.
     if (first.deltaCursor) {
       const check = await gateway.request<ChatHistoryCursorResult>("chat.history", {
         sessionKey,

@@ -23,7 +23,6 @@ const MentionSessionKeySchema = Type.String({ minLength: 1, maxLength: 512 });
 const MentionAvatarUrlSchema = Type.String({ minLength: 1, maxLength: 2048 });
 const MentionTimestampSchema = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 
-/** Explicit selections bound to UTF-16 offsets in the submitted message text. */
 export const HumanMentionSchema = closedObject({
   profileId: MentionReferenceSchema,
   access: Type.Optional(SessionMemberPermissionLevelSchema),
@@ -52,9 +51,7 @@ export const MentionableUserSchema = closedObject({
   displayName: MentionLabelSchema,
   avatarUrl: Type.Optional(MentionAvatarUrlSchema),
   online: Type.Boolean(),
-  /** Invited and not yet joined; sent only to clients advertising `invite-pending-profiles`. */
   invitePending: Type.Optional(Type.Literal(true)),
-  /** Present only when mentioning this person will invite a ceiling-role member. */
   inviteAccessOptions: Type.Optional(
     Type.Array(SessionMemberPermissionLevelSchema, {
       minItems: 1,
@@ -104,7 +101,6 @@ export const MentionsDismissParamsSchema = closedObject({
   }),
 });
 
-// Revisions describe only this recipient's authorized view, never Gateway-wide activity.
 const MentionInboxVersionProperties = {
   gatewayInstanceId: MentionReferenceSchema,
   revision: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),

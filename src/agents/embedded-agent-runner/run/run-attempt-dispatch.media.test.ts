@@ -149,8 +149,6 @@ describe("plugin harness prompt media", () => {
     expect(owned.images).toEqual([image]);
     expect(owned.failedMediaCount).toBe(0);
 
-    // The embedded path returns before the plugin-harness throw, so a refused
-    // sibling read shows up as a failure count rather than a rejection.
     const sibling = await hydrate(siblingImagePath, "session-embedded-sibling-media");
 
     expect(sibling.images).toEqual([]);
@@ -234,7 +232,6 @@ describe("plugin harness prompt media", () => {
 
   it("applies this run's unresolved-attachment suppression to hydratable recorded facts", async () => {
     const inlineImage = { type: "image" as const, data: TINY_PNG_BASE64, mimeType: "image/png" };
-    // Same path twice: only the run's second occurrence was unreadable this turn.
     const recorded = [
       { path: "/tmp/shared-unreadable.png", contentType: "image/png" },
       { path: "/tmp/shared-unreadable.png", contentType: "image/png" },

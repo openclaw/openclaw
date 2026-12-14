@@ -41,8 +41,6 @@ const RUN_ID = "midtool-node-loss-original";
 const COMPLETED = "NODE-LOSS-VERIFIED-ONCE";
 const [providerId, modelId] = MODEL_REF.split("/");
 
-// This composition proves actual process death across the wire. Owner tests cover
-// recovery policy; a disconnect mock cannot prove persisted partial tool calls.
 it.skipIf(process.platform === "win32")(
   "continues once after the node host dies mid-tool without replaying its effects",
   async (context) => {
@@ -363,8 +361,6 @@ try {
           signal,
         );
         expect(await fs.readFile(counterFile, "utf8")).toBe("effect-once\n");
-        // Kill only the node host, leaving the interrupted worker/tool to real recovery.
-        // The custody owner is retained below to collect every orphan at teardown.
         advance("killing original node host");
         process.kill(original.process.pid!, "SIGKILL");
         await withinTest(receipts.waitForExit("original"), signal);
@@ -379,7 +375,6 @@ try {
               "chat.history",
               { sessionKey: SESSION_KEY, limit: 100 },
             ),
-          // A terminal event can precede a readable snapshot. Assert the first successful read.
           () => true,
           10_000,
           0,

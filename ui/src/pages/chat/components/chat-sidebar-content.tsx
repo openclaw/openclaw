@@ -232,7 +232,6 @@ export function SidebarPanel(props: SidebarPanelProps) {
     (props.content?.kind === "image" || props.content?.kind === "attachment");
   const mobileReader = () =>
     mobileMedia() || (props.filePresentation === "mobile" && props.content?.kind === "file");
-  // Text attachments initialize their own asynchronously loaded Markdown.
   const markdownPresented = createMemo(() => props.content?.kind !== "attachment");
   return (
     <div

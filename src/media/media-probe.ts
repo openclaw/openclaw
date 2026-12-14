@@ -16,14 +16,12 @@ import { readImageMetadataFromPrefix } from "./image-header-metadata.js";
 
 export type MediaProbeKind = Extract<MediaKind, "audio" | "video">;
 
-/** Best-effort duration and display dimensions from one bounded ffprobe invocation. */
 export type MediaProbeResult = {
   durationMs?: number;
   width?: number;
   height?: number;
 };
 
-/** Encoded stream dimensions and codec facts used to validate playback renditions. */
 export type PlaybackMediaProbeResult = MediaProbeResult & {
   audioCodec?: string;
   audioStreamIndex?: number;
@@ -125,8 +123,6 @@ function parseFfprobeMediaMetadata(
 function isMissingFdProtocolError(error: unknown): boolean {
   const stderr = readRecord(error)?.stderr;
   const message = typeof stderr === "string" ? stderr : error instanceof Error ? error.message : "";
-  // ffprobe < 6.0 (no fd: protocol, e.g. 4.4 and 5.1) rejects `-fd` with
-  // "Failed to set value '0' for option 'fd': Option not found".
   return /(?:fd:.*protocol not found|protocol not found.*fd|unrecognized option ['"]?fd|option ['"]?fd\b.*not found)/is.test(
     message,
   );
@@ -170,13 +166,11 @@ async function probeMediaSource(
   }
 }
 
-/** Keep encoded playback facts separate from attachment display dimensions. */
 export function toMediaProbeResult(result: PlaybackMediaProbeResult | null): MediaProbeResult {
   if (!result) {
     return {};
   }
   const swapsAxes = Math.abs(result.videoRotation ?? 0) % 180 === 90;
-  // Non-square pixels change display width before rotation; playback keeps encoded axes.
   const width =
     result.width &&
     (parsePositiveInteger(Math.round(result.width * (result.videoSampleAspectRatio ?? 1))) ??
@@ -192,7 +186,6 @@ export function toMediaProbeResult(result: PlaybackMediaProbeResult | null): Med
   };
 }
 
-/** Probes a bounded batch under one elapsed-time budget, unaffected by wall-clock steps. */
 export async function probeMediaFilesWithinBudget(
   inputs: readonly {
     filePath: string;
@@ -239,7 +232,6 @@ export async function probeMediaFilesWithinBudget(
   return results;
 }
 
-/** Probes duration and first-stream codecs from an already validated local descriptor. */
 export async function probePlaybackMediaFile(
   stdinFile: CommandStdinFile,
   kind: MediaProbeKind,
@@ -270,7 +262,6 @@ type VideoDimensions = {
   height: number;
 };
 
-/** Probes a video buffer while preserving the existing public media-runtime API. */
 export async function probeVideoDimensions(buffer: Buffer): Promise<VideoDimensions | undefined> {
   const { width, height } = toMediaProbeResult(await probeMediaSource({ input: buffer }, "video"));
   return width && height ? { width, height } : undefined;

@@ -82,7 +82,6 @@ export function resolveModelExtraParamSources(params: {
   };
 }
 
-/** Returns whether embedded OpenClaw would apply authored provider request parameters. */
 export function hasAuthoredProviderRequestParams(
   params: Parameters<typeof resolveModelExtraParamSources>[0],
 ): boolean {
@@ -108,7 +107,6 @@ export function sanitizeExtraParamsRecord(
   return Object.fromEntries(Object.entries(value).filter(([key]) => !isBlockedObjectKey(key)));
 }
 
-/** Later sources win; each source's first own alias wins, including null and undefined. */
 export function resolveAliasedParamValue(
   sources: ReadonlyArray<Record<string, unknown> | undefined>,
   keys: readonly string[],
@@ -129,7 +127,6 @@ export function resolveAliasedParamValue(
   return resolved;
 }
 
-/** Explicit empty or invalid settings remain unset; only absent configuration uses the fallback. */
 export function resolveConfiguredCyberAccessProgram(
   params: Parameters<typeof resolveModelExtraParamSources>[0],
   fallback?: CyberAccessProgram,

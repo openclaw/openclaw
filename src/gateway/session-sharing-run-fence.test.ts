@@ -17,7 +17,6 @@ import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 
 type Scope = { agentId: string; sessionKey: string; sessionId: string };
 
-/** Admits one chat.send and hands its sharing facts to a started run, as chat admission does. */
 async function startRun(scope: Scope, client: GatewayClient) {
   const cfg = rolePolicyConfig();
   const context = createGatewayRequestContext(makeContextParams());

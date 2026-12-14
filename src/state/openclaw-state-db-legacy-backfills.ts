@@ -23,7 +23,6 @@ import type { DB as OpenClawStateKyselyDatabase } from "./openclaw-state-db.gene
 
 const OPERATOR_APPROVAL_RESOLUTION_REF_INDEX = "idx_operator_approvals_resolution_ref";
 
-/** The transport reference each approval row must carry; invalid rows refuse the repair. */
 function* operatorApprovalResolutionRefs(db: DatabaseSync) {
   const rows = db.prepare("SELECT approval_id, kind, resolution_ref FROM operator_approvals").all();
   for (const row of rows) {
@@ -80,10 +79,6 @@ export function ensureOperatorApprovalResolutionRefs(db: DatabaseSync): void {
   });
 }
 
-/**
- * Read-only: whether {@link ensureOperatorApprovalResolutionRefs} would add the column,
- * rewrite a reference, create its index, or refuse (an invalid row or a conflict).
- */
 export function hasOperatorApprovalResolutionRefWork(db: DatabaseSync): boolean {
   if (!tableExists(db, "operator_approvals")) {
     return false;
@@ -122,7 +117,6 @@ function nullableTextValue(record: Record<string, unknown> | null, key: string) 
   return typeof value === "string" || value === null ? value : undefined;
 }
 
-/** The payload each shipped retained-result row is rewritten to, in row order. */
 function* legacySubagentRetainedResultRewrites(db: DatabaseSync) {
   const hasLegacyPendingPayload = tableHasColumn(
     db,
@@ -179,13 +173,11 @@ function* legacySubagentRetainedResultRewrites(db: DatabaseSync) {
         yield { runId, payloadJson: JSON.stringify(stored), current: row.payload_json };
       }
     }
-    // Finish any caller write before opening the next row read on this connection.
     // SAFETY: The keyset query uses the same projection as the first-row query.
     row = after.get(runId) as LegacyRetainedResultRow | undefined;
   }
 }
 
-/** Read-only: whether {@link repairLegacySubagentRetainedResults} would change a payload. */
 export function hasLegacySubagentRetainedResultWork(db: DatabaseSync): boolean {
   if (!tableExists(db, "subagent_runs")) {
     return false;
@@ -198,7 +190,6 @@ export function hasLegacySubagentRetainedResultWork(db: DatabaseSync): boolean {
   return false;
 }
 
-/** Promote shipped retained results before runtime hydrates canonical subagent state. */
 export function repairLegacySubagentRetainedResults(db: DatabaseSync): void {
   if (!tableExists(db, "subagent_runs")) {
     return;
@@ -220,14 +211,12 @@ export function repairLegacySubagentRetainedResults(db: DatabaseSync): void {
   runSqliteImmediateTransactionSync(db, repair);
 }
 
-// Rows whose root terminal fields the repair below moves; matching rows always change.
 const LEGACY_SUBAGENT_EXECUTION_PAYLOAD_WHERE = `
     WHERE json_valid(payload_json)
       AND (json_type(payload_json, '$.startedAt') IS NOT NULL
         OR json_type(payload_json, '$.endedAt') IS NOT NULL
         OR json_type(payload_json, '$.outcome') IS NOT NULL)`;
 
-/** Read-only: whether {@link repairLegacySubagentExecutionPayloads} has a row to rewrite. */
 export function hasLegacySubagentExecutionPayloadWork(db: DatabaseSync): boolean {
   return (
     tableExists(db, "subagent_runs") &&
@@ -237,7 +226,6 @@ export function hasLegacySubagentExecutionPayloadWork(db: DatabaseSync): boolean
   );
 }
 
-/** Canonicalize shipped subagent rows whose pause/kill owner only wrote root terminal fields. */
 export function repairLegacySubagentExecutionPayloads(db: DatabaseSync): void {
   if (!tableExists(db, "subagent_runs")) {
     return;
@@ -275,10 +263,6 @@ export function repairLegacySubagentExecutionPayloads(db: DatabaseSync): void {
 
 const ACP_REPLAY_ACCOUNTING_COMPLETION_KEY = "state.repair.acpReplayUtf8Accounting";
 
-/**
- * Read-only: whether a repair-scope {@link backfillAcpReplayEstimatedBytes} would recount.
- * Its recorded completion skips the recount; without that row it recounts and records it.
- */
 export function hasAcpReplayEstimatedBytesWork(db: DatabaseSync): boolean {
   if (
     !tableExists(db, "acp_replay_events") ||
@@ -318,8 +302,6 @@ export function backfillAcpReplayEstimatedBytes(db: DatabaseSync, columnsAdded =
   ) {
     return;
   }
-  // The schema/Doctor owner holds the transaction. Stream canonical text in Node
-  // so UTF-16 databases, NUL and existing JSON formatting use the writer's units.
   const replayDb =
     getNodeSqliteKysely<
       Pick<OpenClawStateKyselyDatabase, "acp_replay_events" | "acp_replay_sessions">
@@ -431,7 +413,6 @@ type CronJobProjection = {
   runtimeUpdatedAtMs: number;
 };
 
-/** The query-bearing projection each legacy cron job row is rewritten to, in row order. */
 function* cronJobProjectionRewrites(db: DatabaseSync) {
   const rows = db
     .prepare(
@@ -457,7 +438,6 @@ function* cronJobProjectionRewrites(db: DatabaseSync) {
     if (!job) {
       continue;
     }
-    // Legacy defaults are repaired only in the query-bearing projection; job_json owns config.
     const schedule = asNullableRecord(job.schedule);
     const payload = asNullableRecord(job.payload);
     const scheduleKind = textField(schedule, "kind");
@@ -501,7 +481,6 @@ function canBackfillCronJobs(db: DatabaseSync): boolean {
   );
 }
 
-/** Read-only: whether {@link backfillCronJobsFromJobJson} would change a projection. */
 export function hasCronJobProjectionWork(db: DatabaseSync): boolean {
   if (!canBackfillCronJobs(db)) {
     return false;
@@ -553,7 +532,6 @@ const DELIVERY_PROJECTION_COLUMNS = [
   ["platform_send_started_at", "platformSendStartedAt"],
 ] as const;
 
-/** The denormalized metadata each pending legacy delivery row is rewritten to, in row order. */
 function* deliveryQueueProjectionRewrites(db: DatabaseSync) {
   const rows = db
     .prepare(
@@ -580,7 +558,6 @@ function* deliveryQueueProjectionRewrites(db: DatabaseSync) {
     if (!entry) {
       continue;
     }
-    // Queue metadata is denormalized for recovery queries but entry_json remains source of truth.
     const session = asNullableRecord(entry.session);
     const route = asNullableRecord(entry.route);
     const deliveryContext = asNullableRecord(entry.deliveryContext);
@@ -602,7 +579,6 @@ function* deliveryQueueProjectionRewrites(db: DatabaseSync) {
       recoveryState: textField(entry, "recoveryState"),
       platformSendStartedAt: asSafeIntegerInRange(entry.platformSendStartedAt, { min: 0 }) ?? null,
     };
-    // A null projection keeps the stored value (COALESCE); retry_count is always replaced.
     const unchanged =
       Number(row.retry_count) === projection.retryCount &&
       DELIVERY_PROJECTION_COLUMNS.every(([column, key]) => {
@@ -624,15 +600,10 @@ function canBackfillDeliveryQueue(db: DatabaseSync): boolean {
   );
 }
 
-/**
- * Read-only: whether {@link backfillDeliveryQueueEntriesFromEntryJson} would change a row,
- * through its failure compaction, receipt pruning at `now`, or the pending projection.
- */
 export function hasDeliveryQueueBackfillWork(db: DatabaseSync, now = Date.now()): boolean {
   if (!canBackfillDeliveryQueue(db)) {
     return false;
   }
-  // Compaction rewrites rows the projection then reads, so a pending compaction decides first.
   if (hasLegacyDeliveryQueueFailureCompactionWork(db, now)) {
     return true;
   }

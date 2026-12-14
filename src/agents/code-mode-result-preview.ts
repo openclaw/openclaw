@@ -37,7 +37,6 @@ function sampleShape(value: unknown): string {
   }
   const fields: string[] = [];
   for (const key in value) {
-    // Values have crossed JSON normalization; these are own data properties.
     fields.push(`${JSON.stringify(previewText(key, 40))}:${kind(value[key])}`);
     if (fields.length === 6) {
       break;
@@ -88,7 +87,6 @@ function envelopeFields(value: unknown): Record<string, unknown> | undefined {
       candidates.push([previewText(key, 40), item]);
     }
   }
-  // Compact scalar flags/counts provide envelope context without hiding the arrays.
   candidates.sort((a, b) => Number(typeof a[1] === "string") - Number(typeof b[1] === "string"));
   const fields: Record<string, unknown> = Object.create(null);
   let kept = 0;
@@ -160,7 +158,6 @@ function inspectArrays(value: unknown) {
   return { arrays, limited };
 }
 
-/** Keep the usable identity intact; only descriptive samples may shrink. */
 export function fitCodeModeResultReference(
   reference: CodeModeResultReference,
   maxBytes: number,

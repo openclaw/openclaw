@@ -22,7 +22,6 @@ import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export function resolveEmbeddedRunTerminalTimeout(input: {
   terminalPrepared: ReturnType<typeof prepareEmbeddedRunTerminal>;
-  /** The per-attempt deadline that may have fired; the message names it. */
   runParams: { timeoutMs: number };
   attempt: EmbeddedRunAttemptResult;
   terminalState: EmbeddedRunTerminalState;
@@ -42,7 +41,6 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       input.terminalPrepared.hasSuccessfulFinalAssistantAfterPromptTimeout
     ) &&
     input.terminalPrepared.replyDeliveryState === "missing" &&
-    // Tool artifacts are retained for delivery, but cannot complete the source reply.
     !input.terminalPrepared.payloads?.some((payload) => {
       const metadata = getReplyPayloadMetadata(payload);
       return (
@@ -123,8 +121,6 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       replayInvalid,
       livenessState,
       ...timeoutAttribution,
-      // Recovery and eligible fallback already ran. Keep this final timeout out
-      // of successful settlement and prevent earlier tool errors from reopening replay.
       error: {
         kind: "incomplete_turn",
         message: timeoutText,

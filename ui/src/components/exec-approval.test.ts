@@ -303,13 +303,10 @@ describe("openclaw-exec-approval", () => {
     const { approval } = await renderOpenedApproval([newer]);
     expect(activeId()).toBe("approval-newer");
 
-    // Oldest-first sorting puts the late arrival at the head, but the card
-    // the user is reading must not swap out from under them.
     await renderApproval([older, newer]);
     await approval.updateComplete;
     expect(activeId()).toBe("approval-newer");
 
-    // Once the pinned request settles, the head takes over.
     await renderApproval([older]);
     await approval.updateComplete;
     expect(activeId()).toBe("approval-older");
@@ -355,8 +352,6 @@ describe("openclaw-exec-approval", () => {
     expect(onDecision).not.toHaveBeenCalled();
   });
 
-  // Settings Escape guards read this fact; a pending queue alone must not
-  // report an open dialog now that approvals surface passively.
   it("records dialogOpen only while the dialog is explicitly open", async () => {
     const { approval, onDecision } = await renderApproval();
     const opener = document.createElement("button");

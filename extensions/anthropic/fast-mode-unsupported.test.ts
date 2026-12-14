@@ -44,7 +44,6 @@ it("offers native fast mode to an unknown Claude model until Anthropic rejects i
     setTimeout(resolve, 0);
   });
 
-  // A restarted process loads the stored answer.
   const restarted = models(rows);
   await restarted.ready();
   setLearnedFastModeUnsupported(restarted);

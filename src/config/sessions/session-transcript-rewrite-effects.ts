@@ -12,8 +12,6 @@ import {
   transcriptEventContextEligibility,
 } from "./session-transcript-projection-append.js";
 
-// On the parsed comparison copy, ignore a complete first correlation. A partial
-// identity or replacement must remain visible to the full-event comparison.
 function stripFirstNativeIdentity(
   previous: Record<string, unknown> | undefined,
   metadata: Record<string, unknown>,
@@ -45,7 +43,6 @@ export function transcriptRewritePreservesAdmission(
     const message =
       isRecord(after) && after.type === "message" ? asOptionalRecord(after.message) : undefined;
     const metadata = asOptionalRecord(message?.["__openclaw"]);
-    // WebChat has already delivered the answer when Claude supplies its checkpoint.
     if (
       !message ||
       metadata?.importedFrom !== "claude-cli" ||
@@ -82,7 +79,6 @@ export function transcriptRewritePreservesAdmission(
         stripFirstNativeIdentity(beforeMetadata, metadata);
       }
       delete metadata.steerTargetRunId;
-      // Recording already-identical replay text must not revoke earlier completed turns.
       if (event === after && previousProjection === undefined && metadata.modelPromptProjection) {
         const projection = metadata.modelPromptProjection;
         if (
@@ -117,8 +113,6 @@ export function transcriptRewritePreservesProjection(
   }
   const { message: _beforeMessage, ...beforeEnvelope } = before;
   const { message: _afterMessage, ...afterEnvelope } = after;
-  // Equal envelopes preserve tree topology and timestamp; exact rewrites retain created_at,
-  // so the index extractor's fallback timestamp is identical for both versions as well.
   return (
     isDeepStrictEqual(beforeEnvelope, afterEnvelope) &&
     hasTranscriptMessage(before) === hasTranscriptMessage(after) &&

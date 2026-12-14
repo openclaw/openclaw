@@ -113,8 +113,6 @@ function resolveNodeSkillCwdParam<T extends { cwd?: unknown }>(params: T, nodeId
   if (typeof params.cwd !== "string") {
     return params;
   }
-  // Resolve before approval planning so the plan, policy, and spawn all bind
-  // the same canonical node-local directory instead of trusting a URI at exec time.
   const resolved = resolveNodeHostedSkillDirectory(params.cwd, nodeId);
   return resolved ? { ...params, cwd: resolved } : params;
 }
@@ -253,8 +251,6 @@ function createNodeHostInvocationClient(
       params?: unknown,
       opts?: Parameters<NodeHostClient["request"]>[2],
     ): Promise<T> {
-      // Superseded invocations share their replacement's Gateway id, so late
-      // results, progress, and events must not outlive invocation ownership.
       if (
         signal.aborted &&
         (method === "node.invoke.result" ||
@@ -392,7 +388,6 @@ export async function handleInvoke(
       let snapshot: ExecApprovalsSnapshot;
       let context: ReturnType<typeof captureOpenClawStateWorkerContext>;
       try {
-        // A stale save must not initialize state before its base hash is checked.
         context = captureOpenClawStateWorkerContext();
         snapshot = await readExecApprovalsSnapshotAsync(context);
         assertCurrent();
@@ -536,7 +531,6 @@ export async function handleInvoke(
         return;
       }
     } catch (err) {
-      // Only the exact current owner's exact framed failure may bypass its aborted-client fence.
       const failureResponse = runtime.canReportAbortedFailure?.(err)
         ? createNodeInvokeResponder(client, frame)
         : response;
@@ -562,8 +556,6 @@ export async function handleInvoke(
           agentId: normalizeOptionalString(params.agentId),
           requireSocket: preferMacAppExecHost,
         });
-        // Omitted caller policy retains the approval-preparation contract. A caller can
-        // narrow local policy, but cannot turn a restrictive node into an ordinary launch.
         const bindApproval =
           params.security === undefined ||
           params.ask === undefined ||
@@ -651,16 +643,12 @@ export async function handleInvoke(
       sendNodeEvent: async (event, payload) => {
         try {
           await invocationClient.request("node.event", buildNodeEventParams(event, payload));
-        } catch {
-          // ignore: node events are best-effort
-        }
+        } catch {}
       },
       sendInvokeResult: response.send,
       preferMacAppExecHost,
     });
   } catch (err) {
-    // Gateway events launch this handler without awaiting it. Consume unexpected
-    // failures here so one bad request cannot terminate the node-host process.
     logWarn(
       `node host invoke failed (command=${frame.command ?? "unknown"}, id=${frame.id}): ${String(err)}`,
     );

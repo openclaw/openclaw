@@ -582,7 +582,6 @@ test.each([
           prepareLifecycle: async () => ({
             ok: true,
             value: {
-              // Hold the production writer after model/account/runtime selection has finished.
               withCommit: async (run) => {
                 finalWriteReached = true;
                 entered.resolve();

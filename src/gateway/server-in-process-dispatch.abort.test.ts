@@ -1,4 +1,3 @@
-/** Proves in-process Gateway cancellation reaches real paired-node invocation state. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
 import { WorkerTaskError } from "../../packages/worker-runtime/src/worker-task-error.js";

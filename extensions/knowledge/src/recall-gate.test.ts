@@ -21,9 +21,6 @@ const tempDirs = useTestTempDirs();
 const gate = (extra = {}) => ({ recallGate: { ...extra } });
 
 type Calls = Array<{ batch: DecisionBatchV2; options: DecisionEvaluateOptionsV2 }>;
-/** Choice: option probabilities keyed by the option label after "note: "; the rest goes to
- * "None of these" so every distribution is a valid, normalized categorical result.
- * Boolean: P(true) keyed by a word in the page label; "yes" answers without one. */
 type Script = {
   choice?: Record<string, number>;
   relevant?: Record<string, number | "yes">;
@@ -84,7 +81,6 @@ const entries = (n: number, line = (i: number) => `note: entry ${i}`): GateEntry
   Array.from({ length: n }, (_, i) => ({ id: `r${i}`, line: line(i), label: `e${i}` }));
 
 const policy = (extra = {}) => ({ ...parseRecallGate(gate().recallGate)!, ...extra });
-/** Model-pick mode with the pointer tier on: the index-shortlist cases below. */
 const MODEL = { candidates: "model", highThreshold: 0.85, mediumThreshold: 0.5, maxCandidates: 5 };
 
 async function decideWith(script: Script, list: GateEntry[], extra = {}) {
@@ -136,7 +132,6 @@ async function setup(config = gate(), script: Script = {}) {
 }
 
 it("parses defaults and turns off cleanly", () => {
-  // The measured keyword-shortlist setup; pointer tier and skip hint stay off.
   expect(parseRecallGate(gate().recallGate)).toEqual({
     mode: "shadow",
     candidates: "keyword",
@@ -170,7 +165,6 @@ it("without the pointer tier, mid scores and bare yeses inject nothing", async (
 });
 
 it("scores pages independently: two relevant pages that split choice mass both pass", async () => {
-  // Reviewer case 1: {A:.43, B:.43, None:.14} must not suppress both pages.
   const list = entries(12, (i) =>
     i === 3 ? "note: meds A" : i === 8 ? "note: plan B" : `note: e${i}`,
   );
@@ -194,7 +188,6 @@ it("scores pages independently: two relevant pages that split choice mass both p
 });
 
 it("injects only the page the message needs", async () => {
-  // Reviewer case 2: {A:.90, None:.10}; B never reaches scoring.
   const list = entries(8, (i) =>
     i === 2 ? "note: meds A" : i === 5 ? "note: plan B" : `note: e${i}`,
   );
@@ -206,7 +199,6 @@ it("injects only the page the message needs", async () => {
 });
 
 it("injects nothing when no page fits, even after a weak shortlist", async () => {
-  // Reviewer case 3: {A:.05, B:.05, None:.90}; independent scores stay low.
   const list = entries(8, (i) =>
     i === 1 ? "note: meds A" : i === 4 ? "note: plan B" : `note: e${i}`,
   );
@@ -218,7 +210,6 @@ it("injects nothing when no page fits, even after a weak shortlist", async () =>
 });
 
 it("ranks across chunks and scores each candidate on the same scale", async () => {
-  // Reviewer case 4: per-chunk None options do not exclude a strong page elsewhere.
   const list = entries(300, (i) => (i === 7 ? "note: entry 3" : `note: entry ${i}`));
   const { result, calls } = await decideWith(
     {
@@ -232,7 +223,6 @@ it("ranks across chunks and scores each candidate on the same scale", async () =
   expect(
     Object.values(pick).map((q) => q.type === "choice" && Object.keys(q.criteria).length),
   ).toEqual([255, 47]);
-  // Repeated labels get a suffix so both stay options.
   expect(JSON.stringify(pick)).toContain("note: entry 3 (2)");
   expect(result.status === "ok" && result.decisions).toEqual([
     { id: "r7", score: 0.6, tier: "medium" },
@@ -249,7 +239,6 @@ it("ranks across chunks and scores each candidate on the same scale", async () =
 it("skips the shortlist when the index fits in maxCandidates", async () => {
   const { calls, result } = await decideWith({ relevant: { "entry 1": "yes" } }, entries(3));
   expect(calls).toHaveLength(1);
-  // A yes without a probability earns a pointer, never a body.
   expect(result.status === "ok" && result.decisions.map((d) => [d.score, d.tier])).toEqual([
     [0.01, "low"],
     [null, "medium"],
@@ -294,12 +283,10 @@ it("rechecks authority before every Decision request", async () => {
     }),
   ).rejects.toThrow("audience changed");
   expect(rt.evaluateV2).toHaveBeenCalledTimes(1);
-  // The runtime carries the same predicate to physical dispatch and every retry.
   expect(rt.evaluateV2.mock.calls[0]![1].assertCurrent).toBe(assertCurrent);
 });
 
 it("counts the header inside the injection budget", () => {
-  // Enough pointers to fill the budget; the header must not push the total past it.
   const items = Array.from({ length: 200 }, (_, i) => ({
     entry: { id: `r${i}`, line: "", label: `page ${i}` },
     tier: "medium" as const,
@@ -322,10 +309,8 @@ it("shadow mode logs the decisions and injects nothing", async () => {
   const { run, logged } = await setup(gate(), { relevant: { Nova: 0.95 } });
   expect(await run("Is Nova due for her shots?")).toBe(undefined);
   const [record] = logged();
-  // Keyword search ran over all three pages and shortlisted the one sharing words.
   expect(record).toMatchObject({ mode: "shadow", outcome: "shadow", offered: 3, shortlisted: 1 });
   expect(record.decisions.filter((d: { tier: string }) => d.tier === "high")).toHaveLength(1);
-  // Logs carry IDs and scores, never message or record text.
   expect(JSON.stringify(record)).not.toMatch(/Nova|shots/u);
 });
 
@@ -343,12 +328,10 @@ it("the skip hint is off by default and opt-in below its cutoff", async () => {
   const on = await setup(gate({ mode: "live", skipHintBelow: 0.858 }), { relevant: { Nova: 0.2 } });
   expect(await on.run("Is Nova due for her shots?")).toEqual({ prependContext: GATE_SKIP_HINT });
   expect(on.logged()[0]).toMatchObject({ outcome: "skip-hint" });
-  // A score at or above the cutoff gives no hint.
   const near = await setup(gate({ mode: "live", skipHintBelow: 0.858, highThreshold: 0.9 }), {
     relevant: { Nova: 0.86 },
   });
   expect(await near.run("Is Nova due for her shots?")).toBe(undefined);
-  // Shadow mode logs the hint it would add and injects nothing.
   const shadow = await setup(gate({ skipHintBelow: 0.858 }), { relevant: { Nova: 0.2 } });
   expect(await shadow.run("Is Nova due for her shots?")).toBe(undefined);
   expect(shadow.logged()[0]).toMatchObject({ outcome: "shadow" });
@@ -359,7 +342,6 @@ it("model mode injects high bodies, medium pointers and nothing for low", async 
     relevant: { Nova: 0.9, Pizza: 0.6, Garage: 0.1 },
   });
   const result = await run("Is Nova due for her shots?");
-  // Only the user turn changes: no system prompt or system context.
   expect(Object.keys(result)).toEqual(["prependContext"]);
   const text: string = result.prependContext;
   expect(text).toContain("### Nova vaccination schedule");
@@ -367,7 +349,6 @@ it("model mode injects high bodies, medium pointers and nothing for low", async 
   expect(text).toMatch(/Knowledge has a page on Pizza oven project; use knowledge_lookup/u);
   expect(text).not.toContain("Firebrick");
   expect(text).not.toContain("Garage");
-  // The index goes to the Decision model only.
   expect(JSON.stringify(calls[0]!.batch)).toContain("note: Garage door opener");
   expect(text).not.toContain("## Knowledge Index");
   expect(logged()[0]).toMatchObject({ mode: "live", outcome: "injected" });
@@ -386,8 +367,6 @@ it("injects nothing when the agent has no Decision model or the provider is down
 });
 
 it("injects nothing and never throws on runtime errors or timeouts", async () => {
-  // The budget leaves room for vault reads on a loaded runner; the gate's own
-  // deadline, not the host hook timeout, is what logs "timed out".
   const { run, logged, evaluateV2 } = await setup(gate({ mode: "live", timeoutMs: 3_000 }));
   evaluateV2.mockRejectedValueOnce(new Error("boom"));
   expect(await run("Is Nova due for her shots?")).toBe(undefined);

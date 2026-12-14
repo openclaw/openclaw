@@ -394,6 +394,59 @@ final class ChatHistoryProjectionTests: XCTestCase {
         }
     }
 
+    func testCorrectedAnswerReleasesThePreviousTailWhileReusingThePrefix() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        func prompt(_ name: String, at time: Int) throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"user","content":"Question","timestamp":\(time),"__openclaw":{\
+            "senderIdentity":{"type":"profile","id":"\(name)"},"senderName":"\(name)"}}
+            """.utf8))
+        }
+        let prefix = try [
+            prompt("Alex", at: 1),
+            OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Done")], timestamp: 2),
+            OpenClawChatMessage(
+                role: "user",
+                content: [.init(type: "text", text: "Context")],
+                timestamp: 3,
+                provenance: .init(kind: "internal_system", sourceTool: "cli_harness_context")),
+            prompt("Blair", at: 4),
+        ]
+        let reply = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "Corrected")], timestamp: 5)
+        weak var previous: NSString?
+        autoreleasepool {
+            var original = reply
+            let detail = NSString(string: UUID().uuidString)
+            original.details = AnyCodable(detail)
+            original.content[0].text = "Draft"
+            previous = detail
+            model.replaceMessages(prefix + [original])
+            _ = self.checked(self.inputs(model))
+        }
+        XCTAssertNotNil(previous)
+        model.replaceMessages(prefix + [reply])
+        let projected = self.checked(self.inputs(model))
+        XCTAssertEqual(projected.rows.map(\.id), [prefix[0].id, prefix[1].id, prefix[3].id, reply.id])
+        XCTAssertNil(previous)
+        let line = ChatReplyLine(name: "Blair", targetID: prefix[3].presentationID)
+        XCTAssertEqual(projected.replyLines[reply.presentationID], line)
+        let expanded = self.checked(self.inputs(model, collapse: false))
+        XCTAssertTrue(expanded.replyLines.isTriviallyIdentical(to: projected.replyLines))
+
+        let next = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Another")], timestamp: 6)
+        model.replaceMessages(prefix + [reply, next])
+        let appended = self.checked(self.inputs(model, collapse: false))
+        XCTAssertEqual(appended.inspectionRows.firstIndex { $0.id == next.id }, 4)
+        XCTAssertEqual(appended.replyLines[reply.presentationID], line)
+
+        model.replaceMessages(prefix + [reply])
+        let restored = self.checked(self.inputs(model, collapse: false))
+        XCTAssertEqual(restored.inspectionRows, projected.inspectionRows)
+        XCTAssertEqual(restored.replyLines, projected.replyLines)
+    }
+
     func testTerminalPrefixMatchesFreshProjectionWithLateRunsAndSameIDEdits() {
         let model = self.model()
         defer { model.detachTransport() }
@@ -420,6 +473,31 @@ final class ChatHistoryProjectionTests: XCTestCase {
         _ = self.checked(self.inputs(model))
         rows.append(message("assistant", "Arrived late", "old", 5))
         model.replaceMessages(rows)
+        _ = self.checked(self.inputs(model))
+    }
+
+    func testNextQuestionRechecksNestedWorkAcrossTurns() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = """
+        [
+          {"role":"user","content":"First","__openclaw":{"runId":"trip:user"}},
+          {"role":"assistant","content":"Done","__openclaw":{"runId":"trip:user"}},
+          {"role":"user","content":"Continue"},
+          {"role":"custom","customType":"openclaw.nested-tool.v1","__openclaw":{"runId":"trip:user:user"},
+           "content":[{"type":"toolCall","id":"inner","parentToolCallId":"outer","name":"read"}]},
+          {"role":"assistant","content":"Late answer","provider":"openai","model":"sample","phase":"final_answer",
+           "__openclaw":{"runId":"trip:user:user"}}
+        ]
+        """
+        let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(history.utf8))
+        model.replaceMessages(Array(rows.prefix(2)))
+        _ = self.history.project(self.inputs(model))
+        model.replaceMessages(Array(rows.prefix(3)))
+        _ = self.checked(self.inputs(model))
+        model.replaceMessages(rows)
+        _ = self.history.project(self.inputs(model))
+        model.replaceMessages(rows + [.init(role: "user", content: [.init(type: "text", text: "Next")], timestamp: 6)])
         _ = self.checked(self.inputs(model))
     }
 

@@ -264,7 +264,6 @@ describe("tools.github handlers", () => {
   it("replies only after the Gateway applies the written identity", async () => {
     let settle: ((status: "applied") => void) | undefined;
     github.updateConfig.mockImplementation(async ({ writeOptions }) => {
-      // The config reload owner claims the write receipt and settles it once applied.
       settle = getRuntimeConfigWriteApplication(writeOptions)?.claim()?.settle;
       return { next: true };
     });

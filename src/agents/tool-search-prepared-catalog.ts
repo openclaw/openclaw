@@ -12,8 +12,6 @@ type PreparedCatalog = {
   chars: number;
 };
 
-// Only detached data survives a run. Executors, policy bindings and hook contexts
-// remain in the run's entries and are released by clearToolSearchCatalog.
 const preparedCatalogs = new Map<string, PreparedCatalog>();
 const entryCatalogs = new WeakMap<readonly ToolSearchCatalogEntry[], PreparedCatalog>();
 const MAX_CATALOGS = 32;
@@ -33,8 +31,6 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
   let schemaChars = 0;
   const encoded = entries.map(({ tool: _tool, parameters, outputSchema, ...descriptor }) => {
     const schemaJson = (schema: unknown) => {
-      // Client projections advertise unknown inputs and no output schema. Their
-      // actual schema belongs exclusively to the current run's describe/call path.
       if (schema === undefined || descriptor.source === "client") {
         return undefined;
       }
@@ -43,8 +39,6 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
         schemaChars += published.json.length;
         return { fingerprint: published.fingerprint, json: published.json };
       }
-      // Unpublished remote schemas can be lazy/hostile. Their owner must publish
-      // a detached schema before cross-run reuse; registration never traverses them.
       if (descriptor.source !== "openclaw") {
         shareable = false;
         return undefined;
@@ -65,8 +59,6 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
         descriptor.requiresExactId === true,
         descriptor.mcp ? stableStringify(descriptor.mcp) : undefined,
       ] as const,
-      // The same provider parameters may come from different wire contracts. Only the
-      // immutable owner publication is retained, and its bytes count toward the cache limit.
       listedMcpInput:
         descriptor.listedMcpInputSchema === null
           ? "unavailable"
@@ -75,8 +67,6 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
       outputSchema: schemaJson(outputSchema),
     };
   });
-  // Registration has already sorted unique ids and finalized policy/model-derived
-  // descriptors. Schema property order is preserved because declaration bytes use it.
   const key = shareable
     ? JSON.stringify(
         encoded.map(({ descriptor, parameters, outputSchema, listedMcpInput }) => [
@@ -104,8 +94,6 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
     chars: (key?.length ?? 0) + schemaChars,
   };
   if (key !== undefined && key.length + schemaChars <= MAX_CATALOG_CHARS) {
-    // Published schemas are already detached and immutable. Only mutable native
-    // inputs need a snapshot, decoded from the exact bytes used for comparison.
     const snapshotSchema = <T>(schema: T, json: string | undefined): T => {
       if (schema === undefined || getPublishedRuntimeToolInputSchema(schema)) {
         return schema;
@@ -119,8 +107,6 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
           ...descriptor,
           parameters: snapshotSchema(descriptor.parameters, encoded[index]!.parameters?.json),
           outputSchema: snapshotSchema(descriptor.outputSchema, encoded[index]!.outputSchema?.json),
-          // The key's stableStringify keeps `undefined` members, which are not JSON;
-          // snapshot MCP metadata through JSON, which drops them.
           ...(descriptor.mcp
             ? // oxlint-disable-next-line unicorn/prefer-structured-clone -- JSON encoding must omit undefined; structuredClone preserves those members.
               { mcp: freezeTrustedJsonSnapshot(JSON.parse(JSON.stringify(descriptor.mcp))) }

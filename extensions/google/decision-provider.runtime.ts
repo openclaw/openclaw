@@ -29,7 +29,6 @@ export async function evaluateGeminiDecision(
   }
   let baseUrl: string;
   try {
-    // The Decisions API exists only on the Gemini Developer API host.
     baseUrl = resolveTrustedGoogleGenerativeAiBaseUrl(context.model.baseUrl);
   } catch {
     return { status: "unavailable", reason: "transport" };

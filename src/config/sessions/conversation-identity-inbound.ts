@@ -18,7 +18,6 @@ import { resolveGroupSessionKey } from "./group.js";
 import { deriveSessionOrigin } from "./metadata.js";
 import type { GroupKeyResolution } from "./types.js";
 
-/** Derives the same stable address from live inbound channel facts. */
 export function conversationIdentityFromMsgContext(params: {
   ctx: MsgContext;
   deliveryContext?: DeliveryContext;
@@ -33,8 +32,6 @@ export function conversationIdentityFromMsgContext(params: {
     accountId: route?.accountId,
     threadId: route?.threadId,
   });
-  // A synthetic turn has no transport sender. Its host-prepared originating route
-  // is paired delivery, while From can be an allowlist identity used for execution.
   const pairedDeliveryContext =
     explicitDeliveryContext ??
     (params.ctx.InternalTurnSource && params.ctx.OriginatingChannel && params.ctx.OriginatingTo
@@ -47,8 +44,6 @@ export function conversationIdentityFromMsgContext(params: {
     normalizeChatType(typeof params.ctx.ChatType === "string" ? params.ctx.ChatType : undefined) ??
     "direct";
   const directIngressTarget = kind === "direct" ? normalizeText(params.ctx.From) : undefined;
-  // An explicit delivery context is already a paired route. Otherwise direct ingress
-  // addresses the sender (`From`), while OriginatingTo can describe the local endpoint.
   const useDirectIngressTarget = Boolean(directIngressTarget && !pairedDeliveryContext?.to);
   const deliveryTarget = useDirectIngressTarget
     ? directIngressTarget

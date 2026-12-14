@@ -26,8 +26,6 @@ suite.define(() => {
           kind: "direct",
           childOwnerSessionKeys: [],
           label: "Research session " + index,
-          // Keep the changed row in the admitted shared page, not overflow
-          // whose promotion correctly requires an authoritative membership read.
           updatedAt: 2000 - index,
         })),
       });
@@ -55,7 +53,6 @@ suite.define(() => {
         }
         // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply preserves the original receiver.
         const original = String.prototype.toLocaleLowerCase;
-        // Count preparation even when Solid suppresses identical DOM writes.
         // oxlint-disable-next-line no-extend-native -- Instrument only this disposable browser page; restore in finish.
         String.prototype.toLocaleLowerCase = function (
           this: string,
@@ -92,7 +89,6 @@ suite.define(() => {
         await input.press(key);
         await page.clock.runFor(32);
       }
-      // Cross the event-collection window, but not the independent 60-second fallback.
       await page.clock.fastForward(5_001);
       expect(await input.inputValue()).toBe("Warmup abcdefghij");
       expect(await observation.evaluate((finish) => finish())).toEqual({
@@ -103,7 +99,6 @@ suite.define(() => {
       await expect.poll(() => sidebarRow.textContent()).toContain("Background update j");
       expect((await gateway.getRequests()).slice(requestsBefore.length)).toEqual([]);
       await observation.dispose();
-      // Reveal catches up from the current owner, not a retained mutable roster.
       await input.fill("");
       const recent = page.locator(".agent-chat__recent-name").first();
       await expect.poll(() => recent.textContent()).toBe("Background update j");

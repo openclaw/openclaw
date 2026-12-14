@@ -14,11 +14,8 @@ const { editMessageReplyMarkupSpy, getLoadConfigMock, getOnHandler, replySpy, se
   await import("./bot.create-telegram-bot.test-harness.js");
 const { createTelegramBotCore } = await import("./bot-core.js");
 
-// callback_data bytes core sends for message-action controls, as recorded by
-// test/telegram-agent-control-taps.integration.test.ts.
 const AGENT_CALLBACK = "::/pick a|1";
 
-// v2026.11.5 agent envelopes share the opaque envelope's checksum.
 const buildLegacyAgentCallback = (value: string) =>
   buildTelegramOpaqueCallbackData(value).replace(/^tgcb1:/u, "tgac1:");
 

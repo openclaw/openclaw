@@ -40,12 +40,9 @@ import {
 } from "../runtime/resources.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { SkillSnapshot } from "../types.js";
-import {
-  decodeSkillLibraryFile as decodeFile,
-  prepareSkillLibraryBundle,
-  skillLibraryRevisionDir,
-} from "./bundle.js";
+import { decodeSkillLibraryFile as decodeFile, prepareSkillLibraryBundle } from "./bundle.js";
 import * as bundles from "./bundle.js";
+import { skillLibraryRevisionDir } from "./paths.js";
 import { skillLibraryReadOperations } from "./read.kernel.js";
 import * as selectionReads from "./selection-read.js";
 import * as selection from "./selection.js";
@@ -192,7 +189,6 @@ it("projects shared-owner catalogs with bounded SQL and skips disabled seed rows
     kind: "list",
     value: { profileId: alice.profileId, entries: listed.result.value.entries },
   });
-  // Together with the canonical read's three profile queries, this retains the seven-query bound.
   expectCost(merged, 4);
   setUserProfileRole(alice.profileId!, "blocked", options);
   const blocked = measure("list", alias.id, writerConfig);
@@ -617,7 +613,6 @@ it.each(["ordinary", "artifact-preserving", "disposable"] as const)(
         expect(skill.revision).toBe(pin.revision);
         expect(bytes("SKILL.md").toString("utf8")).toBe(resourceContent);
         expect(bytes("references/data.bin")).toEqual(Buffer.from([0, 255, 128]));
-        // The synchronous caller must reuse the same cache key as async preparation.
         expect(loadSelection([pin])[0]?.skill.name).toBe(pin.name);
         expect(await deliver(structuredClone(snapshot), noop)).toEqual(first);
         if (mode === "ordinary") {

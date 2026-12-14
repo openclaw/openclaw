@@ -1023,7 +1023,6 @@ describe("worker environment service", () => {
         if (!preparing) {
           expect(activeSignal?.aborted).toBe(true);
         } else {
-          // The consumer releases its lock; stop still owns the real packaging producer.
           await reconciled;
         }
         expect(producerSettled).toBe(false);

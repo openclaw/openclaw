@@ -71,8 +71,6 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
     typeof client.request === "function"
       ? (client.request.bind(client) as GatewayBrowserClient["request"])
       : undefined;
-  // Custom-element registrations survive non-isolated test files, so real
-  // attention health requests must not consume sidebar feature response mocks.
   client.request = <T = unknown>(
     ...args: Parameters<GatewayBrowserClient["request"]>
   ): Promise<T> => {
@@ -558,11 +556,9 @@ export async function mountSidebar(
   return mountSidebarContext(context, _variant);
 }
 
-/** Create the test facade; append its real hostElement to mount it. */
 export async function createSidebarElement(): Promise<SidebarLifecycleState> {
   const { getAppSidebarOwner } = await import("../components/app-sidebar.tsx");
   const element = document.createElement("openclaw-app-sidebar") as AppSidebarElement;
-  // Test access crosses the production host/owner boundary without copying either.
   return new Proxy(element, {
     get(target, key) {
       const owner = getAppSidebarOwner(target);

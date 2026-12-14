@@ -39,7 +39,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
-import { backupDoctorSqliteDatabases } from "./doctor-migration-backup.js";
+import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 import {
   rewriteDoctorSessionEntries,
@@ -60,7 +60,6 @@ type CanonicalSessionRepairOptions = Omit<
   "transform" | "updateDeliveryProjection"
 >;
 
-/** Scan or rewrite legacy delivery fields inside existing session row JSON. */
 export function repairCanonicalSessionDeliveryStates(params: CanonicalSessionRepairOptions) {
   return repairCanonicalSessionEntries({
     ...params,
@@ -203,7 +202,6 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
         isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
         isSqliteSnapshotCapacityError(error)
       ) {
-        // Missing disposable snapshot space says nothing about the source, which stays unchanged.
         const warning = `Session entry state inspection deferred for agent ${target.agentId}: ${formatErrorMessage(error)}. Free temporary snapshot space, then run ${formatCliCommand("openclaw doctor --fix")} after the update.`;
         note(warning, "Doctor warning");
         deferredWarnings.push(warning);
@@ -250,12 +248,13 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
 }
 
 export async function repairCanonicalSessionEntries(
-  params: SessionEntryRepairParams & { apply: boolean },
+  params: SessionEntryRepairParams & { apply: boolean; assertCurrent?: () => void },
 ) {
+  params.assertCurrent?.();
   const plan = await prepareSessionEntryRepairs({ ...params, source: "canonical" });
   return {
     found: plan.found,
-    repaired: params.apply ? await plan.apply() : 0,
+    repaired: params.apply ? await plan.apply(params.assertCurrent) : 0,
     scannedStores: plan.scannedStores,
   };
 }
@@ -268,7 +267,6 @@ function needsLegacySessionEntryRepair(entry: Record<string, unknown>): boolean 
   );
 }
 
-/** Raw repair and its backup precede all canonical session readers. */
 export async function repairLegacySessionEntryStates(params: {
   apply: boolean;
   cfg: OpenClawConfig;
@@ -356,13 +354,15 @@ export async function repairLegacySessionEntryStates(params: {
         }
       };
       assertCurrent();
-      const backup = await backupDoctorSqliteDatabases({
+      const pendingDatabasePaths = plan.pending.map(({ target }) => target.sqlitePath);
+      const databasePaths = (
+        params.deferToMediaPreparation ? plan.inspectedTargets : plan.targets
+      ).map((target) => target.sqlitePath);
+      const backup = await backupDoctorMigrationDatabases({
         env: params.env,
-        pendingDatabasePaths: plan.pending.map(({ target }) => target.sqlitePath),
-        databasePaths: (params.deferToMediaPreparation ? plan.inspectedTargets : plan.targets).map(
-          (target) => target.sqlitePath,
-        ),
-        authority: { assertCurrent },
+        pendingDatabasePaths,
+        databasePaths,
+        sqliteAuthority: { assertCurrent },
       });
       assertCurrent();
       note(backup.changes.map((change) => `- ${change}`).join("\n"), "Session SQLite backups");

@@ -19,7 +19,6 @@ import { readConfigSnapshotForEngineSelection } from "./config-preflight-snapsho
 
 class StatePreparationError extends Error {}
 
-/** Prepare only the explicitly selected new shared store; never repair unknown PostgreSQL data. */
 export async function prepareDatabaseState(options: {
   expectedStoreId: string;
   expectedNamespace: string;
@@ -31,7 +30,6 @@ export async function prepareDatabaseState(options: {
     .parse(options.expectedNamespace);
   let phase = "core-configuration";
   try {
-    // Core config selection does not require the not-yet-created PostgreSQL metadata.
     const snapshot = await readConfigSnapshotForEngineSelection();
     const input = getDatabaseEngineInput("state");
     if (!snapshot.valid || !input) {
@@ -53,7 +51,6 @@ export async function prepareDatabaseState(options: {
     await using lease = {
       ...acquired,
       async [Symbol.asyncDispose]() {
-        // Failed native close retains physical custody instead of admitting another writer.
         try {
           await closeOpenClawStateDatabaseByPathAsync(pathname);
         } catch {
@@ -78,7 +75,6 @@ export async function prepareDatabaseState(options: {
     }
     phase = "namespace-inspection";
     const exists = await withPostgresConnection(input, async (client) => {
-      // Catalog-only discovery distinguishes new storage from incomplete existing storage.
       const result = await client.query(
         "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1",
         [expectedNamespace],
@@ -96,8 +92,6 @@ export async function prepareDatabaseState(options: {
       );
     }
     phase = "ready-validation";
-    // Existing-only admission refuses missing metadata, wrong identity or catalog drift.
-    // It also confirms a newly bootstrapped store without changing its anchor.
     lease.run(() => {
       const reader = openExistingStatePostgresConnection(pathname);
       if (!reader) {
@@ -129,8 +123,6 @@ export async function prepareDatabaseState(options: {
     if (error instanceof StatePreparationError) {
       throw error;
     }
-    // Keep the failed owner boundary and nested cause, using the existing
-    // credential redactor before bounding diagnostics for CLI/operator transport.
     const detail = formatErrorMessageWithCode(error).slice(0, 2048);
     throw new StatePreparationError(`Shared-state preparation ${phase} failed: ${detail}`);
   }

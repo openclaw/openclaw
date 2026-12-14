@@ -418,7 +418,6 @@ export type SessionTranscriptWorkerInput =
   | SessionEntriesWorkerInput
   | SessionResetRecallWorkerInput;
 
-/** Only the dispatch owner attaches live physical proof; caller-prepared inputs cannot supply it. */
 export type SessionTranscriptWorkerRequest = SessionTranscriptWorkerInput & {
   creationClaim?: AgentCreationClaimWitness;
   validation?: OpenClawAgentDatabaseReadValidation;
@@ -429,7 +428,6 @@ export type SessionTranscriptWorkerRequest = SessionTranscriptWorkerInput & {
 type SessionHistoryDatabaseWorkerInput = Extract<SessionHistoryWorkerInput, { database: unknown }>;
 
 type PreparedHistoryInput<Input> = Input extends unknown ? Omit<Input, "database"> : never;
-/** `pointRead` places an access check on the worker pool's reserved class-0 lane. */
 export type SessionHistoryWorkerRequestOptions = {
   timeoutMs?: number;
   pointRead?: true;
@@ -674,7 +672,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readArchivedEvictionCandidates: (
       input: Omit<SessionArchivedEvictionCandidatesWorkerInput, "kind" | "database">,
     ) => Promise<ArchivedSessionEvictionBatch>;
-    readArchivePruning: SessionHistoryReader<"session-archive-pruning", "result">;
+    readArchivePruning: CancellableSessionHistoryReader<"session-archive-pruning", "result">;
     readColdMetadata: CancellableSessionHistoryReader<"cold-metadata">;
     readRuntimeTarget: SessionHistoryReader<"session-runtime-target", "target">;
     readColdStorageInventory: SessionHistoryReader<"cold-storage-inventory">;

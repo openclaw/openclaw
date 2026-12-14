@@ -1,5 +1,4 @@
 import { createMemo, For, Show } from "solid-js";
-// DM sender access request queue shared by the Channels hub and detail panels.
 import type { ChannelsPairingAccount, ChannelsPairingRequest } from "../../api/types.ts";
 import { Picker } from "../../components/select-picker.ts";
 import "../../components/modal-dialog.tsx";
@@ -235,7 +234,6 @@ export function renderChannelPairingQueue(props: ChannelsProps) {
   );
 }
 
-/** Lives with the other on-demand rows, and opens itself when a request is waiting. */
 export function renderChannelPairingDetail(channelId: string, props: ChannelsProps) {
   const accounts = createMemo(() =>
     (props.channels.pairingSnapshot?.accounts ?? []).filter(

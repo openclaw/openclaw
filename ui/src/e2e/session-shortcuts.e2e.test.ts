@@ -40,12 +40,9 @@ suite.define(() => {
       const modifier = await page.evaluate(() =>
         /Mac|iPhone|iPad|iPod/u.test(navigator.platform) ? "Meta" : "Control",
       );
-      // Browser key events exercise the registered receiver; CDP input does not
-      // certify interception of physical operating-system accelerators.
       await composer.press(`${modifier}+Shift+A`);
       const undo = button(page, "Undo");
       await undo.waitFor({ state: "visible" });
-      // Only the current conversation is held; the other selected rows stay put.
       await page.locator(`.sidebar-recent-session[data-session-key="${target.key}"]`).waitFor({
         state: "detached",
       });

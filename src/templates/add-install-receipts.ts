@@ -26,8 +26,6 @@ export function createTemplateInstallReceipts(
         agentId,
       });
       const event = { ...outcome, agentId, sessionKey };
-      // Gateway Add has transferred rollback custody. A transactional caller
-      // can still remove its jobs: don't hand out their IDs until settlement.
       if (event.kind === "automation-created" && !isRetained()) {
         provisional.push(event);
       } else {
@@ -58,7 +56,6 @@ export function createTemplateInstallReceipts(
                 },
           );
         } catch (error) {
-          // Publication cannot undo a committed installation or interrupt cleanup.
           publicationError ??= coerceErrorMessage(error);
         }
       }

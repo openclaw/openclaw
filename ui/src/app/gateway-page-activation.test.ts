@@ -171,7 +171,6 @@ function setupRecovery() {
 }
 
 async function connectRecovery() {
-  // Without crypto.subtle the plan skips device identity and sends connect at once.
   let requestId = 0;
   vi.stubGlobal("crypto", { randomUUID: () => `wake-${++requestId}` });
   const recovery = setupRecovery();
@@ -208,7 +207,6 @@ it.each(["visibility", "focus"])(
       visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
     }
-    // Return between the watchdog's once-a-second checks.
     await vi.advanceTimersByTimeAsync(1_500);
     visibility.mockReturnValue("visible");
     if (trigger === "visibility") {
@@ -240,7 +238,6 @@ it("keeps a healthy socket when its wake probe answers", async () => {
   visibility.mockReturnValue("visible");
   document.dispatchEvent(new Event("visibilitychange"));
   window.dispatchEvent(new FocusEvent("focus"));
-  // A local Gateway can send a frame, take the probe, and answer within one millisecond.
   socket.emitMessage({ type: "event", event: "tick", seq: 1, payload: {} });
   await vi.advanceTimersByTimeAsync(0);
   const [probe] = healthProbes(socket);
@@ -290,7 +287,6 @@ it.each([false, true])(
 it("cuts short transport backoff after a successful fresh probe", async () => {
   const { connect, fetchProbe } = setupRecovery();
   fetchProbe.mockRejectedValue(new TypeError("offline"));
-  // Grow the real protocol backoff past the 2.5-second reachability interval.
   for (const wait of [800, 1_360, 2_312]) {
     wsInstances.at(-1)!.emitClose(1006, "network lost");
     await vi.advanceTimersByTimeAsync(wait);
@@ -330,7 +326,6 @@ it("preserves connect backoff while HTTP health remains live", async () => {
 
 it("finds a restored link within one second during a short outage", async () => {
   const { snapshot, connect, fetchProbe } = setupRecovery();
-  // A refused transport is waiting, rather than holding a live upgrade open.
   snapshot.client.stop();
   fetchProbe.mockRejectedValue(new TypeError("offline"));
   await vi.advanceTimersByTimeAsync(5_000);
@@ -356,7 +351,6 @@ it("recovers at once when an app switch returns focus to a still-visible window"
   const { snapshot, connect, fetchProbe } = setupRecovery();
   snapshot.client.stop();
   fetchProbe.mockRejectedValue(new TypeError("offline"));
-  // Sustained failures back the health check off to one per 4–5 seconds.
   await vi.advanceTimersByTimeAsync(30_000);
   fetchProbe.mockResolvedValue(Response.json({ ok: true, status: "live" }));
   window.dispatchEvent(new FocusEvent("focus"));
@@ -371,7 +365,6 @@ it("retries an inferred busy upgrade once when its health check straddles link r
   wsInstances[0]!.emitClose(1006, "");
   await vi.advanceTimersByTimeAsync(875);
   expect(connect).not.toHaveBeenCalled();
-  // The first retry starts after the activation owner has observed a failed probe.
   await vi.advanceTimersByTimeAsync(5);
   const restored = Promise.withResolvers<Response>();
   fetchProbe.mockReturnValueOnce(restored.promise);
@@ -383,7 +376,6 @@ it("retries an inferred busy upgrade once when its health check straddles link r
   await vi.advanceTimersByTimeAsync(875);
   expect(connect).toHaveBeenCalledOnce();
 
-  // A second rejected upgrade with an already-live endpoint is genuinely busy.
   wsInstances.at(-1)!.emitClose(1006, "");
   await vi.advanceTimersByTimeAsync(0);
   expect(snapshot.lastErrorCode).toBe("GATEWAY_BUSY");
@@ -397,7 +389,6 @@ it.each(["online", "visible"])("restarts a backed-off probe immediately on %s", 
   fetchProbe.mockRejectedValue(new TypeError("offline"));
   await vi.advanceTimersByTimeAsync(10_000);
   const previousCalls = fetchProbe.mock.calls.length;
-  // An activation must also refresh a stalled opening once it is old enough.
   snapshot.client.start();
   await vi.advanceTimersByTimeAsync(8_000);
   if (trigger === "visible") {
@@ -416,7 +407,6 @@ it.each(["online", "visible"])("restarts a backed-off probe immediately on %s", 
 
 it("does not treat a refused reachability probe as a live Gateway", async () => {
   const { connect, fetchProbe } = setupRecovery();
-  // A sign-in proxy refusal is browser-access evidence, not Gateway liveness.
   fetchProbe.mockImplementation(async () => Response.json({}, { status: 401 }));
   await vi.advanceTimersByTimeAsync(20_000);
   expect(fetchProbe).toHaveBeenCalled();

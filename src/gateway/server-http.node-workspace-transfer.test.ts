@@ -190,7 +190,6 @@ it("rate-limits invalid transfer auth before invoking the callback again", async
   });
 });
 
-// Tunnel W grants no HTTP operator access: these routes retain their separate capabilities.
 it("accepts tunnel-attributed bundle and workspace transfers only with their own credentials", async () => {
   const callback = async ({
     bearer,

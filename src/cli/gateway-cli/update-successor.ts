@@ -76,8 +76,6 @@ export class GatewayUpdateSuccessor {
       beforeWait: () => void;
     },
   ): Promise<boolean> {
-    // Once spawned, only the launcher may recover or restore its trial. This
-    // retiring process must not open any database, even to observe readiness.
     this.commit(child);
     if (child.exitCode !== null || child.signalCode !== null || params.port === undefined) {
       return false;
@@ -182,7 +180,6 @@ export class GatewayUpdateSuccessor {
     if (!pending) {
       throw new Error("foreground update settlement owner is unavailable; remaining draining");
     }
-    // Retain settlement's lease worker before cancellation can finish and close it.
     this.joinForegroundStop();
     await this.cancelHandoff(() => identity);
     await pending.confirmed.promise;

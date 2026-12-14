@@ -171,7 +171,6 @@ describe("Gateway startup lifetime", () => {
         expect(sdkReads).toEqual([{ value: "donor available", modelClosed: false }]);
         expect(disposed).toHaveBeenCalledOnce();
       } finally {
-        // On the broken ordering, release only this fixture's idle claims so close can join.
         await sdkHost?.close();
         await releaseModel?.();
         await outcome;
@@ -321,7 +320,6 @@ describe("Gateway startup lifetime", () => {
       await expect(server.close()).resolves.toBeUndefined();
       expect(stopped).toHaveBeenCalledOnce();
     } finally {
-      // Retire the fixture's watchers even when broken registration makes close fail.
       await renewal?.stop();
       try {
         await server?.close();
@@ -485,7 +483,6 @@ describe("Gateway startup lifetime", () => {
           const settled = vi.fn();
           void startupOutcome.then(settled);
           await vi.advanceTimersByTimeAsync(10_000);
-          // Process exit owns the hard deadline; required custody outlives cleanup grace.
           expect(settled).not.toHaveBeenCalled();
           expect(kernel?.transportBridge.current()?.httpServer.listening).toBe(true);
           releaseStop.resolve();

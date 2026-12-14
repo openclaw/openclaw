@@ -27,23 +27,19 @@ import type { HookSourceFact } from "./workspace.js";
 function buildImportUrl(handlerPath: string, source: HookSource): string {
   const base = pathToFileURL(handlerPath).href;
 
-  // Bundled hooks are immutable between installs; other sources may change between restarts.
   if (source === "openclaw-bundled") {
     return base;
   }
 
-  // ctime detects same-size edits even when mtime is restored.
   try {
     const { ctimeMs, mtimeMs, size } = fs.statSync(handlerPath);
     return `${base}?t=${mtimeMs}&c=${ctimeMs}&s=${size}`;
   } catch {
-    // Missing metadata still requires a fresh import.
     return `${base}?t=${Date.now()}`;
   }
 }
 
 const log = createSubsystemLogger("hooks:loader");
-// Configured hooks belong to the Gateway, not to any one plugin registry generation.
 type HookGeneration = {
   registrations: Array<{ event: string; handler: InternalHookHandler }>;
   discovery?: { sources: HookSourceFact[]; declaredNames: Set<string> };
@@ -67,7 +63,6 @@ export type PreparedInternalHooks = {
   commit: (options?: { initial?: boolean }) => boolean;
 };
 
-/** Imports candidate handlers without publishing registrations or changing the dispatch gate. */
 export async function prepareInternalHooks(
   cfg: OpenClawConfig,
   workspaceDir: string,
@@ -124,7 +119,6 @@ export async function prepareInternalHooks(
         );
       }
 
-      // Only mutable workspace/managed modules are cache-busted; imports may run trusted code.
       const mod = (await import(buildImportUrl(safeHandlerPath, entry.hook.source))) as Record<
         string,
         unknown
@@ -139,7 +133,6 @@ export async function prepareInternalHooks(
         throw new Error("Hook has no events defined in metadata");
       }
 
-      // Plugins can emit custom keys, so unknown core events remain advisory.
       const unknownEvents = events.filter((event) => !isKnownInternalHookEventKey(event));
       if (unknownEvents.length > 0) {
         log.warn(
@@ -163,14 +156,12 @@ export async function prepareInternalHooks(
   return {
     loadedCount,
     commit({ initial = false } = {}) {
-      // Deferred startup must not overwrite a reload, or a later Gateway lifecycle.
       if (
         initial &&
         (previousGeneration !== hookOwner.generation || previousGeneration.committed)
       ) {
         return false;
       }
-      // Publish synchronously so events see one complete generation; keep unrelated listeners.
       resetLoadedInternalHooks();
       for (const { event, handler } of registrations) {
         registerInternalHook(event, handler);

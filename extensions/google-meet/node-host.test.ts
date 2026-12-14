@@ -28,7 +28,6 @@ function finishMockChild(child: MockChild, code: number | null, signal: NodeJS.S
   child.exitCode = code;
   child.signalCode = signal;
   child.emit("exit", code, signal);
-  // Capture EOF follows exit; otherwise a finite fake waits for the real drain deadline.
   child.stdout?.emit("end");
   child.stdout?.emit("close");
   child.emit("close", code, signal);

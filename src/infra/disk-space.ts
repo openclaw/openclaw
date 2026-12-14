@@ -1,8 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 
-// Measured for openclaw 2026.11.3 (dist.unpackedSize 263 MiB): a fresh global install with its
-// dependencies took 662 MiB (2.5x) and npm's cache 490 MiB (1.9x), so a stage needs about 4.4x.
 const PACKAGE_UPDATE_STAGING_TENTHS = 44;
 
 function finiteNonNegativeNumber(value: unknown): number | null {
@@ -26,15 +24,12 @@ function findExistingDiskSpacePath(targetPath: string): string | null {
   }
 }
 
-/** Reads available bytes for the volume containing a target path. */
 export function tryReadDiskSpace(targetPath: string): {
   targetPath: string;
   checkedPath: string;
   availableBytes: number;
   totalBytes: number | null;
 } | null {
-  // Install/update targets may not exist yet; statfs needs the nearest existing
-  // ancestor to identify the backing volume.
   const checkedPath = findExistingDiskSpacePath(targetPath);
   if (!checkedPath) {
     return null;
@@ -58,11 +53,8 @@ export function tryReadDiskSpace(targetPath: string): {
   }
 }
 
-/** Formats byte counts for compact operator-facing disk-space warnings. */
 export function formatDiskSpaceBytes(bytes: number): string {
   const mib = bytes / (1024 * 1024);
-  // Round before choosing the unit so a value that rounds up to 1024 MiB is
-  // promoted to "1.0 GiB" instead of printing the impossible "1024 MiB".
   const roundedMib = Math.max(0, Math.round(mib));
   if (roundedMib < 1024) {
     return `${roundedMib} MiB`;
@@ -71,14 +63,12 @@ export function formatDiskSpaceBytes(bytes: number): string {
   return `${gib.toFixed(gib < 10 ? 1 : 0)} GiB`;
 }
 
-/** One refusal line when the install volume cannot hold a staged package update. */
 export function describePackageStagingShortfall(
   targetPath: string,
   unpackedSize: number,
 ): string | null {
   const required = Math.ceil((unpackedSize * PACKAGE_UPDATE_STAGING_TENTHS) / 10);
   const snapshot = tryReadDiskSpace(targetPath);
-  // Unmeasurable space is not a shortfall; the install's own ENOSPC handling still applies.
   if (!snapshot || snapshot.availableBytes >= required) {
     return null;
   }

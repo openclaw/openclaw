@@ -32,7 +32,6 @@ const createOrderedDeps = () =>
   createDeps({ processLineMessage: processOrderedLineMessage, chunkMarkdownText });
 
 describe("deliverLineAutoReply", () => {
-  // Empty carousels must not take down the accompanying text.
   it("still sends the reply text when a carousel carries nothing to render", async () => {
     const { replyMessageLine } = createDeps({ buildTemplateMessageFromPayload });
 

@@ -102,7 +102,6 @@ function observeHostBirthtime(pathname: string) {
   };
   vi.spyOn(fs, "statSync").mockImplementation((...args) => applyBirthtime(readStat(...args)));
   vi.spyOn(fs, "fstatSync").mockImplementation((...args) => applyBirthtime(readFstat(...args)));
-  // Native-passthrough identity modules must observe the same builtin as this test.
   syncBuiltinESMExports();
   return () => {
     advanceNs += 1n;
@@ -133,7 +132,6 @@ it("permits a lazy native write after healthy peer changes when birthtime falls 
         );
       }
       fs.linkSync(pathname, alias);
-      // Advance coarse filesystem timestamps so the ctime birthtime fallback moves.
       advanceCtime();
       const after = fs.statSync(pathname, { bigint: true });
       expect(after.ino).toBe(before.ino);
@@ -176,7 +174,6 @@ it("permits a lazy native write after healthy peer changes when birthtime falls 
 });
 
 async function retainExistingReader(context: OpenClawStateWorkerContext) {
-  // Actor admission and retirement do not require a domain schema in this inspection fixture.
   const store = await workerOwner().open(context, { existingOnly: true });
   expect(store).toBeDefined();
   return store!;
@@ -277,7 +274,6 @@ it.each(["read", "refused-read", "closed-writer"] as const)(
             message.databasePath === canonicalTarget
           ) {
             dispatch.mockRestore();
-            // The target is absent at admission, then gets the retained inode before native open.
             fs.renameSync(retainedPath, databasePath);
             if (kind !== "closed-writer") {
               fs.writeFileSync(databasePath, "");

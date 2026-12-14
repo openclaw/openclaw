@@ -4,7 +4,6 @@ import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gatew
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { AcpRuntimeError } from "./errors.js";
 
-/** Registered ACP backend with optional health probe used for auto-selection. */
 export type AcpRuntimeBackend = {
   id: string;
   runtime: AcpRuntime;
@@ -35,9 +34,6 @@ function resolveAcpRuntimeRegistryGlobalState(): AcpRuntimeRegistryGlobalState {
     (state) => state.backendsById.clear(),
     "plugin-registry",
   );
-  // ACP runtime backends are registered from bundled plugin code and read from
-  // core/test code. In Vitest and Jiti, those can run in different globalThis
-  // contexts while still sharing one Node process.
   processStore[ACP_RUNTIME_REGISTRY_STATE_KEY] = created;
   return created;
 }
@@ -82,7 +78,6 @@ export function unregisterAcpRuntimeBackend(id: string): void {
   ACP_BACKENDS_BY_ID.delete(normalized);
 }
 
-/** Resolves a backend by id, or the first healthy backend when no id is supplied. */
 export function getAcpRuntimeBackend(id?: string): AcpRuntimeBackend | null {
   const normalized = normalizeOptionalLowercaseString(id) || "";
   if (normalized) {
@@ -99,13 +94,11 @@ export function getAcpRuntimeBackend(id?: string): AcpRuntimeBackend | null {
   return ACP_BACKENDS_BY_ID.values().next().value ?? null;
 }
 
-/** Plugin that registered this exact backend runtime, when registration ran in plugin scope. */
 export function resolveAcpRuntimeBackendOwner(backend: AcpRuntimeBackend): string | undefined {
   const registered = ACP_BACKENDS_BY_ID.get(backend.id);
   return registered?.runtime === backend.runtime ? registered.ownerPluginId : undefined;
 }
 
-/** Resolves a healthy backend or throws a typed ACP runtime error. */
 export function requireAcpRuntimeBackend(id?: string): AcpRuntimeBackend {
   const normalized = normalizeOptionalLowercaseString(id) || "";
   const backend = getAcpRuntimeBackend(normalized || undefined);

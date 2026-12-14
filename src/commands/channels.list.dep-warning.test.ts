@@ -30,8 +30,6 @@ afterEach(() => {
 
 afterAll(cleanupPluginLoaderFixturesForTest);
 
-// Mirrors Matrix: the legacy sync auth probe goes through a deprecated
-// SDK path and emits DEP_PLUGIN_SDK; the async probe does not.
 describe("list command deprecation warnings", () => {
   it.each(["channels", "agents"] as const)(
     "%s list emits no DEP_PLUGIN_SDK warning for saved auth",

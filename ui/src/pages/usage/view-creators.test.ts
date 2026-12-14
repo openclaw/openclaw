@@ -22,7 +22,6 @@ function group(creator: SessionUsageCreator, totalTokens = 0, totalCost = 0, ses
 }
 
 function mountCreators(creator: SessionUsageCreator, onSelect = (_key: string | null) => {}) {
-  // The table only appears with a second identity; this one sorts after the creator under test.
   const companion = group({ key: "unattributed:companion" });
   return mountView(() =>
     UsageCreators({
@@ -285,6 +284,5 @@ it.each([
       identity: { type: "legacy", actorType: "human", source: null, id },
     },
   });
-  // Raw sender ids read as people and places, never as opaque keys.
   expect(container.querySelector(".usage-creator-name")?.textContent).toContain(label);
 });

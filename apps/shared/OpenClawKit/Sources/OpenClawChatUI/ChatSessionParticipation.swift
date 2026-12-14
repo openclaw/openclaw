@@ -75,7 +75,11 @@ struct ChatSessionSuggestionsState {
     var resolving: Set<String> = []
 
     var canResolve: Bool {
-        self.role == "owner" || self.role == "admin"
+        Self.canResolve(role: self.role)
+    }
+
+    static func canResolve(role: String?) -> Bool {
+        role == "owner" || role == "admin"
     }
 
     mutating func apply(_ suggestion: OpenClawSessionSuggestion) {

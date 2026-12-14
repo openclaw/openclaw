@@ -10,8 +10,6 @@ import { listGitTrackedFiles } from "../../test-utils/repo-files.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 const CODE_MODE_TIER_LITERAL = /codeMode:\s*"(?:preferred|capable)"/;
-// Minimax resolves cost per provider surface, so its rows cannot live in one
-// manifest catalog and remain invisible to the manifest scan below.
 const UNCONVERTED_SOURCE_CATALOG_PLUGINS = ["minimax"];
 
 type CatalogEntry = {
@@ -41,7 +39,6 @@ function readManifests() {
     );
 }
 
-// Group aggregator aliases with first-party rows, ignoring namespace and case.
 function normalizeSharedModelId(modelId: string): string {
   return modelId.slice(modelId.indexOf("/") + 1).toLowerCase();
 }
@@ -50,7 +47,6 @@ function collectCatalogEntries(): CatalogEntry[] {
   const entries: CatalogEntry[] = [];
   for (const [, manifest] of readManifests()) {
     const providers = readRecord(readRecord(manifest.modelCatalog)?.providers) ?? {};
-    // CLI backends run their own harness, so catalog code-mode tiers never reach them.
     const cliBackends = new Set(
       Array.isArray(manifest.cliBackends) ? (manifest.cliBackends as string[]) : [],
     );
@@ -86,8 +82,6 @@ function collectCatalogEntries(): CatalogEntry[] {
 }
 
 describe("bundled shared upstream model catalogs", () => {
-  // Read lazily: the non-isolated contract runner shares one process, so manifest
-  // IO belongs inside the tests rather than in collection.
   let cached: CatalogEntry[] | undefined;
   const readEntries = (): CatalogEntry[] => (cached ??= collectCatalogEntries());
 
@@ -106,7 +100,6 @@ describe("bundled shared upstream model catalogs", () => {
   });
 
   it("declares the code-mode tier on every catalog row that ships a shared model", () => {
-    // A silent sibling would change tools.codeMode: "auto" for the same model.
     const silent: string[] = [];
     const groups = new Map<string, CatalogEntry[]>();
     for (const entry of readEntries()) {

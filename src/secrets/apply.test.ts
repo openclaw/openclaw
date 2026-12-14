@@ -1,4 +1,3 @@
-/** Tests secrets apply dry-run/write behavior across config and auth stores. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -693,7 +692,6 @@ describe("secrets apply", () => {
       { key: "sk-openai-plaintext" }, // pragma: allowlist secret
     ],
   ] as const)("provider scrub %s", async (_name, type, fields, remaining) => {
-    // Seed persisted residue directly; normal writes strip inline values beside refs.
     writePersistedAuthProfileStoreRaw(
       createAuthProfileStoreFixture({ "openai:default": { type, provider: "openai", ...fields } }),
       fixture.agentDir,

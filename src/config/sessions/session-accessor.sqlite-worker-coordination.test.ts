@@ -69,8 +69,6 @@ it("admits a host profile write while reconciliation publishes a cold quarantine
     });
     const context = captureOpenClawStateWorkerContext();
     const release = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-    // Task workers also have a general metadata relay. The lifecycle channel
-    // must win when a synchronous host write needs to service the lock holder.
     const fallback = operationAdmissions.createSqliteDatabaseAdmissionRelay(() => {});
     const worker = createCoordinationWorker(
       state,
@@ -123,7 +121,6 @@ it("allows accepted cleanup after the close owner revokes new reads", async () =
     let attempted = false;
     const unregister = registerOpenClawStateDatabaseAsyncResource({
       close: async () => {
-        // A failed assertion must not strand the test's own close resource.
         if (attempted) {
           return;
         }
@@ -306,7 +303,6 @@ it.for([false, true])(
         try {
           await outcome;
         } finally {
-          // The old coordinator drops this join; the negative control must not leak its CREATE.
           await admission?.finish();
         }
       }

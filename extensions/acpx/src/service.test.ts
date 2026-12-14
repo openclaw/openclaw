@@ -493,7 +493,6 @@ describe("createAcpxRuntimeService", () => {
       resolved = true;
     });
     await probeStarted.promise;
-    // Let a premature startup return settle while the probe remains blocked.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });

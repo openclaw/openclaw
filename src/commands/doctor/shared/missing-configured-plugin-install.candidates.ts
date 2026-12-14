@@ -56,7 +56,6 @@ import { resolveCompatibilityHostVersion } from "../../../version.js";
 import { collectEffectiveConfiguredChannelOwnerPluginIds } from "./missing-configured-plugin-install.ids.js";
 import { shouldDeferConfiguredPluginInstallRepair } from "./update-phase.js";
 
-/** Collects dependency failures only for enabled, canonically recorded npm installs. */
 function collectInstalledPluginMissingRequiredDependencies(params: {
   cfg: OpenClawConfig;
   isRepairTarget: (pluginId: string) => boolean;
@@ -127,7 +126,6 @@ export type DownloadableInstallCandidate = Pick<
   versionBoundToOpenClaw?: boolean;
 };
 
-/** Keep doctor diagnostics and actual package repair on the same discovery snapshot. */
 export async function resolveConfiguredPluginInstallContext(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -236,7 +234,6 @@ export async function resolveConfiguredPluginInstallContext(params: {
         continue;
       }
       const installPath = records[pluginId]?.installPath;
-      // A same-id source copy must never authorize replacing the recorded package.
       if (
         installPath &&
         diagnostic.source &&
@@ -298,7 +295,6 @@ export async function resolveConfiguredPluginInstallContext(params: {
     ...installedPluginIdsWithStaleVersionBoundRuntimePackages,
     ...installedPluginMissingRequiredDependencies.keys(),
   ]);
-  // Hollow packages need the recorded updater's fresh-generation path, not direct replacement.
   const repairableConfiguredPluginIds = new Set(
     [...installedPluginIdsWithRepairablePackages].filter(
       (pluginId) =>

@@ -1,4 +1,3 @@
-// Keep GitHub transport synthetic while exercising real Git, session custody and durable receipts.
 // oxfmt-ignore
 import { publicationCheckpoint as checkpoint } from "./github-publication-actions.test-support.js";
 import fs from "node:fs/promises";
@@ -89,7 +88,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
   let branchHead = originalHead;
   let afterPush: (() => Promise<void>) | undefined;
   let beforeRead: ((endpoint: string) => Promise<void>) | undefined;
-  let losePushResponse = false;
   mocks.runCommand.mockImplementation(async (argv: string[], options) => {
     if (argv.includes("push")) {
       pushes.push(argv);
@@ -103,10 +101,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
       pr.head.sha = commit!;
       remoteCommits.add(commit!);
       await afterPush?.();
-      if (losePushResponse) {
-        losePushResponse = false;
-        throw new Error("Accepted push response lost");
-      }
       return commandResult();
     }
     if (argv.includes("ls-remote")) {
@@ -234,18 +228,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
     },
     afterPush(callback: typeof afterPush) {
       afterPush = callback;
-    },
-    loseResponse() {
-      losePushResponse = true;
-    },
-    rewindRemoteBranch() {
-      branchHead = originalHead;
-    },
-    async pushAsAuthor(parent: string) {
-      const tree = await local.git("rev-parse", `${parent}^{tree}`);
-      branchHead = await local.git("commit-tree", tree, "-p", parent, "-m", "Author follow-up");
-      pr.head.sha = branchHead;
-      remoteCommits.add(branchHead);
     },
     async acceptNewerSource() {
       await fs.writeFile(
@@ -426,7 +408,6 @@ describe("shared publication to a prepared original PR", () => {
   it("publishes accepted newer source instead of selecting an older publication receipt", async () => {
     const f = await fixture(true);
     expect(await f.publish("before-refresh")).toMatchObject({ status: "published" });
-    // The preparation owner is qualified separately; this consumer receives its completed binding.
     const accepted = await f.acceptNewerSource();
     await fs.writeFile(path.join(f.local.cwd, "continued.txt"), "Work after accepted refresh\n");
     f.expectPublished(await f.publish("after-refresh"));

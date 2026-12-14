@@ -39,7 +39,6 @@ it.each([
   expect(formatRefusal({ diagnostics })).toBe(expected);
 });
 
-// Every copy this formatter emits is what the run-failure notice has to keep.
 it.each([
   ["legacy misalignment transcript", { errorCode: "misalignment_policy_violation" }],
   [

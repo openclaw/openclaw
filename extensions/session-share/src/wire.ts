@@ -155,7 +155,6 @@ export type SessionShareSession = SessionCatalogSession & { originalPath?: strin
 type SessionSharePage = {
   sessions: SessionShareSession[];
   nextCursor?: string;
-  /** The source could not resolve the requested relation target; the receiver filters client-side. */
   relationUnresolved?: true;
 };
 type SessionShareTranscriptPage = {
@@ -199,8 +198,6 @@ function unwrapPayload(value: unknown): unknown {
   return value;
 }
 
-// The wire vocabulary deliberately excludes profile identities and local sessionKey.
-// Only the receiver's explicit binding may turn a paired node claim into local attribution.
 export function parseSessionSharePage(
   raw: unknown,
   includeLinks = false,

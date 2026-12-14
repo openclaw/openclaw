@@ -45,8 +45,6 @@ import { SidebarSessionSubtitle } from "./solid/session-presentation.tsx";
 
 const SidebarSessionRename = lazy(() => import("./sidebar-session-rename.tsx"));
 
-/** Compose independently owned session state and context indicators. */
-
 type RecentSessionParams = {
   host: SessionListHost;
   session: SidebarRecentSession;
@@ -63,7 +61,6 @@ function renderRecentSession(params: RecentSessionParams) {
   );
 }
 function renderRecentSessionRow(params: RecentSessionParams) {
-  // Reconcile presentation fields without replacing the snapshot captured by actions.
   const view = createProjection(() => params.session);
   const session = () => view;
   const actionSession = () => params.session;
@@ -169,12 +166,10 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   const pinnable = createMemo(() => session().pinnable);
   const childCount = createMemo(() => {
     const row = session();
-    // Flat references (such as pinned Home) can have child keys without a sidebar branch.
     return row.childLoadParentKeys?.length
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
-  // Personal pins and rail shortcuts do not mutate shared session groups.
   const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
@@ -204,7 +199,6 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   const [rename, setRename] = createSignal<SidebarRecentSession | null>(null);
   const Link = dynamic(() => (rename() ? "div" : "a"));
   const cancelRename = () => setRename(null);
-  // Always reserve the lead so every title shares the section-label text line.
   let rowElement: HTMLDivElement;
   let previousFocus: Element | null;
   onSettled(() => {
@@ -377,7 +371,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       </Show>
       <span class="sidebar-recent-session__aside session-row-aside">
         <span class="session-row-actions">
-          {/* Cached pin geometry is display-only; actions still require the live row. */}
+          {}
           <Show when={session().snapshot ? session().snapshot?.pinnable !== false : pinnable()}>
             <button
               class="session-action session-action--pin"

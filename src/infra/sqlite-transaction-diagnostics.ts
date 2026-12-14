@@ -31,7 +31,6 @@ export function transactionDiagnosticLabels(
     try {
       database = db ? (db.location() ?? ":memory:") : "unavailable";
     } catch {
-      // Failed rollback may have retired the native connection before reporting its hold.
       database = "unavailable";
     }
   }
@@ -89,7 +88,5 @@ export function logTransactionStep(
         ...(params.beginAdmission ? { beginAdmission: { ...params.beginAdmission } } : {}),
       },
     );
-  } catch {
-    // Diagnostics cannot change transaction outcomes or replace the native failure.
-  }
+  } catch {}
 }

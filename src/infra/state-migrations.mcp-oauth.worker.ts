@@ -110,7 +110,6 @@ function importAndRecordReceiptInDatabase(
   return { sourceKey, imported: importedLegacyState };
 }
 
-/** Doctor's original maintenance owner authorizes this separate migration family. */
 function migrationWrite<Input, Result>(
   operation: (db: EngineConnection, input: Input) => Result,
   recordReceipt?: (db: EngineConnection, result: Result) => void,

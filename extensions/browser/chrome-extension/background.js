@@ -1,7 +1,3 @@
-// The relay bridge owns CDP target synthesis; this worker owns tab
-// eligibility/access and forwards allowed frames to chrome.debugger.
-// The OpenClaw tab group is the ACL in selected mode and an ownership
-// marker in all-tabs mode.
 import {
   createNativeBootstrapController,
   discardRetiredCopilotState,
@@ -36,7 +32,7 @@ const RELAY_AUTH_TIMEOUT_MS = 10_000;
 
 /** @type {WebSocket|null} */
 let relayWs = null;
-let relayState = "off"; // off | connecting | on | error
+let relayState = "off";
 let reconnectAttempt = 0;
 let reconnectTimer = null;
 let relayOpeningDeadlineAt = 0;
@@ -49,7 +45,6 @@ let reconciledPairingInvalidationRevision = 0;
 let relayConnectionGeneration = 0;
 let relayConnectionsSuspended = false;
 let nativeBootstrap = null;
-// Start blocked: no runtime path may outrun the retired-state storage read.
 let retiredCopilotCustodyBlocked = true;
 let tabsSyncTimer = null;
 const runAccessMutation = createSerialQueue();
@@ -152,9 +147,7 @@ async function focusWindowForTab(tab) {
 async function removeTabFromOpenClawGroup(tabId) {
   try {
     await chrome.tabs.ungroup([tabId]);
-  } catch {
-    // tab may already be gone
-  }
+  } catch {}
 }
 
 function scheduleTabsSync() {
@@ -178,8 +171,6 @@ async function syncTabsToRelay() {
   const generations = [...attachments].filter(([, record]) => !record.retired);
   let accessible;
   let inventoryRevision;
-  // A handoff can overtake even a completed read before this caller resumes.
-  // Publish and retire attachments only from the current inventory generation.
   do {
     inventoryRevision = tabAccessPolicy.discoveryRevision;
     accessible = await tabAccessPolicy.listAccessibleTabs();
@@ -199,7 +190,6 @@ async function syncTabsToRelay() {
       );
     }
   }
-  // A creation is authorized internally, but discovery must wait for handoff.
   const tabs = accessible.filter((tab) => tabAccessPolicy.canPublishTab(tab.id));
   send({ type: "tabs", tabs: tabs.map(toRelayTabInfo) }, socket);
 }
@@ -243,8 +233,6 @@ async function reconcileAccessMode(nextMode, { transitioning = false } = {}) {
     const epoch = tabAccessPolicy.capture(tabId);
     const state = await tabAccessPolicy.inspectTab(tabId, epoch);
     if (attachments.get(tabId) !== generation || !tabAccessPolicy.epochIsCurrent(tabId, epoch)) {
-      // A post-transition tab event owns the newer revision. Keep this
-      // attachment fail-closed until that handler reconciles it.
       continue;
     }
     if (!state.accessible) {
@@ -258,7 +246,6 @@ async function reconcileAccessMode(nextMode, { transitioning = false } = {}) {
 }
 
 async function pauseTab(tabId) {
-  // Pause records controlled-document revocation before detach retires that document.
   const pausing = tabAccessPolicy.pause(tabId);
   const detaching = detachDebugger(tabId);
   let storageError = null;
@@ -372,8 +359,6 @@ async function connectRelay(isConnectionAllowed = () => true) {
   ) {
     return;
   }
-  // Pair revocation can race either awaited config step above. Keep the final
-  // cancellation check adjacent to socket creation so a stale pair cannot reconnect.
   if (!connectionIsCurrent()) {
     return;
   }
@@ -456,7 +441,6 @@ async function connectRelay(isConnectionAllowed = () => true) {
   relayAuthenticatedSocket = null;
   relaySocketOwner = owner;
   armRelayOpeningDeadline();
-  // onclose follows onerror and drives the reconnect, so no error handler needed.
 }
 
 function handleRelayOpeningDeadline() {
@@ -469,30 +453,20 @@ function handleRelayOpeningDeadline() {
     return;
   }
 
-  // Clear ownership before close so a delayed close/open event from this
-  // socket cannot mutate the replacement connection's badge or deadline.
   try {
     closeRelaySocket(4001, "relay authentication timed out");
-  } catch {
-    // The socket may have changed state while the alarm event was queued.
-  }
+  } catch {}
   setBadge("error");
   relayStatusHint = "Relay authentication v2 timed out. Make sure OpenClaw is up to date.";
   scheduleReconnect();
 }
 
-/**
- * On a reconnect cycle against a direct loopback relay URL, ask the native
- * host (rate-limited) to spawn the standalone relay daemon so the extension
- * has something to connect to without a running Gateway.
- */
 async function maybeEnsureRelayDaemon(relayUrl, connectionIsCurrent) {
   const relayPort = directLoopbackRelayPort(relayUrl);
   if (reconnectAttempt === 0 || relayPort === null) {
     return;
   }
   const { disabled } = await nativeBootstrap.status();
-  // Opt-out or pair revocation can win the storage read above.
   if (disabled || retiredCopilotCustodyBlocked || !connectionIsCurrent()) {
     return;
   }
@@ -593,7 +567,6 @@ registerTabAccessEvents({
   runAccessMutation,
 });
 
-// Watchdog: MV3 can stop this worker; the alarm revives it and re-connects.
 chrome.alarms.create(RELAY_WATCHDOG_ALARM, { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RELAY_WATCHDOG_ALARM) {

@@ -224,11 +224,9 @@ function acceptsFile(
   });
 }
 
-/** UI selectors choose only a live owner record; they never supply targets or restrictions. */
 export async function executeMcpAppFormResource(
   options: GatewayRequestHandlerOptions,
 ): Promise<QuestionResourceActionResult> {
-  // Parse action fields separately: strict action objects must not treat routing fields as actions.
   const { sessionKey, agentId, viewId, requestId, questionId, ...action } = options.params;
   const routing = routingSchema.parse({ sessionKey, agentId, viewId, requestId, questionId });
   const parsed = { ...routing, ...actionSchema.parse(action) };
@@ -476,7 +474,6 @@ async function preview(
   return { preview: { viewId: descriptor.viewId } };
 }
 
-/** Only a host adapter that proved this originating server can read the local workspace may opt in. */
 export function createMcpAppWorkspaceUploadProvider(params: {
   workspaceDir: string;
   sessionKey: string;
