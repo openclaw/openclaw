@@ -262,7 +262,7 @@ export function clearChannelHistoryIfEnabled(params: {
   limit: number;
   capturedEntries?: readonly HistoryEntry[];
 }): void {
-  if (params.limit <= 0) {
+  if (!(params.limit > 0)) {
     return;
   }
   if (params.capturedEntries === undefined) {
