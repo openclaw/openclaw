@@ -23,7 +23,7 @@
 .option-card__question {
   min-width: 0;
   overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  white-space: break-spaces;
   color: var(--text-strong);
   font-size: 16px;
   font-weight: 650;
