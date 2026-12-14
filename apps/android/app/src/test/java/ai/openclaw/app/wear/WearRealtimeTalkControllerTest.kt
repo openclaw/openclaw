@@ -802,7 +802,8 @@ class WearRealtimeTalkControllerTest {
       )
       runCurrent()
       assertEquals(1, gatewayCalls.count { it == "talk.session.submitToolResult" })
-      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      assertFalse(controller.snapshot.value.listening)
 
       controller.handleGatewayEvent("talk.event", interimAudio)
       runCurrent()
@@ -855,6 +856,9 @@ class WearRealtimeTalkControllerTest {
 
       submitResponses[0].complete("""{"ok":true}""")
       runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"audioDone"}""")
+      runCurrent()
       assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
 
       controller.handleGatewayEvent(
@@ -877,6 +881,154 @@ class WearRealtimeTalkControllerTest {
 
       submitResponses[1].complete("""{"ok":true}""")
       runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      controller.handleGatewayEvent("talk.event", interimAudio)
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+      finishWatchPlayback()
+      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `keeps agent working after a delivered consult result until the reply audio starts`() =
+    runTest {
+      val controller = testTalkController(requestGateway = consultGateway())
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+
+      controller.handleGatewayEvent("talk.event", consultToolCall("call-1"))
+      runCurrent()
+      controller.handleGatewayEvent("talk.event", relayAudio())
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+
+      controller.handleGatewayEvent("chat", consultCompletion("run-1", "final", "Done"))
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+      finishWatchPlayback()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      assertFalse(controller.snapshot.value.listening)
+
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"responseStarted","turnId":"turn-2"}""")
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+
+      controller.handleGatewayEvent("talk.event", relayAudio())
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"audioDone"}""")
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+      finishWatchPlayback()
+      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      assertTrue(controller.snapshot.value.listening)
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `returns to Listening when the awaited reply ends silently or is interrupted`() =
+    runTest {
+      val controller = testTalkController(requestGateway = consultGateway())
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+
+      listOf("audioDone", "clear").forEachIndexed { index, turnEnd ->
+        controller.handleGatewayEvent("talk.event", consultToolCall("call-${index + 1}"))
+        runCurrent()
+        controller.handleGatewayEvent("chat", consultCompletion("run-${index + 1}", "final", "Done"))
+        runCurrent()
+        assertEquals(turnEnd, WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+
+        controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"$turnEnd"}""")
+        runCurrent()
+        assertEquals(turnEnd, WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+
+        controller.handleGatewayEvent("talk.event", relayAudio())
+        runCurrent()
+        finishWatchPlayback()
+        assertEquals(turnEnd, WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      }
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `silent turn end keeps agent working while another consult is pending`() =
+    runTest {
+      val controller = testTalkController(requestGateway = consultGateway())
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+
+      controller.handleGatewayEvent("talk.event", consultToolCall("call-1"))
+      controller.handleGatewayEvent("talk.event", consultToolCall("call-2"))
+      runCurrent()
+      controller.handleGatewayEvent("chat", consultCompletion("run-1", "final", "First"))
+      runCurrent()
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"audioDone"}""")
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+
+      controller.handleGatewayEvent("chat", consultCompletion("run-2", "error", null))
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `does not wait for a reply after a failed empty or cancelled consult result`() =
+    runTest {
+      var failSubmit = false
+      val controller = testTalkController(requestGateway = consultGateway(submit = { if (failSubmit) error("gateway offline") else """{"ok":true}""" }))
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+      var consults = 0
+
+      fun consult(
+        label: String,
+        state: String,
+        text: String?,
+        beforeCompletion: (String) -> Unit = {},
+      ) {
+        val index = ++consults
+        controller.handleGatewayEvent("talk.event", consultToolCall("call-$index"))
+        runCurrent()
+        assertEquals(label, WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+        beforeCompletion("call-$index")
+        controller.handleGatewayEvent("chat", consultCompletion("run-$index", state, text))
+        runCurrent()
+        assertEquals(label, WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+        controller.handleGatewayEvent("talk.event", relayAudio())
+        runCurrent()
+        finishWatchPlayback()
+        assertEquals(label, WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      }
+
+      consult("error", "error", null)
+      consult("aborted", "aborted", null)
+      consult("empty", "final", " ")
+      consult("cancelled", "final", "Late") { callId ->
+        controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"toolCallCancelled","callId":"$callId"}""")
+      }
+      failSubmit = true
+      consult("submit failed", "final", "Lost")
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `an awaited reply does not carry into the next session`() =
+    runTest {
+      var sessions = 0
+      val controller = testTalkController(requestGateway = consultGateway(relaySessionId = { "relay-${++sessions}" }))
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+      controller.handleGatewayEvent("talk.event", consultToolCall("call-1"))
+      runCurrent()
+      controller.handleGatewayEvent("chat", consultCompletion("run-1", "final", "Done"))
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      assertTrue(controller.stop("watch-a"))
+      assertEquals(WearRealtimeTalkStatus.OFF, controller.snapshot.value.status)
+
+      assertTrue(controller.start("watch-a", "session-a", "attempt-b", "de"))
+      controller.handleGatewayEvent("talk.event", relayAudio("relay-2"))
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+      finishWatchPlayback()
       assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
       assertTrue(controller.stop("watch-a"))
     }
@@ -1246,6 +1398,34 @@ private suspend fun WearRealtimeTalkController.start(
     sessionKey = sessionKey,
     language = language,
   )
+
+private fun consultGateway(
+  relaySessionId: () -> String = { "relay-1" },
+  submit: () -> String = { """{"ok":true}""" },
+): suspend (String, String?, Long) -> String {
+  var toolCalls = 0
+  return { method, _, _ ->
+    when (method) {
+      "talk.session.create" -> """{"relaySessionId":"${relaySessionId()}"}"""
+      "talk.client.toolCall" -> """{"runId":"run-${++toolCalls}"}"""
+      "talk.session.submitToolResult" -> submit()
+      else -> """{"ok":true}"""
+    }
+  }
+}
+
+private fun consultToolCall(callId: String): String = """{"relaySessionId":"relay-1","type":"toolCall","callId":"$callId","name":"openclaw_agent_consult"}"""
+
+private fun consultCompletion(
+  runId: String,
+  state: String,
+  text: String?,
+): String {
+  val message = text?.let { ""","message":{"role":"assistant","content":"$it"}""" }.orEmpty()
+  return """{"sessionKey":"session-a","runId":"$runId","state":"$state"$message}"""
+}
+
+private fun relayAudio(relaySessionId: String = "relay-1"): String = """{"relaySessionId":"$relaySessionId","type":"audio","audioBase64":"${Base64.encodeToString(ByteArray(4_800), Base64.NO_WRAP)}"}"""
 
 @OptIn(ExperimentalCoroutinesApi::class)
 private fun TestScope.finishWatchPlayback() {

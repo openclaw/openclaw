@@ -118,6 +118,7 @@ internal class WearRealtimeTalkController(
   private var eventDispatchScope: CoroutineScope? = null
 
   private var playbackEndsAtMillis = 0L
+  private var replyPendingSessionId: String? = null
 
   // The relay owns full text; the public snapshot is only its bounded wire projection.
   private var conversation = emptyList<WearRealtimeTalkEntry>()
@@ -134,9 +135,18 @@ internal class WearRealtimeTalkController(
         }
       },
       onError = { _, message -> Log.w(TAG, message) },
+      onReplyPending = { activeSession ->
+        synchronized(lifecycleStateLock) {
+          if (sessionId == activeSession.relaySessionId) replyPendingSessionId = activeSession.relaySessionId
+        }
+      },
       onSettled = { activeSession ->
         synchronized(lifecycleStateLock) {
-          if (sessionId == activeSession.relaySessionId && _snapshot.value.status == WearRealtimeTalkStatus.THINKING) {
+          if (
+            sessionId == activeSession.relaySessionId &&
+            replyPendingSessionId != activeSession.relaySessionId &&
+            _snapshot.value.status == WearRealtimeTalkStatus.THINKING
+          ) {
             updateActiveState(ActiveTalkState.Listening)
           }
         }
@@ -392,10 +402,25 @@ internal class WearRealtimeTalkController(
         if (!enqueueOutput(owner, currentSessionId, bytes)) {
           return
         }
-        updateActiveStateIfCurrent(owner, currentSessionId, ActiveTalkState.Speaking)
+        synchronized(lifecycleStateLock) {
+          if (!isCurrent(owner, currentSessionId)) return
+          replyPendingSessionId = null
+          updateActiveState(ActiveTalkState.Speaking)
+        }
+      }
+
+      "audioDone" -> {
+        synchronized(lifecycleStateLock) {
+          if (!isCurrent(owner, currentSessionId) || replyPendingSessionId != currentSessionId) return
+          replyPendingSessionId = null
+          if (_snapshot.value.status == WearRealtimeTalkStatus.THINKING) updateIdleStateIfCurrent(owner, currentSessionId)
+        }
       }
 
       "clear" -> {
+        synchronized(lifecycleStateLock) {
+          if (isCurrent(owner, currentSessionId)) replyPendingSessionId = null
+        }
         enqueueOutput(owner, currentSessionId, null)
       }
 
@@ -410,6 +435,13 @@ internal class WearRealtimeTalkController(
 
       "toolCall" -> {
         handleToolCallEvent(owner, currentSessionId, obj)
+      }
+
+      "toolCallCancelled" -> {
+        val callId = obj["callId"].asStringOrNull() ?: return
+        synchronized(lifecycleStateLock) {
+          if (isCurrent(owner, currentSessionId)) realtimeAgentCoordinator.handleToolCallCancelled(callId)
+        }
       }
 
       "error" -> {
@@ -658,7 +690,7 @@ internal class WearRealtimeTalkController(
     synchronized(lifecycleStateLock) {
       if (!isCurrent(owner, activeSessionId)) return
       updateActiveState(
-        if (realtimeAgentCoordinator.hasPendingConsult(activeSessionId)) {
+        if (replyPendingSessionId == activeSessionId || realtimeAgentCoordinator.hasPendingConsult(activeSessionId)) {
           ActiveTalkState.Thinking
         } else {
           ActiveTalkState.Listening
@@ -821,6 +853,7 @@ internal class WearRealtimeTalkController(
     playbackIdleJob?.cancel()
     playbackIdleJob = null
     playbackEndsAtMillis = 0L
+    replyPendingSessionId = null
   }
 
   private fun resetLocked() {

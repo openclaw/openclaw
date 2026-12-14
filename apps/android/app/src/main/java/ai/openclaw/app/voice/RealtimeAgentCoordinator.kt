@@ -47,6 +47,7 @@ private class RealtimeAgentPendingCall(
   var job: Job? = null
   var failed = false
   var resultPending = false
+  var cancelledByProvider = false
 }
 
 private data class RealtimeAgentCacheOverflow(
@@ -78,6 +79,7 @@ internal class RealtimeAgentCoordinator(
     Log.w(TAG, message)
   },
   private val onUnhandledCompletion: (RealtimeAgentUnhandledCompletion) -> Unit = {},
+  private val onReplyPending: (RealtimeAgentSession) -> Unit = {},
   private val onSettled: (RealtimeAgentSession) -> Unit = {},
   private val maxCachedCompletions: Int = MAX_CACHED_COMPLETIONS,
 ) {
@@ -197,6 +199,12 @@ internal class RealtimeAgentCoordinator(
       }
     }
     return true
+  }
+
+  fun handleToolCallCancelled(callId: String) {
+    synchronized(lock) {
+      openConsults.filter { it.callId == callId }.forEach { it.cancelledByProvider = true }
+    }
   }
 
   fun handleChatEvent(
@@ -389,11 +397,13 @@ internal class RealtimeAgentCoordinator(
         when (completion.state) {
           "final" -> {
             val text = ChatEventText.assistantTextFromMessage(completion.message).orEmpty()
-            submitResult(
-              call.session,
-              call.callId,
-              buildJsonObject { put("text", JsonPrimitive(text)) },
-            )
+            val delivered =
+              submitResult(
+                call.session,
+                call.callId,
+                buildJsonObject { put("text", JsonPrimitive(text)) },
+              )
+            if (delivered && text.isNotBlank() && expectsReply(call)) onReplyPending(call.session)
           }
 
           "aborted", "error" -> {
@@ -452,8 +462,8 @@ internal class RealtimeAgentCoordinator(
     callId: String,
     result: JsonObject,
     options: JsonObject? = null,
-  ) {
-    if (!isActive(session)) return
+  ): Boolean {
+    if (!isActive(session)) return false
     val params =
       buildJsonObject {
         put("sessionId", JsonPrimitive(session.relaySessionId))
@@ -461,14 +471,17 @@ internal class RealtimeAgentCoordinator(
         put("result", result)
         if (options != null) put("options", options)
       }
-    try {
+    return try {
       requestGateway("talk.session.submitToolResult", params.toString(), TOOL_CALL_TIMEOUT_MILLIS)
+      true
     } catch (err: TimeoutCancellationException) {
       onError(session, "realtime submitToolResult timed out")
+      false
     } catch (err: CancellationException) {
       throw err
     } catch (err: Throwable) {
       onError(session, "realtime submitToolResult failed: ${err.message ?: err::class.simpleName}")
+      false
     }
   }
 
@@ -476,6 +489,8 @@ internal class RealtimeAgentCoordinator(
     synchronized(lock) {
       activeSession?.relaySessionId == relaySessionId && openConsults.isNotEmpty()
     }
+
+  private fun expectsReply(call: RealtimeAgentPendingCall): Boolean = synchronized(lock) { activeSession == call.session && !call.cancelledByProvider }
 
   private fun closeConsult(
     call: RealtimeAgentPendingCall,
