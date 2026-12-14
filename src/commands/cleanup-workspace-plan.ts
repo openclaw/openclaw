@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds, resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
 import { listWorkspaceStateAliases } from "../agents/workspace-state-store.js";
 import { formatConfigIssueSummary } from "../config/issue-format.js";
@@ -39,6 +40,7 @@ export type RetainedWorkspaceState = {
   configPath: string;
   includedPaths?: readonly string[];
   configIssues?: readonly ConfigValidationIssue[];
+  authoredConfig?: OpenClawConfig;
   oauthDir: string;
   cfg: OpenClawConfig;
 };
@@ -168,6 +170,11 @@ async function retainedPaths(
     OPENCLAW_CONFIG_PATH: state.configPath,
   };
   const cfg = state.cfg;
+  if (!state.authoredConfig && Object.keys(cfg.secrets?.providers ?? {}).length) {
+    throw new Error(
+      "Cannot verify authored secret provider paths before workspace removal. Restore readable configuration and includes, then retry.",
+    );
+  }
   const locks = resolveGatewayLockPaths(env);
   const agentDirs = listAgentIds(cfg).map((id) => resolveEffectiveAgentDir(cfg, id, { env }));
   const registered = await inspectOpenClawRegisteredAgentDatabases({
@@ -226,7 +233,7 @@ async function retainedPaths(
         ...dotEnvPaths,
         ...(gatewayEnvPath ? [gatewayEnvPath] : []),
         ...legacyCredentials,
-        ...listSecretsFileProviderPaths(cfg),
+        ...listSecretsFileProviderPaths(state.authoredConfig ?? {}),
       ].map((target) => ({ target, subtree: false })),
       ...[locks.configLockPath, locks.stateLockPath, locks.ownerLockPath, ...activeLockPaths].map(
         (target) => ({ target, subtree: false }),
@@ -257,7 +264,11 @@ export async function prepareWorkspaceRemoval(
 ) {
   const providerIssues = (retainedState.configIssues ?? []).filter((issue) => {
     const segments = issue.pathSegments ?? issue.path.split(".");
-    return segments[0] === "secrets" && (segments.length === 1 || segments[1] === "providers");
+    return (
+      segments[0] === "secrets" &&
+      ((segments.length === 1 && !isRecord(retainedState.cfg.secrets)) ||
+        segments[1] === "providers")
+    );
   });
   if (providerIssues.length) {
     throw new Error(

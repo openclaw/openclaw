@@ -1,48 +1,40 @@
 import path from "node:path";
 import { expect, it } from "vitest";
 import { withUserPathBaseDirectory } from "../infra/home-dir.js";
-import { withEnvAsync } from "../test-utils/env.js";
 import { isAnchoredSecretFileProviderPath, listSecretsFileProviderPaths } from "./storage-paths.js";
 
-it("projects anchored file providers without inventing env or exec storage", async () => {
-  const home = path.resolve("synthetic-home");
+it("projects literal file providers without inventing env or exec storage", () => {
   const base = path.resolve("synthetic-user-base");
   const absolute = path.resolve("synthetic-file-store");
-  await withEnvAsync({ HOME: home, USERPROFILE: home, OPENCLAW_HOME: home }, async () => {
-    withUserPathBaseDirectory(base, () => {
-      expect(
-        listSecretsFileProviderPaths({
-          secrets: {
-            providers: {
-              absolute: { source: "file", path: absolute, mode: "json" },
-              home: { source: "file", path: "~/unused-store", mode: "singleValue" },
-              environment: { source: "env" },
-              command: { source: "exec", command: path.resolve("unused-command") },
-            },
+  withUserPathBaseDirectory(base, () => {
+    expect(
+      listSecretsFileProviderPaths({
+        secrets: {
+          providers: {
+            absolute: { source: "file", path: absolute, mode: "json" },
+            single: { source: "file", path: path.join(absolute, "single"), mode: "singleValue" },
+            environment: { source: "env" },
+            command: { source: "exec", command: path.resolve("unused-command") },
           },
-        }),
-      ).toEqual([absolute, path.join(home, "unused-store")]);
-    });
+        },
+      }),
+    ).toEqual([absolute, path.join(absolute, "single")]);
   });
 });
 
-it.each(["relative-store", " ./relative-store ", "../relative-store"])(
-  "refuses an ambiguous retained file provider path %j",
-  (pathname) => {
-    expect(() =>
-      listSecretsFileProviderPaths({
-        secrets: { providers: { retained: { source: "file", path: pathname } } },
-      }),
-    ).toThrow("Set an absolute or home-relative (~/) path");
-  },
-);
-
-it.each(["~", "~\\retained-store"])("keeps runtime home-prefix syntax %j", (pathname) => {
+it.each([
+  "relative-store",
+  " ./relative-store ",
+  "../relative-store",
+  "~",
+  "~/retained-store",
+  "~\\retained-store",
+])("refuses an ambiguous retained file provider path %j", (pathname) => {
   expect(() =>
     listSecretsFileProviderPaths({
       secrets: { providers: { retained: { source: "file", path: pathname } } },
     }),
-  ).not.toThrow();
+  ).toThrow("Set a literal fully qualified path");
 });
 
 it.each(["\\workspace\\private.json", "/workspace/private.json"])(
@@ -64,8 +56,8 @@ it.each([
   ["//server/share/private.json", true],
   ["C:workspace\\private.json", false],
   ["workspace\\private.json", false],
-  ["~/private.json", true],
-  ["~\\private.json", true],
+  ["~/private.json", false],
+  ["~\\private.json", false],
 ] as const)("classifies Windows credential path %j as anchored=%s", (pathname, anchored) => {
   expect(isAnchoredSecretFileProviderPath(pathname, path.win32)).toBe(anchored);
 });
@@ -74,7 +66,35 @@ it.each([
   ["/workspace/private.json", true],
   ["workspace/private.json", false],
   ["\\workspace\\private.json", false],
-  ["~/private.json", true],
+  ["~/private.json", false],
 ] as const)("classifies POSIX credential path %j as anchored=%s", (pathname, anchored) => {
   expect(isAnchoredSecretFileProviderPath(pathname, path.posix)).toBe(anchored);
+});
+
+it.each(["${CLEANUP_SECRET_FILE}", "${CLEANUP_SECRET_FILE:-fallback}"])(
+  "refuses authored provider path substitutions %s",
+  (token) => {
+    expect(() =>
+      listSecretsFileProviderPaths({
+        secrets: {
+          providers: {
+            retained: { source: "file", path: path.join(path.resolve("literal-prefix"), token) },
+          },
+        },
+      }),
+    ).toThrow("Set a literal fully qualified path");
+  },
+);
+
+it("materializes an escaped provider path without consulting the environment", () => {
+  const directory = path.resolve("literal-prefix");
+  expect(
+    listSecretsFileProviderPaths({
+      secrets: {
+        providers: {
+          retained: { source: "file", path: path.join(directory, "$${CLEANUP_LITERAL}") },
+        },
+      },
+    }),
+  ).toEqual([path.join(directory, "${CLEANUP_LITERAL}")]);
 });

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { containsEnvVarReference, resolveConfigEnvVars } from "../config/env-substitution.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
@@ -9,27 +10,36 @@ export function isAnchoredSecretFileProviderPath(
 ): boolean {
   const value = pathname.trim();
   return (
-    value === "~" ||
-    /^~[\\/]/u.test(value) ||
-    (pathApi.isAbsolute(value) &&
-      // A Windows root separator still borrows its drive from the caller.
-      (pathApi.sep !== "\\" || pathApi.parse(value).root.length > 1))
+    pathApi.isAbsolute(value) &&
+    // A Windows root separator still borrows its drive from the caller.
+    (pathApi.sep !== "\\" || pathApi.parse(value).root.length > 1)
   );
 }
 
 export function listSecretsFileProviderPaths(config: Pick<OpenClawConfig, "secrets">): string[] {
   return Object.entries(config.secrets?.providers ?? {}).flatMap(([name, provider]) => {
+    const field = formatConcreteConfigPath(["secrets", "providers", name]);
+    // Inspect authored discriminators even when the CLI materializes another kind.
+    // Gateway-specific substitutions cannot establish retained file ownership.
+    if (containsEnvVarReference(provider.source)) {
+      throw new Error(
+        `Cannot verify retained secret provider ${field}.source with environment substitutions. Use a literal provider source before removing a workspace.`,
+      );
+    }
     if (provider.source !== "file") {
       return [];
     }
-    // Runtime-relative paths depend on the service's working directory, which
-    // a separate cleanup process cannot infer from its own path base.
-    if (!isAnchoredSecretFileProviderPath(provider.path)) {
+    // HOME, cwd and substitution values belong to the retained runtime. Only
+    // literal fully qualified paths are independent of the cleanup process.
+    const pathname = containsEnvVarReference(provider.path)
+      ? undefined
+      : resolveConfigEnvVars(provider.path, {});
+    if (typeof pathname !== "string" || !isAnchoredSecretFileProviderPath(pathname)) {
       throw new Error(
-        `Cannot verify retained file provider ${formatConcreteConfigPath(["secrets", "providers", name, "path"])} with a relative path. Set an absolute or home-relative (~/) path before removing a workspace.`,
+        `Cannot verify retained file provider ${field}.path without a literal fully qualified path. Set a literal fully qualified path before removing a workspace.`,
       );
     }
-    return [resolveUserPath(provider.path)];
+    return [resolveUserPath(pathname)];
   });
 }
 

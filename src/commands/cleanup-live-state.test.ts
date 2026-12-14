@@ -334,13 +334,13 @@ it("refuses relative file providers when Gateway and cleanup path bases differ",
   await withUserPathBaseDirectory(cliBase, () =>
     expectWorkspaceRefusalPreserves(
       [state.configPath, credential, other],
-      "Set an absolute or home-relative (~/) path",
+      "Set a literal fully qualified path",
     ),
   );
 });
 
 it.for(["json", "singleValue"] as const)(
-  "removes a disjoint workspace with an anchored %s file provider",
+  "removes a disjoint workspace with a literal %s file provider",
   async (mode) => {
     const state = await makeState();
     const workspace = state.path("removable-workspace");
@@ -356,7 +356,7 @@ it.for(["json", "singleValue"] as const)(
           providers: {
             retained: {
               source: "file",
-              path: mode === "json" ? credential : "~/retained-credential",
+              path: credential,
               mode,
             },
           },
@@ -371,6 +371,186 @@ it.for(["json", "singleValue"] as const)(
     });
   },
 );
+
+it("refuses a home-relative provider shared by different Gateway and CLI homes", async () => {
+  const state = await makeState();
+  const workspace = state.path("gateway-home");
+  const cliHome = state.path("cli-home");
+  await fs.mkdir(workspace);
+  await fs.mkdir(cliHome);
+  const credential = path.join(workspace, "private.json");
+  const decoy = path.join(cliHome, "private.json");
+  await fs.writeFile(credential, "retained Gateway bytes");
+  await fs.writeFile(decoy, "different CLI bytes");
+  await state.writeConfig({
+    agents: { entries: { main: { workspace } } },
+    secrets: { providers: { retained: { source: "file", path: "~/private.json" } } },
+  });
+  expect(
+    await withEnvAsync(
+      { HOME: workspace, USERPROFILE: workspace, OPENCLAW_HOME: workspace },
+      async () => resolveUserPath("~/private.json"),
+    ),
+  ).toBe(credential);
+  await withEnvAsync({ HOME: cliHome, USERPROFILE: cliHome, OPENCLAW_HOME: cliHome }, async () => {
+    expect(resolveUserPath("~/private.json")).toBe(decoy);
+    await expectWorkspaceRefusalPreserves(
+      [state.configPath, credential, decoy],
+      "Set a literal fully qualified path",
+    );
+  });
+});
+
+it.for([
+  { field: "path", value: "resolved", include: false },
+  { field: "path", value: "missing", include: true },
+  { field: "path", value: "default", include: true },
+  { field: "source", value: "file", include: true },
+  { field: "source", value: "env", include: true },
+] as const)(
+  "refuses authored provider $field substitutions ($value, include=$include)",
+  async ({ field, value, include }) => {
+    const state = await makeState();
+    const workspace = state.path("selected-workspace");
+    const prefix = state.path("provider-prefix");
+    await fs.mkdir(workspace);
+    await fs.mkdir(prefix);
+    const credential = path.join(workspace, "private.json");
+    await fs.writeFile(credential, "retained credential bytes");
+    const pathToken =
+      value === "default"
+        ? "${CLEANUP_PROVIDER_TAIL:-../selected-workspace/private.json}"
+        : "${CLEANUP_PROVIDER_TAIL}";
+    const provider =
+      field === "source"
+        ? {
+            source: "${CLEANUP_PROVIDER_SOURCE}",
+            ...(value === "file" ? { path: credential } : {}),
+          }
+        : { source: "file", path: path.join(prefix, pathToken) };
+    const includePath = path.join(path.dirname(state.configPath), "providers.json");
+    if (include) {
+      await fs.writeFile(
+        includePath,
+        JSON.stringify({ secrets: { providers: { retained: provider } } }),
+      );
+    }
+    await fs.writeFile(
+      state.configPath,
+      JSON.stringify({
+        agents: { entries: { main: { workspace } } },
+        ...(include
+          ? { $include: "providers.json" }
+          : { secrets: { providers: { retained: provider } } }),
+      }),
+    );
+    await withEnvAsync(
+      {
+        CLEANUP_PROVIDER_TAIL: value === "resolved" ? path.relative(prefix, credential) : undefined,
+        CLEANUP_PROVIDER_SOURCE: field === "source" ? value : undefined,
+      },
+      async () => {
+        const snapshot = await readConfigFileSnapshot({
+          observe: false,
+          pluginValidation: "core-only",
+        });
+        expect(snapshot.valid).toBe(true);
+        expect(snapshot.authoredConfig).toMatchObject({
+          secrets: { providers: { retained: provider } },
+        });
+        if (value === "missing") {
+          expect(snapshot.warnings.some((issue) => issue.path.endsWith("retained.path"))).toBe(
+            true,
+          );
+        }
+        await expectWorkspaceRefusalPreserves(
+          [state.configPath, credential, ...(include ? [includePath] : [])],
+          field === "source"
+            ? "Use a literal provider source"
+            : "Set a literal fully qualified path",
+        );
+      },
+    );
+  },
+);
+
+it("preserves escaped literal provider paths from included authored configuration", async () => {
+  const state = await makeState();
+  const workspace = state.path("selected-workspace");
+  const directory = state.path("literal-provider");
+  await fs.mkdir(workspace);
+  await fs.mkdir(directory);
+  const credential = path.join(directory, "${CLEANUP_LITERAL}");
+  await fs.writeFile(credential, "literal filename credential");
+  const includePath = path.join(path.dirname(state.configPath), "providers.json");
+  await fs.writeFile(
+    includePath,
+    JSON.stringify({
+      secrets: {
+        providers: {
+          retained: {
+            source: "file",
+            path: path.join(directory, "$${CLEANUP_LITERAL}"),
+          },
+        },
+      },
+    }),
+  );
+  await fs.writeFile(
+    state.configPath,
+    JSON.stringify({ $include: "providers.json", agents: { entries: { main: { workspace } } } }),
+  );
+  const snapshot = await readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" });
+  expect(snapshot.valid).toBe(true);
+  expect(snapshot.sourceConfig).toMatchObject({
+    secrets: { providers: { retained: { path: credential } } },
+  });
+  const retained = [state.configPath, includePath, credential];
+  const before = await readFiles(retained);
+  await uninstallWorkspaces(true);
+  await uninstallWorkspaces();
+  expect(await readFiles(retained)).toEqual(before);
+  await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("keeps workspace preview available for an unrelated unknown secrets sibling", async () => {
+  const state = await makeState();
+  const workspace = state.path("selected-workspace");
+  await fs.mkdir(workspace);
+  const marker = path.join(workspace, "MEMORY.md");
+  const credential = state.path("retained-credential");
+  await fs.writeFile(marker, "retained preview bytes");
+  await fs.writeFile(credential, "retained credential bytes");
+  await fs.writeFile(
+    state.configPath,
+    JSON.stringify({
+      agents: { entries: { main: { workspace } } },
+      secrets: {
+        providers: { retained: { source: "file", path: credential } },
+        unknownSibling: true,
+      },
+    }),
+  );
+  const snapshot = await readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" });
+  expect(snapshot.valid).toBe(false);
+  expect(snapshot.issues.some((issue) => issue.path === "secrets")).toBe(true);
+  const retained = [state.configPath, marker, credential];
+  const before = await readFiles(retained);
+  const runtime = quietRuntime();
+  await uninstallCommand(runtime, {
+    workspace: true,
+    dryRun: true,
+    yes: true,
+    nonInteractive: true,
+  });
+  expect(runtime.log).toHaveBeenCalledWith(
+    expect.stringMatching(/\[dry-run\].*selected-workspace/),
+  );
+  expect(runtime.error).not.toHaveBeenCalledWith(
+    expect.stringContaining("Cannot verify retained secret providers"),
+  );
+  expect(await readFiles(retained)).toEqual(before);
+});
 
 it.for([
   { label: "secrets", patch: { secrets: null } },

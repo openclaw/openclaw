@@ -5,29 +5,33 @@ import {
   resolveStateDir,
 } from "../config/config.js";
 import { formatConfigIssueSummary } from "../config/issue-format.js";
-import type { ConfigValidationIssue, OpenClawConfig } from "../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { buildCleanupPlan } from "./cleanup-utils.js";
 
-function buildCleanupPlanForConfig(
-  cfg: OpenClawConfig,
-  includedPaths: readonly string[] = [],
-  configIssues: readonly ConfigValidationIssue[] = [],
-) {
+function buildCleanupPlanForConfig(cfg: OpenClawConfig, snapshot: ConfigFileSnapshot) {
   const stateDir = resolveStateDir();
   const configPath = resolveConfigPath();
   const oauthDir = resolveOAuthDir();
   const plan = buildCleanupPlan({ cfg, stateDir, configPath, oauthDir });
-  return { cfg, stateDir, configPath, oauthDir, includedPaths, configIssues, ...plan };
+  return {
+    cfg,
+    stateDir,
+    configPath,
+    oauthDir,
+    includedPaths: snapshot.includedPaths ?? [],
+    configIssues: snapshot.issues,
+    authoredConfig: snapshot.authoredConfig,
+    ...plan,
+  };
 }
 
 export async function resolveCleanupPlanForDryRun() {
   const snapshot = await readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" });
   return buildCleanupPlanForConfig(
     snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-    snapshot.includedPaths,
-    snapshot.issues,
+    snapshot,
   );
 }
 
@@ -48,5 +52,5 @@ export async function resolveCleanupPlanForRemoval(runtime: RuntimeEnv) {
     );
     return undefined;
   }
-  return buildCleanupPlanForConfig(snapshot.runtimeConfig, snapshot.includedPaths, snapshot.issues);
+  return buildCleanupPlanForConfig(snapshot.runtimeConfig, snapshot);
 }
