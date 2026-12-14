@@ -1404,6 +1404,33 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       text: "NO_\n\nREPLY is literal.",
       visible: "NO_\n\nREPLY is literal.",
     },
+    {
+      // Antigravity answers background wake-ups inside one prompt with extra replies that
+      // carry no message id, tool or thought between them.
+      name: "silent replies appended inside one visible segment",
+      events: [
+        chunk("Opened "),
+        chunk("the PR."),
+        chunk("\n\nNO_REPLY"),
+        chunk("\n\nNO_"),
+        chunk("REPLY"),
+        chunk("\n⚠ NOT_FOUND (code 404)\n"),
+      ],
+      text: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)",
+      visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)",
+    },
+    {
+      name: "a trailing silent line inside one segment",
+      events: [chunk("Done.\n\nNO_REPLY\n")],
+      text: "Done.",
+      visible: "Done.",
+    },
+    {
+      name: "a token inside a line",
+      events: [chunk("Say\nNO_REPLY when idle.\nnot NO_REPLY")],
+      text: "Say\nNO_REPLY when idle.\nnot NO_REPLY",
+      visible: "Say\nNO_REPLY when idle.\nnot NO_REPLY",
+    },
   ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
     streamMock.consume.mockImplementation(
       async (params: {
