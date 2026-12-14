@@ -270,10 +270,7 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
       return entry;
     }
     const glyphs = readBlock(node, (child) => {
-      if (
-        child.nodeName === "math" ||
-        (child instanceof HTMLElement && isTransparentMarkdownMathColor(child.style.color))
-      ) {
+      if (child.nodeName === "math") {
         return NodeFilter.FILTER_REJECT;
       }
       if (
@@ -283,6 +280,18 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
           child.classList.contains("mspace") &&
           Number.parseFloat(child.style.marginRight) > 0)
       ) {
+        for (
+          let parent = child instanceof HTMLElement ? child : child.parentElement;
+          parent && parent !== node;
+          parent = parent.parentElement
+        ) {
+          if (parent.style.color) {
+            if (isTransparentMarkdownMathColor(parent.style.color)) {
+              return NodeFilter.FILTER_SKIP;
+            }
+            break;
+          }
+        }
         return NodeFilter.FILTER_ACCEPT;
       }
       return NodeFilter.FILTER_SKIP;

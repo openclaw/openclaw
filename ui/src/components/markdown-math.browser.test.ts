@@ -349,6 +349,24 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(mixed.startContainer.parentElement?.closest('[style*="color"]') !== null).toBe(visible);
   });
 
+  it.each([
+    [String.raw`\textcolor{#f000}{{\textcolor{red}{25\text{ ms}}}}`, true],
+    [String.raw`\textcolor{transparent}{\textcolor{red}{25\text{ ms}}}`, true],
+    [String.raw`\textcolor{red}{\textcolor{#f000}{25\text{ ms}}}`, false],
+    [String.raw`\phantom{\textcolor{red}{25\text{ ms}}}`, false],
+  ] as const)("respects nested color visibility in %s", async (equation, visible) => {
+    await loadMarkdownMath();
+    const content = String.raw`\(${equation}\)`;
+    const message = { role: "assistant", content };
+    const search = compileTranscriptSearch("25 ms");
+    expect(search.matches!(message)).toBe(visible);
+    const host = mount(content);
+    await typeset(host);
+    expect(search.matches!({ ...message })).toBe(visible);
+    const range = search.highlightMatcher!.firstMatch(host)?.range;
+    expect(range?.toString().replace(/\s/gu, "") ?? null).toBe(visible ? "25ms" : null);
+  });
+
   it("keeps matrix rows separate while preserving cells and literal TeX", async () => {
     await loadMarkdownMath();
     const content = String.raw`\(\begin{matrix}25\\\text{ms}\end{matrix}\)`;

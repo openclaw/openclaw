@@ -161,19 +161,19 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
   if (mathml?.firstElementChild?.localName !== "math") {
     return undefined;
   }
-  const read = (node: Node): string => {
+  const read = (node: Node, hidden = false): string => {
     if (node instanceof Text) {
-      return node.data;
+      return hidden ? "" : node.data;
     }
-    if (
-      !(node instanceof Element) ||
-      node.localName === "mphantom" ||
-      isTransparentMarkdownMathColor(node.getAttribute("mathcolor"))
-    ) {
+    if (!(node instanceof Element) || node.localName === "mphantom") {
       return "";
     }
+    const color = node.getAttribute("mathcolor");
+    if (color) {
+      hidden = isTransparentMarkdownMathColor(color);
+    }
     if (node.localName === "mspace") {
-      return Number.parseFloat(node.getAttribute("width") ?? "") > 0 ? " " : "";
+      return !hidden && Number.parseFloat(node.getAttribute("width") ?? "") > 0 ? " " : "";
     }
     const separator =
       node.localName === "mfrac" || node.localName === "mtable"
@@ -181,7 +181,10 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
         : /^(?:mroot|msub|msup|msubsup|munder|mover|munderover|mtr)$/u.test(node.localName)
           ? " "
           : "";
-    const text = Array.from(node.childNodes, read).join(separator);
+    const text = Array.from(node.childNodes, (child) => read(child, hidden)).join(separator);
+    if (hidden) {
+      return text;
+    }
     if (node.localName === "msqrt") {
       return `√${text} `;
     }
