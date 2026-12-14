@@ -408,7 +408,11 @@ function streamBedrock(
 
       let sawMessageStop = false;
       for await (const item of { [Symbol.asyncIterator]: () => responseIterator }) {
-        notifyLlmRequestActivity(options.signal);
+        const delta = item.contentBlockDelta?.delta;
+        notifyLlmRequestActivity(
+          options.signal,
+          delta?.text || delta?.reasoningContent?.text ? true : undefined,
+        );
         if (item.messageStart) {
           if (item.messageStart.role !== ConversationRole.ASSISTANT) {
             throw new Error(

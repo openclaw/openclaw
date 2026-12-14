@@ -147,7 +147,10 @@ export async function consumeGoogleGenerateContentStream(params: {
   };
 
   for await (const chunk of params.chunks) {
-    notifyLlmRequestActivity(params.signal);
+    notifyLlmRequestActivity(
+      params.signal,
+      chunk.candidates?.[0]?.content?.parts?.some((part) => part.text) || undefined,
+    );
     params.output.responseId ||= chunk.responseId;
     const responseModel = chunk.modelVersion?.trim();
     if (responseModel && normalizeModelId(params.model.id) !== normalizeModelId(responseModel)) {

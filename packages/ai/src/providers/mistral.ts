@@ -319,7 +319,9 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         });
       };
 
+      let contentAdvanced = false;
       const appendContentDelta = (type: "text" | "thinking", text: string) => {
+        contentAdvanced ||= text.length > 0;
         const delta = sanitizeSurrogates(text);
         if (type === "thinking" && !delta) {
           return;
@@ -344,7 +346,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
       };
 
       for await (const event of mistralStream) {
-        notifyLlmRequestActivity(signal);
         const chunk = event.data;
         output.responseId ||= chunk.id;
         if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
@@ -393,6 +394,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
 
         const choice = chunk.choices[0];
         if (!choice) {
+          notifyLlmRequestActivity(signal);
           continue;
         }
 
@@ -407,6 +409,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           }
         }
 
+        contentAdvanced = false;
         const delta = choice.delta;
         if (delta.content !== null && delta.content !== undefined) {
           const contentItems = typeof delta.content === "string" ? [delta.content] : delta.content;
@@ -427,6 +430,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           }
         }
 
+        notifyLlmRequestActivity(signal, contentAdvanced || undefined);
         const toolCalls = delta.toolCalls || [];
         const usedToolBlockIndexes = new Set<number>();
         for (const toolCall of toolCalls) {

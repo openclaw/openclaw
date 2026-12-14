@@ -12,7 +12,7 @@ import {
 import { anthropicServerSideFallbackCases } from "../providers/anthropic-server-fallback.test-support.js";
 import { makeStallingStream } from "../providers/provider-stream.test-support.js";
 import { createZeroUsage } from "../usage.test-support.js";
-import { onLlmRequestActivity } from "../utils/llm-request-activity.js";
+import { onLlmRequestActivity, onLlmRequestProgress } from "../utils/llm-request-activity.js";
 import type { AnthropicTransportOptions } from "./anthropic-transport-options.js";
 import {
   anthropicContentBlockDelta,
@@ -666,11 +666,16 @@ describe("anthropic transport stream", () => {
     const events = [
       anthropicMessageStart({ id: "msg_activity", usage: {} }),
       { type: "ping" },
+      anthropicContentBlockStart(0, text("hello")),
+      textDelta(0, " world"),
+      blockStop(0),
       { type: "message_stop" },
     ];
     guardedFetchMock.mockResolvedValueOnce(createSseResponse(events));
     const controller = new AbortController();
     const onActivity = vi.fn();
+    const progress = vi.fn();
+    const stopProgress = onLlmRequestProgress(controller.signal, progress);
     const unsubscribe = onLlmRequestActivity(controller.signal, onActivity);
 
     try {
@@ -680,9 +685,11 @@ describe("anthropic transport stream", () => {
       } as AnthropicStreamOptions);
     } finally {
       unsubscribe();
+      stopProgress();
     }
 
     expect(onActivity).toHaveBeenCalledTimes(events.length);
+    expect(progress).toHaveBeenCalledTimes(2);
   });
 
   it.each([["claude-fable-5", "Claude Fable 5", "anthropic"]])(

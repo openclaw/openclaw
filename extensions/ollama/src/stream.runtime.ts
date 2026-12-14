@@ -715,12 +715,15 @@ function createRawOllamaStreamFn(
           for await (const chunk of parseNdjsonStream(reader, headers)) {
             wait.stop();
             throwIfOllamaStreamAborted(options?.signal);
-            notifyLlmRequestActivity(options?.signal);
             if (finalResponse) {
               throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
             }
             refreshTimeout?.();
             const thinkingDelta = chunk.message?.thinking || chunk.message?.reasoning;
+            notifyLlmRequestActivity(
+              options?.signal,
+              chunk.message?.content || thinkingDelta ? true : undefined,
+            );
             if (thinkingDelta && shouldEmitThinking) {
               ensureStreamStarted();
               if (!thinkingStarted) {

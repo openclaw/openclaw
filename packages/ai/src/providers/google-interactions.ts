@@ -32,6 +32,7 @@ import type {
   ToolCall,
 } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
+import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
   buildGoogleInteractionsParams,
   normalizeGoogleInteractionsToolChoice,
@@ -456,6 +457,7 @@ export const streamGoogleInteractions: StreamFunction<
           partial: output,
         });
         if (text) {
+          notifyLlmRequestActivity(options?.signal, true);
           stream.push({
             type: type === "text" ? "text_delta" : "thinking_delta",
             contentIndex: currentBlockIndex,
@@ -470,6 +472,7 @@ export const streamGoogleInteractions: StreamFunction<
         if (!text) {
           return;
         }
+        notifyLlmRequestActivity(options?.signal, true);
         const block = currentBlock?.type === type ? currentBlock : startTextBlock(type);
         currentBlock = block;
         if (block.type === "text") {
@@ -607,6 +610,7 @@ export const streamGoogleInteractions: StreamFunction<
             if (streamedToolCallId) {
               currentBlock.id = streamedToolCallId;
             }
+            notifyLlmRequestActivity(options?.signal, argText ? true : undefined);
             currentBlock.partialJson = (currentBlock.partialJson ?? "") + argText;
             stream.push({
               type: "toolcall_delta",

@@ -81,8 +81,8 @@ async function* iterateAnthropicEvents(
       throw new Error(sse.data);
     }
 
-    notifyLlmRequestActivity(signal);
     if (!ANTHROPIC_MESSAGE_EVENTS.has(sse.event ?? "")) {
+      notifyLlmRequestActivity(signal);
       continue;
     }
 

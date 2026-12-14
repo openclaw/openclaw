@@ -299,9 +299,15 @@ export async function runAnthropicStreamLifecycle(params: {
         for await (const rawEvent of iterateModelStream(events, reducerOptions.signal)) {
           const event = asRecord(rawEvent);
           inputTransformations = readAnthropicInputTransformations(event) ?? inputTransformations;
-          if (managed) {
-            notifyLlmRequestActivity(reducerOptions.signal);
-          }
+          const contentBlock = asOptionalObjectRecord(event.content_block);
+          const delta = asOptionalObjectRecord(event.delta);
+          const content = event.type === "content_block_start" ? contentBlock : delta;
+          const advanced =
+            readStringField(content, "text") ||
+            readStringField(content, "thinking") ||
+            (allowReasoningContentReplay &&
+              (readStringField(delta, "reasoning_content") || readStringField(delta, "content")));
+          notifyLlmRequestActivity(reducerOptions.signal, advanced ? true : undefined);
           if (event.type === "error") {
             const error = asOptionalObjectRecord(event.error);
             throw Object.assign(
@@ -325,7 +331,6 @@ export async function runAnthropicStreamLifecycle(params: {
             continue;
           }
           if (event.type === "content_block_start") {
-            const contentBlock = asOptionalObjectRecord(event.content_block);
             const index = typeof event.index === "number" ? event.index : -1;
             const fallbackBoundary = refusalBuffer
               ? readAnthropicFallbackBoundary(contentBlock)
@@ -382,12 +387,12 @@ export async function runAnthropicStreamLifecycle(params: {
                           typeof contentBlock.data === "string" ? contentBlock.data : "",
                         redacted: true,
                       };
-              const delta =
+              const initialText =
                 block.type === "text" ? block.text : block.redacted ? "" : block.thinking;
               output.content.push(block);
               const contentIndex = output.content.length - 1;
               blockIndexes.set(index, contentIndex);
-              emitContentStart(block.type, contentIndex, delta);
+              emitContentStart(block.type, contentIndex, initialText);
               continue;
             }
             if (contentBlock?.type === "tool_use") {
@@ -419,7 +424,6 @@ export async function runAnthropicStreamLifecycle(params: {
             continue;
           }
           if (event.type === "content_block_delta") {
-            const delta = asOptionalObjectRecord(event.delta);
             const eventIndex = typeof event.index === "number" ? event.index : undefined;
             let index = eventIndex === undefined ? undefined : blockIndexes.get(eventIndex);
             let block = index === undefined ? undefined : blocks[index];
@@ -559,7 +563,6 @@ export async function runAnthropicStreamLifecycle(params: {
           }
           if (event.type === "message_delta") {
             logAnthropicContextEdits(event);
-            const delta = asOptionalObjectRecord(event.delta);
             const usage = asOptionalObjectRecord(event.usage);
             if (typeof delta?.stop_reason === "string" && delta.stop_reason) {
               sawStopReason = true;
