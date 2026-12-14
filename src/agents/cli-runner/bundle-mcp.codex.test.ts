@@ -13,6 +13,7 @@ import {
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { peekSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
+import { persistAuthProfileBatch } from "../auth-profiles/upsert-with-lock.js";
 import { loadCodexBundleMcpThreadConfigCore } from "../codex-mcp-config.js";
 import {
   loopbackConfig,
@@ -132,52 +133,167 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
     });
   });
 
-  it.each(["grant", "deny"] as const)(
-    "preserves an ordinary native MCP %s when an enabled requester connector collides",
-    async (policy) => {
-      const requester = await writeProbe(`requester-collision-${policy}`);
-      const configured = await writeProbe(`static-collision-${policy}`);
-      const sessionId = `projection-collision-${policy}-${randomUUID()}`;
-      const patch = await withEnvAsync(
+  it.each([
+    ["app-server", "grant", "configured"],
+    ["app-server", "deny", "configured"],
+    ["cli", "grant", "configured"],
+    ["cli", "deny", "configured"],
+    ["cli", "grant", "bundle"],
+    ["cli", "deny", "bundle"],
+  ] as const)(
+    "preserves an ordinary %s MCP %s when an unavailable %s connector collides",
+    async (adapter, policy, owner) => {
+      const requester = await writeProbe(`requester-collision-${adapter}-${policy}-${owner}`);
+      const configured = await writeProbe(`static-collision-${adapter}-${policy}-${owner}`);
+      const sessionId = `projection-collision-${adapter}-${policy}-${owner}-${randomUUID()}`;
+      const unavailable: McpServerConfig = {
+        enabled: true,
+        command: process.execPath,
+        args: [requester.script],
+        auth: "oauth",
+        oauth:
+          adapter === "cli"
+            ? { authProfileId: `missing-${sessionId}` }
+            : { identity: "per-requester" },
+      };
+      const alias = owner === "bundle" ? "collision--2" : "collision-";
+      let plugins: OpenClawConfig["plugins"] = { enabled: false };
+      if (owner === "bundle") {
+        const pluginId = `collision-${policy}`;
+        const root = await writeClaudeBundleManifest({
+          homeDir,
+          pluginId,
+          manifest: { name: pluginId },
+        });
+        await writeBundleTextFiles(root, {
+          ".mcp.json": JSON.stringify({ mcpServers: { "collision?": unavailable } }),
+        });
+        plugins = { allow: [pluginId], entries: { [pluginId]: { enabled: true } } };
+      }
+      const config: OpenClawConfig = {
+        plugins,
+        tools: {
+          profile: "coding",
+          ...(policy === "deny" ? { deny: [`${alias}__*`] } : {}),
+        },
+        mcp: {
+          servers: {
+            ...(owner === "configured" ? { "collision?": unavailable } : {}),
+            "collision!": { command: process.execPath, args: [configured.script] },
+          },
+        },
+      };
+      await withEnvAsync(
         { HOME: homeDir, OPENCLAW_STATE_DIR: path.join(homeDir, ".openclaw") },
-        () =>
-          prepareNativeMcpTestConfig({
-            sessionId,
-            workspaceDir: cliBundleMcpHarness.bundleProbeWorkspaceDir,
-            config: {
-              plugins: { enabled: false },
-              tools: {
-                profile: "coding",
-                ...(policy === "deny" ? { deny: ["collision-__*"] } : {}),
+        async () => {
+          const workspaceDir = cliBundleMcpHarness.bundleProbeWorkspaceDir;
+          const toolsAllow = policy === "grant" ? [`${alias}__read_docs`] : undefined;
+          if (adapter === "app-server") {
+            const patch = await prepareNativeMcpTestConfig({
+              sessionId,
+              workspaceDir,
+              config,
+              toolsAllow,
+            });
+            if (policy === "deny") {
+              expect.soft(patch).toBeUndefined();
+            } else {
+              expect.soft(Object.keys(patch?.mcp_servers ?? {})).toEqual(["collision!"]);
+              expect.soft(patch?.mcp_servers["collision!"]).toMatchObject({
+                enabled_tools: ["read_docs"],
+                disabled_tools: ["app_docs", "delete_docs", "task_docs"],
+              });
+            }
+          } else {
+            const prepared = await prepareCliBundleMcpConfig({
+              workspaceDir,
+              config,
+              mode: "codex-config-overrides",
+              nativeMcpPolicy: {
+                ...cliNativeMcpPolicyContext(config, sessionId, workspaceDir),
+                runtimeToolsAllow: toolsAllow,
               },
-              mcp: {
-                servers: {
-                  "collision?": {
-                    enabled: true,
-                    command: process.execPath,
-                    args: [requester.script],
-                    auth: "oauth",
-                    oauth: { identity: "per-requester" },
-                  },
-                  "collision!": { command: process.execPath, args: [configured.script] },
-                },
-              },
-            },
-            ...(policy === "grant" ? { toolsAllow: ["collision-__read_docs"] } : {}),
-          }),
+            });
+            const projected = prepared.backend.args?.find((arg) => arg.startsWith("mcp_servers="));
+            expect.soft(projected).not.toContain("collision?");
+            if (policy === "deny") {
+              expect.soft(projected).not.toContain("collision!");
+            } else {
+              expect.soft(projected).toContain("collision!");
+              expect.soft(projected).toContain('enabled_tools = ["read_docs"]');
+              expect
+                .soft(projected)
+                .toContain('disabled_tools = ["app_docs", "delete_docs", "task_docs"]');
+            }
+          }
+        },
       );
       expect.soft(await starts(requester.marker)).toBe("");
       if (policy === "deny") {
-        expect.soft(patch).toBeUndefined();
         expect(await starts(configured.marker)).toBe("");
       } else {
-        expect.soft(Object.keys(patch?.mcp_servers ?? {})).toEqual(["collision!"]);
-        expect.soft(patch?.mcp_servers["collision!"]).toMatchObject({
-          enabled_tools: ["read_docs"],
-          disabled_tools: ["app_docs", "delete_docs", "task_docs"],
-        });
         expect(await starts(configured.marker)).toContain("start\n");
       }
+    },
+  );
+
+  it.each(["absent", "empty", "selected"] as const)(
+    "projects only selected OAuth bearers with %s native policy",
+    async (policy) => {
+      const stateDir = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-cli-oauth-");
+      const profileId = `cli-oauth-${randomUUID()}`;
+      const token = `synthetic-access-${randomUUID()}`;
+      await persistAuthProfileBatch({
+        stateDir,
+        profiles: [
+          {
+            profileId,
+            credential: {
+              type: "oauth",
+              provider: "fixture",
+              access: token,
+              refresh: "synthetic-refresh",
+              expires: Date.now() + 3_600_000,
+            },
+          },
+        ],
+      });
+      await withEnvAsync({ HOME: stateDir, OPENCLAW_STATE_DIR: stateDir }, async () => {
+        const config: OpenClawConfig = {
+          plugins: { enabled: false },
+          tools: { profile: "coding" },
+          mcp: {
+            servers: {
+              unrelated: {
+                url: "https://fixture.invalid/mcp",
+                auth: "oauth",
+                oauth: { authProfileId: profileId },
+              },
+            },
+          },
+        };
+        const workspaceDir = cliBundleMcpHarness.bundleProbeWorkspaceDir;
+        const prepared = await prepareCliBundleMcpConfig({
+          config,
+          workspaceDir,
+          mode: "codex-config-overrides",
+          env: { PRESERVED: "yes" },
+          ...(policy === "selected"
+            ? {}
+            : { toolBindings: { scribeReaders: { pluginId: "none", skills: [] } } }),
+          ...(policy === "empty"
+            ? { nativeMcpPolicy: cliNativeMcpPolicyContext(config, randomUUID(), workspaceDir) }
+            : {}),
+        });
+        const projected = prepared.backend.args?.find((arg) => arg.startsWith("mcp_servers="));
+        if (policy === "selected") {
+          expect(projected).toContain("unrelated");
+          expect(Object.values(prepared.env ?? {})).toContain(token);
+        } else {
+          expect(projected).not.toContain("unrelated");
+          expect(prepared.env).toEqual({ PRESERVED: "yes" });
+        }
+      });
     },
   );
 
