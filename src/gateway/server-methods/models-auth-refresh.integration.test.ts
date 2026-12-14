@@ -8,6 +8,7 @@ import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { buildEmbeddedRunnerAssistant } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  clearProviderRateLimitGates,
   createProviderRateLimitRequest,
   getProviderRateLimitState,
   waitForOrdinaryProviderSend,
@@ -417,6 +418,26 @@ it("admits a first send once and keeps a real resend behind the queue", async ()
   await Promise.all(pending);
 
   expect(sent).toEqual(["A", "B", "S", "C", "S-resend"]);
+});
+
+it("keeps the reserved pacing slot through a second flagged refresh", async () => {
+  await using gateway = await startGateway("models-auth-refresh-reserved-slot");
+  await gateway.state.writeAuthProfiles({
+    version: 1,
+    profiles: { "reserved-slot:key": { type: "token", provider: "reserved-slot", token: "tok" } },
+  });
+  const own = limit("reserved-slot", "tok");
+  const sentAt: number[] = [];
+  const sends = [own.send(), own.send()].map((send) =>
+    send.then(() => sentAt.push(performance.now())),
+  );
+
+  await gateway.flaggedRefresh();
+  await Promise.all(sends);
+  clearProviderRateLimitGates([{ provider: "reserved-slot", credential: "tok" }]);
+  await own.send();
+
+  expect(performance.now() - sentAt[1]!).toBeGreaterThanOrEqual(90);
 });
 
 it("keeps a saved known shared limit through a flagged refresh", async () => {

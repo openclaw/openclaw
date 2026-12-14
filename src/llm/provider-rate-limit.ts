@@ -415,6 +415,13 @@ export function clearProviderRateLimitGates(
       continue;
     }
     if (!gate.queue.length) {
+      if (gate.nextAt > monotonicNow()) {
+        // Keep the reserved pacing slot; only the learned floor ends.
+        gate.retryAt = monotonicNow();
+        gate.expiresAt = gate.nextAt;
+        schedule(gate);
+        continue;
+      }
       clearTimeout(gate.timer);
       for (const key of gate.keys) {
         gates.delete(key);
