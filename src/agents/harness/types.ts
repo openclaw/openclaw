@@ -217,6 +217,7 @@ export type AgentHarnessIsolatedCompletionParamsV2 = Omit<
   AgentHarnessIsolatedCompletionParams,
   "model" | "auth" | "sourceAuthFingerprint"
 > & {
+  assertNativeInferenceAllowedWithoutRelay?: () => void;
   authorization: AgentHarnessIsolatedCompletionAuthorization;
   outputSchema?: import("../../shared/json-schema.types.js").JsonSchemaObject;
 };

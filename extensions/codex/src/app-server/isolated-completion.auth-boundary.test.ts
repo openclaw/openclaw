@@ -1,3 +1,6 @@
+import { hash } from "node:crypto";
+import fs from "node:fs/promises";
+import { createServer } from "node:net";
 import path from "node:path";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/agent-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
@@ -7,7 +10,7 @@ import { CodexAppServerClient } from "./client.js";
 import { turnStartResult } from "./codex-app-server.test-fixtures.js";
 import type { CodexAppServerStartOptions, CodexPluginConfig } from "./config.js";
 import { runCodexIsolatedCompletion } from "./isolated-completion.js";
-import { isolatedParams } from "./isolated-completion.params-test-support.js";
+import { isolatedParams, type IsolatedParams } from "./isolated-completion.params-test-support.js";
 import { setManagedCodexPluginRoot } from "./managed-binary.js";
 import { resetSharedCodexAppServerClientForTests } from "./shared-client.test-support.js";
 import { createClientHarness, stubCodexInferenceTransportEnv } from "./test-support.js";
@@ -29,15 +32,35 @@ const storedProfile: AuthProfileStore = {
   },
 };
 
-const createParams = (agentDir: string) =>
-  isolatedParams(storedProfile, "openai:stored-b", agentDir, agentDir);
+const createParams = (agentDir: string, forwardProfile = false): IsolatedParams => ({
+  ...isolatedParams(
+    storedProfile,
+    forwardProfile ? "openai:stored-b" : undefined,
+    agentDir,
+    agentDir,
+  ),
+  assertNativeInferenceAllowedWithoutRelay: vi.fn(),
+});
 
-function createNativeBoundary(accountType = "chatgpt", respectSystemProxy = false) {
+function createNativeBoundary(
+  accountType = "chatgpt",
+  respectSystemProxy = false,
+  change?:
+    | "replace at login"
+    | "replace at thread start"
+    | "unrelated thread model"
+    | "other origin",
+  scenario?: {
+    reportedHome?: string;
+    retry?: "stable" | "changed wire model" | "changed provider" | "changed account" | "lost relay";
+  },
+) {
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const inferenceAccounts: string[] = [];
   let account = nativeAccount;
   let startedOptions: Partial<CodexAppServerStartOptions> | undefined;
-  const harness = createClientHarness({
+  let attempt = 0;
+  const harnessOptions = {
     onWrite(line, send) {
       const request = JSON.parse(line) as {
         id?: number;
@@ -51,7 +74,40 @@ function createNativeBoundary(accountType = "chatgpt", respectSystemProxy = fals
       const respond = (result: unknown) => send({ id: request.id, result });
       if (request.method === "account/login/start") {
         account = String(request.params?.chatgptAccountId);
-        return respond({ type: "chatgptAuthTokens" });
+        respond({ type: "chatgptAuthTokens" });
+        if (
+          change === "replace at login" ||
+          (attempt > 1 && scenario?.retry === "changed account")
+        ) {
+          account = "replacement-account";
+        }
+        if (respectSystemProxy || change === "replace at login") {
+          send({
+            method: "account/updated",
+            params: { authMode: "chatgptAuthTokens", planType: "plus" },
+          });
+        }
+        return;
+      }
+      if (request.method === "thread/start" && change === "replace at thread start") {
+        account = "replacement-account";
+        send({
+          method: "account/updated",
+          params: { authMode: "chatgptAuthTokens", planType: "plus" },
+        });
+      }
+      if (scenario?.retry && request.method === "turn/start" && request.params?.outputSchema) {
+        send({
+          id: request.id,
+          error: {
+            code: -32602,
+            message: JSON.stringify({
+              code: "invalid_json_schema",
+              param: "text.format.schema",
+            }),
+          },
+        });
+        return;
       }
       if (request.method === "turn/start") {
         inferenceAccounts.push(account);
@@ -73,19 +129,49 @@ function createNativeBoundary(accountType = "chatgpt", respectSystemProxy = fals
         return;
       }
       const cwd = (request.params?.cwds as string[] | undefined)?.[0];
+      const wireModel =
+        attempt > 1 && scenario?.retry === "changed wire model"
+          ? "other-wire-model"
+          : "native-model";
       const replies: Record<string, unknown> = {
-        initialize: { userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}` },
-        "account/read": { account: { type: accountType, id: account }, requiresOpenaiAuth: true },
-        "model/list": { data: [codexModel()], nextCursor: null },
+        initialize: {
+          userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}`,
+          codexHome: scenario?.reportedHome,
+        },
+        "account/read": {
+          account: { type: accountType, email: null, planType: "plus" },
+          requiresOpenaiAuth: true,
+          ...(startedOptions?.args?.includes("proxy") ||
+          change === "other origin" ||
+          scenario?.retry === "changed account"
+            ? {
+                workspaceRouting: {
+                  chatgptAccountId: account,
+                  backendOrigin:
+                    change === "other origin" ? "https://other.invalid" : "https://chatgpt.com",
+                  accountRoutingOverride: "NO_CONSTRAINT",
+                },
+              }
+            : {}),
+        },
+        "model/list": { data: [codexModel(wireModel, "gpt-5.4")], nextCursor: null },
         get "config/read"() {
           const name = {
             type: "user",
-            file: path.join(startedOptions!.env!.CODEX_HOME!, "config.toml"),
+            file: path.join(
+              scenario?.reportedHome ?? startedOptions!.env!.CODEX_HOME!,
+              "config.toml",
+            ),
           };
           return {
             config: {
               mcp_servers: {},
-              features: { hooks: true, plugins: false, respect_system_proxy: respectSystemProxy },
+              features: {
+                hooks: true,
+                plugins: false,
+                respect_system_proxy:
+                  respectSystemProxy || (attempt > 1 && scenario?.retry === "lost relay"),
+              },
               project_root_markers: [],
             },
             layers: [{ name, config: {} }],
@@ -93,7 +179,10 @@ function createNativeBoundary(accountType = "chatgpt", respectSystemProxy = fals
         },
         "hooks/list": { data: [{ cwd, hooks: [], warnings: [], errors: [] }] },
         "configRequirements/read": { requirements: null },
-        "thread/start": threadStartResult("gpt-5.4"),
+        "thread/start": threadStartResult(
+          change === "unrelated thread model" ? "other" : scenario?.retry ? wireModel : "gpt-5.4",
+          attempt > 1 && scenario?.retry === "changed provider" ? "other-provider" : "openai",
+        ),
         "mcpServerStatus/list": { data: [], nextCursor: null },
       };
       if (Object.hasOwn(replies, request.method)) {
@@ -102,12 +191,24 @@ function createNativeBoundary(accountType = "chatgpt", respectSystemProxy = fals
         send({ id: request.id, error: { code: -32601, message: request.method } });
       }
     },
-  });
+  } satisfies NonNullable<Parameters<typeof createClientHarness>[0]>;
+  let harness = createClientHarness(harnessOptions);
   const start = vi.spyOn(CodexAppServerClient, "start").mockImplementation(async (options) => {
+    if (attempt++ > 0) {
+      harness = createClientHarness(harnessOptions);
+      account = nativeAccount;
+    }
     startedOptions = options;
     return harness.client;
   });
-  return { calls, inferenceAccounts, start };
+  return {
+    calls,
+    inferenceAccounts,
+    start,
+    get client() {
+      return harness.client;
+    },
+  };
 }
 
 function createPluginConfig(root: string, homeScope: "user" | "agent", proxy = false) {
@@ -122,6 +223,13 @@ function createPluginConfig(root: string, homeScope: "user" | "agent", proxy = f
       homeScope,
     },
   } satisfies CodexPluginConfig;
+}
+
+function selectManagedBinary(root: string) {
+  stubCodexInferenceTransportEnv();
+  setManagedCodexPluginRoot(path.resolve("extensions/codex"));
+  vi.stubEnv("PATH", root);
+  vi.stubEnv("OPENCLAW_CODEX_APP_SERVER_BIN", undefined);
 }
 
 function readStart(boundary: ReturnType<typeof createNativeBoundary>) {
@@ -185,25 +293,41 @@ describe("isolated completion account and daemon ownership", () => {
     ["configured command", 300],
     ["managed with system proxy", 4_096],
     ["eligible managed", 4_096],
+    ["managed with changed account", 4_096],
   ] as const)(
-    "completes preferred subscription sampling: %s (budget %i)",
+    "uses the selected account for preferred subscription sampling: %s (budget %i)",
     async (route, maxTokens) => {
       await withTempDir("codex-utility-sampling-", async (root) => {
-        const boundary = createNativeBoundary("chatgpt", route === "managed with system proxy");
+        const boundary = createNativeBoundary(
+          "chatgpt",
+          route.startsWith("managed with"),
+          route === "managed with changed account" ? "replace at thread start" : undefined,
+        );
         const configured = route === "configured command";
         const pluginConfig = configured ? createPluginConfig(root, "user") : {};
-        stubCodexInferenceTransportEnv();
         if (!configured) {
-          setManagedCodexPluginRoot(path.resolve("extensions/codex"));
-          vi.stubEnv("PATH", root);
-          vi.stubEnv("OPENCLAW_CODEX_APP_SERVER_BIN", undefined);
+          selectManagedBinary(root);
+        } else {
+          stubCodexInferenceTransportEnv();
         }
         const params = {
-          ...createParams(root),
+          ...createParams(root, !configured),
+          modelId: "requested-alias",
+          ...(route === "eligible managed"
+            ? { assertNativeInferenceAllowedWithoutRelay: undefined }
+            : {}),
           streamParams: { maxTokens, temperature: 0.2 },
           streamParamsMode: "preferred" as const,
         };
-        const result = await runCodexIsolatedCompletion(params, { pluginConfig });
+        const pending = runCodexIsolatedCompletion(params, { pluginConfig });
+        if (route === "managed with changed account") {
+          await expect(pending).rejects.toThrow("account or configuration changed");
+          const login = boundary.calls.find(({ method }) => method === "account/login/start");
+          expect(login?.params).toMatchObject({ chatgptAccountId: profileAccount });
+          expect(boundary.inferenceAccounts).toEqual([]);
+          return;
+        }
+        const result = await pending;
         const account = configured ? nativeAccount : profileAccount;
         expect(result.assistant.content).toEqual([
           { type: "text", text: `Garden Planning (${account})` },
@@ -211,6 +335,7 @@ describe("isolated completion account and daemon ownership", () => {
         expect(readStart(boundary).commandSource).toBe(configured ? "config" : "resolved-managed");
         expect(boundary.inferenceAccounts).toEqual([account]);
         const thread = boundary.calls.find((call) => call.method === "thread/start");
+        expect(thread?.params?.model).toBe("native-model");
         if (route === "eligible managed") {
           expect(thread?.params?.config).toMatchObject({
             openai_base_url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/u),
@@ -226,6 +351,227 @@ describe("isolated completion account and daemon ownership", () => {
     },
   );
 
+  it.each([
+    ["missing", undefined, /relay|admission/i],
+    ["missing", { temperature: 0, maxTokens: 0 }, /relay|admission/i],
+    ["refused", { temperature: 0 }, /Recap admission/],
+    ["retired at write", undefined, /Recap admission/],
+    ["unapplied profile", undefined, /did not apply the forwarded profile/],
+    ["unknown route", undefined, /relay|admission/i],
+    ["unrelated thread model", undefined, /different model or provider/],
+    ["other origin", undefined, /account and endpoint/],
+    ["admitted", { temperature: 0 }, undefined],
+  ] as const)(
+    "checks unrelayed admission %s with preferred controls %j",
+    async (decision, controls, rejection) => {
+      await withTempDir("codex-native-wire-", async (root) => {
+        const boundary = createNativeBoundary(
+          "chatgpt",
+          false,
+          decision === "unrelated thread model" || decision === "other origin"
+            ? decision
+            : undefined,
+        );
+        const checks: string[] = [];
+        const guard = () => {
+          if (boundary.inferenceAccounts.length) {
+            checks.push("after start");
+            throw new Error("Wire admission must not rerun after inference.");
+          }
+          if (boundary.client.getPendingRequestMethods().includes("turn/start")) {
+            checks.push("turn write");
+            if (decision === "retired at write") {
+              throw new Error("Recap admission ended.");
+            }
+          }
+          if (decision === "refused") {
+            throw new Error("Recap admission refused.");
+          }
+        };
+        const params = createParams(root, decision === "unapplied profile");
+        if (decision === "unknown route" && params.authorization.owner === "harness") {
+          delete params.authorization.plan.modelRoute;
+        }
+        const pending = runCodexIsolatedCompletion(
+          {
+            ...params,
+            assertNativeInferenceAllowedWithoutRelay: decision === "missing" ? undefined : guard,
+            streamParamsMode: "preferred",
+            streamParams: controls,
+          },
+          { pluginConfig: createPluginConfig(root, "user") },
+        );
+        if (decision === "admitted") {
+          await expect(pending).resolves.toMatchObject({
+            assistant: { content: [{ type: "text", text: `Garden Planning (${nativeAccount})` }] },
+          });
+          expect(checks).toContain("turn write");
+          expect(boundary.inferenceAccounts).toEqual([nativeAccount]);
+          expect(checks).not.toContain("after start");
+        } else {
+          await expect(pending).rejects.toThrow(rejection);
+          expect(boundary.inferenceAccounts).toEqual([]);
+          if (decision === "retired at write") {
+            expect(checks).toContain("turn write");
+          } else {
+            expect(boundary.calls.some(({ method }) => method === "thread/start")).toBe(
+              decision === "unrelated thread model",
+            );
+          }
+        }
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "uses managed user-home relay only for its own source (forwarded=%s)",
+    async (forwarded) => {
+      await withTempDir("codex-managed-native-", async (root) => {
+        selectManagedBinary(root);
+        vi.stubEnv("CODEX_HOME", path.join(root, "user-home"));
+        const boundary = createNativeBoundary();
+        const pending = runCodexIsolatedCompletion(
+          { ...createParams(root, forwarded), assertNativeInferenceAllowedWithoutRelay: undefined },
+          { pluginConfig: { appServer: { homeScope: "user" } } },
+        );
+        if (forwarded) {
+          await expect(pending).rejects.toThrow("did not apply the forwarded profile");
+          expect(boundary.start).not.toHaveBeenCalled();
+        } else {
+          await expect(pending).resolves.toMatchObject({
+            assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
+          });
+          expect(
+            boundary.calls.find(({ method }) => method === "thread/start")?.params?.config,
+          ).toMatchObject({
+            openai_base_url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/u),
+          });
+        }
+        expect(boundary.inferenceAccounts).toEqual(forwarded ? [] : [nativeAccount]);
+      });
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      "local",
+      "native alias",
+      "wrong-target alias",
+      "other socket",
+      "other home",
+      "remote workspace",
+      "public socket",
+    ] as const)("admits only the local native control socket: %s", async (selection) => {
+    const home = await fs.mkdtemp("/tmp/c-");
+    const server = createServer();
+    try {
+      const dir = path.join(home, "app-server-control");
+      await fs.mkdir(dir, { mode: 0o700 });
+      const socket = path.join(
+        dir,
+        selection === "other socket" ? "other.sock" : "app-server-control.sock",
+      );
+      const alias = selection === "native alias" || selection === "wrong-target alias";
+      let endpoint = socket;
+      if (alias) {
+        const realpath = fs.realpath.bind(fs);
+        vi.spyOn(fs, "realpath").mockImplementation((...args) =>
+          args[0] === "/tmp" ? Promise.resolve(home) : realpath(...args),
+        );
+        await fs.chmod(dir, 0o755);
+        const daemonDir = path.join(home, `codex-daemon-${process.geteuid!()}`);
+        await fs.mkdir(daemonDir, { mode: 0o700 });
+        const name = selection === "wrong-target alias" ? "other.sock" : path.basename(socket);
+        endpoint = path.join(daemonDir, hash("sha256", path.join(await realpath(dir), name)));
+      }
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(endpoint, resolve);
+      });
+      await fs.chmod(endpoint, selection === "public socket" ? 0o666 : 0o600);
+      if (alias) {
+        await fs.symlink(endpoint, socket);
+      }
+      vi.stubEnv("CODEX_HOME", home);
+      const boundary = createNativeBoundary("chatgpt", false, undefined, {
+        reportedHome: selection === "other home" ? path.join(home, "other") : home,
+      });
+      const pending = runCodexIsolatedCompletion(createParams(home), {
+        pluginConfig: {
+          appServer: {
+            transport: "unix",
+            homeScope: "user",
+            url: selection === "other socket" ? `unix://${socket}` : "unix://",
+            ...(selection === "remote workspace" ? { remoteWorkspaceRoot: "/remote" } : {}),
+          },
+        },
+      });
+      if (selection === "local" || selection === "native alias") {
+        await expect(pending).resolves.toMatchObject({
+          assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
+        });
+        expect(readStart(boundary)).toMatchObject({ transport: "unix", url: `unix://${endpoint}` });
+      } else {
+        await expect(pending).rejects.toThrow(
+          /local user-home control socket|account and endpoint/u,
+        );
+        expect(boundary.calls.some(({ method }) => method === "thread/start")).toBe(false);
+        if (selection === "wrong-target alias") {
+          expect(boundary.start).not.toHaveBeenCalled();
+        }
+      }
+    } finally {
+      if (server.listening) {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        });
+      }
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["agent", "stable"],
+    ["agent", "changed wire model"],
+    ["agent", "changed provider"],
+    ["agent", "changed account"],
+    ["agent", "lost relay"],
+    ["user", "stable"],
+  ] as const)("pins the %s source and exact model on schema retry: %s", async (scope, retry) => {
+    await withTempDir("codex-schema-source-", async (root) => {
+      selectManagedBinary(root);
+      vi.stubEnv("CODEX_HOME", path.join(root, "user-home"));
+      const boundary = createNativeBoundary("chatgpt", false, undefined, { retry });
+      const pending = runCodexIsolatedCompletion(
+        { ...createParams(root, scope === "agent"), outputSchema: { type: "object" } },
+        { pluginConfig: { appServer: { homeScope: scope } } },
+      );
+      const stable = scope === "agent" && retry === "stable";
+      if (stable) {
+        await expect(pending).resolves.toMatchObject({
+          assistant: { content: [{ text: `Garden Planning (${profileAccount})` }] },
+        });
+      } else {
+        await expect(pending).rejects.toThrow(
+          scope === "user"
+            ? /invalid_json_schema/u
+            : retry === "changed account"
+              ? /did not apply the forwarded profile/u
+              : /isolated retry/u,
+        );
+      }
+      expect(boundary.start).toHaveBeenCalledTimes(scope === "user" ? 1 : 2);
+      const turns = boundary.calls.filter(({ method }) => method === "turn/start");
+      expect(turns).toHaveLength(stable ? 2 : 1);
+      expect(turns[0]?.params?.outputSchema).toEqual({ type: "object" });
+      expect(boundary.inferenceAccounts).toEqual(stable ? [profileAccount] : []);
+      if (retry === "changed wire model" || retry === "changed account" || retry === "lost relay") {
+        expect(boundary.calls.filter(({ method }) => method === "thread/start")).toHaveLength(1);
+      }
+    });
+  });
+
   it("refuses an explicit subscription limit before thread/start without an owner", async () => {
     await withTempDir("codex-strict-sampling-", async (root) => {
       const boundary = createNativeBoundary();
@@ -237,13 +583,28 @@ describe("isolated completion account and daemon ownership", () => {
     });
   });
 
-  it.each(["user", "agent"] as const)(
+  it.each(["user", "agent", "agent with changed login"] as const)(
     "retains the configured stdio proxy and its %s authentication contract",
-    async (homeScope) => {
+    async (selection) => {
       await withTempDir("codex-isolated-proxy-", async (root) => {
-        const boundary = createNativeBoundary();
+        const homeScope = selection === "user" ? "user" : "agent";
+        const changed = selection === "agent with changed login";
+        const boundary = createNativeBoundary(
+          "chatgpt",
+          false,
+          changed ? "replace at login" : undefined,
+        );
         const pluginConfig = createPluginConfig(root, homeScope, true);
-        const result = await runCodexIsolatedCompletion(createParams(root), { pluginConfig });
+        const pending = runCodexIsolatedCompletion(createParams(root, homeScope === "agent"), {
+          pluginConfig,
+        });
+        if (changed) {
+          await expect(pending).rejects.toThrow("did not apply the forwarded profile");
+          expect(boundary.calls.some(({ method }) => method === "thread/start")).toBe(false);
+          expect(boundary.inferenceAccounts).toEqual([]);
+          return;
+        }
+        const result = await pending;
         if (homeScope === "user") {
           expect(result.assistant.content).toEqual([
             { type: "text", text: `Garden Planning (${nativeAccount})` },

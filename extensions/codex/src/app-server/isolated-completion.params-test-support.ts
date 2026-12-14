@@ -5,7 +5,7 @@ export type IsolatedParams = Parameters<NonNullable<AgentHarnessV2["runIsolatedC
 
 export function isolatedParams(
   authProfileStore: AuthProfileStore,
-  forwardedAuthProfileId: string,
+  forwardedAuthProfileId: string | undefined,
   agentDir = "/tmp/agent",
   workspaceDir = "/tmp/workspace",
 ): IsolatedParams {

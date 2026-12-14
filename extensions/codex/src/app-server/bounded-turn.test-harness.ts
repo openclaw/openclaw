@@ -83,6 +83,12 @@ export function createClientFactory(
     if (options.beforeRequest) {
       await options.beforeRequest(method);
     }
+    if (method === "account/read") {
+      return {
+        account: { type: "chatgpt", email: null, planType: "plus" },
+        requiresOpenaiAuth: true,
+      };
+    }
     if (method === "model/list") {
       const includeHidden = isRecord(params) && params.includeHidden === true;
       return {

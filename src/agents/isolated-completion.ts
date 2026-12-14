@@ -51,6 +51,7 @@ import {
 } from "./isolated-completion-route.js";
 import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js";
 import type { ModelRef } from "./model-ref-shared.js";
+import { requiresOperatorModelExecutionPolicy } from "./operator-access-program.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
@@ -589,23 +590,48 @@ async function runIsolatedCompletionOwned(
             assertCurrent();
             const execution = modelAuthority.bind(modelForAuthorization, authorization);
             execution.assertCurrent();
+            const operator = input.operatorAuthority;
+            operator?.signal?.throwIfAborted();
+            let attemptActive = true;
+            const assertNativeInferenceAllowedWithoutRelay =
+              operator &&
+              modelForAuthorization &&
+              authorization.owner === "harness" &&
+              authorization.plan.modelRoute?.authRequirement === "subscription" &&
+              !requiresOperatorModelExecutionPolicy(operator)
+                ? () => {
+                    execution.assertCurrent();
+                    operator.signal?.throwIfAborted();
+                    if (!attemptActive || requiresOperatorModelExecutionPolicy(operator)) {
+                      throw new Error("Unrelayed native inference is no longer admitted.");
+                    }
+                  }
+                : undefined;
             const dispatch = () =>
               observeIsolatedCompletionUsage<AgentHarnessIsolatedCompletionResult>(
                 { ...usageOwner, runtimeKind: "harness", assertCurrent: execution.assertCurrent },
-                (onResult) =>
-                  harness.runIsolatedCompletionV2!({
-                    ...commonParams,
-                    ...execution,
-                    onResult,
-                    assertCurrent: execution.assertCurrent,
-                    timeoutMs: remainingTimeoutMs(),
-                    authorization:
-                      authorization.owner === "host"
-                        ? prepareIsolatedHostAuthorization(harness, authorization)
-                        : authorization,
-                    ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
-                    streamParams: resolveIsolatedStreamParams(request, completionModel),
-                  }),
+                async (onResult) => {
+                  try {
+                    return await harness.runIsolatedCompletionV2!({
+                      ...commonParams,
+                      ...execution,
+                      ...(assertNativeInferenceAllowedWithoutRelay
+                        ? { assertNativeInferenceAllowedWithoutRelay }
+                        : {}),
+                      onResult,
+                      assertCurrent: execution.assertCurrent,
+                      timeoutMs: remainingTimeoutMs(),
+                      authorization:
+                        authorization.owner === "host"
+                          ? prepareIsolatedHostAuthorization(harness, authorization)
+                          : authorization,
+                      ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
+                      streamParams: resolveIsolatedStreamParams(request, completionModel),
+                    });
+                  } finally {
+                    attemptActive = false;
+                  }
+                },
                 (completion) => completion.assistant,
               );
             const pending = diagnostics ? diagnostics.dispatch("harness", dispatch) : dispatch();

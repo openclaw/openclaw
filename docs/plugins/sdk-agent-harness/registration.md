@@ -162,8 +162,13 @@ Callers can mark internal sampling defaults with `streamParamsMode: "preferred"`
 On the Codex ChatGPT token-sharing route, this lets Codex omit unsupported token
 and temperature limits. Without that opt-in, Codex rejects explicit limits on
 that route before inference. Native Codex subscription calls apply preferences
-when an owned inference relay is available and otherwise use native defaults.
-A relay failure is not retried directly. Codex API-key calls keep their sampling limits.
+through an owned inference relay. Without a relay, native defaults are allowed
+only for the prepared standard subscription endpoint and a current, unrestricted
+operator grant for that attempt. The host supplies
+`assertNativeInferenceAllowedWithoutRelay` for this check; call it before native
+thread and turn dispatch, including retries. A forwarded profile must have been
+applied to the same native client. A missing grant, an unknown route, explicit
+sampling limits, or API-key auth requires the relay. A relay failure is not retried directly.
 The mode does not change the selected route or credential.
 Harness-authorized calls may resolve only the supplied prepared
 route and scoped profiles, or the harness's native account when the plan leaves

@@ -448,6 +448,11 @@ export type CodexModel = {
 export type CodexModelListResponse = CodexCursorPage<CodexModel>;
 
 export type CodexGetAccountResponse = {
+  workspaceRouting?: {
+    chatgptAccountId: string;
+    backendOrigin: string;
+    accountRoutingOverride: string;
+  } | null;
   account?:
     | { type: "apiKey" }
     | { type: "chatgpt"; email: string | null; planType: string }

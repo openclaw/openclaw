@@ -78,6 +78,14 @@ export function recordCodexAppServerAuthHandoff(
   }
 }
 
+export function hasCodexAppServerAccountHandoff(
+  client: CodexAppServerClient,
+  accountId: string,
+): boolean {
+  const runtime = configuredClients.get(client);
+  return Boolean(runtime && !runtime.closed && runtime.authHandoff?.chatgptAccountId === accountId);
+}
+
 export function forgetCodexWorkspaceReferences(
   client: CodexAppServerClient,
   threadId: string,

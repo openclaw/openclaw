@@ -1,20 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { FailoverError } from "../agents/failover-error.js";
+import type {
+  AgentHarness,
+  AgentHarnessIsolatedCompletionParamsV2,
+} from "../agents/harness/types.js";
+import * as nativeAuth from "../agents/isolated-completion-harness-auth.js";
 import * as execution from "../agents/simple-completion-execution.js";
 import * as runtime from "../agents/simple-completion-runtime.js";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import * as utilityCompletion from "../agents/utility-completion.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { sessionSharingTestContext } from "./server-methods/sessions-sharing.test-support.js";
+import { createSessionActivitySummaries } from "./session-activity-summaries.js";
+import { scope, seedRecapConversation, target } from "./session-activity-summaries.test-support.js";
 import { defaultCompleteModel, defaultPrepareModel } from "./session-observer-model.js";
 import {
   createHarness,
@@ -52,6 +64,35 @@ describe("utility completion with an unavailable implicit harness", () => {
     metadataSnapshot: createEmptyPluginMetadataSnapshot(state.workspaceDir),
     pluginRegistry,
   });
+  const useAdmittedHarness = (
+    harness: Pick<AgentHarness, "runIsolatedCompletionV2" | "authBootstrap">,
+  ) => {
+    config.agents!.entries!.main!.models!["utility-fixture/small"] = {
+      agentRuntime: { id: "admitted-utility" },
+    };
+    const registry = createEmptyPluginRegistry();
+    registry.agentHarnesses.push({
+      pluginId: "utility-fixture",
+      source: "fixture",
+      harness: {
+        id: "admitted-utility",
+        label: "Admitted utility fixture",
+        supports: () => ({ supported: true }),
+        runAttempt: async () => {
+          throw new Error("The utility fixture only supports isolated completion");
+        },
+        ...harness,
+      },
+    });
+    const release = vi.fn(async () => {});
+    const snapshot = runtimeSnapshot(registry);
+    runtimeMocks.acquire.mockResolvedValue({
+      snapshot,
+      run: <T>(run: () => T): T => run(),
+      [Symbol.asyncDispose]: release,
+    });
+    return { snapshot, release };
+  };
   const useFallbacks = () => {
     config.agents!.defaults!.utilityModel = {
       primary: "openai/gpt-5.4-mini",
@@ -163,10 +204,6 @@ describe("utility completion with an unavailable implicit harness", () => {
       primary: "utility-fixture/small",
       fallbacks: ["utility-fixture/backup"],
     };
-    config.agents!.entries!.main!.models!["utility-fixture/small"] = {
-      agentRuntime: { id: "admitted-utility" },
-    };
-    const registry = createEmptyPluginRegistry();
     const dispatch = vi.fn(async () => ({
       assistant: makeAssistantMessageFixture({
         stopReason: "stop",
@@ -175,26 +212,7 @@ describe("utility completion with an unavailable implicit harness", () => {
         content: [{ type: "text", text: "The admitted utility harness answered." }],
       }),
     }));
-    registry.agentHarnesses.push({
-      pluginId: "utility-fixture",
-      source: "fixture",
-      harness: {
-        id: "admitted-utility",
-        label: "Admitted utility fixture",
-        supports: () => ({ supported: true }),
-        runAttempt: async () => {
-          throw new Error("The utility fixture only supports isolated completion");
-        },
-        runIsolatedCompletionV2: dispatch,
-      },
-    });
-    const release = vi.fn(async () => {});
-    const snapshot = runtimeSnapshot(registry);
-    runtimeMocks.acquire.mockResolvedValue({
-      snapshot,
-      run: <T>(run: () => T): T => run(),
-      [Symbol.asyncDispose]: release,
-    });
+    const { snapshot, release } = useAdmittedHarness({ runIsolatedCompletionV2: dispatch });
     const builtInTransport = vi
       .spyOn(execution, "completeWithPreparedSimpleCompletionModel")
       .mockRejectedValue(new Error("Unexpected built-in utility completion"));
@@ -216,6 +234,111 @@ describe("utility completion with an unavailable implicit harness", () => {
     expect(builtInTransport).not.toHaveBeenCalled();
     expect(runtimeMocks.runEmbeddedAttempt).not.toHaveBeenCalled();
   });
+
+  it.each(["unrestricted", "model allowlist", "no principal"] as const)(
+    "binds unrelayed native inference to the admitted activity recap: %s",
+    async (admission) => {
+      const ref = "utility-fixture/small";
+      config.agents!.defaults!.utilityModel = ref;
+      if (admission === "model allowlist") {
+        config.gateway = {
+          roles: {
+            default: "member",
+            definitions: {
+              member: {
+                agents: "*",
+                sessions: { others: "none" },
+                scopes: ["operator.read", "operator.write"],
+                modelPolicy: { allow: [ref] },
+              },
+            },
+          },
+        };
+      }
+      const route = {
+        provider: "utility-fixture",
+        modelId: "small",
+        api: "openai-chatgpt-responses",
+        baseUrl: "https://subscription.invalid",
+        authRequirement: "subscription",
+        requestTransportOverrides: "none",
+      } as const;
+      vi.spyOn(nativeAuth, "prepareIsolatedHarnessAuth").mockResolvedValue({
+        model: makeProviderModelFixture({ ...route, id: route.modelId }),
+        store: { version: 1, profiles: {} },
+        attempts: [
+          {
+            kind: "implicit",
+            plan: {
+              providerForAuth: route.provider,
+              authProfileProviderForAuth: route.provider,
+              harnessAuthProvider: route.provider,
+              modelRoute: route,
+            },
+          },
+        ],
+      });
+      vi.spyOn(execution, "completeWithPreparedSimpleCompletionModel").mockRejectedValue(
+        new Error("Unexpected built-in transport for the native recap."),
+      );
+      const wireStart = vi.fn();
+      const dispatch = vi.fn(async (request: AgentHarnessIsolatedCompletionParamsV2) => {
+        if (!request.assertNativeInferenceAllowedWithoutRelay) {
+          throw new Error("No admission for this synthetic receiver.");
+        }
+        request.assertNativeInferenceAllowedWithoutRelay();
+        wireStart();
+        return {
+          assistant: makeAssistantMessageFixture({
+            stopReason: "stop",
+            api: route.api,
+            provider: route.provider,
+            model: route.modelId,
+            content: [{ type: "text", text: "Irrigation checked." }],
+          }),
+        };
+      });
+      useAdmittedHarness({ authBootstrap: "harness", runIsolatedCompletionV2: dispatch });
+      setRuntimeConfigSnapshot(config);
+      const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
+      await seedRecapConversation(scope, "Checked irrigation.", {
+        createdActor:
+          admission === "no principal"
+            ? { type: "system" }
+            : { type: "human", source: "profile", id: profile.id },
+      });
+      const context = sessionSharingTestContext(vi.fn(), config);
+      const service = createSessionActivitySummaries({
+        getConfig: () => config,
+        scheduler: createTestGatewayScheduler(),
+        resolveGatewayContext: () => context,
+        onChanged: () => {},
+      });
+      dispose = () => service.dispose();
+      const work = new AsyncWorkScope();
+      await work.track(() => service.ensure(target, loadSessionEntryReadOnly(scope)));
+      await work.drain();
+
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const [request] = dispatch.mock.calls[0]!;
+      expect(request).toMatchObject({
+        modelId: "small",
+        authorization: { owner: "harness", plan: { modelRoute: route } },
+        streamParamsMode: "preferred",
+        streamParams: { maxTokens: 240 },
+      });
+      const recap = loadSessionEntryReadOnly(scope)?.activitySummary;
+      if (admission === "unrestricted") {
+        expect(wireStart).toHaveBeenCalledOnce();
+        expect(recap?.text).toBe("Irrigation checked.");
+        expect(request.assertNativeInferenceAllowedWithoutRelay).toThrow();
+      } else {
+        expect(request.assertNativeInferenceAllowedWithoutRelay).toBeUndefined();
+        expect(wireStart).not.toHaveBeenCalled();
+        expect(recap).toBeUndefined();
+      }
+    },
+  );
 
   it.each(["model policy", "request override"])(
     "rejects an unavailable explicit Codex %s before preparing credentials",

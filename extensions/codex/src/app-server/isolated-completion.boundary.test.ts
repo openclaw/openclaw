@@ -1,6 +1,7 @@
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexModel, createClientFactory } from "./bounded-turn.test-harness.js";
+import { isolatedParams } from "./isolated-completion.params-test-support.js";
 import * as shared from "./shared-client.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -15,20 +16,8 @@ type IsolatedParams = Parameters<NonNullable<AgentHarnessV2["runIsolatedCompleti
 
 function createParams(overrides: Partial<IsolatedParams> = {}): IsolatedParams {
   return {
-    authorization: {
-      owner: "harness",
-      plan: { providerForAuth: "openai", authProfileProviderForAuth: "openai" },
-      authProfileStore: { version: 1, profiles: {} },
-    },
-    config: {},
-    provider: "openai",
-    modelId: "gpt-5.4",
-    agentId: "main",
-    agentDir: "/tmp/agent",
-    workspaceDir: "/tmp/workspace",
-    systemPrompt: "Name the conversation.",
-    prompt: "Help me plan a garden.",
-    timeoutMs: 5_000,
+    ...isolatedParams({ version: 1, profiles: {} }, undefined),
+    assertNativeInferenceAllowedWithoutRelay: vi.fn(),
     ...overrides,
   };
 }
