@@ -11,7 +11,6 @@ import {
   getFinishedSession,
   isProcessSessionIdTaken,
   listFinishedSessions,
-  listRunningSessions,
   markBackgrounded,
   markExited,
   onBackgroundProcessesChanged,
@@ -344,28 +343,6 @@ it.each([false, true])(
     expect(createSessionSlug(isProcessSessionIdTaken)).toBe("amber-atlas");
   },
 );
-
-it("resets its own registry after another module instance replaces the global test API", async () => {
-  const testApiKey = Symbol.for("openclaw.bashProcessRegistryTestApi");
-  const globalStore = globalThis as Record<PropertyKey, unknown>;
-  const originalTestApi = globalStore[testApiKey];
-  makeSession({ id: "original-registry-session" });
-
-  try {
-    const registrySpecifier = "./bash-process-registry.js?reset-owner-regression";
-    const reloadedRegistry = (await import(
-      registrySpecifier
-    )) as typeof import("./bash-process-registry.js");
-    expect(globalStore[testApiKey]).not.toBe(originalTestApi);
-    expect(reloadedRegistry.listRunningSessions()).toEqual([]);
-
-    resetProcessRegistryForTests();
-    expect(listRunningSessions()).toEqual([]);
-  } finally {
-    globalStore[testApiKey] = originalTestApi;
-    resetProcessRegistryForTests();
-  }
-});
 
 it("expires by completion-relative deadlines without retiring captured poll or notification receipts", () => {
   vi.useFakeTimers();

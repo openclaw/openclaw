@@ -149,9 +149,39 @@ describe("WorkboardView", () => {
     },
   );
 
-  it("retries only pending bulk edits after the second card fails", async () => {
+  it("opens bulk edit without rereading the selected IDs for every card", () => {
+    let idReads = 0;
+    class CountedArray<T> extends Array<T> {
+      override map<U>(fn: (value: T, index: number, array: T[]) => U, thisArg?: unknown): U[] {
+        return new Proxy(super.map(fn, thisArg), {
+          get(target, key, receiver) {
+            const value: unknown = Reflect.get(target, key, receiver);
+            if (typeof value === "string" && value.startsWith("task-")) {
+              idReads++;
+            }
+            return value;
+          },
+        });
+      }
+    }
+    const { state, container, renderView } = createWorkboardView({ canWrite: true });
+    const cards = Array.from({ length: 50 }, (_, i) => createWorkboardCard({ id: `task-${i}` }));
+    const selected = cards.filter((_, i) => i % 5 === 0);
+    state.cards = new CountedArray(...cards);
+    state.selectedCardIds = new Set(selected.map((card) => card.id));
+    renderView();
+    idReads = 0;
+    requireButton(container, "Edit properties").click();
+    expect(idReads).toBeGreaterThan(0);
+    expect(idReads).toBeLessThanOrEqual(selected.length * 2);
+    expect(state.bulkDialog?.observedCards).toEqual(selected);
+  });
+
+  it("edits in board order and retries pending cards at their fresh revision", async () => {
     const first = createWorkboardCard({ id: "first", agentId: "writer" });
     const second = createWorkboardCard({ id: "second", agentId: "writer", position: 2000 });
+    const newer = { ...second, updatedAt: second.updatedAt + 10 };
+    const unselected = createWorkboardCard({ id: "unselected", agentId: "main", position: 1500 });
     const request = vi
       .fn()
       .mockResolvedValueOnce({
@@ -159,7 +189,7 @@ describe("WorkboardView", () => {
       })
       .mockRejectedValueOnce(new Error("Second card update rejected"))
       .mockResolvedValueOnce({
-        card: { ...second, agentId: "main", updatedAt: second.updatedAt + 1 },
+        card: { ...newer, agentId: "main", updatedAt: newer.updatedAt + 1 },
       });
     const { state, container, renderView } = createWorkboardView({
       client: { request },
@@ -167,10 +197,12 @@ describe("WorkboardView", () => {
       canWrite: true,
       agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
     });
-    state.cards = [first, second];
-    state.selectedCardIds = new Set([first.id, second.id]);
+    state.cards = [first, unselected, second];
+    state.selectedCardIds = new Set([second.id, first.id]);
     renderView();
     requireButton(container, "Edit properties").click();
+    expect(state.bulkDialog?.observedCards).toEqual([first, second]);
+    setWorkboardCards(state, [first, unselected, newer]);
     renderView();
     const picker = expectDefined(
       container.querySelector<SelectPicker>(".workboard-bulk-dialog [data-test-select-picker]"),
@@ -186,13 +218,14 @@ describe("WorkboardView", () => {
     expect(state.cards.find((card) => card.id === second.id)?.agentId).toBe("writer");
     expect(state.selectedCardIds).toEqual(new Set([second.id]));
     expect(state.bulkDialog?.cardIds).toEqual([second.id]);
+    expect(state.bulkDialog?.observedCards).toEqual([newer]);
     expect(state.bulkResult).toEqual({ completed: 1, total: 2 });
     renderView();
     expect(state.error).toContain("Applied to 1 of 2 cards. Second card update rejected");
     requireButton(container, "Apply changes").click();
     await vi.waitFor(() => expect(state.bulkSaving).toBe(false));
     expect(request.mock.calls).toEqual(
-      [first, second, second].map((card) => [
+      [first, second, newer].map((card) => [
         "workboard.cards.update",
         { id: card.id, expectedUpdatedAt: card.updatedAt, patch: { agentId: "main" } },
       ]),
