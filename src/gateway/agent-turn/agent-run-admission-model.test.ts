@@ -136,7 +136,12 @@ it("admits a runnable configured ACP agent without a native model; others still 
     expect(acp.emitAcceptance).not.toHaveBeenCalled();
     expect(acp.admission).toMatchObject({ resolvedRuntime: undefined, providerFacts: {} });
 
-    for (const [agentId, lane] of [["main"], ["denied"], ["coder", AGENT_LANE_SUBAGENT]]) {
+    const refusals: Array<{ agentId: string; lane?: string }> = [
+      { agentId: "main" },
+      { agentId: "denied" },
+      { agentId: "coder", lane: AGENT_LANE_SUBAGENT },
+    ];
+    for (const { agentId, lane } of refusals) {
       const refused = await admitAgent(agentId, lane);
       expect(refused.admission).toBeUndefined();
       expect(refused.emitAcceptance).toHaveBeenCalledWith([
