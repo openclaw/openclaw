@@ -432,13 +432,14 @@ function withTranscriptContextSnapshot<T>(
             readRows,
             readCompacted:
               allowCompacted &&
-              !through &&
               !fence &&
+              (!through || (limits && through.rawSeq === version.rawSeq)) &&
               !isMainThread &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
                       includeObservedSeqs: limits !== undefined,
+                      throughEntryId: through?.entryId,
                     })
                 : undefined,
           });
