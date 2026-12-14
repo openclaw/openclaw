@@ -132,6 +132,7 @@ export async function runAgentTurnWithOutcome(
   const eventExecution = params.followupRun.run.internalEventExecution;
   const source = prepareReplyTurnRunSource(params, runId);
   let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
+  let completeLateExec: ((result: AgentTurnExecutionResult) => Promise<void>) | undefined;
   let terminalRecorded = false;
   try {
     if (eventExecution) {
@@ -143,7 +144,7 @@ export async function runAgentTurnWithOutcome(
         const agentId = params.followupRun.run.agentId;
         const storePath = params.storePath;
         if (agentId && storePath) {
-          await bindLateExecCompletion({
+          completeLateExec = await bindLateExecCompletion({
             sourceRunId: eventExecution.execSourceRunId,
             continuationRunId: runId,
             child: chatRef({ agentId, storePath, sessionKey: params.sessionKey }),
@@ -197,6 +198,7 @@ export async function runAgentTurnWithOutcome(
           run,
         ),
     );
+    await completeLateExec?.(result);
     const automation = params.followupRun.run.scheduledAutomation;
     const invocation = automation
       ? getAgentRunContext(runId)?.cronRunsByJobId?.get(automation.job.id)

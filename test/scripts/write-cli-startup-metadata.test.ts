@@ -28,7 +28,6 @@ vi.mock("node:child_process", async (importOriginal) => {
 const { spawn: actualSpawn } =
   await vi.importActual<typeof import("node:child_process")>("node:child_process");
 
-// These subprocess tests use explicit ready/close signals; timeout only catches broken fixtures.
 const LOAD_SENSITIVE_PROCESS_TIMEOUT_MS = process.env.CI ? 30_000 : 15_000;
 const metadataUrl = resolveRuntimeWorkerUrl(scriptProcessEntrypoints.cliStartupMetadata);
 const COMMAND_HELP_RENDER_CONCURRENCY = 2;
@@ -159,8 +158,6 @@ function childClosed(child: ReturnType<typeof spawn>) {
   });
 }
 
-// The renderer joins stopped process groups; only the OS reaper owns final PID
-// disappearance, so this residual preserves the stronger absence assertion.
 async function waitForProcessExit(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (processIsAlive(pid)) {
@@ -448,7 +445,6 @@ describe("write-cli-startup-metadata", () => {
     async () => {
       const metadata = metadataFixture("openclaw-supervised-descendant-");
       const root = metadata.sourceRootDir;
-      // The child is already a zombie before help returns; no polling or release handshake.
       const actor = String.raw`
 import os
 leaf = os.fork()
@@ -851,8 +847,6 @@ finally:
           expect(readFileSync(fastReadyPath, "utf8")).toBe("ready");
           return pid;
         };
-        // Both records precede their receipts. A runner exit can overtake socket
-        // delivery, so settlement checks the durable records before failing.
         grandchildPid = await withinTest(
           Promise.race([
             Promise.all([

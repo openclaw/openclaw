@@ -214,8 +214,6 @@ function expectRejected(run: Admission) {
   expect(Object.values(run.eligibility.jobs).every((eligible) => !eligible)).toBe(true);
 }
 
-// Evaluate the fixtures' Actions subset; missing properties are empty strings.
-// Fixtures avoid JS/Actions coercion differences; admission folds group case.
 function expression(source: string, context: Record<string, unknown>): unknown {
   return runInNewContext(
     source.replace(
@@ -294,7 +292,6 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
           steps[step.id] = { ...steps[step.id], outputs };
         }
         if (step.uses === "./.github/actions/detect-scheduled-changes") {
-          // Admission ordering uses changed inputs; the cost suite owns proof-reuse decisions.
           outputs.changed = "true";
         }
         if (!step.with?.script) {
@@ -321,7 +318,7 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
               const prefix = `${comparison} HEAD^1 HEAD --`.split(" ");
               expect(args.slice(0, prefix.length)).toEqual(prefix);
               diffCalls++;
-              return { exitCode: 1 }; // A scoped change; path selection has its own suite.
+              return { exitCode: 1 };
             },
           },
         });
@@ -342,7 +339,6 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
   return { jobs, diffCalls, checkouts };
 }
 
-// Observe the workflow-owned inputs to GitHub admission; GitHub owns queue scheduling.
 async function admission(workflow: Workflow, github: Github, vars: Record<string, string> = {}) {
   expect(subscribes(workflow, github), `${workflow.name}: ${github.event_name}`).toBe(true);
   const eligibility = await eligibleJobs(workflow, github, vars);

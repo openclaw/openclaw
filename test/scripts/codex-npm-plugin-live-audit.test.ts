@@ -1,4 +1,3 @@
-// Qualification of the package Codex harness public audit inspection boundary.
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";

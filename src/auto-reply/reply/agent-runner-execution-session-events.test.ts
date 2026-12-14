@@ -22,6 +22,7 @@ import {
   createMinimalRunAgentTurnParams,
   createMockReplyOperation,
   getRawExecuteAgentTurnForTest,
+  makeTestSessionStorePath,
   runInitialFallbackAttempt,
   type FallbackRunnerParams,
   setupAgentRunnerExecutionTestState,
@@ -76,6 +77,52 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
+  it("saves a confirmed late result before publishing the continuation completion", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    const late = await import("../../agents/subagents/registry/subagent-late-exec-completion.js");
+    const captured = createDeferred();
+    const release = createDeferred();
+    const complete = vi.fn(async () => {
+      captured.resolve();
+      await release.promise;
+    });
+    const bind = vi.spyOn(late, "bindLateExecCompletion").mockResolvedValue(complete);
+    onTestFinished(() => {
+      release.resolve();
+      bind.mockRestore();
+    });
+    const event = { ...createEventExecution(), execSourceRunId: "original-producer" };
+    const sessionKey = "agent:main:subagent:confirmed-late";
+    const followupRun = createFollowupRun({ sessionKey, internalEventExecution: event });
+    state.runEmbeddedAgentMock.mockResolvedValue({
+      payloads: [{ text: "Confirmed result" }],
+      meta: { terminalReply: { disposition: "visible", text: "Confirmed result" } },
+    });
+    const operation = executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun }),
+      sessionKey,
+      storePath: makeTestSessionStorePath(),
+    });
+    await withinTest(
+      awaitGateBeforeSettlement(captured.promise, operation, "completion was not captured"),
+      signal,
+    );
+    expect(bind).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceRunId: "original-producer" }),
+    );
+    expect(complete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: expect.objectContaining({ kind: "settled", status: "ok" }),
+      }),
+    );
+    expect(event.onTerminal).not.toHaveBeenCalled();
+    release.resolve();
+    await operation;
+    expect(event.onTerminal).toHaveBeenCalledOnce();
+  });
+
   it.for(["external_user", "internal_system"] as const)(
     "does not infer an exec continuation from %s provenance",
     async (kind) => {

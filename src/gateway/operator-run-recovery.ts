@@ -55,7 +55,7 @@ export function isDefiniteRecoveryRefusal(error: unknown): boolean {
   if (!(error instanceof OperatorRefusalError)) {
     return false;
   }
-  if (error.refusal === "requester-source-unavailable") {
+  if (error.refusal === "requester-source-unavailable" || error.refusal === "owner-removed") {
     return true;
   }
   const cause = error.cause;
@@ -94,6 +94,15 @@ export async function restoreTalkConsultOperator(params: QueuedRecoveryParams) {
   return admitStart(params, "operator.talk", "run your queued Talk request");
 }
 
+export function assertScheduledAutomationHostAllowed(
+  authority: AdmittedRunOperatorAuthority,
+  action = "run this automation",
+): void {
+  if (authority.rolePolicy?.sandboxRequired) {
+    throw new OperatorRefusalError("automation-host-sandbox-required", { action });
+  }
+}
+
 export async function restoreScheduledAutomationOperator(
   params: QueuedRecoveryParams & {
     requiredStartScope?: "operator.write";
@@ -108,13 +117,15 @@ export async function restoreScheduledAutomationOperator(
     "run this automation",
     "operator.cron",
   );
-  if (params.executionHost === "gateway" && admitted.authority.rolePolicy?.sandboxRequired) {
+  try {
+    if (params.executionHost === "gateway") {
+      assertScheduledAutomationHostAllowed(admitted.authority);
+    }
+    return admitted;
+  } catch (error) {
     admitted.release();
-    throw new OperatorRefusalError("automation-host-sandbox-required", {
-      action: "run this automation",
-    });
+    throw error;
   }
-  return admitted;
 }
 
 export async function restoreWorkerProvisionOperator(

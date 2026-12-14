@@ -436,7 +436,6 @@ const subagentListener = createSubagentRegistryListener({
   runs: subagentRuns,
   pendingLifecycle,
   resumeRequesterSettleWake,
-  onLateExecCompleted: () => scheduleSubagentRegistrySweep({ delayMs: 0 }),
   adoptPausedSubagentRunIntoSuccessor: (entry) =>
     subagentRunManager.adoptPausedSubagentRunIntoSuccessor({
       childSessionKey: entry.childSessionKey,
