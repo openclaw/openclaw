@@ -347,7 +347,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     admittedInstallKind === "git";
   // The Gateway pin schema requires an upstream; pins without one prepare locally.
   let upstreamRef: string | null | undefined;
-  if (opts.sha) {
+  // No-restart pins always prepare locally and do not need Gateway discovery.
+  if (opts.sha && opts.restart) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
     if (status.installKind !== "git") {
       requireGitUpdateIdentity(status);
@@ -381,7 +382,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
   }
   const { channel } = opts;
-  if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
+  if (!opts.yes && !opts.sha && !opts.firstDevSwitch && !opts.gitTag) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
     if (status.installKind === "package" || switchingToPackage) {
       const selected = await resolveTarget({

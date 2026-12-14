@@ -351,6 +351,51 @@ it.each([
   expect(process.exitCode).toBe(0);
 });
 
+it.each([
+  { yes: true, storedChannel: "stable" },
+  { yes: true, storedChannel: undefined },
+  { yes: false, storedChannel: "stable" },
+  { yes: false, storedChannel: undefined },
+] as const)(
+  "prepares a no-restart pin without startup status (%j)",
+  async ({ yes, storedChannel }) => {
+    const startupStatus = vi
+      .spyOn(startupInstallStatus, "resolveStartupInstallStatus")
+      .mockRejectedValue(new Error("startup Git status unavailable"));
+    const sha = "a".repeat(40);
+    prepareReply.mockResolvedValueOnce({
+      status: "current",
+      version: VERSION,
+      pluginsChanged: false,
+      restartRequired: false,
+    });
+
+    await runReleaseUpdateCli({
+      json: true,
+      restart: false,
+      runningRoot: root,
+      storedChannel,
+      sha,
+      yes,
+    });
+
+    expect(startupStatus).not.toHaveBeenCalled();
+    expect(prepared).toEqual([
+      expect.objectContaining({
+        sha,
+        channel: "stable",
+        runningRoot: root,
+        admittedInstallKind: "git",
+      }),
+    ]);
+    expect(prepareReply).toHaveBeenCalledOnce();
+    expect(sent).toEqual([]);
+    expect(mutateConfig).not.toHaveBeenCalled();
+    expect(confirmDowngrade).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  },
+);
+
 it.each(["failed", "unknown", "missing-git"] as const)(
   "refuses unsuccessful pin discovery (%s) before local fallback",
   async (mode) => {
