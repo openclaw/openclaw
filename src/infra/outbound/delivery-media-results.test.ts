@@ -3,7 +3,7 @@ import { createMessageReceiptFromOutboundResults } from "../../channels/message/
 import { resolveMediaReceipt } from "./delivery-media-results.js";
 import { captureDeliveryPlacementEvidence } from "./delivery-placement-evidence.js";
 
-it.each(["group", "singleton", "missing room"])(
+it.each(["group", "singleton", "missing room", "compound progress"])(
   "separates each file and caption page (%s)",
   (mode) => {
     const singleton = mode === "singleton";
@@ -19,7 +19,7 @@ it.each(["group", "singleton", "missing room"])(
     const plan = resolveMediaReceipt({
       channel: photo.channel,
       receipt,
-      progress: [photo],
+      progress: mode === "compound progress" ? [{ ...photo, receipt }] : [photo],
       placement,
       priorMedia: singleton ? [placement] : undefined,
       mediaProgress: { accepted: 1, attempted: singleton ? 1 : 2 },
