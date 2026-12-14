@@ -286,7 +286,7 @@ export async function runExecProcess({
   if (opts.startedByRunId && opts.sessionKey && isSubagentSessionKey(opts.sessionKey)) {
     const { captureSubagentProcessTask } =
       await import("./subagents/registry/subagent-registry-execution-cleanup.js");
-    startedByTaskRunId = await captureSubagentProcessTask(opts.startedByRunId, opts);
+    startedByTaskRunId = await captureSubagentProcessTask(opts.startedByRunId, opts, startupSignal);
     startupSignal?.throwIfAborted();
   }
   const session: ProcessSession = createProcessSession(

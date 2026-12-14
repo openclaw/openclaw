@@ -1,3 +1,4 @@
+import { raceWithTimeout } from "../../../../packages/retry/src/index.js";
 import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import {
   clearGatewayContextResolver,
@@ -221,9 +222,12 @@ function taskForReview(sessionKey: string, runId: string) {
   return undefined;
 }
 
+const TASK_LAUNCH_BINDING_TIMEOUT_MS = 500;
+
 export async function captureSubagentProcessTask(
   runId: string,
   session: { sessionKey?: string; agentId?: string; sessionId?: string },
+  signal?: AbortSignal,
 ) {
   const registered = subagentRuns.get(runId);
   if (!session.sessionKey || (registered && hasSubagentRunEnded(registered))) {
@@ -244,8 +248,17 @@ export async function captureSubagentProcessTask(
   ) {
     return undefined;
   }
-  if (entry.spawnMode === "session" && (await hasActiveBinding(entry.childSessionKey))) {
-    return undefined;
+  if (entry.spawnMode === "session") {
+    signal?.throwIfAborted();
+    const bound = await raceWithTimeout(
+      () => hasActiveBinding(entry.childSessionKey),
+      TASK_LAUNCH_BINDING_TIMEOUT_MS,
+      () => undefined,
+      { signal },
+    );
+    if (bound) {
+      return undefined;
+    }
   }
   return entry.taskRunId ?? entry.runId;
 }
@@ -287,37 +300,51 @@ async function releaseBoundCommands(taskRunId: string, sessionKey: string) {
   }
 }
 
-const boundAtCompletion = new WeakMap<object, Promise<boolean | undefined>>();
+const boundAtCompletion = new WeakMap<
+  object,
+  { pending: Promise<boolean | undefined>; bound?: boolean }
+>();
 
-async function endedSubagentTask(entry: SubagentRunRecord, cleanup = false) {
-  const { childSessionKey, childAgentId } = entry;
+function readCompletionBinding(entry: SubagentRunRecord) {
+  const key = getSubagentRunRuntimeKey(entry);
+  const existing = boundAtCompletion.get(key);
+  if (existing) {
+    return existing.pending;
+  }
+  const binding: { pending: Promise<boolean | undefined>; bound?: boolean } = {
+    pending: hasActiveBinding(entry.childSessionKey).then((bound) => {
+      if (bound === undefined) {
+        boundAtCompletion.delete(key);
+      } else {
+        binding.bound = bound;
+      }
+      return bound;
+    }),
+  };
+  boundAtCompletion.set(key, binding);
+  return binding.pending;
+}
+
+function canInspectEndedTask(
+  entry: SubagentRunRecord,
+): entry is SubagentRunRecord & { execution: { endedAt: number } } {
+  return (
+    hasSubagentRunEnded(entry) &&
+    !holdsProcesses(entry) &&
+    !isDashboardSessionKey(entry.childSessionKey)
+  );
+}
+
+function endedSubagentTask(entry: SubagentRunRecord) {
   if (
-    !hasSubagentRunEnded(entry) ||
-    holdsProcesses(entry) ||
-    isDashboardSessionKey(childSessionKey)
+    !canInspectEndedTask(entry) ||
+    (entry.spawnMode === "session" &&
+      boundAtCompletion.get(getSubagentRunRuntimeKey(entry))?.bound !== false)
   ) {
     return undefined;
   }
+  const { childSessionKey, childAgentId } = entry;
   const taskRunId = entry.taskRunId ?? entry.runId;
-  if (entry.spawnMode === "session") {
-    const key = getSubagentRunRuntimeKey(entry);
-    const binding = boundAtCompletion.get(key) ?? hasActiveBinding(childSessionKey);
-    boundAtCompletion.set(key, binding);
-    let bound: boolean | undefined;
-    try {
-      bound = await binding;
-    } finally {
-      if (bound === undefined && boundAtCompletion.get(key) === binding) {
-        boundAtCompletion.delete(key);
-      }
-    }
-    if (bound !== false) {
-      if (bound && cleanup) {
-        await releaseBoundCommands(taskRunId, childSessionKey);
-      }
-      return undefined;
-    }
-  }
   if (taskIsLive(taskRunId, childSessionKey, childAgentId)) {
     return undefined;
   }
@@ -395,12 +422,16 @@ export function reconcileRestoredSubagentProcesses(
 export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | undefined }) {
   for (const runId of event.runIds ?? []) {
     const run = subagentRuns.get(runId);
-    if (!run || holdsProcesses(run)) {
+    if (!run || !canInspectEndedTask(run)) {
       continue;
     }
     const { childSessionKey, childAgentId } = run;
     void runWithGatewayDetachedWorkContinuation(async () => {
-      const ended = await endedSubagentTask(run, true);
+      if (run.spawnMode === "session" && (await readCompletionBinding(run)) === true) {
+        await releaseBoundCommands(run.taskRunId ?? run.runId, childSessionKey);
+        return;
+      }
+      const ended = endedSubagentTask(run);
       if (ended) {
         await stopTaskProcesses(ended.taskRunId, childSessionKey, childAgentId, ended.matches);
       }
@@ -410,9 +441,16 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
   }
 }
 
-export async function describeEndedSubagentCommands(entry: SubagentRunRecord | undefined) {
-  const ended = entry && (await endedSubagentTask(entry));
+export function describeReadyEndedSubagentCommands(entry: SubagentRunRecord | undefined) {
+  const ended = entry && endedSubagentTask(entry);
   return ended ? describeEndedTaskCommands(ended.matches, ended.endedAt) : undefined;
+}
+
+export async function describeEndedSubagentCommands(entry: SubagentRunRecord | undefined) {
+  if (entry?.spawnMode === "session" && canInspectEndedTask(entry)) {
+    await readCompletionBinding(entry);
+  }
+  return describeReadyEndedSubagentCommands(entry);
 }
 
 export function captureSubagentRetainedWork() {
