@@ -276,7 +276,7 @@ it("keeps the same invitation after an owner key read fails but closes on verifi
   expect(url()).toBeUndefined();
 });
 
-it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", async (action) => {
+it.each(["Mention them", "Close", "Claim", "Unsupported"])("same invite: %s", async (action) => {
   const link = await ownerLink();
   const authority: Record<string, unknown>[] = [];
   let retries = 0;
@@ -292,6 +292,14 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
       throw Object.assign(new Error("Publication pending"), {
         details: { code: "invite_publication_pending" },
       });
+    }
+    if (action === "Unsupported") {
+      throw Object.assign(
+        new Error(
+          "action must be check_name, prepare, commit, publish, submit, register_invite, register_node_invite, rebind_* or unlink*",
+        ),
+        { details: { code: "malformed" } },
+      );
     }
     return action === "Mention them" && ++retries === 1
       ? { status: "pending" }
@@ -319,6 +327,18 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
   const copy = () => document.querySelector<HTMLButtonElement>('button[aria-label="Copy link"]');
+  if (action === "Unsupported") {
+    button("Retry")!.click();
+    await vi.waitFor(() => expect(button("Retry")).toBeUndefined());
+    const message = document.querySelector(".chat-mention-invite [role=alert] p")?.textContent;
+    expect(message).toMatch(/recover/i);
+    expect(message).not.toMatch(/refresh|reload|retry/i);
+    expect(document.activeElement).toBe(button("Close"));
+    expect(copy()).toBeNull();
+    button("Close")!.click();
+    await expect(done).resolves.toBeUndefined();
+    return;
+  }
   if (action !== "Mention them") {
     if (action === "Claim") {
       resolvePerson.mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
