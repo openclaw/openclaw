@@ -83,7 +83,7 @@ export function createScribeReads(assertCurrent?: () => void) {
       files.set(ref, { filename: path.basename(relativePath), content });
       return ref;
     },
-    resolve(ref: string) {
+    resolve(this: void, ref: string) {
       assertCurrent?.();
       return files.get(ref);
     },
@@ -104,20 +104,23 @@ export function bindScribeConnectionRead(
     ...tool,
     execute: async (id, args, signal, update) => {
       const result = await tool.execute(id, args, signal, update);
-      const [block] = result.content;
-      if (
-        result.content.length !== 1 ||
-        block?.type !== "text" ||
-        !block.text ||
-        isToolResultError(result) ||
-        readToolExecutionRefusal(result) ||
-        Buffer.byteLength(block.text) > MAX_SKILL_INSTRUCTION_BYTES
-      ) {
+      if (isToolResultError(result) || readToolExecutionRefusal(result)) {
         return result;
       }
       signal?.throwIfAborted();
-      const readRef = reads.remember(tool.name + ".txt", block.text);
-      result.content = [...result.content, { type: "text", text: JSON.stringify({ readRef }) }];
+      const content: typeof result.content = [];
+      for (const block of result.content) {
+        content.push(block);
+        if (
+          block.type === "text" &&
+          block.text &&
+          Buffer.byteLength(block.text) <= MAX_SKILL_INSTRUCTION_BYTES
+        ) {
+          const readRef = reads.remember(tool.name + ".txt", block.text);
+          content.push({ type: "text", text: JSON.stringify({ readRef }) });
+        }
+      }
+      result.content = content;
       return result;
     },
   });
@@ -235,7 +238,12 @@ export function createInstalledSkillTools(
             content: [{ type: "text" as const, text }],
             details: instructions,
           };
-          if (whole && activeReads && activeReads === reads) {
+          if (
+            whole &&
+            activeReads &&
+            activeReads === reads &&
+            (relativePath || !instructions.content.includes("\uFFFD"))
+          ) {
             signal?.throwIfAborted();
             const readRef = activeReads.remember(relativePath ?? "SKILL.md", instructions.content);
             result.content.push({ type: "text", text: JSON.stringify({ readRef }) });

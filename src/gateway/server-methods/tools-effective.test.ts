@@ -852,7 +852,6 @@ describe("tools.effective handler", () => {
         toolName: "lookup",
         operation: "tool",
         deniedBySession: true,
-        codexApproval: { annotations: { readOnlyHint: true } },
       },
     });
     mockMcpConfigSummary({
@@ -885,7 +884,6 @@ describe("tools.effective handler", () => {
       pluginId: "installed-owner",
       mcpServer: "fixture",
       mcpToolName: "lookup",
-      mcpReadOnly: true,
       deniedBySession: true,
     });
     expect(payload.groups[1]?.tools[1]?.label).toBe("Lookup (bundle-mcp)");

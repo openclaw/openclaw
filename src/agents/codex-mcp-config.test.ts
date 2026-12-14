@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BundleMcpConfig } from "../plugins/bundle-mcp.types.js";
+import type { BundleMcpConfig, EnabledBundleMcpConfigResult } from "../plugins/bundle-mcp.types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import {
   loadCodexBundleMcpApprovalConfig,
@@ -13,7 +13,12 @@ import {
 import { createMcpProofPluginRegistry } from "./mcp-connection-resolver.test-fixtures.js";
 
 const mocks = vi.hoisted(() => ({
-  bundleMcp: { config: { mcpServers: {} }, diagnostics: [] },
+  bundleMcp: {
+    config: { mcpServers: {} },
+    diagnostics: [],
+    prepareDataDirsByServer: {},
+    pluginIdsByServer: {},
+  } satisfies EnabledBundleMcpConfigResult,
 }));
 const tempDirs: string[] = [];
 function setServers(mcpServers: BundleMcpConfig["mcpServers"]) {
@@ -46,7 +51,12 @@ vi.mock("../plugins/bundle-mcp.js", () => ({
 }));
 
 beforeEach(() => {
-  mocks.bundleMcp = { config: { mcpServers: {} }, diagnostics: [] };
+  mocks.bundleMcp = {
+    config: { mcpServers: {} },
+    diagnostics: [],
+    prepareDataDirsByServer: {},
+    pluginIdsByServer: {},
+  };
 });
 
 afterEach(async () => {

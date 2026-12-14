@@ -14,8 +14,6 @@ const { proto, initAuthCreds, BufferJSON, decodeBinaryNode } = await import(
   fromWhatsApp.resolve("baileys")
 );
 const packets = new Map();
-// Crabline's admin endpoint accepts text or audio. Supply real protobufs instead
-// of text in its simulator process. The Gateway is a separate unmodified process.
 let installed = false;
 globalThis.fixturePacket = (key) => {
   assert(packets.has(key));

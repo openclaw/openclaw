@@ -17,13 +17,20 @@ const DRAFTED_SCHEDULE = "0 7 * * *";
 const DRAFTED_PREFIX = "knowledge:";
 
 const ESCAPES: Record<string, string> = { "-": "--", ".": "-d", _: "-u" };
+function sourceHash(identity: string) {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(identity)) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  return hash.toString(16);
+}
 const draftId = (kind: "p" | "s", id: string) => {
   const escaped = id.replace(
     /[^a-z0-9]/gu,
     (c) => ESCAPES[c] ?? `-x${c.codePointAt(0)!.toString(16)}-`,
   );
   const name = `${kind}-${escaped}`;
-  return SCRIBE_NAME.test(name) ? `${DRAFTED_PREFIX}${name}` : undefined;
+  return DRAFTED_PREFIX + (SCRIBE_NAME.test(name) ? name : `${kind}--h${sourceHash(id)}`);
 };
 const label = (value: unknown) =>
   typeof value === "string" &&
@@ -83,11 +90,7 @@ export function assessedScribe(
   let progress = scribeDeclarationKey(scribe.id);
   if (clawhub) {
     const identity = JSON.stringify([clawhub.registry, clawhub.slug]);
-    let hash = 0xcbf29ce484222325n;
-    for (const byte of new TextEncoder().encode(identity)) {
-      hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
-    }
-    progress += `:${hash.toString(16)}`;
+    progress += `:${sourceHash(identity)}`;
   }
   const reads = [
     ...(skills.length
@@ -160,12 +163,12 @@ export async function readConnectionTools(
 export async function suggestScribes(
   host: Pick<ControlUiHost, "request">,
   agentId: string,
-  supplied: readonly ScribeDefinition[],
+  supplied: readonly ScribeDefinition[] | undefined,
 ) {
   const covered = new Set([
     "knowledge",
     ...SCRIBES.flatMap((scribe) => scribe.plugin?.id ?? []),
-    ...supplied.map((scribe) => scribe.id.split(":")[0]),
+    ...(supplied ?? []).map((scribe) => scribe.id.split(":")[0]),
   ]);
   const [plugins, status] = await Promise.all([
     host.request<{ plugins?: unknown[] }>("plugins.list", {}).catch(() => undefined),
@@ -176,7 +179,7 @@ export async function suggestScribes(
       .catch(() => undefined),
   ]);
   const skills = Array.isArray(status?.skills) ? status.skills : undefined;
-  const installed = Array.isArray(plugins?.plugins) ? plugins.plugins : undefined;
+  const installed = supplied && Array.isArray(plugins?.plugins) ? plugins.plugins : undefined;
   const usable = (skills ?? []).filter(
     (skill): skill is Record<string, unknown> & { name: string } =>
       isRecord(skill) &&
@@ -204,7 +207,7 @@ export async function suggestScribes(
     }
     const id = draftId("p", plugin.id);
     const name = label(plugin.name);
-    if (id && name) {
+    if (name) {
       sources.set(plugin.id, { id, name, agentId, pluginId: plugin.id, skills: [], tools: [] });
     }
   }
@@ -231,7 +234,6 @@ export async function suggestScribes(
     const id = draftId("s", skill.name);
     const link = skill.clawhub;
     if (
-      id &&
       isRecord(link) &&
       link.valid === true &&
       typeof link.slug === "string" &&

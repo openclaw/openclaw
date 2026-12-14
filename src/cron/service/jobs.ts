@@ -170,10 +170,8 @@ function validateFullJob(
     validateCapabilities();
   }
   assertSupportedJobSpec(job);
-  if (!validScribeReaderGrant(job.declarationKey, job.payload)) {
-    throw new Error(
-      "Scribe readers require a Scribe automation with only its exact Knowledge and source tools.",
-    );
+  if (!validScribeReaderGrant(job.payload)) {
+    throw new Error("Scribe readers require only their exact Knowledge and source tools.");
   }
   assertPacingSupport(job);
   assertExecutionPolicy(job);

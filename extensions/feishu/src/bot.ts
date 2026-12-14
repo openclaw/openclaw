@@ -28,8 +28,8 @@ import {
 import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import {
+  resolveAllowlistProviderRuntimeGroupPolicy,
   resolveDefaultGroupPolicy,
-  resolveOpenProviderRuntimeGroupPolicy,
   warnMissingProviderGroupPolicyFallbackOnce,
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
@@ -351,11 +351,12 @@ export async function handleFeishuMessage(params: {
       return;
     }
     const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
-    const { groupPolicy, providerMissingFallbackApplied } = resolveOpenProviderRuntimeGroupPolicy({
-      providerConfigPresent: cfg.channels?.feishu !== undefined,
-      groupPolicy: feishuCfg?.groupPolicy,
-      defaultGroupPolicy,
-    });
+    const { groupPolicy, providerMissingFallbackApplied } =
+      resolveAllowlistProviderRuntimeGroupPolicy({
+        providerConfigPresent: cfg.channels?.feishu !== undefined,
+        groupPolicy: feishuCfg?.groupPolicy,
+        defaultGroupPolicy,
+      });
     warnMissingProviderGroupPolicyFallbackOnce({
       providerMissingFallbackApplied,
       providerKey: "feishu",
@@ -471,6 +472,12 @@ export async function handleFeishuMessage(params: {
       commandProbeBody,
       cfg,
     );
+    const chatTarget = `chat:${ctx.chatId}`;
+    const feishuTo = isGroup ? chatTarget : `user:${ctx.senderOpenId}`;
+    const feishuReplyTarget = ctx.chatId.startsWith("oc_") ? chatTarget : feishuTo;
+    const preDispatchTarget =
+      directPreDispatchTarget ??
+      (ctx.suppressReplyTarget || ctx.replyTargetMessageId ? feishuReplyTarget : chatTarget);
     const resolveDirectAuthorization = async (
       candidateCfg: ClawdbotConfig,
       mayPair: boolean,
@@ -519,7 +526,7 @@ export async function handleFeishuMessage(params: {
           sendPairingReply: async (text) => {
             await sendMessageFeishu({
               cfg: authorization.cfg,
-              to: directPreDispatchTarget ?? `chat:${ctx.chatId}`,
+              to: preDispatchTarget,
               text,
               accountId: account.accountId,
             });
@@ -563,18 +570,21 @@ export async function handleFeishuMessage(params: {
     }
 
     const feishuFrom = `feishu:${ctx.senderOpenId}`;
-    const feishuTo = isGroup ? `chat:${ctx.chatId}` : `user:${ctx.senderOpenId}`;
-    const feishuReplyTarget = ctx.chatId.startsWith("oc_") ? `chat:${ctx.chatId}` : feishuTo;
     const peerId = isGroup ? (groupSession?.peerId ?? ctx.chatId) : ctx.senderOpenId;
     const parentPeer = isGroup ? (groupSession?.parentPeer ?? null) : null;
     const directThreadReply = !isGroup && Boolean(ctx.threadId?.trim());
     const defaultReplyTargetMessageId =
       ctx.replyTargetMessageId ?? (ctx.suppressReplyTarget ? undefined : ctx.messageId);
-    const directThreadRootId = directThreadReply ? ctx.rootId?.trim() || undefined : undefined;
-    const directThreadReplyTargetMessageId = directThreadReply
-      ? (directThreadRootId ?? defaultReplyTargetMessageId)
-      : undefined;
     const replyInThread = isGroup ? (groupSession?.replyInThread ?? false) : directThreadReply;
+    const configReplyInThread =
+      isGroup &&
+      (groupConfig?.replyInThread ?? feishuCfg?.replyInThread ?? "disabled") === "enabled";
+    const topicReplyTargetMessageId = ctx.rootId ?? defaultReplyTargetMessageId;
+    const replyTargetMessageId = directThreadReply
+      ? ctx.rootId?.trim() || defaultReplyTargetMessageId
+      : isTopicSession || configReplyInThread
+        ? topicReplyTargetMessageId
+        : defaultReplyTargetMessageId;
     const feishuAcpConversationSupported = !isGroup || isTopicSession;
 
     let route = core.channel.routing.resolveAgentRoute({
@@ -673,14 +683,9 @@ export async function handleFeishuMessage(params: {
         bindingResolution: configuredBinding,
       });
       if (!ensured.ok) {
-        const replyTargetMessageId = directThreadReply
-          ? directThreadReplyTargetMessageId
-          : isTopicSession
-            ? (ctx.rootId ?? ctx.messageId)
-            : ctx.messageId;
         await sendMessageFeishu({
           cfg: effectiveCfg,
-          to: directPreDispatchTarget ?? `chat:${ctx.chatId}`,
+          to: preDispatchTarget,
           text: `⚠️ Failed to initialize the configured ACP session for this Feishu conversation: ${ensured.error}`,
           replyToMessageId: replyTargetMessageId,
           replyInThread,
@@ -1179,15 +1184,6 @@ export async function handleFeishuMessage(params: {
       });
     };
 
-    const configReplyInThread =
-      isGroup &&
-      (groupConfig?.replyInThread ?? feishuCfg?.replyInThread ?? "disabled") === "enabled";
-    const topicReplyTargetMessageId = ctx.rootId ?? defaultReplyTargetMessageId;
-    const replyTargetMessageId = directThreadReply
-      ? directThreadReplyTargetMessageId
-      : isTopicSession || configReplyInThread
-        ? topicReplyTargetMessageId
-        : defaultReplyTargetMessageId;
     if (
       isGroup &&
       commandAuthorized === false &&

@@ -1096,6 +1096,7 @@ async function prepareCliRunContextWithinReadFence(
       backend: backendResolved.config,
       workspaceDir,
       config: params.config,
+      toolBindings: params.toolBindings,
       toolOverrides:
         exclusiveMcp && !systemAgentMcpConfig
           ? { ...params.toolOverrides, mcpServers: undefined, mcpToolsDeny: undefined }

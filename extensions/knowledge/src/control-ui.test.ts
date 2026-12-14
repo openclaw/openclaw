@@ -571,6 +571,7 @@ it("keeps a pending scribe assessment across the periodic refresh", async () => 
       roster: [],
       page: { sessions: [], hasMore: false },
       actions: {
+        "plugins.recipes": { recipes: [] },
         "plugins.list": {
           plugins: [{ id: "notes", origin: "global", name: "Notes", enabled: true }],
         },

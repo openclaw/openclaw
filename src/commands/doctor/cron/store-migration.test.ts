@@ -354,6 +354,50 @@ it.each([
   },
 );
 
+it("preserves old tool caps and keeps downgrade-quarantined reader grants inactive", () => {
+  const ordinary = makeLegacyJob({
+    id: "ordinary",
+    sessionTarget: "isolated",
+    payload: agentPayload({ toolsAllow: ["read"] }),
+  });
+  const exact = makeLegacyJob({
+    id: "exact",
+    sessionTarget: "isolated",
+    payload: agentPayload({ toolsAllow: ["read"], toolsAllowExact: true }),
+  });
+  const reader = makeLegacyJob({
+    id: "reader",
+    declarationKey: "knowledge:scribe:knowledge:p-notes",
+    sessionTarget: "isolated",
+    payload: {
+      ...agentPayload({
+        toolsAllow: ["skills_read", "notes__list"],
+        toolsAllowExact: true,
+        scribeReaders: { pluginId: "notes", skills: ["notes"] },
+      }),
+      kind: "readerAgentTurn",
+    },
+  });
+  const jobs = structuredClone([ordinary, exact, reader]);
+  const normalized = normalizeStoredCronJobs(jobs);
+  expect(normalized.removedJobs).toEqual([]);
+  expect(normalized.jobs.map((job) => job.payload)).toEqual([
+    ordinary.payload,
+    exact.payload,
+    reader.payload,
+  ]);
+
+  const quarantined = { sourceIndex: 2, reason: "invalid-payload", job: reader };
+  const recovery = recoverValidQuarantinedCronScheduleJobs(
+    [quarantined],
+    new Set(["ordinary", "exact"]),
+  );
+  expect(recovery.recoveredJobs).toEqual([]);
+  expect(recovery.recoveredEntries).toEqual([]);
+  expect(recovery.retainedEntries).toEqual([quarantined]);
+  expect(quarantined.job).toEqual(reader);
+});
+
 it("normalizes isolated legacy jobs without mutating runtime code paths", () => {
   const { job, result } = normalizeLegacy({
     id: "job-1",

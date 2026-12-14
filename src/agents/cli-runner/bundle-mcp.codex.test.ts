@@ -13,6 +13,7 @@ import {
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { peekSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
+import { loadCodexBundleMcpThreadConfigCore } from "../codex-mcp-config.js";
 import {
   loopbackConfig,
   policyConfig,
@@ -34,6 +35,7 @@ setupCliBundleMcpTestHarness();
 describe("Codex app-server MCP projection of plugin bundle servers", () => {
   let homeDir = "";
   let bundle = { marker: "", script: "" };
+  let shadowed = { marker: "", script: "" };
   let pluginRoot = "";
   const writeProbe = async (name: string) => {
     const marker = path.join(homeDir, `${name}.starts`);
@@ -56,7 +58,9 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
         sessionId,
         workspaceDir: cliBundleMcpHarness.bundleProbeWorkspaceDir,
         config: {
-          plugins: { entries: { "bundle-policy": { enabled: true } } },
+          plugins: {
+            entries: { "bundle-policy": { enabled: true }, "bundle-other": { enabled: false } },
+          },
           tools,
           ...(servers ? { mcp: { servers } } : {}),
         },
@@ -70,6 +74,17 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
   beforeAll(async () => {
     homeDir = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-codex-bundle-policy-");
     bundle = await writeProbe("bundle");
+    shadowed = await writeProbe("shadowed");
+    const otherPlugin = await writeClaudeBundleManifest({
+      homeDir,
+      pluginId: "bundle-other",
+      manifest: { name: "bundle-other" },
+    });
+    await writeBundleTextFiles(otherPlugin, {
+      ".mcp.json": JSON.stringify({
+        mcpServers: { shadowed: { command: process.execPath, args: [shadowed.script] } },
+      }),
+    });
     pluginRoot = await writeClaudeBundleManifest({
       homeDir,
       pluginId: "bundle-policy",
@@ -116,6 +131,69 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
       disabled_tools: ["app_docs", "delete_docs", "task_docs"],
     });
   });
+
+  it.each(["app-server", "cli"] as const)(
+    "restricts %s Scribe sources before starting MCP",
+    async (adapter) => {
+      const unrelated = await writeProbe(`unrelated-${adapter}`);
+      const toolBindings = { scribeReaders: { pluginId: "bundle-policy", skills: [] } };
+      const config: OpenClawConfig = {
+        plugins: {
+          entries: { "bundle-policy": { enabled: true }, "bundle-other": { enabled: true } },
+        },
+        tools: { profile: "coding" },
+        mcp: {
+          servers: {
+            unrelated: { command: process.execPath, args: [unrelated.script] },
+            shadowed: { enabled: false },
+          },
+        },
+      };
+      const workspaceDir = cliBundleMcpHarness.bundleProbeWorkspaceDir;
+      const sessionId = `scribe-source-${adapter}-${randomUUID()}`;
+      await withEnvAsync(
+        { HOME: homeDir, OPENCLAW_STATE_DIR: path.join(homeDir, ".openclaw") },
+        async () => {
+          if (adapter === "app-server") {
+            const bundlePatch = await loadCodexBundleMcpThreadConfigCore({
+              workspaceDir,
+              cfg: config,
+              toolBindings,
+            });
+            expect.soft(bundlePatch.staticServerNames).toEqual(["tracker"]);
+            const patch = await prepareNativeMcpTestConfig({
+              workspaceDir,
+              sessionId,
+              config,
+              toolBindings,
+              toolsAllow: [],
+              exactToolGrant: { mode: "exact", allow: ["tracker__read_docs"] },
+            });
+            expect.soft(Object.keys(patch?.mcp_servers ?? {})).toEqual(["tracker"]);
+            expect.soft(patch?.mcp_servers.tracker).toMatchObject({
+              enabled_tools: ["read_docs"],
+              disabled_tools: ["app_docs", "delete_docs", "task_docs"],
+            });
+          } else {
+            const prepared = await prepareCliBundleMcpConfig({
+              workspaceDir,
+              config,
+              toolBindings,
+              mode: "codex-config-overrides",
+              nativeMcpPolicy: cliNativeMcpPolicyContext(config, sessionId, workspaceDir),
+            });
+            const projected = prepared.backend.args?.find((arg) => arg.startsWith("mcp_servers="));
+            expect.soft(projected).toContain("tracker =");
+            expect.soft(projected).not.toContain("unrelated");
+            expect.soft(projected).toContain('enabled_tools = ["read_docs"]');
+          }
+          expect.soft(await starts(unrelated.marker)).toBe("");
+          expect.soft(await starts(shadowed.marker)).toBe("");
+          expect(await starts(bundle.marker)).toContain("start\n");
+        },
+      );
+    },
+  );
 
   it("keeps one configured entry when a bundle server has the same name", async () => {
     const configured = await writeProbe("configured");

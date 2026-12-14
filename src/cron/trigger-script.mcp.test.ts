@@ -32,13 +32,16 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   if (mode === "hang") continue;
   if (message.method === "initialize") reply(message.id, { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "sources", version: "1" } });
   if (message.method === "tools/list") reply(message.id, { tools: [
-    { name: "list_sources", inputSchema: { type: "object", properties: { since: { type: "string" } } } },
+    { name: "list_sources", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { since: { type: "string" } } } },
     { name: "delete_source", inputSchema: { type: "object" } },
   ] });
-  if (message.method === "tools/call") reply(message.id, { structuredContent: { pid: process.pid, tool: message.params.name, since: message.params.arguments?.since ?? null, sources: [] }, content: [{ type: "text", text: "listed" }] });
+  if (message.method === "tools/call") {
+    fs.appendFileSync(startLog + ".calls", message.params.name + "\\n");
+    reply(message.id, { structuredContent: { pid: process.pid, tool: message.params.name, since: message.params.arguments?.since ?? null, sources: [] }, content: [{ type: "text", text: "listed" }] });
+  }
 }
 `;
-function createMcpFixture(serverArgs: string[] = [], deny?: string[]) {
+function createMcpFixture(serverArgs: string[] = [], deny?: string[], pluginId?: string) {
   const root = tempDirs.make("openclaw-cron-mcp-");
   const serverPath = path.join(root, "sources.mjs");
   const startLog = path.join(root, "starts.log");
@@ -46,13 +49,32 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[]) {
   fs.mkdirSync(workspace);
   fs.writeFileSync(serverPath, SOURCES_SERVER);
   const command = (args: string[]) => ({ command: process.execPath, args });
+  const source = command([serverPath, startLog, ...serverArgs]);
+  const pluginRoot = path.join(root, "plugin");
+  if (pluginId) {
+    fs.mkdirSync(path.join(pluginRoot, ".claude-plugin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginRoot, ".claude-plugin/plugin.json"),
+      JSON.stringify({ name: pluginId }),
+    );
+    fs.writeFileSync(
+      path.join(pluginRoot, ".mcp.json"),
+      JSON.stringify({ mcpServers: { sources: source } }),
+    );
+  }
   const config = {
     agents: { defaults: { workspace, skipBootstrap: true } },
-    plugins: { enabled: false },
+    plugins: pluginId
+      ? {
+          allow: [pluginId],
+          load: { paths: [pluginRoot] },
+          entries: { [pluginId]: { enabled: true } },
+        }
+      : { enabled: false },
     tools: { deny },
     mcp: {
       servers: {
-        sources: command([serverPath, startLog, ...serverArgs]),
+        ...(!pluginId ? { sources: source } : {}),
         team__sources: command([serverPath, startLog]),
         broken: command(["-e", "process.exit(3)"]),
       },
@@ -70,6 +92,10 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[]) {
     starts: () =>
       (fs.existsSync(startLog) ? fs.readFileSync(startLog, "utf8").split("\n") : []).filter(Boolean)
         .length,
+    calls: () =>
+      fs.existsSync(`${startLog}.calls`)
+        ? fs.readFileSync(`${startLog}.calls`, "utf8").trim().split("\n")
+        : [],
   };
 }
 const listScript = (server = "sources") => `
@@ -79,6 +105,35 @@ return { fire: false, state: {
     deleteVisible: typeof MCP.${server}.deleteSource === "function",
 } };
 `;
+
+it("keeps a condition bound to its approved read-only MCP source", async () => {
+  const fixture = createMcpFixture([], undefined, "notes");
+  const input = {
+    declarationKey: "knowledge:scribe:knowledge:p-notes",
+    toolsAllow: ["sources__list_sources", "sources__delete_source"],
+    toolsAllowExact: true as const,
+  };
+  const replacement = createMcpFixture([], undefined, "replaced-notes");
+  await expect(
+    replacement.evaluate({ ...input, scribeReaders: { pluginId: "notes", skills: [] } }),
+  ).resolves.toMatchObject({ kind: "error" });
+  expect(replacement.starts()).toBe(0);
+  expect(replacement.calls()).toEqual([]);
+  const allowed = await fixture.evaluate({
+    ...input,
+    scribeReaders: { pluginId: "notes", skills: [] },
+  });
+  expect(allowed).toMatchObject({ kind: "evaluated", state: { tool: "list_sources" } });
+  const approvedStarts = fixture.starts();
+  for (const scribeReaders of [{ pluginId: "replaced-notes", skills: [] }, undefined]) {
+    await expect(fixture.evaluate({ ...input, scribeReaders })).resolves.toMatchObject({
+      kind: "error",
+    });
+  }
+  expect(fixture.calls()).toEqual(["list_sources"]);
+  expect(fixture.starts()).toBe(approvedStarts);
+  expect(allowed).toMatchObject({ state: { deleteVisible: false } });
+});
 
 it.each([
   { server: "sources", tool: "list_sources", cursor: "c1" },

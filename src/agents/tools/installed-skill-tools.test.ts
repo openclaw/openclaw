@@ -48,10 +48,19 @@ it("links a successful connection read to its exact text without retaining error
   const reads = createScribeReads();
   const reader = fakeTool("notes__list", "list");
   const text = "Visit one\n";
-  reader.execute = async (id) => ({ content: [{ type: "text", text }], details: { status: id } });
+  reader.execute = async (id) => ({
+    content: [
+      { type: "text", text },
+      { type: "text", text: "Visit two" },
+    ],
+    details: { status: id },
+  });
   const tool = bindScribeConnectionRead(reader, reads);
-  expect((await tool.execute("error", {})).content).toHaveLength(1);
-  const ref = (await tool.execute("ok", {})).content[1];
+  expect((await tool.execute("error", {})).content).toHaveLength(2);
+  const [, ref, , second] = (await tool.execute("ok", {})).content;
+  expect(second?.type === "text" && reads.resolve(JSON.parse(second.text).readRef)?.content).toBe(
+    "Visit two",
+  );
   expect(ref?.type === "text" && reads.resolve(JSON.parse(ref.text).readRef)).toEqual({
     filename: "notes__list.txt",
     content: text,
@@ -61,11 +70,12 @@ it("links a successful connection read to its exact text without retaining error
 it("keeps completed companion reads within the current authorized Scribe run", async () => {
   const reads = createScribeReads();
   let content = "original\n";
+  const source = { filePath: guideMetadata.location, readContent: "# Notes\n" };
   const tools = createInstalledSkillTools(
     [
       skill({
         pluginId: "notes",
-        source: { filePath: guideMetadata.location, readContent: "# Notes\n" },
+        source,
         resourceRoot: Promise.resolve({ read: async () => ({ buffer: Buffer.from(content) }) }),
       }),
     ],
@@ -85,6 +95,8 @@ it("keeps completed companion reads within the current authorized Scribe run", a
       "reference",
     ),
   ).readRef;
+  source.readContent = Buffer.from([0xff]).toString("utf8");
+  expect((await read.execute("lossy", { name: "guide" })).content).toHaveLength(1);
   content = "changed";
   expect(reads.resolve(ref)).toEqual({ filename: "file.txt", content: "original\n" });
   expect(createScribeReads().resolve(ref)).toBeUndefined();

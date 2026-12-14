@@ -540,8 +540,12 @@ async function fetchWithSsrFGuardInternal(
         );
       } else {
         const pinned = await resolvePinnedHostname();
+        const body = currentInit?.body;
+        const streamingUpload =
+          typeof body === "object" && body !== null && Symbol.asyncIterator in body;
         if (
           params.dispatcherPool &&
+          !streamingUpload &&
           mode === GUARDED_FETCH_MODE.STRICT &&
           dispatcherPolicy === undefined
         ) {

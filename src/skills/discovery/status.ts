@@ -181,7 +181,7 @@ export async function prepareWorkspaceSkillStatus(
     : [];
   const entriesWithoutFacts = sources.status ? libraryEntries : sources.entries;
   const additionalFacts =
-    !sources.status || entriesWithoutFacts.length > 0
+    entriesWithoutFacts.length > 0
       ? await prepareSkillStatusFacts({
           entries: entriesWithoutFacts,
           workspaceDir,
@@ -194,8 +194,7 @@ export async function prepareWorkspaceSkillStatus(
     (file) => selectedPaths.has(file.filePath),
   );
   let runtime = sources.runtime;
-  const local = !getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills;
-  if (local) {
+  if (!getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills) {
     const bins = [...new Set(["brew", ...sources.entries.flatMap(resolveSkillRequiredBins)])];
     const facts = await prepareBinaryAvailability(bins);
     runtime = { platform: process.platform, bins: bins.filter(facts.hasBinary) };
@@ -205,9 +204,6 @@ export async function prepareWorkspaceSkillStatus(
       ...opts,
       entries: sources.entries,
       files,
-      clawhubInventoryComplete: local
-        ? (sources.status ?? additionalFacts)?.clawhubInventoryComplete
-        : undefined,
       runtime,
     }),
     files,
@@ -218,27 +214,25 @@ export function buildWorkspaceSkillStatus(
   workspaceDir: string,
   opts?: WorkspaceSkillStatusOptions & {
     files?: WorkspaceSkillStatusFacts["files"];
-    clawhubInventoryComplete?: boolean;
     runtime?: WorkspaceSkillSources["runtime"];
   },
 ): SkillStatusReport {
   const { managedSkillsDir, agentSkillFilter, skillEntries, context } =
     prepareWorkspaceSkillRequirements(workspaceDir, opts);
   const prefs = resolveSkillsInstallPreferences(opts?.config);
-  const { files, clawhubInventoryComplete } = opts?.files
-    ? { files: opts.files, clawhubInventoryComplete: opts.clawhubInventoryComplete }
-    : readWorkspaceSkillStatusFacts({
-        entries: skillEntries,
-        workspaceDir,
-        managedSkillsDir,
-      });
+  const files =
+    opts?.files ??
+    readWorkspaceSkillStatusFacts({
+      entries: skillEntries,
+      workspaceDir,
+      managedSkillsDir,
+    }).files;
   const agentSkillSet = agentSkillFilter === undefined ? undefined : new Set(agentSkillFilter);
   const report: SkillStatusReport = {
     workspaceDir,
     managedSkillsDir,
     agentId: opts?.agentId,
     agentSkillFilter,
-    clawhubInventoryComplete,
     skills: [],
   };
   for (const entry of skillEntries) {
@@ -320,10 +314,8 @@ export function buildWorkspaceSkillStatus(
       name: entry.skill.name,
       description: entry.skill.description,
       source: skillSource,
-      ...(entry.skill.pluginId && { pluginId: entry.skill.pluginId }),
       bundled,
       filePath: entry.skill.filePath,
-      ...(entry.skill.fileHost && { fileHost: entry.skill.fileHost }),
       baseDir: entry.skill.baseDir,
       ...requirements,
       primaryEnv: entry.metadata?.primaryEnv,

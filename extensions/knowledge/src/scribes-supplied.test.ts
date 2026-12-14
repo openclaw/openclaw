@@ -438,6 +438,21 @@ async function approve(dialog: HTMLDialogElement) {
   await flush();
 }
 
+it("keeps long ClawHub names distinct when the plugin recipe list is unavailable", async () => {
+  const names = ["a".repeat(47), "a".repeat(46) + "b"];
+  const w = fixture({
+    plugins: [crm],
+    effective: [crmSearch],
+    skills: names.map((name) => ({ ...workspaceNotes, name })),
+  });
+  failRequest(w, "plugins.recipes");
+  const view = await w.render();
+  expect.soft(rows(view, "Learn from CRM")).toHaveLength(0);
+  for (const name of names) {
+    expect.soft(rows(view, name)).toHaveLength(1);
+  }
+});
+
 it("suggests installed sources this agent can read; Set up asks whether each is worth learning from", async () => {
   const { render, page, calls, ui } = fixture({
     supplied: recipes("Notes A", scribe()),

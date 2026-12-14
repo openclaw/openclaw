@@ -241,11 +241,11 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const answer = await host
     .request<{ recipes?: unknown }>("plugins.recipes", { kind: "knowledge.scribe" })
     .catch(() => undefined);
-  const discovered = (Array.isArray(answer?.recipes) ? answer.recipes : []).flatMap(
-    (recipe) => parseScribeRecipe(recipe) ?? [],
-  );
+  const discovered = Array.isArray(answer?.recipes)
+    ? answer.recipes.flatMap((recipe) => parseScribeRecipe(recipe) ?? [])
+    : undefined;
   const { drafts, isRetiredDraft } = await suggestScribes(host, agentId, discovered);
-  const supplied = [...discovered, ...drafts];
+  const supplied = [...(discovered ?? []), ...drafts];
   const load = () => loadScribes(host, agentId, ui.feature, supplied, isRetiredDraft);
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([

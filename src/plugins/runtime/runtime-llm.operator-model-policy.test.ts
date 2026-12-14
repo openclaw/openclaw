@@ -11,6 +11,11 @@ import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  captureGatewayDeviceRevocation,
+  retainGatewayDeviceRevocation,
+} from "../../gateway/device-revocation.js";
+import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
+import {
   runWithPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
 } from "../../gateway/plugin-session-work-authority.js";
@@ -29,13 +34,14 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
-  withSessionActionModelTarget,
 } from "./gateway-request-scope.js";
+import { createRuntimeLlmFacade } from "./runtime-llm-facade.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
 import type {
   LlmCompleteParams,
   LlmIsolatedAgentRuntimeCompleteParams,
 } from "./runtime-llm.types.js";
+import { withSessionActionModelTarget } from "./session-action-model-target.js";
 
 const mocks = vi.hoisted(() => ({
   acquire: vi.fn<typeof CompletionRuntime.acquireSimpleCompletionModelForAgent>(),
@@ -744,19 +750,29 @@ describe("operator model policy on plugin completions", () => {
   );
 });
 
-it("binds an authorized session action to its selected agent without enabling overrides", async () => {
-  const llm = createRuntimeLlm({
-    getConfig: () => cfg,
-    authority: { allowComplete: true, allowAgentIdOverride: false },
-  });
+it("binds an authorized session action through the lazy SDK without enabling overrides", async () => {
+  const llm = createRuntimeLlmFacade(() => cfg);
   const target = {
     pluginId: "knowledge",
     agentId: "work",
     sessionKey: "agent:work:main",
     assertCurrent: vi.fn(),
+    captureOperator: async () => {
+      target.assertCurrent();
+      return captureAmbientGatewayOperatorAuthority({
+        missingBindingError: () => new Error("missing Gateway binding"),
+        retainInherited: true,
+      });
+    },
   };
-  const run = (agentId: string, agents = ["work"], after?: Promise<void>) =>
-    withPluginRuntimeGatewayRequestScope(
+  const run = (
+    agentId: string | undefined,
+    agents = ["work"],
+    after?: Promise<void>,
+    signal?: AbortSignal,
+  ) => {
+    const deviceRequest = captureGatewayDeviceRevocation({}, {}, () => true);
+    return withPluginRuntimeGatewayRequestScope(
       {
         isWebchatConnect: () => true,
         client: {
@@ -766,6 +782,8 @@ it("binds an authorized session action to its selected agent without enabling ov
               ...operatorSource,
               rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents },
               modelPolicy: preparePolicy(),
+              retain: () => retainGatewayDeviceRevocation(deviceRequest.isCurrent)!,
+              signal,
             }),
           },
         },
@@ -777,10 +795,13 @@ it("binds an authorized session action to its selected agent without enabling ov
           const start = () => llm.complete({ agentId, messages: [] });
           modelResult = after ? after.then(start) : start();
         });
+        deviceRequest.release();
         return modelResult;
       },
-    );
+    ).finally(deviceRequest.release);
+  };
   expect((await run("work")).agentId).toBe("work");
+  expect((await run(undefined, ["main"])).agentId).toBe("main");
   expect(target.assertCurrent).toHaveBeenCalled();
   await expect(run("other")).rejects.toThrow(/cannot override/);
   await expectDenied(run("work", ["main"]));
@@ -788,6 +809,17 @@ it("binds an authorized session action to its selected agent without enabling ov
   const late = run("work", ["work"], settled.promise);
   await Promise.resolve();
   settled.resolve();
-  await expect(late).rejects.toThrow(/cannot override/);
-  expect(mocks.acquire).toHaveBeenCalledTimes(1);
+  await expectDenied(late);
+  await expectDenied(run(undefined, ["main"], settled.promise));
+  await expectDenied(run("main", ["main"], settled.promise));
+  expect(mocks.acquire).toHaveBeenCalledTimes(2);
+  mocks.acquire.mockImplementation(async ({ signal }) => {
+    signal?.throwIfAborted();
+    return preparedModel();
+  });
+  const stopped = new AbortController();
+  const stopping = run("work", ["work"], undefined, stopped.signal);
+  stopped.abort(new Error("Stopped model work"));
+  await expect(stopping).rejects.toThrow("Stopped model work");
+  expect(mocks.complete).toHaveBeenCalledTimes(2);
 });

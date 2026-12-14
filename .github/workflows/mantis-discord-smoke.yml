@@ -75,7 +75,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
           fetch-depth: 0
-          filter: blob:none
+          filter: tree:0
           sparse-checkout: "!/*"
           sparse-checkout-cone-mode: false
 

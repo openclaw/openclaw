@@ -106,6 +106,20 @@ it("releases capacity when every configured server is excluded before connection
   }
 });
 
+it("does not read requester credentials outside a Scribe source", async () => {
+  const input = requesterFixture();
+  const result = await harness.materializeRequesterScopedMcpToolsForHarnessRunCore({
+    ...input,
+    toolBindings: { scribeReaders: { pluginId: "selected-source", skills: [] } },
+  });
+  try {
+    expect(readAuthorization).not.toHaveBeenCalled();
+    expect(result?.tools ?? []).toEqual([]);
+  } finally {
+    await result?.dispose();
+  }
+});
+
 it.each(["exported", "harness"])("admits requester leases through %s", async (surface) => {
   const input = requesterFixture();
   input.cfg.gateway = { publicOrigin: "https://gateway.example.test" };
