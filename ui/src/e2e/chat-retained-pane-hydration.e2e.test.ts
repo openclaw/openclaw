@@ -84,7 +84,6 @@ suite.define(() => {
         sessionInfo: finished,
         messages: [...messages, chatMessage("assistant", answer)],
       });
-      // The roster reports completion, but this pane hasn't received the message body.
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey: source,
         agentId: "main",
@@ -145,7 +144,6 @@ suite.define(() => {
       const expectRoute = (key: string) =>
         expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(key));
       await page.goto(new URL(controlUiSessionPath(sessionKeys[0]), suite.server.baseUrl).href);
-      // A route URL can settle before its lazy pane mounts and becomes retainable.
       await expect.poll(() => page.locator("openclaw-chat-pane").count()).toBe(1);
       for (const [index, key] of sessionKeys.slice(1).entries()) {
         if (key === sessionKeys[2]) {
@@ -155,24 +153,38 @@ suite.define(() => {
         await expectRoute(key);
         await expect.poll(() => page.locator("openclaw-chat-pane").count()).toBe(index + 2);
       }
-      // Initial after-paint hydration belongs outside the reconnect measurement.
       const startupScope = { match: { sessionKey: sessionKeys[2] } };
       await gateway.waitForRequest("chat.startup", startupScope);
       await gateway.resolveDeferred("chat.startup", undefined, startupScope);
       await expect.poll(() => hydrationSince(sessionKeys[2])).toEqual(hydrationMethods);
       const visiblePane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
       await visiblePane.getByText("Retained session transcript.", { exact: true }).waitFor();
-      const before = (await gateway.getRequests()).length;
       const connectBefore = await count("connect");
       await gateway.closeLatest(1012, "retained pane reconnect proof");
-      await expect.poll(() => count("connect"), { timeout: 10_000 }).toBeGreaterThan(connectBefore);
+      const reconnect = await gateway.waitForRequest("connect", { after: connectBefore });
+      const before = (await gateway.getRequests()).findIndex(({ id }) => id === reconnect.id) + 1;
+      expect(before).toBeGreaterThan(0);
       await expect
         .poll(() => hydrationSince(sessionKeys[2], before), { timeout: 10_000 })
         .toEqual(hydrationMethods);
-      const requests = (await gateway.getRequests()).slice(before);
-      const eagerMethods = new Set(["sessions.files.list", "artifacts.list"]);
-      expect(requests.filter(({ method }) => eagerMethods.has(method))).toEqual([]);
+      const visible = { agentId: "main", sessionKey: sessionKeys[2] };
+      const detailsReads = [
+        { method: "artifacts.list", params: { ...visible, messageRole: "assistant" } },
+        {
+          method: "sessions.diff",
+          params: { ...visible, scope: "uncommitted", summaryOnly: true, poll: true },
+        },
+      ];
+      const workspaceMethods = new Set(["artifacts.list", "sessions.diff", "sessions.files.list"]);
+      const workspaceReads = async () =>
+        (await gateway.getRequests())
+          .slice(before)
+          .filter(({ method }) => workspaceMethods.has(method))
+          .map(({ method, params }) => ({ method, params }))
+          .toSorted((a, b) => a.method.localeCompare(b.method));
+      await expect.poll(workspaceReads, { timeout: 10_000 }).toEqual(detailsReads);
       await visiblePane.getByText("Retained session transcript.", { exact: true }).waitFor();
+      const requests = (await gateway.getRequests()).slice(before);
       expect(sessionKeys.map((key) => sessionHydrationMethods(requests, key).length)).toEqual([
         0, 0, 2,
       ]);
@@ -201,6 +213,7 @@ suite.define(() => {
       expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(branchListCount);
       const afterEvents = (await gateway.getRequests()).slice(beforeEvents);
       expect(sessionHydrationMethods(afterEvents, hiddenSessionKey)).toHaveLength(0);
+      expect(await workspaceReads()).toEqual(detailsReads);
       await link(hiddenSessionKey).click();
       await expectRoute(hiddenSessionKey);
       await expect

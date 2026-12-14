@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   isDeadProcessState,
   ProcessInspectionError,
@@ -23,17 +24,11 @@ const heldStoppedRoots = new Map<
   { child: ContainableTransport; stoppedDescendants: ReadonlyMap<string, PosixProcess> }
 >();
 
-// A stopped process never observes its owner exiting: it is reparented and stays
-// stopped forever. Release held processes when the owner exits mid-containment.
 function releaseHeldProcessesOnExit(): void {
   for (const [root, { child, stoppedDescendants }] of heldStoppedRoots) {
-    // Same release as the failure unwind: a stopped, unkilled descendant cannot be
-    // reaped, and a resumed native server exits on stdin EOF. The root kill below
-    // reaches only its own group, or the root alone when it shares the owner's.
     for (const descendant of stoppedDescendants.values()) {
       signalProcess(descendant.pid, "SIGCONT");
     }
-    // An unreaped direct child still owns its PID.
     if (child.exitCode == null && child.signalCode == null) {
       signalProcess(root.pgid === root.pid ? -root.pid : root.pid, "SIGKILL");
     }
@@ -56,13 +51,10 @@ function holdStoppedRoot(
   };
 }
 
-/** Discharges the registered root obligation, including an already-obsolete PID. */
 export async function terminateCodexAppServerOrphan(
   expected: CodexAppServerProcessIdentity,
 ): Promise<boolean> {
   const deadline = performance.now() + MAX_PROCESS_CONTAINMENT_MS;
-  // A retired root needs only identity evidence; unrelated processes cannot
-  // make its durable registration live again or restore its former ancestry.
   const initial = (await readCodexAppServerProcessSnapshot(deadline, [expected.pid])).find(
     (row) => row.pid === expected.pid,
   );
@@ -81,8 +73,6 @@ export async function terminateCodexAppServerOrphan(
         () => undefined,
       );
       if (current && isSameLiveRoot(current, contained.root, true)) {
-        // Keep the verified leader stopped until its whole group is killed;
-        // a QA-owned child may share its parent's group and must use its PID.
         signalProcess(current.pgid === current.pid ? -current.pid : current.pid, "SIGKILL");
       }
     }
@@ -100,8 +90,6 @@ export async function terminateCodexAppServerOrphan(
       if (!contained) {
         return false;
       }
-      // macOS hides a killed process's topology until it is gone. Failed
-      // inspection proves neither exit nor survival, so observe again.
       await new Promise((resolve) => {
         setTimeout(resolve, 20);
       });
@@ -125,8 +113,6 @@ function extendInspection(budget: InspectionBudget): boolean {
   if (!budget.startRecovery) {
     return false;
   }
-  // Keep custody and all observed identities. The transport bounds recovery
-  // and starts each caller's exit wait when inspection needs more time.
   budget.deadline = Math.min(
     budget.startRecovery(),
     performance.now() + MAX_PROCESS_CONTAINMENT_MS,
@@ -176,7 +162,6 @@ export async function terminateCodexAppServerDescendants(
   if (process.platform === "win32" || !rootPid || !child.kill) {
     return undefined;
   }
-  // Inspection failures never grant containment or signal authority.
   const budget = {
     deadline: initialDeadline ?? performance.now() + MAX_PROCESS_CONTAINMENT_MS,
     startRecovery: process.platform === "linux" && !expected ? startRecovery : undefined,
@@ -188,8 +173,6 @@ export async function terminateCodexAppServerDescendants(
     return undefined;
   }
   const root = snapshot.find((row) => row.pid === rootPid);
-  // A retained direct child cannot have its PID reused before Node reaps it.
-  // Preserve an OS-observed exit even when Node's exit callback is still queued.
   if (!expected && (!root || isDeadProcessState(root.state))) {
     return "exited";
   }
@@ -206,9 +189,6 @@ export async function terminateCodexAppServerDescendants(
     return undefined;
   }
   const stoppedDescendants = new Map<string, PosixProcess>();
-  // Hold before the awaited SIGSTOP; process.exit can land in any await below.
-  // Orphans lack an unreaped handle, so their durable registration keeps cleanup.
-  // An owner SIGKILL runs no exit handler; that remains the accepted gap.
   const release = expected ? undefined : holdStoppedRoot(root, child, stoppedDescendants);
   if (!(await signalSameProcess(root, "SIGSTOP", budget, "root"))) {
     release?.();
@@ -217,8 +197,6 @@ export async function terminateCodexAppServerDescendants(
   let resumeRootOnUnwind = true;
   try {
     if (process.platform === "linux") {
-      // Stop the children we already identified before the next full /proc scan.
-      // Quiescence still requires a fresh tree to discover forks and confirm stops.
       for (const descendant of initialDescendants) {
         if (
           !isStoppedState(descendant.state) &&
@@ -238,8 +216,6 @@ export async function terminateCodexAppServerDescendants(
       return undefined;
     }
 
-    // Parents are last: every destructive signal revalidates the exact live PID
-    // while the stopped ancestry still prevents new descendants.
     for (const descendant of descendants.toReversed()) {
       if (!hasInspectionTime(budget)) {
         return undefined;
@@ -248,15 +224,12 @@ export async function terminateCodexAppServerDescendants(
         isDeadProcessState(descendant.state) ||
         (await signalSameProcess(descendant, "SIGKILL", budget));
       if (killed) {
-        // Dead or killed PIDs can be reaped and reused; never release them later.
         stoppedDescendants.delete(identityKey(descendant));
       }
       if (!killed || !hasInspectionTime(budget)) {
         return undefined;
       }
     }
-    // SIGKILL can remain pending for an uninterruptible process. Keep the root
-    // stopped until every retained identity is observed gone, replaced or dead.
     const remaining = new Map(descendants.map((row) => [row.pid, row]));
     while (remaining.size > 0) {
       const terminationSnapshot = await inspectDuringContainment(budget, (deadline) =>
@@ -266,8 +239,6 @@ export async function terminateCodexAppServerDescendants(
         return undefined;
       }
       if (!terminationSnapshot) {
-        // A just-killed descendant can be briefly uninspectable on macOS; the
-        // stopped root keeps custody, so observe again until the deadline.
         await new Promise((resolve) => {
           setTimeout(resolve, 20);
         });
@@ -306,15 +277,12 @@ export async function terminateCodexAppServerDescendants(
   } finally {
     if (resumeRootOnUnwind) {
       if (expected) {
-        // Orphans have no retained child handle. Failed inspection leaves the
-        // registration intact; never release a reused PID while unwinding.
         const releaseBudget = { deadline: performance.now() + MAX_PROCESS_CONTAINMENT_MS };
         for (const descendant of stoppedDescendants.values()) {
           await signalSameProcess(descendant, "SIGCONT", releaseBudget);
         }
         await signalSameProcess(root, "SIGCONT", releaseBudget, "root");
       } else {
-        // A live parent still owns these stopped children when inspection fails.
         for (const descendant of stoppedDescendants.values()) {
           signalProcess(descendant.pid, "SIGCONT");
         }
@@ -333,13 +301,12 @@ async function quiesceDescendants(
 ): Promise<PosixProcess[] | undefined> {
   const provenByPid = new Map(initialDescendants.map((descendant) => [descendant.pid, descendant]));
   const stopFailures = new Map<string, number>();
-  for (let pass = 0; pass < MAX_PROCESS_QUIESCE_PASSES; pass += 1) {
+  let scans = 0;
+  while (scans < MAX_PROCESS_QUIESCE_PASSES) {
     if (!hasInspectionTime(budget)) {
       return undefined;
     }
     if (process.platform === "linux") {
-      // A running root makes the topology unusable for this pass. Inspect only
-      // its PID until it quiesces, then discover any newly forked descendants.
       const current = await inspectDuringContainment(budget, (deadline) =>
         readCodexAppServerProcess(root.pid, deadline),
       );
@@ -350,9 +317,11 @@ async function quiesceDescendants(
         if (!signalProcess(current.pid, "SIGSTOP")) {
           return undefined;
         }
+        await delay(20);
         continue;
       }
     }
+    scans += 1;
     const snapshot = await inspectDuringContainment(budget, (deadline) =>
       readCodexAppServerProcessSnapshot(deadline, undefined, [root.pid, ...provenByPid.keys()]),
     );
@@ -508,8 +477,6 @@ function resumeTransportRoot(
     }
   }
   if (allowSynchronousPidFallback) {
-    // Failure unwind has not crossed an asynchronous boundary, so the saved
-    // PID is still bounded to this synchronous stopped-root custody window.
     signalProcess(root.pid, "SIGCONT");
   }
 }
@@ -520,8 +487,6 @@ async function signalSameProcess(
   budget: InspectionBudget,
   identity: "root" | "descendant" = "descendant",
 ): Promise<boolean> {
-  // Portable Node POSIX signals are PID-based, so never retain numeric authority:
-  // take this final identity snapshot synchronously immediately before every signal.
   const current = await inspectDuringContainment(budget, (deadline) =>
     readCodexAppServerProcess(expected.pid, deadline),
   );

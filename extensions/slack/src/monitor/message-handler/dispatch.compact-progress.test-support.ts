@@ -107,7 +107,6 @@ export async function emitSlackToolProgressTestEvent(
   await reply?.onItemEvent?.({ ...item, itemId: entry.itemId ?? item.itemId });
 }
 
-/** A model preamble stays visible while successful and failed work continues. */
 export async function emitCompactProgressScenario(reply: GetReplyOptions) {
   const plan = (steps: EventPayload<"onPlanUpdate">["steps"], explanation?: string) =>
     reply.onPlanUpdate?.({ phase: "update", steps, ...(explanation ? { explanation } : {}) });

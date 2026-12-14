@@ -78,3 +78,24 @@ it("reports an older or missing process endpoint as unavailable rather than empt
   ).rejects.toThrow("unavailable");
   expect(invoke).toHaveBeenCalledOnce();
 });
+
+it("does not send requester-process operations to an older supervisor", async () => {
+  const record = environment();
+  const nodeTransport = transport();
+  const invoke = vi.spyOn(nodeTransport, "invoke");
+  const manager = createManager(record, { getTransport: () => nodeTransport });
+  await expect(
+    manager.observeProcesses(
+      {
+        environmentId: record.environmentId,
+        ownerEpoch: record.ownerEpoch,
+        sessionId: "session-1",
+        placementGeneration: 1,
+        expectedBundleHash: record.bootstrapReceipt!.bundleHash,
+        operation: { action: "stop-requester", requester: { profileId: "person" } },
+      },
+      () => {},
+    ),
+  ).rejects.toThrow("Update and reconnect");
+  expect(invoke).not.toHaveBeenCalled();
+});

@@ -1,4 +1,3 @@
-// Memory FTS reconciliation keeps derived schemas aligned with canonical data.
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { ensureMemoryIndexSchema } from "./memory-schema.js";
@@ -90,7 +89,6 @@ describe("memory FTS schema reconciliation", () => {
            (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
          VALUES (?, 'memory/seed.md', 'memory', 1, 1, ?, 'model', ?, X'', 1)`,
       );
-      // Deletes, re-inserts and empty-text rows move %_docsize alongside the FTS content rows.
       for (let i = 0; i < 40; i++) {
         insert.run(`chunk-${i}`, `hash-${i}`, i % 10 === 0 ? "" : `seed body ${i}`);
       }

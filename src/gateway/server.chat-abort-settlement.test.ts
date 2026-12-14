@@ -1,4 +1,3 @@
-// Real WebSocket coverage for delivery settlement after an acknowledged abort.
 import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -63,9 +62,7 @@ function trackChatTerminalStates(socket: GatewaySocket, runId: string): string[]
       ) {
         terminalStates.push(frame.payload.state);
       }
-    } catch {
-      // The owned test socket may also carry unrelated gateway events.
-    }
+    } catch {}
   });
   return terminalStates;
 }
@@ -157,7 +154,6 @@ describe("gateway WebSocket chat abort settlement", () => {
               waitSettled = true;
             },
           );
-          // The real owner installs its waiter synchronously before returning this promise.
           waitInstalled.resolve();
         }
         return work;
@@ -240,7 +236,6 @@ describe("gateway WebSocket chat abort settlement", () => {
         const started = await rpcReq(socket, "chat.send", sendParameters);
         expect(started.ok).toBe(true);
         expect(started.payload).toMatchObject({ runId, status: "started" });
-        // The ACK owns durable custody; backend admission happens in detached dispatch.
         await withinTest(dispatchStarted.promise, signal);
         if (settlement === "accepted-injection") {
           expect(injectionWork).toHaveLength(1);
@@ -263,7 +258,6 @@ describe("gateway WebSocket chat abort settlement", () => {
           expect(terminalStates).toEqual([]);
         }
 
-        // Hold the wait deadline while real abort and persistence work establishes ordering.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         let waitResponse =
           settlement === "queued-dispatch-settled"
@@ -275,7 +269,6 @@ describe("gateway WebSocket chat abort settlement", () => {
           await withinTest(waitInstalled.promise, signal);
         }
         if (settlement === "accepted-injection") {
-          // Direct native acceptance retains a terminal wait; it is not a queued follow-up.
           expect(waitSettled).toBe(false);
           expect(terminalStates).toEqual([]);
         }
@@ -355,7 +348,6 @@ describe("gateway WebSocket chat abort settlement", () => {
           payload: terminalResponse.payload,
         });
 
-        // Read replay only after the original terminal wait; cancelled input must not look accepted.
         const replay = await rpcReq(socket, "chat.send", sendParameters);
         if (settlement === "accepted-injection") {
           expect(replay).toMatchObject({

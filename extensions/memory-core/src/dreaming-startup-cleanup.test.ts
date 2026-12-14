@@ -120,7 +120,6 @@ function createGateway(
       throw new Error("gateway_start hook missing");
     }
     await hook({ port: 0 }, { config, getCron: () => cron });
-    // Storage assertions observe finished maintenance, not just a completed start hook.
     await Promise.all(backgroundTasks);
   };
   const stop = async () => {
@@ -255,9 +254,7 @@ describe("dreaming gateway restart cleanup", () => {
     const activeWithTranscript = await seedRun("light-still-running", postStartupUpdatedAt);
     const activeWithoutTranscript = await seedRun("rem-still-running", postStartupUpdatedAt, false);
 
-    // Wall-clock stalls can outlive agent.wait; that wait never cancels the agent run.
     vi.setSystemTime(Date.now() + ORPHAN_AGE_MS + 1);
-    // Join the late scheduler wake before closing admission for service teardown.
     await clock.advanceTo(Date.now());
     await gateway.stop();
 

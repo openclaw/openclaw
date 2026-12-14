@@ -2,13 +2,10 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, mapArray, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
-import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
-import { formatDurationHuman } from "../../lib/format-duration.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
-import { isAccessTokenExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -21,13 +18,10 @@ import {
 } from "./account-usage.tsx";
 import { modelProviderErrorMessage } from "./config-mutation.ts";
 import type { ModelProviderCard, ModelProviderPendingLogout } from "./data.ts";
+import { profileMeta } from "./profile-meta.ts";
 import { ProfileNameEditor } from "./profile-name-editor.tsx";
 import { reorderByArrow, startProfileRowDrag } from "./profile-reorder.ts";
-import {
-  needsOAuthSignIn,
-  profileAuthProblem,
-  providerStatusCoversAccount,
-} from "./view-status.tsx";
+import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./view-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -48,7 +42,6 @@ export function showProfileActionWarning(warning: string): void {
 }
 
 export function showProfileLogoutSuccess(warning?: string): void {
-  // The account disappearing already confirms success; warnings still need attention.
   if (!warning) {
     return;
   }
@@ -58,36 +51,28 @@ export function showProfileLogoutSuccess(warning?: string): void {
   });
 }
 
+export function configOrderBusyKey(provider: string): string {
+  return "config-order:" + provider;
+}
+
 type ProviderProfile = ModelProviderCard["profiles"][number];
 
 export type ProviderProfilesViewProps = {
-  /** Present when this operator may read per-account Codex limits. */
   accountUsage?: AccountUsageScope | null;
   busy: Record<string, boolean>;
   logoutSaving?: Record<string, boolean>;
   canMutate: boolean;
   mutationBlockedReason: string | null;
   profileOrders: Record<string, string[]>;
+  profileNamePreviews?: Readonly<Record<string, string>>;
   onProfileOrderChange: (cardId: string, provider: string, profileIds: string[] | null) => void;
+  onClearConfigOrder: (cardId: string, provider: string) => void;
   onRenameProfile: (profileId: string, displayName: string) => Promise<boolean>;
   onRequestLogout: (pending: ModelProviderPendingLogout) => void;
-  /** A provider sign-in is open or settling; only one runs at a time. */
   loginBusy?: boolean;
-  /** Whether this provider offers a sign-in the Models page can start. */
   canSignInAgain?: () => boolean;
-  /**
-   * Starts the provider's existing sign-in. The same account signs in under its
-   * existing profile id, replacing the failed grant; another account adds a row.
-   */
   onSignInAgain?: () => void;
 };
-
-const PROFILE_SOURCE_LABELS = new Map([
-  ["config", "modelProviders.profiles.sourceConfig"],
-  ["external", "modelProviders.profiles.sourceExternal"],
-  ["inherited", "modelProviders.profiles.sourceInherited"],
-  ["saved", "modelProviders.profiles.sourceSaved"],
-]);
 
 export function apiKeySource(card: ModelProviderCard): string | undefined {
   if (card.apiKey?.source === "config") {
@@ -101,40 +86,6 @@ export function apiKeySource(card: ModelProviderCard): string | undefined {
     : t("modelProviders.credentials.envKey");
 }
 
-function profileMeta(profile: ProviderProfile): string {
-  const parts: string[] = [];
-  const sourceKey = PROFILE_SOURCE_LABELS.get(profile.source ?? "");
-  if (sourceKey && profile.source !== "saved") {
-    parts.push(t(sourceKey));
-  }
-  if (profile.email && profile.displayName && profile.email !== profile.displayName) {
-    parts.push(profile.email);
-  }
-  if (profile.nameManagedByConfig) {
-    parts.push(t("modelProviders.profiles.nameManagedByConfig"));
-  }
-  if (profile.expiry) {
-    parts.push(
-      t(
-        profile.type === "oauth"
-          ? profile.status === "expired"
-            ? "modelProviders.accessTokenExpired"
-            : "modelProviders.accessTokenExpiresIn"
-          : "modelProviders.expiresIn",
-        { time: profile.expiry.label },
-      ),
-    );
-  }
-  if (profile.lastUsedAt) {
-    parts.push(
-      t("modelProviders.profiles.lastUsed", {
-        time: formatDurationHuman(Date.now() - profile.lastUsedAt),
-      }),
-    );
-  }
-  return parts.join(" · ");
-}
-
 function profileInitials(identity: string): string {
   const localPart = identity.split("@")[0] ?? "";
   const words = localPart.split(/[^a-z0-9]+/iu).filter(Boolean);
@@ -143,59 +94,6 @@ function profileInitials(identity: string): string {
       ? `${words[0]?.[0] ?? ""}${words.at(-1)?.[0] ?? ""}`
       : (words[0]?.slice(0, 2) ?? "");
   return initials.toLocaleUpperCase() || "?";
-}
-
-/** `quiet` keeps only an account's own problem; the provider row reports everything else. */
-function profileStatus(profile: ProviderProfile, providerAuthRejected: boolean, quiet = false) {
-  const problem = profileAuthProblem(profile);
-  if (problem) {
-    return <SettingsStatus kind="danger" label={t(problem)} />;
-  }
-  if (isOAuthRefreshPending(profile)) {
-    return <SettingsStatus kind="muted" label={t("modelProviders.status.refreshing")} />;
-  }
-  if (
-    isAccessTokenExpiry(profile) ||
-    (profile.externallyManaged && (profile.status === "expired" || profile.status === "expiring"))
-  ) {
-    return quiet ? undefined : (
-      <SettingsStatus
-        kind="muted"
-        label={t(
-          profile.externallyManaged
-            ? "modelProviders.status.managedExternally"
-            : "modelProviders.status.configured",
-        )}
-      />
-    );
-  }
-  switch (profile.status) {
-    case "ok":
-      if (quiet) {
-        return undefined;
-      }
-      return (
-        <SettingsStatus
-          kind={providerAuthRejected ? "muted" : "ok"}
-          label={t(
-            providerAuthRejected ? "modelProviders.status.configured" : "modelProviders.status.ok",
-          )}
-        />
-      );
-    case "static":
-      return quiet ? undefined : (
-        <SettingsStatus kind={"ok"} label={t("modelProviders.status.configured")} />
-      );
-    case "expiring":
-      // Its meta line already says when, and the provider row already says "Expiring".
-      return quiet && profile.expiry ? undefined : (
-        <SettingsStatus kind={"warn"} label={t("modelProviders.status.expiring")} />
-      );
-    case "expired":
-      return <SettingsStatus kind={"danger"} label={t("modelProviders.status.expired")} />;
-    default:
-      return <SettingsStatus kind={"muted"} label={t("modelProviders.status.missing")} />;
-  }
 }
 
 function profileGroups(card: ModelProviderCard, drafts: Record<string, string[]>) {
@@ -250,19 +148,21 @@ const PROFILE_KIND_KEYS = {
   oauth: "modelProviders.profiles.kindOauth",
 } as const;
 
-// Identities stay hidden from non-admin viewers; name the credential kind instead
-// of an opaque "Account N". Numbers follow saved inventory order within a kind.
 export function profileIdentity(
   profile: ProviderProfile,
   profiles: readonly ProviderProfile[],
+  displayName = profile.displayName,
 ): string {
-  const named = profile.displayName || profile.email;
+  const named = displayName || profile.email;
   if (named) {
     return named;
   }
   const kind = t(PROFILE_KIND_KEYS[profile.type]);
   const sameKind = profiles.filter(
-    (candidate) => candidate.type === profile.type && !candidate.email && !candidate.displayName,
+    (candidate) =>
+      candidate.type === profile.type &&
+      !candidate.email &&
+      !(candidate === profile ? displayName : candidate.displayName),
   );
   return sameKind.length > 1
     ? t("modelProviders.profiles.kindNumbered", {
@@ -289,15 +189,11 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
           </Show>
         </div>
         {meta() ? <span>{meta()}</span> : undefined}
-        {isAccessTokenExpiry(props.profile) ? (
-          <span>{t("modelProviders.accessTokenExpiryHelp")}</span>
-        ) : undefined}
       </div>
     </>
   );
 }
 
-/** Whether a provider has a saved account or key worth listing before the ways to add one. */
 export function hasProviderAccounts(cards: ModelProviderCard[]) {
   return cards.some((card) => card.profiles.length > 0 || Boolean(apiKeySource(card)));
 }
@@ -320,7 +216,6 @@ export function ProviderAccountSummary(props: {
         ]),
         profile,
         authRejected: card.catalogStatus === "auth-rejected",
-        // A display card can combine providers whose credentials are not interchangeable.
         canUse:
           card.profileProviderIds[profile.profileId] === props.recovery?.authProvider &&
           (profile.source === "saved" || profile.source === "inherited"),
@@ -375,13 +270,11 @@ export function ProviderAccountSummary(props: {
 export function ProviderProfiles(
   props: ProviderProfilesViewProps & {
     card: ModelProviderCard;
-    /** Replaces the key on the provider's only key, when that key is a saved API-key row. */
     keyAction?: () => JSX.Element;
   },
 ) {
   const card = () => props.card;
   const groups = createMemo(() => profileGroups(card(), props.profileOrders));
-  // Account numbers follow the saved inventory, not the editable priority order.
   const identity = (profile: ProviderProfile) => profileIdentity(profile, card().profiles);
   const rows = createMemo(() =>
     groups().flatMap((group) => group.profiles.map((profile) => ({ group, profile }))),
@@ -397,7 +290,14 @@ export function ProviderProfiles(
         : [];
     },
     (entry) => {
-      const name = createMemo(() => identity(entry().profile));
+      const name = createMemo(() => {
+        const profile = entry().profile;
+        return profileIdentity(
+          profile,
+          card().profiles,
+          props.profileNamePreviews?.[profile.profileId],
+        );
+      });
       return {
         ...createAccountUsage(
           () => entry().scope,
@@ -417,6 +317,10 @@ export function ProviderProfiles(
   const grouped = () => readings().length > 1;
   const canReorderBars = () =>
     props.canMutate && Boolean(subscriptionGroup()?.complete) && !subscriptionGroup()?.lock;
+  const hasOrder = () =>
+    groups().some(
+      (group) => group.stored || (!group.lock && group.complete && group.order.length > 1),
+    );
   const explanations = () => [
     ...new Set(groups().flatMap((group) => (group.explanation ? [group.explanation] : []))),
   ];
@@ -430,6 +334,8 @@ export function ProviderProfiles(
   return (
     <Show when={card().profiles.length > 0}>
       <section
+        id={hasOrder() ? `modelProviders.profileOrder.${card().id}` : undefined}
+        data-settings-info={hasOrder() ? undefined : ""}
         class="model-providers__profiles"
         aria-label={`${t("modelProviders.profiles.title")}: ${card().displayName}`}
       >
@@ -456,6 +362,27 @@ export function ProviderProfiles(
                   </button>
                 )}
               </For>
+              <For
+                each={groups().flatMap((group) =>
+                  group.lock === "auth-config" ? [group.provider] : [],
+                )}
+              >
+                {(provider) => (
+                  <button
+                    type="button"
+                    class="btn btn--sm btn--ghost"
+                    disabled={!props.canMutate || props.busy[configOrderBusyKey(provider)]}
+                    title={
+                      !props.canMutate
+                        ? (props.mutationBlockedReason ?? "")
+                        : t("modelProviders.profiles.clearConfigOrderHint", { provider })
+                    }
+                    onClick={() => props.onClearConfigOrder(card().id, provider)}
+                  >
+                    {t("modelProviders.profiles.clearConfigOrder")}
+                  </button>
+                )}
+              </For>
             </div>
           </div>
         </Show>
@@ -472,7 +399,6 @@ export function ProviderProfiles(
               if (!canReorderBars() || !group) {
                 return;
               }
-              // Other kinds of credentials retain their exact priority slots.
               let next = 0;
               props.onProfileOrderChange(
                 card().id,
@@ -531,8 +457,6 @@ function ProviderProfileRow(
     props.canMutate && !group().lock && group().complete && order().length > 1 && index() >= 0;
   const showGrip = () =>
     !props.grouped && !group().lock && (group().complete || group().stored) && order().length > 1;
-  // Subscription columns can swap with each other, but not with a key. A key can
-  // choose any slot in the full order without needing a visible row to drop on.
   const showKeyPriority = () =>
     props.grouped && profile().type === "api_key" && group().complete && !group().lock;
   const reorderLabel = () =>
@@ -547,7 +471,6 @@ function ProviderProfileRow(
   const logoutTarget = () =>
     props.card.logoutTargets.find((target) => target.profileIds.includes(profile().profileId));
   const logoutProvider = () => logoutTarget()?.provider;
-  // Providers that declare account actions get the device/provider split as text actions.
   const accountActions = () =>
     profile().type === "oauth" && profile().logoutSupported === true
       ? logoutTarget()?.oauthAccountActions
@@ -584,6 +507,7 @@ function ProviderProfileRow(
   };
   return (
     <div
+      data-settings-info
       class="model-providers__profile"
       ref={(element) => (rowElement = element)}
       role="listitem"

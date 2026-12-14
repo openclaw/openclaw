@@ -34,6 +34,7 @@ import * as directoryWatch from "./directory-watch-host.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
+import { seedAuthProfileRows } from "./sqlite-readonly-worker.auth-fixture.test-support.js";
 import {
   createSqliteReadOnlyWorkerScope,
   runSqliteReadOnlyOperation,
@@ -60,7 +61,6 @@ const skipBroker = process.platform === "win32";
 it.skipIf(skipBroker)(
   "reuses the Gateway reader through detached observations and retained-state restart",
   async () => {
-    // Hold native notifications so only explicit and recovery reads drive this transport proof.
     vi.spyOn(directoryWatch, "watchDirectory").mockImplementation(() =>
       Object.assign(new EventEmitter(), { close() {} }),
     );
@@ -87,7 +87,6 @@ it.skipIf(skipBroker)(
       if (observed.length === 2) {
         fallbackObserved.resolve();
       }
-      // Credential publication can replace the observation's refresh callback.
       refresh = () => read(source, "canonical");
     };
     try {
@@ -101,7 +100,6 @@ it.skipIf(skipBroker)(
         .prepare("UPDATE auth_profile_state SET state_json = ?")
         .run('{"lastGood":{"fixture":"fixture-next"}}');
       await runInDetachedAsyncContext(refreshAuthProfileFileState);
-      // Exercise the next wall-clock recovery boundary without racing the explicit refreshes.
       await vi.advanceTimersByTimeAsync(1);
       await fallbackObserved.promise;
       const rotated = { ...store, profiles: {} };
@@ -204,35 +202,9 @@ it.skipIf(skipBroker)(
   },
 );
 
-function createAuthDatabase(key = "synthetic", metadata?: Record<string, string>) {
+function createAuthDatabase(key?: string, metadata?: Record<string, string>) {
   const source = path.join(tempDirs.make("openclaw-auth-transport-"), "source.sqlite");
-  const store = {
-    version: 1,
-    profiles: {
-      "fixture:default": {
-        type: "api_key",
-        provider: "fixture",
-        key,
-        ...(metadata ? { metadata } : {}),
-      },
-    },
-  };
-  const state = { lastGood: { fixture: "fixture:default" } };
-  const database = new (requireNodeSqlite().DatabaseSync)(source);
-  try {
-    database.exec(`
-      CREATE TABLE auth_profile_store (store_key TEXT PRIMARY KEY, store_json TEXT);
-      CREATE TABLE auth_profile_state (state_key TEXT PRIMARY KEY, state_json TEXT);
-    `);
-    database
-      .prepare("INSERT INTO auth_profile_store VALUES (?, ?)")
-      .run("primary", JSON.stringify(store));
-    database
-      .prepare("INSERT INTO auth_profile_state VALUES (?, ?)")
-      .run("primary", JSON.stringify(state));
-  } finally {
-    database.close();
-  }
+  const { store, state } = seedAuthProfileRows(source, key, metadata);
   return {
     source,
     store,
@@ -570,7 +542,6 @@ describe.each([
         if (broker) {
           const brokerSpawn = broker.spawn.bind(broker);
           vi.spyOn(broker, "spawn").mockImplementation((...args) => observe(brokerSpawn(...args)));
-          // A previous generation's cleanup error must not poison a new native exit.
           vi.spyOn(broker, "waitForCleanup").mockRejectedValue(
             new Error("prior broker generation cleanup failed"),
           );

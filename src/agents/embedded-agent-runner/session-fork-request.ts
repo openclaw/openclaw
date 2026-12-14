@@ -1,15 +1,23 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { Model } from "../../llm/types.js";
+import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
-import { sameToolParameters } from "./session-tool-definition.js";
+import {
+  indexSessionTools,
+  isLegacyNodeTool,
+  isUnverifiedMcpName,
+  sameToolParameters,
+  sessionToolMcpIdentity,
+  type SessionToolDefinition,
+} from "./session-tool-definition.js";
 
 const TOOL_CALL_ID_KEYS = new Set(["id", "call_id", "tool_use_id", "tool_call_id"]);
-// A tool-free fork sets tool_choice none, which also stops provider-hosted tools (for example
-// web search) that run before any client-side gate sees them.
 const TOOL_CHOICE_NONE = new Map<Model["api"], "object" | "string">([
   ["anthropic-messages", "object"],
   ["openai-responses", "string"],
@@ -18,10 +26,6 @@ const TOOL_CHOICE_NONE = new Map<Model["api"], "object" | "string">([
 ]);
 const OUTPUT_LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens"] as const;
 
-/**
- * Cache checkpoints place a request rather than content; only the parent's survive replay,
- * as nothing reads one the fork writes past the parent's input. `id` maps tool-call IDs.
- */
 const serializeItem = (item: unknown, id: (value: string) => unknown, textBlocks = false) =>
   JSON.stringify(item, (key, value: unknown) => {
     if (key === "cache_control") {
@@ -35,10 +39,6 @@ const serializeItem = (item: unknown, id: (value: string) => unknown, textBlocks
       : value;
   });
 
-/**
- * The parent's stream may rewrite tool-call IDs and collapse one text block to a string
- * after the history the fork rebuilds, so items compare with IDs by order of first use.
- */
 function compareItems(items: unknown[]) {
   const ids: string[] = [];
   const keys = items.map((item) =>
@@ -57,16 +57,10 @@ const isPlainContainer = (value: unknown): value is Record<string, unknown> | un
     value !== null &&
     [Object.prototype, null].includes(Object.getPrototypeOf(value)));
 
-/** Signals, fetch overrides and class instances; JSON null and primitives are data. */
 const isTransportHandle = (value: unknown) =>
   typeof value === "function" ||
   (typeof value === "object" && value !== null && !isPlainContainer(value));
 
-/**
- * Copies the parent's request data. Transport handles that ride in request configs (the
- * Google SDK's abort signal, fetch overrides) belong to each request, so the fork's own
- * value at the same path replaces them.
- */
 function replayData(sent: unknown, own: unknown): unknown {
   if (isTransportHandle(sent)) {
     return own;
@@ -93,11 +87,6 @@ function replayData(sent: unknown, own: unknown): unknown {
   return copy;
 }
 
-/**
- * Replays the parent's last prepared request, then the fork's own items. Its own request is
- * rebuilt from history, whose bytes and order may differ from what the parent sent. Keeps
- * the rebuilt request when the parent sent items the fork lacks or only a continuation delta.
- */
 function replayPreparedRequest(
   payload: Record<string, unknown>,
   prepared: Record<string, unknown>,
@@ -131,7 +120,6 @@ function replayPreparedRequest(
   if ([...unmatched.values()].some(Boolean)) {
     return;
   }
-  // Matched items share ID order, so the suffix spells the parent's IDs as the parent did.
   const spelling = new Map(parent.ids.map((id, index) => [own.ids[index], id]));
   sendPreparedItems(
     payload,
@@ -140,7 +128,6 @@ function replayPreparedRequest(
   );
 }
 
-/** Sends the prepared request's fields and items unchanged, then the serialized suffix. */
 function sendPreparedItems(
   payload: Record<string, unknown>,
   sent: { prepared: Record<string, unknown>; key: string; sentItems: unknown[] },
@@ -159,13 +146,11 @@ function sendPreparedItems(
   });
 }
 
-/** Function declarations the run can gate; anything else may run at the provider. */
 function isClientTool(tool: unknown): boolean {
   if (!isRecord(tool)) {
     return false;
   }
   if (tool.type === undefined) {
-    // Anthropic client tools, or a Gemini functionDeclarations group.
     return (
       "input_schema" in tool || Object.keys(tool).every((key) => key === "functionDeclarations")
     );
@@ -173,13 +158,11 @@ function isClientTool(tool: unknown): boolean {
   return tool.type === "function" || tool.type === "custom";
 }
 
-// Gemini SDK requests carry tools in config.
 const requestTools = (payload: Record<string, unknown>) =>
   [payload.tools, isRecord(payload.config) && payload.config.tools].flatMap((list) =>
     Array.isArray(list) ? list : [],
   );
 
-/** Declared function names: top-level, Chat Completions `function`, or Gemini groups. */
 function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
   return new Set(
     requestTools(payload).flatMap((tool) =>
@@ -192,56 +175,85 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
   );
 }
 
-/** The source session's last checkpointed system prompt and tool definitions. */
 export type SessionForkPin = {
   prefix: string;
-  tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
+  tools: SessionToolDefinition[];
+  unresolvedToolNames?: string[];
+  reservedNodeNames?: string[];
+  personalProfile?: string;
+  sessionId?: string;
 };
 
 export type SessionForkRequest = {
-  /** The source session's last prepared provider request, while its run is live on this route. */
+  cliHistorySource?: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary">;
   preparedRequest?: Record<string, unknown>;
-  /** The source's pin: the fork's own requests send this prompt and tool list unchanged. */
   pin?: SessionForkPin;
-  /** The caller set its own output limit; keep it over the parent's. */
   ownOutputLimit: boolean;
-  /** Read the session's cached prefix without output (`StreamOptions.cachePrewarm`). */
   cachePrewarm?: true;
+  sourceTarget?: SessionTranscriptTargetBinding;
+  cachedReply?: true;
 };
 
-/**
- * The source's pinned tool definitions in their sent order, then any tool only the fork
- * built (a plugin's granted tool). A pinned tool the fork did not build refuses its calls.
- */
-export function listSessionForkTools(pin: SessionForkPin, tools: AnyAgentTool[]): AnyAgentTool[] {
-  const built = new Map(tools.map((tool) => [tool.name, tool]));
+export function listSessionForkTools(
+  pin: SessionForkPin,
+  builtTools: AnyAgentTool[],
+  { cachePrewarm }: Pick<SessionForkRequest, "cachePrewarm"> = {},
+): AnyAgentTool[] {
+  const tools = cachePrewarm ? [] : builtTools;
+  const built = indexSessionTools(tools);
+  const unresolved = pin.unresolvedToolNames && normalizeReservedToolNames(pin.unresolvedToolNames);
+  const nodeNames = pin.reservedNodeNames && normalizeReservedToolNames(pin.reservedNodeNames);
+  const pinned = new Set(
+    pin.tools.flatMap(({ name, mcpIdentity }) => [
+      name.toLowerCase(),
+      mcpIdentity ?? name.toLowerCase(),
+    ]),
+  );
   return [
     ...pin.tools.map((definition) => {
-      const tool = built.get(definition.name);
-      if (!tool) {
+      const { name, description, parameters, mcpIdentity } = definition;
+      const tool = built.get(mcpIdentity ?? name);
+      if (
+        !tool ||
+        isLegacyNodeTool(definition) ||
+        isUnverifiedMcpName(name, mcpIdentity) ||
+        (mcpIdentity ?? null) !== sessionToolMcpIdentity(tool)
+      ) {
         return gateAgentToolExecution(
           {
-            ...definition,
-            label: definition.name,
+            name,
+            description,
+            parameters,
+            label: name,
             execute: async () => ({ content: [], details: {} }),
           },
-          `${definition.name} is not available in this background run. Do not retry ${definition.name}.`,
+          `${name} is not available in this background run. Do not retry ${name}.`,
         );
       }
-      return sameToolParameters(definition.parameters, tool.parameters)
-        ? copyAgentToolMetadata(tool, { ...tool, description: definition.description })
-        : tool;
+      return !unresolved?.has(name.toLowerCase()) && sameToolParameters(parameters, tool.parameters)
+        ? copyAgentToolMetadata(tool, {
+            ...tool,
+            name,
+            description,
+            parameters,
+          })
+        : tool.name === name
+          ? tool
+          : copyAgentToolMetadata(tool, { ...tool, name });
     }),
-    ...tools.filter((tool) => !pin.tools.some((definition) => definition.name === tool.name)),
+    ...tools.filter((tool) => {
+      const name = tool.name.toLowerCase();
+      if (pinned.has(name)) {
+        return false;
+      }
+      const identity = sessionToolMcpIdentity(tool);
+      return identity === null
+        ? !unresolved?.has(name) || (!isUnverifiedMcpName(tool.name) && !nodeNames?.has(name))
+        : !pinned.has(identity) && !unresolved?.has(name);
+    }),
   ];
 }
 
-/**
- * Makes one fork request the parent's request plus the fork's own suffix. The parent's tools,
- * including provider-hosted ones, stay listed and the run gates which client tools may execute
- * (`allowedTools`); with none allowed, tool_choice none also stops provider-hosted tools. The
- * rebuilt request is sent instead when the parent never listed a tool the fork may run.
- */
 export function applySessionForkRequest(
   payload: Record<string, unknown>,
   fork: SessionForkRequest,
@@ -264,8 +276,6 @@ export function applySessionForkRequest(
       }
     }
   }
-  // A prewarm generates nothing, so no tool can run; changing tool_choice would change
-  // the cached prefix it exists to read.
   if (!toolFree || fork.cachePrewarm) {
     return;
   }
@@ -283,15 +293,6 @@ export function applySessionForkRequest(
   }
 }
 
-/**
- * Makes the NO_REPLY recovery request the settled turn's last request plus the recovery's own
- * items after that request's last item, so it reads the turn's cached prefix and its reply is
- * generated under the turn's system prompt, tools and history. The recovery renders earlier
- * history without the turn's envelopes, so the last sent item (after a tool loop, a tool result
- * with its call id) anchors the suffix; without an anchor the recovery's own request is sent.
- * Callers reach this only where `tool_choice` is outside the cache key, so tool_choice none
- * stops every tool call, provider-hosted ones included.
- */
 export function applySettledTurnRequest(
   payload: Record<string, unknown>,
   prepared: Record<string, unknown>,
@@ -327,18 +328,10 @@ export function applySettledTurnRequest(
   }
 }
 
-/**
- * The live parent run's last prepared request and prompt-cache key, when the source session's
- * run is current on this model. A settled parent has none: the fork's own request then restores
- * the session's pinned system prompt and tool definitions from its transcript.
- */
 export function readLiveSessionForkRequest(params: {
   sessionKey: string;
   model: { provider: string; model: string };
 }): { promptCacheKey?: string; preparedRequest?: Record<string, unknown> } | undefined {
-  // SQLite-backed runs register under the canonical key, not the legacy transcript path. A
-  // request from a later generation of the key cannot match the fork's history, so the
-  // replay falls back to the fork's rebuilt request.
   const attachment = resolveActiveEmbeddedRunBySessionFile(params.sessionKey);
   const live =
     attachment && isCurrentEmbeddedRunAttachment(attachment)

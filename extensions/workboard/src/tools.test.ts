@@ -6,11 +6,10 @@ import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import plugin from "../index.js";
-import type { SessionReferenceGateway } from "./sessions-board-references.js";
 import { facts } from "./sessions-board.test-support.js";
 import { WorkboardStore } from "./store.js";
 import { toolsByName } from "./test/interaction-fixtures.js";
-import { startEmptySessionsBoardService } from "./test/sessions-board.js";
+import { referenceGateway, startEmptySessionsBoardService } from "./test/sessions-board.js";
 import {
   createWorkboardSqliteTestHarness,
   createWorkboardSqliteTestStore,
@@ -116,16 +115,7 @@ describe("workboard tools", () => {
     const mobile = facts("mobile");
     const hidden = facts("dashboard:long-running");
     let readable = [mobile, hidden];
-    const gateway: SessionReferenceGateway = {
-      withSessionFacts: async (selection, run) =>
-        run({
-          scope: "test",
-          revision: "test",
-          sessions: selection.activeMinutes
-            ? []
-            : readable.filter(({ key }) => selection.sessionKeys?.includes(key)),
-        }),
-    };
+    const gateway = referenceGateway(() => readable);
     const sessionsBoard = await startEmptySessionsBoardService(store, gateway);
     try {
       using openStore = vi.spyOn(WorkboardStore, "openSqlite");
@@ -329,6 +319,23 @@ describe("workboard tools", () => {
         expect.objectContaining({ id: closed.id, archivedAt: archived.metadata?.archivedAt }),
       ]),
     );
+  });
+
+  it("creates one parent link when given both the short and full card ID", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const parent = await store.create({ title: "Write release notes" });
+    const tools = toolSet(store);
+    const { card } = await runTool(tools, "create", {
+      title: "Publish release notes",
+      parents: [parent.id.slice(0, 8), parent.id],
+    });
+
+    expect(card).toMatchObject({
+      metadata: {
+        automation: { createdByCardId: parent.id },
+        links: [expect.objectContaining({ type: "parent", targetCardId: parent.id })],
+      },
+    });
   });
 
   it("accepts the same unique short card ID in read, claim, comment, and move", async () => {
@@ -819,7 +826,6 @@ describe("workboard tools", () => {
         status: "review",
         token: claim.token,
       });
-      // Review is not terminal: the claim stays with its owner.
       expect(claimed.card).toMatchObject({
         status: "review",
         metadata: { claim: { ownerId } },
@@ -832,7 +838,6 @@ describe("workboard tools", () => {
     const store = createWorkboardSqliteTestStore();
     const card = await store.create({ title: "Quiet slow job", status: "ready" });
     const sessionKey = "agent:alpha:subagent:workboard-quiet-slow";
-    // Dispatch an attempt the way the dispatcher does: claim, prepare, accept.
     const launch = async (runId: string) => {
       const claim = await store.claim(card.id, { ownerId: "alpha" });
       const prepared = await store.prepareExecutionLaunch(card.id, {
@@ -851,7 +856,6 @@ describe("workboard tools", () => {
       });
     };
     await launch("old-run");
-    // The operator gives up on the silent first run and retries the card.
     await store.block(card.id, { reason: "Silent; retrying." }, null);
     await store.unblock(card.id);
     await store.move(card.id, "ready", undefined);

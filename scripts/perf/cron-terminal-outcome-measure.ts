@@ -1,12 +1,3 @@
-/**
- * Synthetic post-run owner benchmark; no agent database or workspace reads.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-terminal-outcome-measure.ts \
- *   [--revision <base>] [--profile <file>] > measurement.json
- * Alternate five base/candidate pairs plus A/A. Acceptance: all watchdog outcomes
- * retain timeout classification; report CPU/allocation cost without a speedup claim.
- * 10,000 distinct sessions model the resident terminal population. Transcript
- * bytes and workspace files are outside this owner's read set, not simulated I/O.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";

@@ -76,7 +76,6 @@ suite.define(() => {
     suite.runScenario(test, {
       retainedState: () => instance.stateDir,
       run: () =>
-        // The service worker serves a reload's shell before the Gateway answers, as for users.
         suite.withPage(
           {
             ...createControlUiE2eContextOptions(),
@@ -85,15 +84,17 @@ suite.define(() => {
           },
           async ({ page }) => {
             const pending = new Map<string, RequestFrame>();
+            let requestsBeforeFirstSend: Set<string> | undefined;
             const responses: { method: string; response: ResponseFrame }[] = [];
-            // Holds history answers while set, like a slow Gateway, so Details mounts before
-            // the chat learns whether its session exists.
             let historyHold: Promise<void> | undefined;
             await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
               const server = socket.connectToServer();
               socket.onMessage((message) => {
                 const frame: GatewayFrame = JSON.parse(String(message));
                 if (frame.type === "req") {
+                  if (frame.method === "chat.send") {
+                    requestsBeforeFirstSend ??= new Set(pending.keys());
+                  }
                   pending.set(frame.id, frame);
                 }
                 server.send(message);
@@ -110,8 +111,6 @@ suite.define(() => {
                 socket.send(message);
               });
             });
-            const succeeded = (method: string) =>
-              responses.some((rpc) => rpc.method === method && rpc.response.ok);
             await pairFixture(page, instance);
             await page.goto(new URL("chat/main", suite.server.baseUrl).href);
             await waitForControlUiGatewayReady(page);
@@ -121,20 +120,20 @@ suite.define(() => {
               responses.filter((rpc) => rpc.method === "sessions.messages.subscribe").length;
             await expect.poll(historyAnswers).toBeGreaterThan(0);
             await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
-            // A full page load of the unstarted chat, from its saved shell, while history is slow.
             const answered = historyAnswers();
             const release = Promise.withResolvers<void>();
             historyHold = release.promise;
             await page.reload();
             await waitForControlUiGatewayReady(page);
             await expect.poll(historyAnswers).toBeGreaterThan(answered);
-            // Automatic Details can wait for the transcript we are holding. Open it explicitly,
-            // then dock it so its readers stay mounted through the first send.
+            await page.setViewportSize({ width: 430, height: 900 });
+            await pane.locator(".mobile-header__title").waitFor();
             const details = await openChatDetails(pane);
-            await details.locator("openclaw-chat-details-session").waitFor({ state: "attached" });
-            await page.setViewportSize({ width: 1600, height: 900 });
+            await details.locator('.chat-mobile-details-page[data-details-page="root"]').waitFor();
             historyHold = undefined;
             release.resolve();
+            await page.setViewportSize({ width: 1600, height: 900 });
+            await pane.locator(".chat-details[data-desktop]").waitFor({ state: "attached" });
             await composer.fill("Hello for the first time");
             expect([...pending.values()].map((req) => req.method)).not.toContain(
               "sessions.processes.list",
@@ -145,7 +144,6 @@ suite.define(() => {
               .getByText("First reply.", { exact: true })
               .last()
               .waitFor({ timeout: 60_000 });
-            // A just-started Gateway may still be warming its Talk providers; that read retries.
             const failures = () =>
               responses
                 .filter(
@@ -156,11 +154,18 @@ suite.define(() => {
                 )
                 .map((rpc) => ({ method: rpc.method, error: rpc.response.error }));
             expect(failures()).toEqual([]);
-            // Row-scoped readers start once the first turn has created the session row.
+            const succeeded = (method: string) =>
+              responses.some(
+                (rpc) =>
+                  rpc.method === method &&
+                  rpc.response.ok &&
+                  requestsBeforeFirstSend?.has(rpc.response.id) === false,
+              );
             await expect
               .poll(
                 () =>
                   succeeded("sessions.processes.list") &&
+                  succeeded("artifacts.list") &&
                   succeeded("mcp.app.discover") &&
                   succeeded("sessions.diff"),
               )

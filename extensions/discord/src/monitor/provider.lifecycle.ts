@@ -101,7 +101,6 @@ export async function runDiscordGatewayLifecycle(params: {
       hasConnected = true;
       reconnectStartedAt = undefined;
     } else if (patch.connected === false && patch.lifecycle === "recovering") {
-      // One outage owns one deadline; socket replacement and retries cannot renew it.
       patch.lastDisconnect = hasConnected
         ? {
             ...(typeof patch.lastDisconnect === "object" ? patch.lastDisconnect : {}),
@@ -195,8 +194,6 @@ export async function runDiscordGatewayLifecycle(params: {
     if (message.includes("Gateway websocket closed")) {
       clearReadyWatch();
       const code = parseGatewayCloseCode(message);
-      // Fatal gateway closes require operator repair. Keep the outer channel supervisor from
-      // turning an invalid credential or configuration into an automatic restart loop.
       const terminalDisconnect =
         code !== undefined && isFatalGatewayCloseCode(code as GatewayCloseCodes);
       pushStatus({
@@ -225,9 +222,6 @@ export async function runDiscordGatewayLifecycle(params: {
   const waitForGatewayReady = async (): Promise<void> => {
     const { abortSignal, runtime } = params;
     const waitUntilReady = async (): Promise<GatewayReadyWaitResult> => {
-      // The READY budget is consumed by setTimeout polls on the monotonic clock;
-      // the deadline must live there too, or a wall-clock step (NTP correction,
-      // VM resume) inflates or shrinks the wait past its configured bound.
       const deadlineAt = performance.now() + gatewayReadyTimeoutMs;
       for (;;) {
         if (abortSignal?.aborted) {
@@ -268,12 +262,10 @@ export async function runDiscordGatewayLifecycle(params: {
       );
       pushStatus(createGatewayNotReadyStatusPatch(restartAt, "startup-not-ready"));
       clearReadyWatch();
-      // Keep the pre-reconnect yield before rechecking cancellation.
       await Promise.resolve();
       if (abortSignal?.aborted) {
         return;
       }
-      // Gateway owns replacement callbacks; ws bounds the old socket's asynchronous close.
       gateway.disconnect();
       if (abortSignal?.aborted) {
         return;
@@ -284,7 +276,6 @@ export async function runDiscordGatewayLifecycle(params: {
           ref: false,
         });
       } catch {
-        // Abort is normal lifecycle shutdown; do not enter another reconnect attempt.
         return;
       }
     }
@@ -357,14 +348,11 @@ export async function runDiscordGatewayLifecycle(params: {
       throw new DiscordGatewayLifecycleError(event);
     });
   try {
-    // Drain gateway errors emitted before lifecycle listeners were attached.
     if (drainPendingGatewayErrors() === "stop") {
       return;
     }
 
     if (gatewayReadyAtLifecycleStart && params.voiceManager) {
-      // READY may precede lazy voice-listener registration. Reconcile only after lifecycle
-      // ownership begins so every startup failure still destroys the manager in `finally`.
       void params.voiceManager
         .autoJoin()
         .catch((err: unknown) =>
@@ -391,7 +379,6 @@ export async function runDiscordGatewayLifecycle(params: {
         try {
           gateway.disconnect();
         } finally {
-          // Disconnect can emit a final error; retain its listener until it returns.
           abortSignal?.removeEventListener("abort", onAbort);
           gatewaySupervisor.detachLifecycle();
           settle();

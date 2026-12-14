@@ -45,6 +45,11 @@ function rejectsEntry(value: unknown, error: string) {
   expect(() => readJournal({ ...journal, baseEntries: [value] })).toThrow(error);
 }
 
+it.each(["dir/", "name\ud800", "name\udfff"])("rejects non-canonical path %j", (path) => {
+  rejectsEntry(namedFile(path), "unsafe path");
+  rejectsEntry(directory(path), "unsafe path");
+});
+
 it("projects each overlay inventory once while preserving incoming and setup edits", () => {
   const source = {
     ...manifest,
@@ -92,7 +97,6 @@ it.each([false, true])("projects caches using trusted input context: %s", (trust
   const rawEntries = [...directories.map(directory), ...entries].toSorted((left, right) =>
     left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
   );
-  // Receipt contents cannot supply their own input-custody facts.
   const raw = JSON.stringify({ ...manifest, entries: rawEntries, buildCacheInputs: [generated] });
   const ref = manifestRef(raw);
   const buildCacheInputs = trusted ? [authored] : undefined;

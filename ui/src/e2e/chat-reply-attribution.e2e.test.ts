@@ -77,6 +77,56 @@ const replyButton = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
 
 suite.define(() => {
+  it("reclaims avatar space only in the Home sidebar transcript", async () => {
+    await suite.withPage(
+      { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          sessionKey,
+          sessions: [
+            { key: sessionKey, label: "Release review", kind: "direct" },
+            { key: "agent:main:main", label: "Home", kind: "direct" },
+          ],
+          historyMessages: history,
+          presenceUsers: [self, peer].map((person) => ({
+            id: person.senderId,
+            name: person.senderName,
+            identity: person.senderIdentity,
+            self: person === self,
+          })),
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const avatars =
+          ".chat-avatar:visible, .chat-avatar-slot:visible, .chat-author-avatar:visible";
+        const thread = page.locator(".chat-thread").first();
+        await thread.locator(".chat-group.user .chat-avatar:visible").first().waitFor();
+        await thread.locator(".chat-group.assistant .chat-avatar:visible").first().waitFor();
+        await page.locator(".sidebar-footer-bar__home").click();
+        const panel = page.locator('openclaw-assistant-panel-content[destination="home"]');
+        await panel.locator(".chat-group.assistant .chat-group-messages").first().waitFor();
+        await replyButton(panel, "Replying to Jordan Lee").waitFor();
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page
+            .locator(".assistant-panel")
+            .screenshot({ path: path.join(suite.artifactDir, "home-transcript.png") });
+        }
+        expect(await panel.locator(avatars).count()).toBe(0);
+        for (const role of ["assistant", "user"]) {
+          const group = panel.locator(`.chat-group.${role}`).first();
+          const inset = await group.evaluate((row, side) => {
+            const messages = row.querySelector(".chat-group-messages")!.getBoundingClientRect();
+            const bounds = row.getBoundingClientRect();
+            return side === "assistant"
+              ? messages.left - bounds.left
+              : bounds.right - messages.right;
+          }, role);
+          expect(inset).toBeLessThanOrEqual(4);
+        }
+        expect(await thread.locator(avatars).count()).toBeGreaterThan(0);
+      },
+    );
+  });
+
   it.each(["reduce", "no-preference"] as const)(
     "returns to the latest message after revealing a reply target with %s motion",
     async (reducedMotion) => {
@@ -99,7 +149,6 @@ suite.define(() => {
           const reply = thread.locator('[data-entry-id="note-77"] .chat-reply-attribution__target');
           const returnToLatest = async () => {
             await latest.click();
-            // The transcript can be idle while the smooth return is still queued.
             await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(1);
             await waitForChatScrollIdle(page);
             expect(await chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(1);
@@ -296,6 +345,98 @@ suite.define(() => {
     );
   });
 
+  it.each([true, false])(
+    "centers a single tool row on the avatar (reply line: %s)",
+    async (shared) => {
+      const key = `agent:main:dashboard:single-tool-row-${shared}`;
+      const messages = sequence([
+        ...(shared ? [message("earlier-prompt", "user", "Review the checklist.", peer)] : []),
+        message("edit-prompt", "user", "Fix the rule.", {
+          ...self,
+          idempotencyKey: "edit-run:user",
+        }),
+        message(
+          "edit-call",
+          "assistant",
+          "",
+          { runId: "edit-run" },
+          {
+            content: [
+              {
+                type: "toolCall",
+                id: "edit-rule",
+                name: "edit",
+                arguments: { path: "/repo/AGENTS.md", oldText: "old", newText: "new" },
+              },
+            ],
+          },
+        ),
+        message(
+          "edit-result",
+          "toolResult",
+          "Successfully replaced text.",
+          { runId: "edit-run" },
+          { toolName: "edit", toolCallId: "edit-rule" },
+        ),
+        message("edit-answer", "assistant", "The rule is fixed.", { runId: "edit-run" }),
+      ]);
+      await suite.withPage(
+        { viewport: { width: 1200, height: 900 }, locale: "en-US" },
+        async ({ page }) => {
+          await preparePage(page, key, messages, "light", shared);
+          const group = page.locator('.chat-group.assistant:has([data-entry-id="edit-answer"])');
+          await group.locator(".chat-tool-row").waitFor();
+          if (shared) {
+            await replyButton(group, "Replying to Alice Chen").waitFor();
+          }
+          const [above, below, offset] = await group.evaluate((element) => {
+            const text = (selector: string) => {
+              const node = element.querySelector(selector);
+              if (!node) {
+                return undefined;
+              }
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              return range.getClientRects()[0]!;
+            };
+            const center = (selector: string) => {
+              const box = element.querySelector(selector)!.getBoundingClientRect();
+              return box.top + box.height / 2;
+            };
+            const row = text(".chat-tool-row__verb")!;
+            const reply = text(".chat-reply-attribution__label-text");
+            return [
+              reply ? row.top - reply.bottom : undefined,
+              text('[data-entry-id="edit-answer"] .chat-text p')!.top - row.bottom,
+              center(".chat-tool-row") - center(".chat-avatar-slot"),
+            ];
+          });
+          expect(Math.abs(offset!)).toBeLessThanOrEqual(0.5);
+          if (shared) {
+            expect(Math.abs(below! - above!)).toBeLessThanOrEqual(1);
+          } else {
+            await page.setViewportSize({ width: 390, height: 844 });
+            await page.reload();
+            const toolRow = page.locator(
+              ".chat-virtual-row:not([data-prepared-row]) .chat-tool-row",
+            );
+            await expect
+              .poll(() =>
+                toolRow.evaluateAll(([tool]) => {
+                  if (!tool?.getClientRects().length) {
+                    return -Infinity;
+                  }
+                  const row = tool.closest(".chat-virtual-row")!;
+                  return tool.getBoundingClientRect().top - row.getBoundingClientRect().top;
+                }),
+              )
+              .toBeGreaterThanOrEqual(0);
+          }
+        },
+      );
+    },
+  );
+
   it.each(viewports)(
     "keeps participant actions owned by their message at $width px",
     async ({ width, height, touch, theme }) => {
@@ -355,14 +496,11 @@ suite.define(() => {
             ["peer-reply", reply, "The checklist is ready."],
             ["peer-last", last, "I checked the mobile controls too."],
           ] as const;
-          // Focus must reveal every native owner without a preceding hover/tap.
           for (const [id, bubble, content] of messages) {
             const action = await actionFor(bubble);
             const key = await bubble.getAttribute("data-message-id");
             await action.focus();
             await expectRevealed(action, key);
-            // Earlier message rows align to their bubble; the final group footer
-            // keeps its native metadata/action layout.
             if (!touch && id !== "peer-last") {
               const actionBounds = await action.boundingBox();
               const bubbleBounds = await bubble.boundingBox();
@@ -374,7 +512,6 @@ suite.define(() => {
               expect(
                 await action.evaluate((button) => {
                   const bounds = button.getBoundingClientRect();
-                  // The 44px tap area grows up from the button's bottom edge.
                   return [1, 43].map((offset) =>
                     button.contains(
                       document.elementFromPoint(
@@ -397,8 +534,6 @@ suite.define(() => {
             await page.mouse.move(0, 0);
           }
           await expect.poll(interactiveOwners).toEqual([]);
-          // Transfer directly between ordinary, reply-wrapped, and final bubbles.
-          // No intervening dismiss or action may reset the previous reveal.
           for (const [, bubble] of messages) {
             const action = await actionFor(bubble);
             const key = await bubble.getAttribute("data-message-id");

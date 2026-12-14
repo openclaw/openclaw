@@ -1,4 +1,3 @@
-import { SHORT_SESSION_ID_RE } from "@openclaw/session-url-contract";
 import type { SessionsResolveResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
@@ -60,30 +59,6 @@ export async function missingSessionRouteData(
   };
 }
 
-export function uniqueShortIdPrefix(
-  value: string,
-  candidates: readonly string[],
-  truncated: boolean,
-): string | null {
-  const uuid = value.toLowerCase().replaceAll("-", "");
-  if (!SHORT_SESSION_ID_RE.test(uuid)) {
-    return null;
-  }
-  if (truncated) {
-    return uuid;
-  }
-  const normalizedCandidates = candidates.map((candidate) =>
-    candidate.toLowerCase().replaceAll("-", ""),
-  );
-  for (let length = 8; length <= uuid.length; length += 1) {
-    const prefix = uuid.slice(0, length);
-    if (normalizedCandidates.filter((candidate) => candidate.startsWith(prefix)).length === 1) {
-      return prefix;
-    }
-  }
-  return uuid;
-}
-
 export async function querySessionReference(
   context: ApplicationContext,
   search: SessionReferenceSearch,
@@ -119,7 +94,6 @@ export async function querySessionReference(
           });
           return isCurrent() ? sessionReferenceResolution(result) : null;
         } catch (error) {
-          // Reconnects abandon old discovery; current failures belong to the route's error view.
           if (!isCurrent()) {
             return null;
           }

@@ -41,8 +41,6 @@ export async function applyNodeRepositoryCheckpoint(params: {
   signal?: AbortSignal;
 }): Promise<void> {
   params.signal?.throwIfAborted();
-  // Startup owns a fresh clone. A failed import is discarded on reprovisioning,
-  // so only this operation owns its in-memory apply journal.
   let journal: WorkerWorkspaceReconciliationJournal | undefined;
   const applied = await applyStagedWorkerWorkspace({
     root: params.workspaceDir,

@@ -3,7 +3,7 @@ import type { BrowserContext, Locator, Page } from "playwright";
 import { afterEach, expect, it } from "vitest";
 import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/scroll.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import {
   controlUiSessionUrl,
@@ -14,6 +14,7 @@ import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts
 import { chatThreadDistanceFromBottom, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { defineQuestionFooterTests } from "./question-footer.test-support.ts";
+import { defineQuestionMarkdownTests } from "./question-markdown.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Gateway question flow",
@@ -113,6 +114,7 @@ async function openQuestionPage(
   viewport = { height: 900, width: 1440 },
   hasTouch = false,
   extraSessions: GatewaySessionRow[] = [],
+  assistantMessage?: string,
 ) {
   const page = await newPage(viewport, hasTouch);
   const gateway = await installMockGateway(page, {
@@ -127,7 +129,16 @@ async function openQuestionPage(
       "sessions.patch",
       SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
     ],
-    historyMessages: historyMessages(),
+    historyMessages:
+      assistantMessage === undefined
+        ? historyMessages()
+        : [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: assistantMessage }],
+              timestamp: 1_750_000_011_000,
+            },
+          ],
     methodResponses: {
       "question.list": { questions: [] },
       [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
@@ -152,8 +163,6 @@ async function openQuestionPage(
         ],
       } satisfies SessionsListResult,
     },
-    // The handshake must advertise the genuine canonical main; the question
-    // lives in its own existing thread so the real sidebar can render its row.
     sessionKey: mainSessionKey,
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, questionSessionKey));
@@ -167,7 +176,6 @@ async function openQuestionPage(
     .locator(`[data-session-key="${questionSessionKey}"]`)
     .first()
     .waitFor({ state: compactMobileViewport ? "attached" : "visible" });
-  // The mounted chat and sidebar share one authoritative question hydration.
   await expect.poll(async () => (await gateway.getRequests("question.list")).length).toBe(1);
   return { gateway, page };
 }
@@ -248,6 +256,14 @@ suite.define(() => {
   afterEach(async () => {
     await context?.close().catch(() => {});
     context = undefined;
+  });
+
+  defineQuestionMarkdownTests({
+    suite,
+    openQuestionPage: (message) =>
+      openQuestionPage({ width: 1440, height: 1100 }, false, [], message),
+    questionRecord,
+    expectQuestionAttention,
   });
 
   it.each(["own", "child"] as const)(
@@ -337,7 +353,6 @@ suite.define(() => {
     await gateway.emitGatewayEvent("question.requested", request);
     await navigationDrawerToggle(page).tap();
     await expectQuestionAttention(page, request.questions[0]!.question);
-    // The drawer's initial focus move must finish before opening the tooltip.
     await page.locator(".shell-nav:focus, .shell-nav :focus").waitFor();
     const row = page.locator(`[data-session-key="${questionSessionKey}"]`).first();
     const shell = page.locator(".shell");
@@ -462,7 +477,6 @@ suite.define(() => {
         );
         await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
       }
-      // The answered question belongs to the child's transcript, not the parent's.
       await expectCount(
         page
           .getByRole("region", { name: "Chat", exact: true })
@@ -524,7 +538,6 @@ suite.define(() => {
     expect(await button(panel, "Submit").isDisabled()).toBe(true);
 
     await panel.getByRole("radio", { name: /I've completed this step/ }).click();
-    // Opening the link with Enter must not trigger the panel's Enter-to-submit shortcut.
     const keyboardPopup = await openExternalStep(page, () => link.press("Enter"));
     await keyboardPopup.close();
     await panel.waitFor();
@@ -802,8 +815,7 @@ suite.define(() => {
       suite.server.baseUrl,
     );
     await page.goto(documentUrl.toString());
-    const getRequest = await gateway.waitForRequest("question.get");
-    expect(getRequest.params).toEqual({ id: request.id });
+    expect((await gateway.waitForRequest("question.get")).params).toEqual({ id: request.id });
 
     const document = page.locator("openclaw-question-page");
     await document.waitFor();
@@ -828,7 +840,6 @@ suite.define(() => {
       secretStoreAllowedHosts: ["api.example.test"],
     });
     const outcomeHeading = document.getByRole("heading", { name: "Answered", exact: true });
-    await outcomeHeading.waitFor();
     await expectFocused(outcomeHeading);
     const promptLeft = await document
       .locator(".chat-question-summary__prompt")
@@ -844,7 +855,9 @@ suite.define(() => {
     expect(await page.title()).toBe("Answered — OpenClaw");
     expect(await document.textContent()).not.toContain(fakeSecret);
     expect(await document.textContent()).not.toContain("stored");
-    expect(new URL(page.url()).pathname).toBe(`/operator/ask/${request.id}`);
+    await document.getByRole("link", { name: "Open OpenClaw", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/operator/chat/main/question-proof");
+    await page.locator("openclaw-app-shell").waitFor();
   });
 
   it("keeps the file field and question actions inside the phone panel before and after selection", async () => {

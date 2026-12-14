@@ -15,6 +15,10 @@ and a link back to the card's task, run, and Control UI session. A separate
 **Sessions board** groups existing sessions into editable columns using rules over
 Gateway-owned facts.
 
+Workboard shows session names when available, while **Technical details** keeps
+session keys for troubleshooting. A linked session stays on its card after the
+session is archived.
+
 Workboard is intentionally small: it tracks local operating work for one
 OpenClaw Gateway. It is not a replacement for GitHub Issues, Linear, Jira, or
 other team project management systems.
@@ -85,17 +89,22 @@ Sidebar labels use the board name; boards with the same name include their kind
 in parentheses, such as **Planning (Cards)** and **Planning (Sessions)**.
 Boards you create in the Control UI are pinned in the sidebar immediately.
 Right-click a board, or focus its link and press **Shift+F10** or the context-menu
-key, to **Pin to sidebar**, **Unpin from sidebar**, or **Delete board…**.
-Deleting asks for confirmation naming the board and requires write access.
-The default board and boards that still contain cards cannot be deleted.
-Deleting the open board returns to the Workboard root page. You can also use
-**Customize** to manage pins; removed pins stay removed.
+key, to **Pin to sidebar** or **Unpin from sidebar**. With write access, the menu
+also offers **Delete board…** for boards with no active or archived cards, including
+the default board. The confirmation names the board. Deleting the open board opens
+the first remaining unarchived board, or **All boards** if none remain.
+You can also use **Customize** to manage pins; removed pins stay removed.
 Pinned boards remain available as top-level entries when you leave Workboard,
 and you can drag them to reorder them.
 
 Choose **New board**, then **Cards** (the default) or **Sessions**. A Sessions
 board starts with the columns described below. A board's kind is permanent;
 create another board to use the other kind. Existing boards remain Cards boards.
+
+On a Cards board, **Archive card** removes the card from the active view immediately.
+To restore it, turn on **Filters → Show archived**, open the card menu, and choose
+**Restore from archive**. If the change fails, the board shows the error and the
+card returns to its prior filter membership.
 
 Use **Edit board** to change a board's name, icon, and color. **Reset to default**
 clears the icon and color when you save; canceling leaves the saved board unchanged.
@@ -223,9 +232,10 @@ required to match. Values within a field are alternatives. Column names
 and descriptions help people understand the board; `match` rules decide placement.
 
 Drag a session into another column, or ask the Board agent to move it, to pin
-its placement. Pins remain in effect when session facts change. If a pinned
-column is removed, the board applies its rules again. Tile tooltips distinguish
-**by rule** and **pinned**.
+its placement. When you drag a tile, it appears in the destination with **Moving…**
+while the Gateway saves the pin. If the move is rejected, the board shows the
+last confirmed placement and the error. Pins remain in effect when session
+facts change. If a pinned column is removed, the board applies its rules again.
 
 Facts update live from session changes, with automatic board rereads at most once
 every five seconds. Card-only changes do not reload Sessions boards, and category-only
@@ -350,7 +360,8 @@ Labels after the 12th distinct one are ignored without being checked, so an over
 position does not cause an error.
 When creating cards (for example with `workboard_create`), `parents` (card ids, up to 120 characters
 each) and `skills` (up to 80 characters each) accept at most 20 distinct entries; more
-are rejected.
+are rejected. You can use the full ID or a unique prefix for each parent. If a prefix
+matches more than one card, use a longer prefix or the full ID.
 
 Cards also carry compact metadata:
 
@@ -406,11 +417,15 @@ between page requests.
 When more than one board exists, the toolbar includes a **Board** filter backed
 by persisted board metadata rather than only the currently visible cards. Empty
 and archived boards therefore remain selectable. Cards without an explicit
-board id belong to the primary `default` board. Each board has a primary
+board id belong to the `default` board. It appears only while it has cards
+or saved board metadata. Each board has a primary
 `/workboard/<boardId>` page that can be bookmarked, shared, or pinned in the
 sidebar. The previously shipped `/workboard?board=<boardId>` form remains a
 compatibility alias and redirects to that page while preserving other query
-parameters. Choosing **All boards** returns to `/workboard`.
+parameters. If a link points to an unavailable board, its address stays in place.
+Choose **View all boards** to open `/workboard`. Opening a card adds it to the
+page address, so reloading returns to its details if it is still visible.
+Closing the details removes the card from the address without clearing other filters.
 
 A board can store an `automationJobId` reference to the automation job that
 owns its AI-categorization prompt, model, schedule, and run history. The board
@@ -424,7 +439,10 @@ still active, the lifecycle sweep nudges the automation when it records the term
 outcome. The automation's schedule remains the backstop. Disabled and auto-disabled
 automations are never nudged. Deleting
 the board does not delete or otherwise mutate the
-operator-owned automation job.
+operator-owned automation job. To remove just the link, open **Edit board**,
+select **Unlink** beside the automation's name, and save. With
+`workboard.boards.upsert`, send `"automationJobId": null` to unlink; omitting
+the field keeps the link. The automation keeps its own schedule.
 
 Cards are stored in the plugin's own Gateway state and move with the rest of
 that Gateway's OpenClaw state (see [Storage](#storage)).
@@ -628,8 +646,8 @@ target worker must use a writable, non-shared Docker sandbox for that exact
 workspace, without elevated execution, persisted host/node exec overrides, or
 unclassified plugin and MCP tools. Workboard enumerates its registered tools
 instead of trusting a `workboard_*` prefix, and dispatch refuses a hot Docker
-container whose live mount/config hash is stale. Dispatch reports the
-incompatible target policy instead of starting a less-confined worker.
+container whose live mount/config hash is stale. Dispatch reports incompatible
+target policy before claiming the card; see [Worker selection](/plugins/workboard#worker-selection).
 Full-host dispatch may target other local checkouts and keeps normal managed-
 worktree setup.
 
@@ -660,6 +678,29 @@ back to the same worker lane instead of creating unrelated sessions:
 - Assigned cards: `agent:<agentId>:subagent:workboard-<boardId>-<cardId>`
 - Unassigned cards: `subagent:workboard-<boardId>-<cardId>` (Gateway resolves
   the configured default agent)
+
+If workspace checks or target policy refuse a ready card before claim, the
+card stays `ready` and unclaimed. The refusal does not use a retry or add a
+worker-log entry. Check that pass's `startFailures` in
+`openclaw workboard dispatch --json` for each reason; the Control UI summary
+shows the failure count and the first reason. The card can be tried again on a
+later pass if ordering and capacity allow it.
+
+An unarchived card with an assigned agent can show `stranded_ready` after more
+than an hour unchanged in `ready`. This generic waiting diagnostic does not
+give the refusal reason.
+
+For a workspace error, select a workspace that meets the checks above, or
+re-save an older card's workspace if the error says its authority is unknown.
+For a target policy error, check the agent's effective policy with
+[sandbox explain](/cli/sandbox), then choose or configure a compatible sandboxed
+target. If the error points to stale Docker settings, recreate the affected
+sandbox. To pause scheduled dispatch for the card, archive the card and restore
+it after the fix.
+
+An archived worker session is a separate pre-claim refusal: dispatch also
+attempts to write recovery guidance to the card's worker log, without using a
+retry. Restore the worker session to continue it.
 
 If a worker cannot be started after a card is claimed, Workboard blocks the
 card, clears the claim, records the run-start failure, and appends a worker
@@ -738,10 +779,14 @@ Capture keeps the destination board selected when you start the action. It
 reloads an inactive board's cards before reusing one, restores an archived
 exact match, and never infers session ownership from a provisional link.
 
-Captured sessions show **Open Workboard card** and a linked-card chip. Both use
-the same card state, including after a browser reload. Opening a card outside
+Sessions with a linked card show its title and status in the session header.
+Select the chip to open that card’s details on its board, or open its link in
+a new tab. A board link without a card still opens the board. Opening a card outside
 the current agent filter switches the board to **All agents** without changing
 the selected chat agent.
+
+When a card link shows **Card unavailable**, its address stays in place. Choose
+**View board** to open the board without the card link.
 
 Opening a card loads its linked session details independently of the sidebar's
 agent filter and pagination. While details are loading or unavailable, the

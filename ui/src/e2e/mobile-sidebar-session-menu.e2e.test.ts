@@ -173,7 +173,6 @@ async function expectTwoLineTitleSpace(
         expect(await box(badge)).toEqual(restingBadge);
         if (pointer === "fine") {
           const gap = actions.x - title.x - title.width;
-          // Actions sit 2px inside the resting title edge, centered on the trailing column.
           expect(resting.width - title.width).toBeCloseTo(actions.width + gap + 2, 0);
         }
       }
@@ -252,7 +251,6 @@ async function expectTwoLineTitleSpace(
   );
 }
 
-// Coarse pointers that can hover activate both shipped media-query branches.
 const hybridSuite = createControlUiE2eSuite({
   name: "Control UI two-line sidebar titles with a hovering coarse pointer",
   browserLaunchOptions: {
@@ -411,7 +409,6 @@ suite.define(() => {
             { id: "reports", pluginId: "reports", label: "Reports", icon: "chartBar" },
           ],
         });
-        // Bind the UI to the same Gateway origin as the seeded preferences.
         await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
         await page.addInitScript(
           ({ key, gatewayUrl, railShortcuts }) => {
@@ -437,7 +434,6 @@ suite.define(() => {
         await plugin.locator(".nav-item__icon").waitFor();
         await group.locator(".sidebar-recent-session").waitFor();
         await session.waitFor();
-        // Rail pins are flat navigation refs; sessions and their actions stay in Sessions.
         expect(await rail.locator(".sidebar-recent-session").count()).toBe(0);
         for (const width of [320, 390, 768]) {
           await page.setViewportSize({ width, height: 844 });
@@ -547,11 +543,9 @@ suite.define(() => {
         const titleWidth = () => widthOf(title);
         const restingWidth = await titleWidth();
         await page.mouse.move(389, 649);
-        // Keep the drawer increase modest; reclaim reading space inside its rows.
         const drawerBox = await page.locator(".shell-nav").boundingBox();
         expect(drawerBox?.width).toBeGreaterThanOrEqual(330);
         expect(drawerBox?.width).toBeLessThanOrEqual(336);
-        // Reserve one 36px menu target without starving the title beside the rail.
         expect(restingWidth).toBeGreaterThanOrEqual(180);
         const plainRow = page.locator(`[data-session-key="${plainKey}"]`);
         const plainTitle = part(plainRow, "name");
@@ -571,7 +565,6 @@ suite.define(() => {
         expect(await row.locator("[data-sidebar-session-pin]").isVisible()).toBe(false);
         expect(await row.locator("[data-sidebar-session-archive]").isVisible()).toBe(false);
         const menuButton = row.locator("[data-sidebar-session-menu]");
-        // Allow only roundoff from the drawer's translated box coordinates.
         await expectSessionGeometry(row, true);
         const toolbarGlyph = await box(
           page.locator(".sidebar-session-toolbar .sidebar-new-session svg"),
@@ -584,7 +577,6 @@ suite.define(() => {
           const target = await box(glyph);
           expect(Math.abs(target.x + target.width / 2 - toolbarCenter)).toBeLessThanOrEqual(1);
         }
-        // Empty metadata must not reserve a second row just for the menu.
         expect((await box(plainRow)).height).toBeCloseTo(44, 1);
         expect(
           await plainTitle.evaluate((element) => ({
@@ -619,7 +611,12 @@ suite.define(() => {
         });
         expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
         expect(scroll.scrollTop).toBeGreaterThan(0);
-        expectVerticalBounds(await box(back), menuBox);
+        const backBox = await box(back);
+        expectVerticalBounds(backBox, menuBox);
+        if (pointer === "coarse") {
+          await page.touchscreen.tap(backBox.x + backBox.width / 2, backBox.y + backBox.height / 2);
+          await expect.poll(() => menuItem(page, "Move to group").isVisible()).toBe(true);
+        }
       });
     },
   );

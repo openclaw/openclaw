@@ -39,7 +39,6 @@ export function summarizeScriptCoverage(entry: {
   return { loadedBytes, executedBytes, unusedBytes: loadedBytes - executedBytes };
 }
 
-/** Resource Timing includes completed modulepreloads, even without V8 coverage. */
 export function summarizeJavaScriptResources(
   resources: readonly {
     url: string;
@@ -84,7 +83,6 @@ export type ColdLoadTraceEvent = {
   };
 };
 
-/** CDP leaves trace dictionaries untyped; raw captures retain their other fields. */
 export function prepareColdLoadTraceEvent(value: unknown): ColdLoadTraceEvent {
   const event = asRecord(value);
   if (
@@ -164,7 +162,6 @@ export async function mapColdLoadCpuProfile(
       if (!url || frame.lineNumber < 0) {
         return node;
       }
-      // Preview also serves relative entry assets beneath the deep-link path.
       const assetStart = url.pathname.lastIndexOf(base.pathname);
       const relative = decodeURIComponent(url.pathname.slice(assetStart + base.pathname.length));
       const file = path.resolve(directory, relative);
@@ -204,14 +201,12 @@ export async function mapColdLoadCpuProfile(
         return node;
       }
       mappedFrames += 1;
-      // Node's SourceMapping declarations omit the optional decoded name.
       const name = asRecord(origin)?.name;
       const source = origin.originalSource;
       return {
         ...node,
         callFrame: {
           functionName: typeof name === "string" && name ? name : frame.functionName,
-          // Resolve map-relative paths before comparing functions across build directories.
           url:
             URL.canParse(source) && !path.isAbsolute(source)
               ? source
@@ -244,7 +239,6 @@ function unionDuration(intervals: readonly Pick<Interval, "start" | "end">[]): n
   return total;
 }
 
-/** Coarse V8 parse/compile spans in the capture; not an exhaustive compiler profile. */
 function summarizeCompilationTrace(
   events: readonly ColdLoadTraceEvent[],
   renderer: { pid: number; tid: number },
@@ -259,7 +253,6 @@ function summarizeCompilationTrace(
   const names = new Map<string, number>();
   const stacks = new Map<number, ColdLoadTraceEvent[]>();
   const add = (event: ColdLoadTraceEvent, finish: number, cpuFinish?: number) => {
-    // Exclude JSON parsing and compile-wait spans, which are not compiler work.
     if (
       !event.name ||
       !/^(?:v8\.compile(?:Module)?|v8\.parseOnBackground|v8\.deserializeOnBackground|V8\.(?:Compile|Parse(?:Program|Function|Lazy)|DeserializeCode))/u.test(
@@ -273,7 +266,6 @@ function summarizeCompilationTrace(
     if (wall.end <= wall.start) {
       return;
     }
-    // Thread clocks cannot be clipped proportionally to wall time on a loaded host.
     const cpu =
       event.ts >= start && finish <= end && event.tts !== undefined && cpuFinish !== undefined
         ? { start: event.tts, end: cpuFinish }
@@ -307,7 +299,6 @@ function summarizeCompilationTrace(
     const threads = [...new Set(selected.map((interval) => interval.tid))];
     return {
       events: selected.length,
-      // Union nested events per thread; parallel threads contribute independent work.
       wallMs:
         threads.reduce(
           (total, thread) =>
@@ -467,7 +458,6 @@ export function summarizeCpuProfile(
       return { id, timestamp };
     })
     .toSorted((left, right) => left.timestamp - right.timestamp);
-  // Chrome can report native/JS samples out of order; signed deltas retain their timestamps.
   const nodes = new Map(profile.nodes.map((node) => [node.id, node.callFrame]));
   const parents = new Map<number, number>(
     profile.nodes.flatMap((node) => (node.children ?? []).map((child) => [child, node.id])),
@@ -509,7 +499,6 @@ export function summarizeCpuProfile(
     let ancestor: number | undefined = sample.id;
     while (ancestor !== undefined) {
       if (solidFlushIds.has(ancestor)) {
-        // Count each sample once even when flush calls are nested.
         solidFlushInclusiveMs += selfMs;
         break;
       }
@@ -589,7 +578,6 @@ export function summarizeCpuProfile(
     sampledMs,
     idleMs,
     outOfOrderSamples,
-    // Bundled/minified frames need the runner's source-map-informed matcher.
     solidFlushSelfMs: solidFlushIds.size ? solidFlushSelfMs : null,
     solidFlushInclusiveMs: solidFlushIds.size ? solidFlushInclusiveMs : null,
     hotspots: [...totals.values()]

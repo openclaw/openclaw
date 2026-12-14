@@ -1,15 +1,3 @@
-// Real SQLite model-context owner, with synthetic user/tool turns and bounded reads.
-// node --import ./scripts/tsx.mjs scripts/perf/transcript-model-context-measure.ts \
-//   --output .local/context-candidate --mode timing --iterations 2000
-// Add --owner-file .local/context-base.ts to substitute the exact baseline owner.
-// Run timing and allocation separately, counterbalancing base/candidate order.
-// --sessions 1 measures a warm navigation cache; the default 16 rotates transcripts.
-// Compacted identity history: --compacted-prefix-turns 4000 --turns 20 --sessions 2
-//   --result-bytes 32768 --iterations 10 --warmups 2
-// Optional logical SQLite reads: --vfs-probe <compiled transcript-active-facts-vfs.c library>.
-// Probe runs clear the SQLite page cache per call; measure timing/allocation separately.
-// Acceptance: identical event bytes/counts, less allocation, no material CPU regression.
-// This is owner evidence, not a whole-Gateway load test. Fixture setup is excluded.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -27,7 +15,6 @@ import type { TranscriptEvent } from "../../src/config/sessions/session-accessor
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
-// Exercise dispatch's worker reader with the same host-owned SQLite write receipts.
 if (isMainThread) {
   const { runPerfSqliteWorker } = await import("../lib/perf-sqlite-worker.ts");
   await runPerfSqliteWorker(new URL(import.meta.url), process.argv.slice(2));

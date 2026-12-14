@@ -1,6 +1,10 @@
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import { WizardSession } from "../../wizard/session.js";
-import { isWizardSessionUnwatched, noteWizardReader } from "../server-wizard-sessions.js";
+import {
+  isWizardSessionUnwatched,
+  keepWizardTerminalResult,
+  noteWizardReader,
+} from "../server-wizard-sessions.js";
 import {
   createAdmittedWizardSession,
   startGatewayWizard,
@@ -23,6 +27,7 @@ type SetupActivation = Pick<
   | "workspace"
   | "nativeSessionCatalogsEnabled"
   | "selectModel"
+  | "requireUnconfiguredPrimary"
 >;
 type AuthWizardRequest = {
   ownerKey: string;
@@ -36,12 +41,6 @@ const authWizardRequests = new WeakMap<
   AuthWizardRequest
 >();
 
-/**
- * A provider sign-in outlives its socket, so the user can come back to it. A new
- * sign-in replaces it when it is the same owner's, or when the connection that last
- * started or read it is gone; otherwise an abandoned tab would hold setup admission
- * until its timeout.
- */
 export async function admitProviderSignIn(
   params: {
     sessionId: string;
@@ -64,7 +63,6 @@ export async function admitProviderSignIn(
     return undefined;
   }
   if (previous) {
-    // Concurrent retries receive busy; one replacement owns cancellation and cleanup.
     previous.pending = true;
     try {
       const predecessor = await previous.session;
@@ -97,6 +95,7 @@ export async function admitProviderSignIn(
     if (session) {
       request.started = session;
       noteWizardReader(session, params.starter);
+      keepWizardTerminalResult(session);
       void whenAdmittedWizardSessionSettled(session).then(release, release);
     } else {
       release();
@@ -137,21 +136,21 @@ export async function startSetupActivationWizard(params: {
       : {}),
     createSession: (assertCurrent) =>
       new WizardSession(
-        (prompter, signal, runnerSession) =>
-          runSetupActivation({
+        async (prompter, signal, runnerSession) => {
+          await runSetupActivation({
             activation: params.activation,
             isLocalClient: params.isLocalClient,
             prompter,
             signal,
             runnerSession,
             assertCurrent,
-          }),
+          });
+        },
         { timeoutMs: params.timeoutMs },
       ),
   });
 }
 
-/** Runs one setup activation in a wizard session and records the live-verified model. */
 export async function runSetupActivation(params: {
   activation: SetupActivation;
   isLocalClient?: boolean;
@@ -159,7 +158,7 @@ export async function runSetupActivation(params: {
   signal: AbortSignal;
   runnerSession: WizardSession;
   assertCurrent: () => void;
-}): Promise<void> {
+}): Promise<string> {
   const { prompter, signal, runnerSession, assertCurrent } = params;
   const result = await activateGatewaySetupInference({
     ...params.activation,
@@ -186,10 +185,13 @@ export async function runSetupActivation(params: {
   signal.throwIfAborted();
   if (!result.ok) {
     if (result.disposition === "rejected-before-promotion") {
-      runnerSession.setActivationRejection({
-        disposition: result.disposition,
-        status: result.status,
-      });
+      runnerSession.setActivationRejection(
+        {
+          disposition: result.disposition,
+          status: result.status,
+        },
+        result.activationRecovery,
+      );
     }
     throw new Error(result.error);
   }
@@ -199,4 +201,5 @@ export async function runSetupActivation(params: {
     ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
     ...(result.gatewayRestartRequired ? { gatewayRestartRequired: true } : {}),
   });
+  return result.modelRef;
 }

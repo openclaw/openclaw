@@ -1,4 +1,5 @@
 #if os(iOS)
+import AuthenticationServices
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
@@ -186,7 +187,28 @@ struct ChatModelAccountPage: View {
             }
         }
         .accessibilityIdentifier("model-auth-account")
+        .modifier(ChatSafeAreaBar(edge: .bottom) { self.removeBar })
         .task { await self.owner.open(self.viewModel) }
+    }
+
+    @ViewBuilder
+    private var removeBar: some View {
+        if let removal = self.removal {
+            removal
+        }
+    }
+
+    private var removal: ChatRemoveProviderSignIn? {
+        guard case let .ready(model) = self.owner.phase, let status = model.authStatus,
+              let account = ChatModelAccountGroups(
+                  status: status,
+                  failedProviders: chatModelFailedProviders(self.viewModel)).account(self.accountID),
+              chatModelRunningSignInStep(model, account: account) == nil
+        else { return nil }
+        let removable = account.profiles.enumerated()
+            .filter { model.canRemoveSignIn(provider: account.id, profileID: $0.element.profileId) }
+            .map { ChatRemoveProviderSignIn.Removable(index: $0.offset, profile: $0.element) }
+        return removable.isEmpty ? nil : ChatRemoveProviderSignIn(model: model, account: account, removable: removable)
     }
 
     private var title: String {
@@ -225,6 +247,14 @@ struct ChatModelAccountPage: View {
     }
 }
 
+/// The step of the sign-in started on this page, while it runs.
+@MainActor
+private func chatModelRunningSignInStep(_ model: ChatModelSignInModel, account: ChatModelAccount) -> WizardStep? {
+    guard let attempt = model.attempt, account.options.contains(attempt), model.sessionID != nil
+    else { return nil }
+    return model.step ?? WizardStep.starting
+}
+
 private struct ChatModelAccountSections: View {
     let model: ChatModelSignInModel
     let account: ChatModelAccount
@@ -250,20 +280,11 @@ private struct ChatModelAccountSections: View {
         }
         if self.runningStep == nil {
             ChatProviderCatalogSection(accountID: self.account.id, viewModel: self.viewModel)
-            ForEach(Array(self.account.profiles.enumerated()), id: \.element.profileId) { index, profile in
-                if self.model.canRemoveSignIn(provider: self.account.id, profileID: profile.profileId) {
-                    ChatRemoveProviderSignIn(model: self.model, account: self.account, profile: profile, index: index)
-                }
-            }
         }
     }
 
-    /// The step of the sign-in started on this page, while it runs.
     private var runningStep: WizardStep? {
-        guard let attempt = self.model.attempt, self.account.options.contains(attempt),
-              self.model.sessionID != nil
-        else { return nil }
-        return self.model.step ?? WizardStep.starting
+        chatModelRunningSignInStep(self.model, account: self.account)
     }
 
     private var options: some View {
@@ -308,11 +329,6 @@ private struct ChatModelAccountSections: View {
             if !self.model.canStartSignIn {
                 Text("You need administrator access to sign in from here.")
                     .font(OpenClawChatTypography.settingsFootnote)
-            } else if self.account.isSignedIn,
-                      self.account.options.contains(where: { $0.kind == "oauth" || $0.kind == "device-code" })
-            {
-                Text("Sign in again, or choose another account on the provider’s sign-in page.")
-                    .font(OpenClawChatTypography.settingsFootnote)
             }
             if let problem, let attempt {
                 ChatModelSignInProblem(text: problem) {
@@ -335,12 +351,16 @@ private struct ChatModelSignInStepSection: View {
     let providerName: String
     let onNeedsRoom: () -> Void
     @FocusState private var fieldFocused: Bool
+    @State private var loopback: ChatModelSignInLoopback?
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         @Bindable var model = self.model
+        let redirect = ChatModelSignInModel.loopbackRedirect(of: self.step, authChoice: self.model.attempt?.id)
         let answers = wizardStepExecutor(self.step) != "gateway" && self.step.id != WizardStep.starting.id
         Section {
-            if let message = self.step.message?.trimmedNonEmpty {
+            if redirect == nil, let message = self.step.message?.trimmedNonEmpty {
                 Text(verbatim: message)
                     .font(OpenClawChatTypography.settingsBody)
                     .textSelection(.enabled)
@@ -359,15 +379,28 @@ private struct ChatModelSignInStepSection: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("model-auth-device-code")
             }
-            if let rawURL = self.step.externalurl, let url = URL(string: rawURL),
-               url.scheme == "https" || url.scheme == "http", url.host != nil
+            if let redirect {
+                Button {
+                    Task { await self.signIn(redirect) }
+                } label: {
+                    self.openSignInPageLabel
+                }
+                .disabled(self.loopback != nil)
+                .accessibilityIdentifier("model-auth-external-url")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(ChatModelAccountsCopy.pasteFallback)
+                        .font(OpenClawChatTypography.settingsFootnote)
+                        .foregroundStyle(.secondary)
+                    Link(destination: redirect.url) {
+                        Text(ChatModelAccountsCopy.openInBrowser).font(OpenClawChatTypography.settingsFootnote)
+                    }
+                    .accessibilityIdentifier("model-auth-browser-fallback")
+                }
+            } else if let rawURL = self.step.externalurl, let url = URL(string: rawURL),
+                      url.scheme == "https" || url.scheme == "http", url.host != nil
             {
                 Link(destination: url) {
-                    HStack {
-                        Text(ChatModelAccountsCopy.openSignInPage).font(OpenClawChatTypography.settingsBody)
-                        Spacer(minLength: 8)
-                        Image(systemName: "arrow.up.forward").foregroundStyle(.secondary)
-                    }
+                    self.openSignInPageLabel
                 }
                 .accessibilityIdentifier("model-auth-external-url")
             }
@@ -404,6 +437,42 @@ private struct ChatModelSignInStepSection: View {
         }
         .onChange(of: self.fieldFocused) { _, focused in
             if focused { self.onNeedsRoom() }
+        }
+        .onChange(of: self.step.id) { self.loopback?.stop() }
+        .onDisappear { self.loopback?.stop() }
+    }
+
+    private var openSignInPageLabel: some View {
+        HStack {
+            Text(ChatModelAccountsCopy.openSignInPage).font(OpenClawChatTypography.settingsBody)
+            Spacer(minLength: 8)
+            Image(systemName: "arrow.up.forward").foregroundStyle(.secondary)
+        }
+    }
+
+    private func signIn(_ redirect: ChatModelSignInLoopback.Redirect) async {
+        let stepID = self.step.id
+        guard let loopback = try? ChatModelSignInLoopback(redirect) else {
+            self.openURL(redirect.url)
+            return
+        }
+        self.loopback = loopback
+        defer { self.loopback = nil }
+        do {
+            try await loopback.start()
+        } catch {
+            // Another app holds the port: the page opens as a plain link and its address is pasted.
+            self.openURL(redirect.url)
+            return
+        }
+        // Closing the sign-in sheet throws; the step stays, ready to open the page again or take a paste.
+        _ = try? await self.webAuthenticationSession.authenticate(
+            using: redirect.url,
+            callback: .customScheme(ChatModelSignInLoopback.callbackScheme),
+            additionalHeaderFields: [:])
+        loopback.stop()
+        if let answer = loopback.redirect {
+            await self.model.answerRedirect(answer, stepID: stepID)
         }
     }
 
@@ -447,6 +516,7 @@ private struct ChatModelSignInStepSection: View {
             Toggle(isOn: model.confirmation) {
                 Text(ChatModelAccountsCopy.confirm).font(OpenClawChatTypography.settingsBody)
             }
+            .tint(OpenClawChatTheme.switchOn)
         case "select":
             Picker(selection: model.selection) {
                 ForEach(Array(parseWizardOptions(self.step.options).enumerated()), id: \.offset) { index, option in
@@ -606,6 +676,14 @@ enum ChatModelAccountsCopy {
 
     static var openSignInPage: String {
         String(localized: "Open sign-in page")
+    }
+
+    static var openInBrowser: String {
+        String(localized: "Open in browser")
+    }
+
+    static var pasteFallback: String {
+        String(localized: "If sign-in doesn’t finish, paste the address from your browser.")
     }
 
     static var continueTitle: String {

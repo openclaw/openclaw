@@ -74,7 +74,6 @@ export function normalizeTelegramDeliveryPin(params: Record<string, unknown>) {
   } as const;
 }
 
-/** Telegram effects take a numeric Bot API id and apply only to known private chats. */
 export function readTelegramMessageEffectId(params: Record<string, unknown>, to: string) {
   const effectId = readStringParam(params, "effectId") ?? readStringParam(params, "effect");
   if (

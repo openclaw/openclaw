@@ -1,6 +1,3 @@
-// Real Gateway, graceful SIGTERM, forty owned interrupted turns, public cron arrivals.
-// node --import ./scripts/tsx.mjs scripts/perf/restart-lane-flood-measure.ts \
-//   --checkout <built-checkout> --output <new.json> [--fixture <synthetic-fixture>]
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";

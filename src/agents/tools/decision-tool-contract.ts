@@ -8,14 +8,11 @@ import type { DecisionBatchV2 } from "../../decisions/types-v2.js";
 import { isPlainDecisionRecord } from "../../decisions/validation-common.js";
 import { textResult } from "./tool-results.js";
 
-/** Validate before traversing the rubric; null means the shared resource guard rejected it. */
 export function parseDecisionEvaluateInput(value: unknown): DecisionBatchV2 | null {
   try {
     if (isProxy(value) || !isPlainDecisionRecord(value)) {
       throw new Error("Unexpected decision argument");
     }
-    // Inspect data descriptors before stripping the tool-only discriminator.
-    // Getters, proxies and hidden arguments must not run or disappear before validation.
     const descriptors = Object.getOwnPropertyDescriptors(value);
     if (
       Reflect.ownKeys(descriptors).some(
@@ -43,13 +40,11 @@ export function parseDecisionEvaluateInput(value: unknown): DecisionBatchV2 | nu
   }
 }
 
-/** Identify the complete admitted rubric without including evidence in provenance. */
 export function rubricVersion(batch: DecisionBatchV2): string {
   const canonical = JSON.stringify(canonicalize(batch.questions));
   return `decision-v1-${createHash("sha256").update(canonical).digest("hex").slice(0, 24)}`;
 }
 
-// Validation bounds recursion before canonicalization and preserves array order.
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(canonicalize);
@@ -64,7 +59,6 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
-/** Describe only declared provider limits; missing metadata never means unlimited. */
 export function capabilityGuidance(capabilities: ModelDecisionCapabilities): string {
   const questionTypes = (["boolean", "choice", "score", "sort", "tags", "box"] as const).filter(
     (kind) => capabilities.questions?.[kind],
@@ -143,7 +137,6 @@ const unavailableGuidance: Record<
     "The evaluation exceeded its deadline. Shorten the input or ask the operator to check provider performance.",
 };
 
-/** Preserve provider values and provenance; diagnostics contain only bounded local facts. */
 export function decisionToolResult(
   outcome: DecisionOutcomeV2,
   capabilities?: ModelDecisionCapabilities,

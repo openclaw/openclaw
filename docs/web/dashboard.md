@@ -37,7 +37,7 @@ The Control UI is an **admin surface** (chat, config, exec approvals). Do not ex
 - Re-open or repair a browser anytime: `openclaw dashboard`. It copies/opens a single-use pairing link
   that grants administrator access to that exact signed browser, including recovery from a previously
   limited credential, without granting blanket remote auto-approval.
-- If clipboard and browser delivery both fail, run `openclaw dashboard --json` on the Gateway host
+- If clipboard and browser delivery both fail, run `openclaw dashboard --json --browser-only` on the Gateway host
   and open its short-lived `browserUrl` within ten minutes. Treat the URL and JSON output as credentials;
   do not share them in logs or support requests. Interactive logs print only the clean dashboard URL.
 - A clean URL or SSH tunnel gives network access, not browser pairing or Gateway authentication.
@@ -75,7 +75,7 @@ pairing failures, and rejected credentials do not trigger this recovery.
 
 This endpoint belongs to the deployment's authenticated proxy or handoff service. OpenClaw
 does not expose an unauthenticated credential issuer. The service must independently verify
-the browser's identity and authorization before using the host's `openclaw dashboard --json`
+the browser's identity and authorization before using the host's `openclaw dashboard --json --browser-only`
 handoff. Return only its single-use browser credential:
 
 ```json

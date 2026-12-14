@@ -56,6 +56,49 @@ const routeMedia = (page: Page) =>
   );
 
 suite.define(() => {
+  it("opens a remote dropdown at the tapped point and applies the tapped option", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        reducedMotion: "reduce",
+      },
+      async ({ page }) => {
+        const tab = makeTab("survey", "Field survey", "https://survey.invalid/");
+        const options = ["April", "May"].map((label, index) => ({
+          label,
+          index,
+          selected: index === 0,
+        }));
+        const click = { kind: "clickCoords", x: 25, y: 25 };
+        const choice = { kind: "selectOption", menuId: "month", index: 1 };
+        await routeMedia(page);
+        const gateway = await installMockGateway(page, {
+          featureMethods: [...defaultControlUiFeatureMethods, "browser.request"],
+          methodResponses: browserResponses(
+            browserCase(
+              "/operator/input",
+              { sent: 1, selectMenu: { id: "month", options } },
+              { body: { targetId: tab.targetId, inputs: [click] } },
+            ),
+            ...browserCases(tab, { ...tab, path: "/fixture/survey.png" }),
+          ),
+        });
+        await page.goto(`${suite.server.baseUrl}chat/main`);
+        await openChatSidePanelType(page, "Browser");
+        const preview = page.locator(".bp-input:visible");
+        const rect = (await preview.boundingBox())!;
+        await preview.tap({ position: { x: rect.width / 4, y: rect.height / 4 } });
+        await page.getByRole("option", { name: "May" }).tap();
+        await gateway.waitForRequest("browser.request", {
+          match: { path: "/operator/input", body: { targetId: tab.targetId, inputs: [choice] } },
+        });
+        expect(await page.getByRole("listbox").count()).toBe(0);
+      },
+    );
+  });
+
   it("cancels a phone address edit before closing the Browser panel", async () => {
     await suite.withPage(
       {
@@ -459,7 +502,6 @@ suite.define(() => {
           }
           const liveTurn = page.locator(`.chat-group[data-chat-row-key*="${runId}"]`);
           const expectToolOutput = async (toolCallId: string, text: string) => {
-            // Share one deadline; Playwright treats a zero timeout as unlimited.
             const deadline = performance.now() + 15_000;
             const remainingTimeout = () => {
               const remaining = deadline - performance.now();
@@ -468,7 +510,6 @@ suite.define(() => {
               }
               return { timeout: remaining };
             };
-            // Rows can regroup and unmount; act through this run's exact tool identity.
             const tool = liveTurn.locator(`[data-message-id^="tool:assistant:${toolCallId}:"]`);
             const activity = liveTurn.locator(".chat-activity-group__summary");
             await activity.waitFor(remainingTimeout());
@@ -509,7 +550,6 @@ suite.define(() => {
             expect(requestPath(request)).not.toBe("/tabs/focus");
           }
 
-          // The same live transport must still carry actionable browser results.
           await emitResult("browser-control", "browser", "Browser control output", {
             browserTab: {
               target: "host",

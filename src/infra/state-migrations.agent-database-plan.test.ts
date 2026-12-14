@@ -5,13 +5,22 @@ import { makeTempDir } from "../../test/helpers/temp-dir.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { MEDIA_ROWS_MIGRATION_META_KEY } from "../state/openclaw-agent-db-contract.js";
 import * as maintenanceLease from "../state/openclaw-agent-db-maintenance-lease.js";
+import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
+  closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
-import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import {
+  resolveIncognitoOpenClawAgentSqlitePath,
+  resolveOpenClawAgentSqlitePath,
+} from "../state/openclaw-agent-db.paths.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseByPathAsync,
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
 import { installDeletedAgentDatabaseFences } from "./agent-database-readers.js";
@@ -50,21 +59,34 @@ function sql(pathname: string, statement: string, ...params: string[]): unknown 
 const message = { role: "user", content: "kept", MediaPath: "/media/image.png" };
 const event = (id: string) => createEvent({ id, parentId: null, timestamp: 1, message });
 
-/** A real agent database after explicit Doctor migrated it: the state a healthy install keeps. */
 async function healthyInstall(): Promise<Fixture> {
   const stateDir = makeTempDir(tempDirs, "agent-db-plan-");
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const databasePath = createLegacyDatabaseFixture({ env, eventsBySession: { s: [event("e1")] } });
   expect((await migrate({ env })).warnings).toEqual([]);
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+  await closeOpenClawAgentDatabaseByPathAsync(databasePath);
+  await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
   return { env, stateDir, databasePath };
 }
 
-/**
- * Name, size, inode and mtime of every file under root. A read-only open of the shared
- * state database may add its empty WAL index; a written frame would not be empty.
- */
+let migratedAgent: Buffer | undefined;
+async function createGuardFixture(): Promise<Fixture> {
+  if (!migratedAgent) {
+    const fixture = await healthyInstall();
+    migratedAgent = fs.readFileSync(fixture.databasePath);
+    return fixture;
+  }
+  const stateDir = makeTempDir(tempDirs, "agent-db-plan-");
+  const env = { OPENCLAW_STATE_DIR: stateDir };
+  openOpenClawStateDatabase({ env });
+  const agentId = "main";
+  const databasePath = resolveOpenClawAgentSqlitePath({ agentId, env });
+  fs.mkdirSync(path.dirname(databasePath), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(databasePath, migratedAgent, { flag: "wx", mode: 0o600 });
+  registerOpenClawAgentDatabase({ agentId, env, path: databasePath });
+  return { env, stateDir, databasePath };
+}
+
 function fileFacts(root: string, all = false): string[] {
   return listDirectoryTreeStrictSync(root)
     .filter(({ dirent }) => dirent.isFile())
@@ -76,7 +98,6 @@ function fileFacts(root: string, all = false): string[] {
     .toSorted();
 }
 
-// Windows rewrites modes on every pass; before SQLite 3.46 the pass analyzes every table.
 const alwaysWork = [
   ...(process.platform === "win32" ? [["permissions", "work"]] : []),
   ...((compareValidSemver(String(sql(":memory:", "SELECT sqlite_version()")), "3.46.0") ?? -1) < 0
@@ -94,8 +115,6 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   const { env, stateDir, databasePath } = await healthyInstall();
   const agentDir = path.join(stateDir, "agents");
   const agentFiles = fileFacts(agentDir, true);
-  // The first read closes and seals the earlier pass's shared state handle.
-  await planAgentDatabaseMigration({ env, configuredAgentDatabaseTargets: [] });
   const before = fileFacts(stateDir);
   const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
   const leases = vi.spyOn(maintenanceLease, "withAgentDatabaseMaintenanceLease");
@@ -104,7 +123,6 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(plan.pending).toBe(alwaysWork.length > 0 ? "work" : "none");
   expect(plan.discovery).toEqual({ discovery: "none", "misplaced-copies": "none" });
   expect(Object.entries(conditions).filter(([, answer]) => answer !== "none")).toEqual(alwaysWork);
-  // Every condition the writing pass acts on was read, not skipped.
   expect(Object.keys(conditions)).toHaveLength(18);
   if (alwaysWork.length === 0) {
     const reported: string[][] = [];
@@ -114,7 +132,6 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
       await migrate({ env, onAdmittedTargets: report, onPreparedRepairTargets: report }),
     ).toEqual({ changes: [], warnings: [] });
     expect(leases).not.toHaveBeenCalled();
-    // Later Doctor steps still receive the database as admitted and repair-ready.
     expect(reported).toEqual([[databasePath], [databasePath]]);
   }
   expect(opens.mock.calls.filter(([, options]) => options?.readOnly !== true)).toEqual([]);
@@ -122,8 +139,8 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(fileFacts(agentDir, true)).toEqual(agentFiles);
 });
 
-it.skipIf(alwaysWork.length > 0).each([true, false])(
-  "checks integrity during boot migration only if proof is missing (sealed: %s)",
+it.each([true, false])(
+  "imports a legacy TUI pointer without verifying its agent database (sealed: %s)",
   async (sealed) => {
     const { env, stateDir, databasePath } = await healthyInstall();
     const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
@@ -160,9 +177,7 @@ it.skipIf(alwaysWork.length > 0).each([true, false])(
     await upgradeStateOnGatewayStart({ ...env, OPENCLAW_CONFIG_PATH: configPath }, () => true);
 
     expect(fs.existsSync(legacy)).toBe(false);
-    expect(check.mock.calls.filter(([pathname]) => pathname === databasePath)).toHaveLength(
-      sealed ? 0 : 1,
-    );
+    expect(check.mock.calls.filter(([pathname]) => pathname === databasePath)).toEqual([]);
     if (sealed) {
       expect(
         readSqliteCleanCloseSeal(databasePath, fs.statSync(databasePath, { bigint: true })),
@@ -176,7 +191,6 @@ const archiveFile = (f: Fixture) =>
 const firstIndex =
   "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'session_nodes'";
 let dropped = "";
-/** Each condition: create its state in a real database; `repaired` reads 1 once the pass fixed it. */
 const guards: Array<{
   condition: keyof Plan["databases"][number]["conditions"];
   create: (f: Fixture) => void;
@@ -284,8 +298,6 @@ const guards: Array<{
   },
 ];
 
-// A condition with work on every pass stops the plan before its whole-store reads
-// (archives, archive files, integrity); POSIX mode bits are no fixture on Windows.
 const unread = new Set(
   alwaysWork.length > 0
     ? ["transcript-archives", "archive-files", "integrity", ...alwaysWork.map(([c]) => c)]
@@ -294,7 +306,7 @@ const unread = new Set(
 it.each(guards.filter((guard) => !unread.has(guard.condition)))(
   "reports $condition as work and the unchanged pass repairs it",
   async (guard) => {
-    const fixture = await healthyInstall();
+    const fixture = await createGuardFixture();
     guard.create(fixture);
     expect((await conditionsOf(fixture.env)).conditions[guard.condition]).toBe("work");
 
@@ -333,7 +345,6 @@ it("reports an older schema version as work", async () => {
 
 it("answers undecidable for a store the read-only reader cannot vouch for", async () => {
   const { env, databasePath } = await healthyInstall();
-  // A store whose agent was deleted in this process reads as missing.
   installDeletedAgentDatabaseFences([[path.resolve(databasePath), "main"]]);
   try {
     const { plan, conditions } = await conditionsOf(env);
@@ -342,7 +353,6 @@ it("answers undecidable for a store the read-only reader cannot vouch for", asyn
   } finally {
     installDeletedAgentDatabaseFences([]);
   }
-  // A configured incognito store is a target, but the reader never vouches for it.
   const incognitoPath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env });
   fs.copyFileSync(databasePath, incognitoPath);
   const configured = await planAgentDatabaseMigration({

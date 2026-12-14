@@ -22,19 +22,13 @@ export const COMMAND_PALETTE_SHORTCUT = {
   platformSpecific: true,
 } as const satisfies KeyboardShortcutDefinition;
 
-// Keep the displayed shortcut stable while accepting familiar editor aliases.
 export const COMMAND_PALETTE_SHORTCUTS = [
   COMMAND_PALETTE_SHORTCUT,
   { modifiers: ["mod"], key: "p", platformSpecific: true },
   { modifiers: ["mod", "shift"], key: "p", platformSpecific: true },
 ] as const satisfies readonly KeyboardShortcutDefinition[];
 
-// Bundled into sandbox script assets before widget scripts run. Object methods
-// keep the factory self-contained through bundling, with pristine operations
-// captured once so widget prototype changes cannot redefine a host shortcut.
 export function createKeyboardShortcutMatcher() {
-  // A private receiver keeps String intrinsics bound without consulting widget-
-  // mutable prototypes. Conversion is synchronous and returns only our string.
   const text = {
     value: "",
     [Symbol.toPrimitive]() {
@@ -91,8 +85,6 @@ export function createKeyboardShortcutMatcher() {
       ) {
         return null;
       }
-      // Preserve character-based Latin shortcuts; non-Latin layouts fall back
-      // to the physical key. Count code points without a mutable string iterator.
       const letter = letterCode(event.code)?.[1];
       if (letter) {
         return strings.lower(letter);
@@ -115,9 +107,6 @@ export function createKeyboardShortcutMatcher() {
         ? event.metaKey !== event.ctrlKey &&
           (!combo.platformSpecific || event.metaKey === applePlatform)
         : !event.metaKey && event.ctrlKey === wantsCtrl;
-      // "/" and Backquote ignore Shift: some layouts need Shift to produce "/",
-      // and the shipped terminal chord accepts Ctrl+Shift+` (layouts where the
-      // Backquote key is shifted, e.g. producing ~, must keep working).
       const shiftInsensitiveKey = combo.key === "/" || combo.key === "Backquote";
       if (
         !primaryModifierMatches ||
@@ -130,9 +119,6 @@ export function createKeyboardShortcutMatcher() {
         if (event.key === "/" || event.key === "?") {
           return true;
         }
-        // Physical fallback only for non-Latin layouts. Latin layouts that put a
-        // different printable on the Slash key (German "-") keep that chord's own
-        // meaning — Cmd+"-" must stay browser zoom, not open the overview.
         return event.code === "Slash" && printableAscii(event.key) === null;
       }
       if (combo.key === "Backquote" || combo.key === "Comma") {
@@ -148,7 +134,6 @@ export function createKeyboardShortcutMatcher() {
       ) {
         return event.key === combo.key;
       }
-      // Only Command+Option uses physical letters; Ctrl+Alt may be AltGr text.
       if (asciiKey !== null || !event.metaKey || !event.altKey) {
         return asciiKey === combo.key;
       }

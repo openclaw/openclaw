@@ -24,8 +24,6 @@ type RequestHandlers = Record<string, unknown>;
 
 export function registerChatHostCleanup(host: ChatHost, disposeEffects?: () => void): void {
   onTestFinished(async () => {
-    // Retire the actual host before abort callbacks or lazy history continuations
-    // can reach another fixture's storage. Clients and sessions may be shared.
     host.connected = false;
     host.connectionEpoch += 1;
     try {
@@ -37,16 +35,15 @@ export function registerChatHostCleanup(host: ChatHost, disposeEffects?: () => v
   });
 }
 
-export const historyBudget = (limit: 24 | 80) => ({
+export const historyBudget = (limit: 8 | 80) => ({
   limit,
   maxBytes: 256 * 1024,
-  toolResultMaxChars: 2_000,
+  toolResultMaxChars: limit === 8 ? 512 : 2_000,
 });
 
 export function makeRequestMock(handlers: RequestHandlers = {}): GatewayRequestMock {
   return createGatewayRequestMock((method: string, params?: unknown) => {
     if (!Object.hasOwn(handlers, method)) {
-      // Keep unrelated Gateway traffic inert so each test declares only the responses it observes.
       return Promise.resolve(method === "models.list" ? { models: [] } : {});
     }
     try {
@@ -150,10 +147,6 @@ function composerDefaults(chatMessage = "", chatAttachments: ChatAttachment[] = 
     chatMessages: [],
     chatMessagesBySession,
     chatLocalInputHistoryBySession: {},
-    chatInputHistorySessionKey: null,
-    chatInputHistoryItems: null,
-    chatInputHistoryIndex: -1,
-    chatDraftBeforeHistory: null,
     chatAttachments,
     chatQueue: [],
     chatRunId: null,
@@ -321,12 +314,10 @@ export function makeChatHost(
     chatLastScrollTop: 0,
     chatLastScrollHeight: 0,
     chatHasAutoScrolled: false,
-    chatUserNearBottom: true,
     chatFollowLocked: false,
     chatReadingHistory: false,
     chatNewMessagesBelow: false,
     applySettings: vi.fn((patch: Partial<UiSettings>) => {
-      // Chat pages own display/layout settings; active-session persistence belongs to pane bindings.
       const next = { ...settings, ...patch };
       Object.assign(settings, {
         chatShowThinking: next.chatShowThinking,
@@ -362,7 +353,6 @@ export function makeChatHost(
   const resolvedSessions = pendingSettingsPatches
     ? createPendingSettingsSessionCapability(sessions, pendingSettingsPatches)
     : sessions;
-  // Fixture copies must retain a real page's error owner rather than overwrite it.
   const resolvedHost = Object.assign(
     Object.create(createChatErrorState()) as ChatErrorState,
     host,

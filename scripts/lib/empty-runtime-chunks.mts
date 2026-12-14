@@ -1,7 +1,6 @@
 import path from "node:path";
 import type { TsdownPlugin } from "tsdown";
 
-/** Drop no-op barrel companions that Rolldown retains in graphs with top-level await. */
 export function createEmptyRuntimeChunksPlugin(): TsdownPlugin {
   return {
     name: "openclaw:empty-runtime-chunks",
@@ -45,8 +44,6 @@ export function createEmptyRuntimeChunksPlugin(): TsdownPlugin {
           }
           const source = statement.source.value;
           if (!source.startsWith("./") && !source.startsWith("../")) {
-            // External specifiers share imports metadata with internal output names.
-            // Keep ambiguous names so package initialization is preserved.
             removable.delete(source);
             continue;
           }
@@ -61,7 +58,6 @@ export function createEmptyRuntimeChunksPlugin(): TsdownPlugin {
             statements.push({ dependency, start: statement.start, end: statement.end });
           }
         }
-        // Namespace imports and re-exports can observe even an empty module.
         for (const dependency of dependencies) {
           removable.delete(dependency);
         }
@@ -72,7 +68,6 @@ export function createEmptyRuntimeChunksPlugin(): TsdownPlugin {
           if (!removable.has(statement.dependency)) {
             continue;
           }
-          // Preserve UTF-16 columns and every JS line terminator for source maps.
           chunk.code =
             chunk.code.slice(0, statement.start) +
             chunk.code.slice(statement.start, statement.end).replace(/[^\r\n\u2028\u2029]/g, " ") +

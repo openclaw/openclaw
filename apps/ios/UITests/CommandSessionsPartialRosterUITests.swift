@@ -1,13 +1,12 @@
 import UIKit
 import XCTest
 
-/// Consumer regression for the Sessions screen partial-roster repair (issue #193789):
+/// Consumer regression for the Sessions screen partial-roster repair:
 /// with the loopback Gateway fixture's later page failing (`/partial`), the retained
 /// sessions must stay listed beside an incomplete-result notice with a working
 /// in-screen Try again, and `/complete` plus that Try again must recover the full roster.
 /// The fixture, its setup code, and the `/partial` + `/complete` controls come from
-/// `scripts/test-ios-shell-gateway.mjs` (default 205-session roster); the flow was
-/// first executed in https://github.com/openclaw/openclaw/pull/193809#pullrequestreview-5794596195.
+/// `scripts/test-ios-shell-gateway.mjs` (default 205-session roster).
 @MainActor
 final class CommandSessionsPartialRosterUITests: XCTestCase {
     func testPartialRosterNoticeRetainsRowsAndTryAgainRecovers() async throws {

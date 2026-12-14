@@ -25,7 +25,15 @@ export function CronView(props: CronProps) {
   const sidebarListsJobs = () => sectionListsItems("automations");
   return (
     <>
-      {mode() === "overview" && props.activityOpen ? (
+      {mode() === "overview" && props.unresolvedJob && props.connected && !props.listError ? (
+        <SettingsPage>
+          <BackRow {...props} />
+          <ErrorBanner error={props.error} statusError={props.statusError} />
+          <Show when={!props.error}>
+            <p role="status">{t("common.loading")}</p>
+          </Show>
+        </SettingsPage>
+      ) : mode() === "overview" && props.activityOpen ? (
         <ActivityView {...props} />
       ) : mode() === "overview" && props.listsJobs ? (
         <>
@@ -33,7 +41,6 @@ export function CronView(props: CronProps) {
           <PageAutomations />
         </>
       ) : mode() === "overview" ? (
-        // Run history outlives the definitions listed in the sidebar.
         <>
           <OverviewNotices {...props} />
           <div class="cron-overview-empty">
@@ -93,7 +100,6 @@ export function CronView(props: CronProps) {
   );
 }
 
-/** What the page reports with no automation open: the scheduler state and action outcomes. */
 function OverviewNotices(props: CronProps) {
   return (
     <>
@@ -106,13 +112,12 @@ function OverviewNotices(props: CronProps) {
           {t("cron.runNotStarted.stopped")}
         </InlineAlert>
       </Show>
-      <ErrorBanner error={props.error} />
+      <ErrorBanner error={props.error} statusError={props.statusError} />
       <NoticeBanner notice={props.notice} />
     </>
   );
 }
 
-/** Without a sidebar the page lists the automations as the sidebar would. */
 function PageAutomations() {
   const app = useApplication();
   return (
@@ -130,7 +135,6 @@ function PageAutomations() {
   );
 }
 
-/** Every automation's runs, including retired automations. */
 function ActivityView(props: CronProps) {
   return (
     <section class="cron-page" data-panel-mode="activity">

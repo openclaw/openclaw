@@ -236,15 +236,6 @@ export abstract class MatrixClientVerification extends MatrixClientCore {
       "MatrixClientLite",
       "No room key backup version found on server, creating one via secret storage bootstrap",
     );
-    // matrix-js-sdk 41.3.0 can log transient PerSessionKeyBackupDownloader
-    // diagnostics while setupNewKeyBackup creates the first backup, including
-    // "Got current backup version from server: undefined" and
-    // "Unsupported algorithm undefined". This is an expected upstream
-    // matrix-js-sdk race: resetKeyBackup emits key-backup cache events before
-    // its async checkKeyBackupAndEnable pass has populated active backup state.
-    // Keep the explicit server re-check below and do not hide the SDK logs; if
-    // this needs fixing in code, upstream a minimal Matrix SDK repro instead of
-    // patching here.
     await this.recoveryKeyStore.bootstrapSecretStorageWithRecoveryKey(crypto, {
       setupNewKeyBackup: true,
     });

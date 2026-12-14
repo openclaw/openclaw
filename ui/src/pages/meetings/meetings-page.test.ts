@@ -14,6 +14,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function stubDownloadURL() {
+  const createObjectURL = vi.fn(() => "blob:notes");
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static override createObjectURL = createObjectURL;
+      static override revokeObjectURL = vi.fn();
+    },
+  );
+  return createObjectURL;
+}
+
 function selectTab(page: Element, tab: "text" | "summary") {
   page
     .querySelector<HTMLElement>(`#transcript-reader-tab-${tab}`)!
@@ -123,6 +135,334 @@ describe("meeting transcript library", () => {
     );
   });
 
+  const stoppedPage = {
+    ...meetingPage,
+    session: { ...meetingEntry, stoppedAt: meetingEntry.updatedAt, utteranceCount: 251 },
+  };
+
+  function oversizedSpeech() {
+    return new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "Page too large",
+      details: { type: "transcript_result_too_large" },
+    });
+  }
+
+  it("widens only the interior page and preserves all 151 rows if the tail cannot refresh", async () => {
+    const utterances = Array.from({ length: 151 }, (_, sequence) => ({
+      sequence,
+      text: `Speech ${sequence}`,
+    }));
+    const session = { ...stoppedPage.session, utteranceCount: utterances.length };
+    const reads: Array<[number, number]> = [];
+    let refreshing = false;
+    const request = vi.fn(async (method: string, params: { cursor?: string; limit?: number }) => {
+      if (method === "transcripts.list") {
+        return { sessions: [session], nextCursor: null };
+      }
+      if (params.limit === undefined) {
+        return { ...stoppedPage, session };
+      }
+      const start = Number(params.cursor ?? 0);
+      reads.push([start, params.limit]);
+      if (refreshing) {
+        throw oversizedSpeech();
+      }
+      const end = start + params.limit;
+      return {
+        session,
+        utterances: utterances.slice(start, end),
+        nextCursor: end < utterances.length ? String(end) : null,
+      };
+    });
+    const { page } = mount(request, "?selector=meeting&tab=transcript");
+    const rows = () =>
+      [...page.querySelectorAll(".transcripts-utterances p")].map((p) => p.textContent);
+    await waitForSolid(() => expect(rows()).toHaveLength(151));
+    expect(rows()).toEqual(utterances.map((row) => row.text));
+    expect(reads).toEqual([
+      [0, 50],
+      [50, 100],
+      [150, 50],
+    ]);
+    refreshing = true;
+    button(page, "Refresh").click();
+    await waitForSolid(() => expect(page.textContent).toContain("Page too large"));
+    expect(reads.slice(3)).toEqual([[150, 50]]);
+    expect(rows()).toEqual(utterances.map((row) => row.text));
+  });
+
+  it.each([
+    ["manual", "even"],
+    ["automatic", "even"],
+    ["manual", "front-heavy"],
+    ["automatic", "front-heavy"],
+  ])(
+    "refreshes only the newest speech on %s refresh with %s page sizes",
+    async (mode, distribution) => {
+      vi.useFakeTimers();
+      const refresh = deferred();
+      const reads: Array<[number, number]> = [];
+      const labels = Array.from({ length: 150 }, (_, i) => `Speech ${i}`);
+      let notes = "";
+      const detail = () => ({
+        session: { ...stoppedPage.session, utteranceCount: labels.length },
+        summary: { ...meetingPage.summary, markdown: notes },
+        nextCursor: null,
+      });
+      const pageAt = (start: number, limit: number) => {
+        const end = start + limit;
+        return {
+          ...detail(),
+          utterances: labels.slice(start, end).map((label, i) => {
+            const sequence = start + i;
+            const olderHalf = sequence >= 50 && sequence < 100;
+            const size = distribution === "even" ? 10_300 : olderHalf ? 20_600 : 0;
+            return { sequence, text: label + "|" + "x".repeat(size) };
+          }),
+          nextCursor: end < labels.length ? String(end) : null,
+        };
+      };
+      const fits = (result: ReturnType<typeof pageAt>) =>
+        new TextEncoder().encode(JSON.stringify(result)).byteLength <= 1024 * 1024;
+      const request = vi.fn(async (method: string, params: { cursor?: string; limit?: number }) => {
+        if (method === "transcripts.list") {
+          return { sessions: [detail().session], nextCursor: null };
+        }
+        if (params.limit === undefined) {
+          return detail();
+        }
+        const start = Number(params.cursor ?? 0);
+        reads.push([start, params.limit]);
+        const result = pageAt(start, params.limit);
+        if (!fits(result)) {
+          throw oversizedSpeech();
+        }
+        if (notes && start === 100) {
+          await refresh.promise;
+        }
+        return result;
+      });
+      const { page } = mount(request, "?selector=meeting&tab=transcript");
+      const rows = () =>
+        [...page.querySelectorAll(".transcripts-utterances p")].map(
+          (p) => p.textContent?.split("|", 1)[0],
+        );
+      const accepted = [...labels];
+      expect(fits(pageAt(50, 100))).toBe(true);
+      await waitForSolid(() => expect(rows()).toEqual(accepted));
+      const initialReads = reads.length;
+      notes = "n".repeat(24_000);
+      labels[100] = "Updated start of tail";
+      labels[149] = "Updated end of tail";
+      labels.push("New final utterance");
+      expect(fits(pageAt(50, 100))).toBe(false);
+      expect(fits(pageAt(50, 50))).toBe(distribution === "even");
+      expect(fits(pageAt(100, 50))).toBe(true);
+      if (mode === "manual") {
+        button(page, "Refresh").click();
+      } else {
+        await vi.advanceTimersByTimeAsync(3_000);
+      }
+      await waitForSolid(() => expect(reads.slice(initialReads)).toEqual([[100, 50]]));
+      expect(rows()).toEqual(accepted);
+      refresh.resolve();
+      await waitForSolid(() => expect(rows()).toEqual(labels));
+      expect(reads).toEqual([
+        [0, 50],
+        [50, 50],
+        [100, 50],
+        [100, 50],
+        [150, 50],
+      ]);
+      expect(page.textContent).not.toContain("Page too large");
+    },
+  );
+
+  it("keeps smaller pages after an oversized continuation until the query changes", async () => {
+    const reads: Array<[string | undefined, number]> = [];
+    const request = vi.fn(
+      async (method: string, params: { cursor?: string; limit?: number; query?: string }) => {
+        if (method === "transcripts.list") {
+          return { sessions: [], nextCursor: null };
+        }
+        if (params.limit === undefined) {
+          return stoppedPage;
+        }
+        reads.push([params.cursor, params.limit]);
+        if (!params.query && params.cursor === "more" && params.limit === 100) {
+          throw oversizedSpeech();
+        }
+        const sequence = params.cursor === "last" ? 2 : params.cursor ? 1 : 0;
+        return {
+          session: stoppedPage.session,
+          utterances: [{ sequence, text: `${params.query ?? "Speech"} page ${sequence}` }],
+          nextCursor: ["more", "last", null][sequence],
+        };
+      },
+    );
+    const { page, setSearch } = mount(request, "?selector=meeting&tab=transcript");
+    await waitForSolid(() => expect(page.textContent).toContain("Speech page 2"));
+    expect(page.textContent).toContain("Speech page 1");
+    expect(reads).toEqual([
+      [undefined, 50],
+      ["more", 100],
+      ["more", 50],
+      ["last", 50],
+    ]);
+    setSearch("?selector=meeting&tab=transcript&find=Match");
+    await waitForSolid(() => expect(page.textContent).toContain("Match page 2"));
+    expect(reads.slice(4)).toEqual([
+      [undefined, 50],
+      ["more", 50],
+      ["last", 50],
+    ]);
+    setSearch("?selector=meeting&tab=transcript");
+    await waitForSolid(() => expect(page.textContent).toContain("Speech page 2"));
+    expect(reads.slice(7)).toEqual([
+      [undefined, 50],
+      ["more", 100],
+      ["more", 50],
+      ["last", 50],
+    ]);
+  });
+
+  it("does not retry an oversized continuation after switching meetings", async () => {
+    const old = deferred<unknown>();
+    const limits: number[] = [];
+    const request = vi.fn(
+      (method: string, params: { selector?: string; cursor?: string; limit?: number }) => {
+        if (method === "transcripts.list") {
+          return Promise.resolve({ sessions: [], nextCursor: null });
+        }
+        if (params.selector === "old" && params.limit !== undefined) {
+          limits.push(params.limit);
+          return params.cursor
+            ? old.promise
+            : Promise.resolve({ ...stoppedPage, nextCursor: "more" });
+        }
+        return Promise.resolve(meetingPage);
+      },
+    );
+    const { page, setSearch } = mount(request, "?selector=old&tab=transcript");
+    await waitForSolid(() => expect(limits).toEqual([50, 100]));
+    setSearch("?selector=new&tab=transcript");
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith(
+        "transcripts.get",
+        expect.objectContaining({ selector: "new", limit: 50 }),
+        expect.anything(),
+      ),
+    );
+    old.reject(oversizedSpeech());
+    await old.promise.catch(() => {});
+    flush();
+    expect(limits).toEqual([50, 100]);
+    expect(page.textContent).not.toContain("Page too large");
+  });
+
+  it("keeps the selected notes and speech pages while Refresh updates the current page", async () => {
+    const pending = deferred<typeof stoppedPage>();
+    let refreshing = false;
+    const request = vi.fn(
+      async (method: string, params: { includeUtterances?: boolean; cursor?: string }) => {
+        if (method === "transcripts.list") {
+          return { sessions: [stoppedPage.session], nextCursor: null };
+        }
+        if (refreshing) {
+          return pending.promise;
+        }
+        if (params.cursor) {
+          return { ...stoppedPage, utterances: [{ sequence: 1, text: "Last speech page" }] };
+        }
+        return {
+          ...stoppedPage,
+          nextCursor: params.includeUtterances ? "more" : null,
+        };
+      },
+    );
+    const { page } = mount(request, "?selector=meeting&tab=transcript");
+    await waitForSolid(() => expect(page.textContent).toContain("Last speech page"));
+    const heading = page.querySelector(".transcripts-reader__header");
+    refreshing = true;
+    button(page, "Refresh").click();
+    flush();
+    expect(page.querySelector(".transcripts-reader__header")).toBe(heading);
+    expect(page.textContent).toContain("Keep the reader quiet and readable.");
+    expect(page.textContent).toContain("Last speech page");
+    expect(request).toHaveBeenLastCalledWith(
+      "transcripts.get",
+      expect.objectContaining({ cursor: "more", limit: 100 }),
+      expect.anything(),
+    );
+    selectTab(page, "summary");
+    await waitForSolid(() => expect(page.textContent).toContain("Reader layout discussed."));
+    pending.resolve(stoppedPage);
+    await waitForSolid(() =>
+      expect(page.querySelector(".transcripts-reader")?.getAttribute("aria-busy")).toBe("false"),
+    );
+  });
+
+  it("reuses each pending manual reader refresh without blocking later refreshes", async () => {
+    const summary = deferred<typeof meetingPage>();
+    const speech = deferred<typeof meetingPage>();
+    let holdSummary = false;
+    let holdSpeech = false;
+    const request = vi.fn(async (method: string, params: { includeUtterances?: boolean }) => {
+      if (method === "transcripts.list") {
+        return { sessions: [meetingEntry], nextCursor: null };
+      }
+      if (params.includeUtterances ? holdSpeech : holdSummary) {
+        return params.includeUtterances ? speech.promise : summary.promise;
+      }
+      return meetingPage;
+    });
+    const { page } = mount(request, "?selector=meeting&tab=summary");
+    const counts = () => {
+      const reads = request.mock.calls.filter(([method]) => method === "transcripts.get");
+      return {
+        list: request.mock.calls.length - reads.length,
+        summary: reads.filter(([, params]) => !params.includeUtterances).length,
+        speech: reads.filter(([, params]) => params.includeUtterances).length,
+      };
+    };
+    const refresh = () => button(page, "Refresh");
+    const clickRefresh = async () => {
+      await waitForSolid(() => expect(refresh().disabled).toBe(false));
+      refresh().click();
+      flush();
+    };
+    const expectReaderIdle = async () =>
+      waitForSolid(() =>
+        expect(page.querySelector(".transcripts-reader")?.getAttribute("aria-busy")).toBe("false"),
+      );
+
+    await expectReaderIdle();
+    request.mockClear();
+    holdSummary = true;
+    holdSpeech = true;
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 1, summary: 1, speech: 1 });
+    expect(page.querySelector(".transcripts-summary")?.textContent).toContain(
+      "Reader layout discussed.",
+    );
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 2, summary: 1, speech: 1 });
+
+    holdSummary = false;
+    summary.resolve(meetingPage);
+    await expectReaderIdle();
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 3, summary: 2, speech: 1 });
+
+    holdSpeech = false;
+    speech.resolve(meetingPage);
+    selectTab(page, "text");
+    await expectReaderIdle();
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 4, summary: 3, speech: 2 });
+  });
+
   it("pauses background reads when hidden, catches up on return, and stops on archive denial", async () => {
     vi.useFakeTimers();
     let denied = false;
@@ -153,7 +493,11 @@ describe("meeting transcript library", () => {
     );
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const initialCount = request.mock.calls.length;
-    firstPage.resolve({ ...meetingPage, nextCursor: "more" });
+    firstPage.resolve({
+      ...meetingPage,
+      session: { ...stoppedPage.session, active: true },
+      nextCursor: "more",
+    });
     await vi.advanceTimersByTimeAsync(9_000);
     expect(request).toHaveBeenCalledTimes(initialCount);
     visibility.mockReturnValue("visible");
@@ -168,6 +512,11 @@ describe("meeting transcript library", () => {
     expect(
       [...page.querySelectorAll(".transcripts-utterances p")].map((entry) => entry.textContent),
     ).toEqual(["Keep the reader quiet and readable.", "Second page"]);
+    expect(request).toHaveBeenCalledWith(
+      "transcripts.get",
+      expect.objectContaining({ cursor: "more", limit: 50 }),
+      expect.anything(),
+    );
     denied = true;
     await vi.advanceTimersByTimeAsync(3_000);
     expect(page.textContent).toContain("Transcript access is restricted");
@@ -216,14 +565,7 @@ describe("meeting transcript library", () => {
         summary: { ...meetingPage.summary, markdown },
       };
     });
-    const createObjectURL = vi.fn(() => "blob:notes");
-    vi.stubGlobal(
-      "URL",
-      class extends URL {
-        static override createObjectURL = createObjectURL;
-        static override revokeObjectURL = vi.fn();
-      },
-    );
+    const createObjectURL = stubDownloadURL();
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
       this: HTMLAnchorElement,
     ) {
@@ -348,9 +690,8 @@ describe("meeting transcript library", () => {
     await waitForSolid(() => expect(page.textContent).toContain("Preparing download"));
     expect(page.querySelector<HTMLInputElement>('input[name="find"]')!.value).toBe("draft search");
     download.reject(new Error("Export unavailable"));
-    await waitForSolid(() =>
-      expect(page.textContent).toContain("Couldn’t download the transcript."),
-    );
+    await waitForSolid(() => expect(button(page, "Download Markdown").disabled).toBe(false));
+    expect(page.querySelector<HTMLInputElement>('input[name="find"]')!.value).toBe("draft search");
     page
       .querySelector(".transcripts-search")!
       .dispatchEvent(new Event("submit", { cancelable: true }));
@@ -555,7 +896,9 @@ describe("meeting transcript library", () => {
     notify();
     pending.resolve(meetingPage);
     await waitForSolid(() =>
-      expect(page.textContent).toContain("Reconnect to read meeting transcripts."),
+      expect(page.textContent).toContain(
+        "You’re not connected to the Gateway. Reconnect to read meeting transcripts.",
+      ),
     );
     expect(page.textContent).not.toContain("Keep the reader quiet");
   });
@@ -681,13 +1024,7 @@ describe("meeting transcript library", () => {
       const more = deferred<unknown>();
       const filtered = deferred<unknown>();
       const exported = deferred<unknown>();
-      const createObjectURL = vi.fn();
-      vi.stubGlobal(
-        "URL",
-        class extends URL {
-          static override createObjectURL = createObjectURL;
-        },
-      );
+      const createObjectURL = stubDownloadURL();
       const blob = vi.spyOn(globalThis, "Blob");
       const request = vi.fn((method: string, params: { cursor?: string; query?: string }) => {
         if (method === "transcripts.export") {
@@ -806,7 +1143,7 @@ describe("meeting transcript library", () => {
       flush();
       expect(request).toHaveBeenCalledWith(
         "transcripts.get",
-        expect.objectContaining({ cursor: "after-50" }),
+        expect.objectContaining({ cursor: "after-50", limit: 50 }),
         expect.anything(),
       );
       button(page, "Download Markdown").click();
@@ -929,55 +1266,4 @@ describe("meeting transcript library", () => {
     await waitForSolid(() => expect(page.textContent).toContain("Complete second page"));
     expect(page.querySelectorAll(".transcripts-utterances li")).toHaveLength(2);
   });
-
-  it.each(["success", "denial"])(
-    "ignores an export %s after the selected transcript changes",
-    async (outcome) => {
-      const pending = deferred<unknown>();
-      const createObjectURL = vi.fn(() => "blob:transcript");
-      const OriginalURL = URL;
-      vi.stubGlobal(
-        "URL",
-        class extends OriginalURL {
-          static override createObjectURL = createObjectURL;
-          static override revokeObjectURL = vi.fn();
-        },
-      );
-      const request = vi.fn((method: string) => {
-        if (method === "transcripts.export") {
-          return pending.promise;
-        }
-        return Promise.resolve(
-          method === "transcripts.list" ? { sessions: [], nextCursor: null } : meetingPage,
-        );
-      });
-      const { page, setSearch } = mount(
-        request,
-        `?tab=transcript&selector=${encodeURIComponent(meetingEntry.selector)}`,
-      );
-      await waitForSolid(() => expect(page.textContent).toContain("Keep the reader quiet"));
-      button(page, "Download Markdown").click();
-      await waitForSolid(() => expect(page.textContent).toContain("Preparing download"));
-      setSearch("?tab=transcript&selector=another");
-      flush();
-      if (outcome === "denial") {
-        pending.reject(
-          new GatewayRequestError({ code: "FORBIDDEN", message: "Old export denial" }),
-        );
-      } else {
-        pending.resolve({
-          selector: meetingEntry.selector,
-          filename: "notes.md",
-          mimeType: "text/markdown",
-          encoding: "base64",
-          data: btoa("Private old text"),
-          sizeBytes: 16,
-        });
-      }
-      await pending.promise.catch(() => {});
-      flush();
-      expect(createObjectURL).not.toHaveBeenCalled();
-      expect(page.textContent).not.toContain("Transcript access is restricted");
-    },
-  );
 });

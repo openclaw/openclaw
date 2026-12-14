@@ -19,7 +19,6 @@ import {
   type ComputerHostOutput,
 } from "./computer-protocol.js";
 
-/** Private desktop process; shares node provider commands without a node connection. */
 async function runComputerHost(): Promise<void> {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const requests = new Map<string, AbortController>();
@@ -97,6 +96,9 @@ async function runComputerHost(): Promise<void> {
       }
       const pluginIds = message.pluginIds;
       startup = (async () => {
+        const { selectStandaloneProcessDatabaseEngine } =
+          await import("../../commands/config-preflight-snapshot.js");
+        await selectStandaloneProcessDatabaseEngine();
         const config = await captureRuntimeConfigAsyncReader()();
         const context = { config, env: process.env };
         await ensureNodeHostPluginRegistry({

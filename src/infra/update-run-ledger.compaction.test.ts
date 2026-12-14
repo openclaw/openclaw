@@ -79,7 +79,6 @@ describe("update run ledger compaction", () => {
       "previous generation restoration",
       "warning:post-plugin doctor",
       "warning:post-stop-checks",
-      // Candidate Doctor's predecessor-stop receipt: identity lives in the key.
       "finalize:predecessor-stop:1758600000000:1000:631:0123456789abcdef",
       "post-update verification",
     ];
@@ -146,7 +145,6 @@ describe("update run ledger compaction", () => {
           step: "warning:update-channel-note",
           detail: "warning:update-channel-note",
         }),
-        // Requested phase + two warnings + count plain rows, plus the new marker.
         expect.objectContaining({
           step: "history:truncated",
           detail: String(count + 4 - stored.steps.length),
@@ -224,7 +222,6 @@ describe("update run ledger compaction", () => {
     const options = isolatedOptions();
     const runId = "00000000-0000-4000-8000-000000000098";
     const version = "2026.9.8";
-    // v2026.9.8 fixture: bypass today's writer so it cannot add the new timing steps.
     const steps = Array.from({ length: 15 }, (_, index) => ({
       ...timedStep(`finalize:legacy-${index}`),
       detail: "legacy diagnostic ".repeat(50),
@@ -251,7 +248,6 @@ describe("update run ledger compaction", () => {
     };
     const database = state.openOpenClawStateDatabase(options);
     database.db.exec(updateRunLedgerSchema);
-    // Record insertion order matches the explicit column order below.
     database.db
       .prepare(
         `INSERT INTO update_runs (

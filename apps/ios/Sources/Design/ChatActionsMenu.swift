@@ -7,29 +7,31 @@ import SwiftUI
 struct ChatActionsMenu: View {
     enum Item: Hashable {
         case newChat
+        case share
         case pin
         case rename
         case moveToGroup
+        case hiddenPullRequests
         case contextUsage
         case archive
-        case delete
     }
 
     /// The menu's sections, in order. A chat the server doesn't have yet (a new chat before its first message)
-    /// has nothing to pin, rename, move, archive or delete.
+    /// has nothing to pin, rename, move or archive. Rename and context usage live on the chat's info page when it
+    /// has one.
     nonisolated static func sections(
         isMainChat: Bool,
         isSaved: Bool,
         hasInfoPage: Bool,
         hasContextUsage: Bool,
         canArchive: Bool,
-        canDelete: Bool) -> [[Item]]
+        canShare: Bool = false) -> [[Item]]
     {
         let sections: [[Item]] = [
-            isMainChat ? [] : [.newChat],
-            isSaved ? [.pin] + (isMainChat || !hasInfoPage ? [.rename] : []) + [.moveToGroup] : [],
+            (isMainChat ? [] : [.newChat]) + (isSaved && canShare ? [.share] : []),
+            isSaved ? [.pin] + (isMainChat || !hasInfoPage ? [.rename] : []) + [.moveToGroup, .hiddenPullRequests] : [],
             !hasInfoPage && hasContextUsage ? [.contextUsage] : [],
-            (!hasInfoPage && isSaved && canArchive ? [.archive] : []) + (isSaved && canDelete ? [.delete] : []),
+            isSaved && canArchive ? [.archive] : [],
         ]
         return sections.filter { !$0.isEmpty }
     }
@@ -45,15 +47,16 @@ struct ChatActionsMenu: View {
     let hasInfoPage: Bool
     let isDisabled: Bool
     let newChat: () -> Void
+    /// Opens the chat's Share sheet; nil where the chat can't be shared.
+    var share: (() -> Void)?
 
     @State private var editor: Editor?
     @State private var draftText = ""
-    @State private var confirmsDelete = false
     @State private var errorText: String?
 
     private var session: OpenClawChatSessionEntry? {
         guard let viewModel, !viewModel.isNewChatDraft else { return nil }
-        guard let row = viewModel.currentSessionEntry() else { return nil }
+        guard let row = viewModel.activeSessionEntry() else { return nil }
         return self.appModel.displayedSidebarPins?.project(row) ?? row
     }
 
@@ -67,13 +70,11 @@ struct ChatActionsMenu: View {
             hasContextUsage: self.viewModel?.contextUsage != nil,
             canArchive: session.map { ChatSessionSidebarModel.canArchiveSession($0, mainSessionKey: mainKey) }
                 ?? false,
-            canDelete: session.map { ChatSessionSidebarModel.canDeleteSession(key: $0.key, mainSessionKey: mainKey) }
-                ?? false)
+            canShare: self.share != nil)
     }
 
     var body: some View {
         Menu {
-            if let viewModel { ChatPRRestoreMenu(viewModel: viewModel) }
             ForEach(Array(self.sections.enumerated()), id: \.offset) { _, section in
                 Section {
                     ForEach(section, id: \.self) { item in
@@ -103,24 +104,11 @@ struct ChatActionsMenu: View {
             .disabled(self.editor == .newGroup && self.draftText.trimmedNonEmpty == nil)
             Button(String(localized: "Cancel"), role: .cancel) { self.editor = nil }
         }
-        .confirmationDialog(
-            String(localized: "Delete chat?"),
-            isPresented: self.$confirmsDelete,
-            titleVisibility: .visible)
-        {
-            Button(String(localized: "Delete chat"), role: .destructive) {
-                guard let session = self.session else { return }
-                self.perform(leavesChat: true) { try await $0.deleteSession(key: session.key) }
-            }
-            Button(String(localized: "Cancel"), role: .cancel) {}
-        } message: {
-            Text("This permanently deletes the chat and its messages.")
-        }
         .alert(String(localized: "Couldn’t update this chat"), isPresented: self.errorBinding) {
-                Button(String(localized: "OK"), role: .cancel) { self.errorText = nil }
-            } message: {
-                Text(verbatim: self.errorText ?? "")
-            }
+            Button(String(localized: "OK"), role: .cancel) { self.errorText = nil }
+        } message: {
+            Text(verbatim: self.errorText ?? "")
+        }
     }
 
     @ViewBuilder
@@ -131,11 +119,16 @@ struct ChatActionsMenu: View {
                 Label("New Chat", systemImage: "plus.bubble")
             }
             .disabled(self.isDisabled)
+        case .share:
+            Button { self.share?() } label: {
+                Label("Share…", systemImage: "person.badge.plus")
+            }
+            .disabled(self.isDisabled)
         case .pin:
             let isPinned = self.session?.pinned == true
             Button {
                 if let key = self.session?.key {
-                    self.perform(leavesChat: false) { _ in
+                    self.perform { _ in
                         try await self.appModel.setPersonalSidebarPin(key, pinned: !isPinned)
                     }
                 }
@@ -157,6 +150,8 @@ struct ChatActionsMenu: View {
             .disabled(self.isDisabled)
         case .moveToGroup:
             self.groupMenu.disabled(self.isDisabled)
+        case .hiddenPullRequests:
+            if let viewModel { ChatPRRestoreMenu(viewModel: viewModel) }
         case .contextUsage:
             if let viewModel, let usage = viewModel.contextUsage {
                 Menu {
@@ -171,16 +166,11 @@ struct ChatActionsMenu: View {
             }
         case .archive:
             Button {
-                self.patch(archived: true)
+                if let session = self.session {
+                    self.viewModel?.setSessionArchived(session, archived: true)
+                }
             } label: {
                 Label("Archive", systemImage: "archivebox")
-            }
-            .disabled(self.isDisabled)
-        case .delete:
-            Button(role: .destructive) {
-                self.confirmsDelete = true
-            } label: {
-                Label("Delete…", systemImage: "trash")
             }
             .disabled(self.isDisabled)
         }
@@ -200,46 +190,41 @@ struct ChatActionsMenu: View {
                 self.draftText = ""
                 self.editor = .newGroup
             } label: {
-                Label("New group…", systemImage: "folder.badge.plus")
+                Label("New Group…", systemImage: "folder.badge.plus")
             }
             if current != nil {
                 Button {
                     self.patch(category: .some(nil))
                 } label: {
-                    Label("Remove from group", systemImage: "folder.badge.minus")
+                    Label("Remove from Group", systemImage: "folder.badge.minus")
                 }
             }
         } label: {
-            Label("Move to group", systemImage: "folder")
+            Label("Move to Group", systemImage: "folder")
         }
     }
 
-    private func patch(label: String?? = nil, category: String?? = nil, archived: Bool? = nil) {
+    private func patch(label: String?? = nil, category: String?? = nil) {
         guard let session = self.session else { return }
-        self.perform(leavesChat: archived == true) { transport in
+        self.perform { transport in
             try await transport.patchSession(
                 key: session.key,
-                expectedSessionID: archived == nil ? nil : session.sessionId,
+                expectedSessionID: nil,
                 label: label,
                 category: category,
                 color: nil,
                 pinned: nil,
-                archived: archived,
+                archived: nil,
                 unread: nil)
         }
     }
 
-    /// Archiving or deleting the open chat returns to the main chat, as the row menus do.
     private func perform(
-        leavesChat: Bool,
         _ operation: @escaping (any OpenClawChatTransport) async throws -> Void)
     {
         Task {
             do {
                 try await operation(self.appModel.makeChatTransport())
-                if leavesChat {
-                    self.appModel.focusChatSession(nil)
-                }
                 self.viewModel?.refreshSessions()
             } catch {
                 self.errorText = error.localizedDescription
@@ -265,7 +250,7 @@ struct ChatActionsMenu: View {
     }
 
     private var editorTitle: String {
-        self.editor == .newGroup ? String(localized: "New group") : String(localized: "Rename chat")
+        self.editor == .newGroup ? String(localized: "New Group") : String(localized: "Rename chat")
     }
 
     private var editorPlaceholder: String {

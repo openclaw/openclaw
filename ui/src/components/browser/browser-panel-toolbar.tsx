@@ -36,7 +36,6 @@ export function BrowserToolbar(
   const menuId = `browser-actions-${generateUUID()}`;
   const hintId = `browser-address-hint-${generateUUID()}`;
   const [editing, setEditing] = createSignal(false);
-  // The draft can be neither opened nor searched; cleared once the user edits or leaves it.
   const [invalid, setInvalid] = createSignal(false);
   const [favicon, setFavicon] = createSignal<string | undefined>(undefined);
   let addressText!: HTMLSpanElement;
@@ -48,6 +47,7 @@ export function BrowserToolbar(
     };
   });
   const nativeTab = createMemo(() => props.controller.native.activeTab);
+  const stopping = () => (nativeTab() ? nativeTab()!.loading : props.controller.passkeyPending);
   const hasView = createMemo(() => Boolean(nativeTab() || props.controller.view));
   const activeUrl = createMemo(
     () =>
@@ -57,8 +57,6 @@ export function BrowserToolbar(
       props.controller.tabs.find((tab) => tab.id === props.controller.activeTargetId)?.url ||
       "",
   );
-  // Take-over covers browsers this Gateway hosts, as the Gateway confirmed for this route;
-  // node-routed and native app tabs have no fence.
   const canTakeControl = createMemo(
     () =>
       props.controller.controlling ||
@@ -72,7 +70,6 @@ export function BrowserToolbar(
       Boolean(props.controller.urlDraft.trim()) &&
       (props.controller.pendingNewTab || props.controller.urlDraft !== activeUrl()),
   );
-  // A bare name ("devbox") searches; this keeps the address it used to open one pick away.
   const bareAddress = createMemo(() =>
     addressEdited() ? bareNameAddress(props.controller.urlDraft) : null,
   );
@@ -365,13 +362,11 @@ export function BrowserToolbar(
               }
               if (event.key === "Enter") {
                 event.preventDefault();
-                // Stay in the field on unusable input so it can be corrected.
                 if (commitAddress()) {
                   event.currentTarget.blur();
                 }
               } else if (event.key === "Escape") {
                 if (invalid() || props.controller.urlDraft !== activeUrl()) {
-                  // Cancel the address edit before the surrounding panel handles Escape.
                   event.preventDefault();
                   props.controller.setState("urlDraft", activeUrl());
                   setInvalid(false);
@@ -395,7 +390,6 @@ export function BrowserToolbar(
               type="button"
               class="bp-toolbar-go"
               title={url}
-              // Keep focus in the field so the option stays open while it is clicked.
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 props.controller.urlDraftEditing = false;
@@ -416,17 +410,9 @@ export function BrowserToolbar(
       >
         <PanelIconButton
           class={["bp-icon", { "session-panel-rail__button": !props.mobilePresentation }]}
-          label={t(
-            addressEdited()
-              ? "browser.go"
-              : nativeTab()?.loading
-                ? "browser.stop"
-                : "browser.reload",
-          )}
+          label={t(addressEdited() ? "browser.go" : stopping() ? "browser.stop" : "browser.reload")}
           title={false}
-          icon={
-            <Icon name={addressEdited() ? "arrowRight" : nativeTab()?.loading ? "x" : "refresh"} />
-          }
+          icon={<Icon name={addressEdited() ? "arrowRight" : stopping() ? "x" : "refresh"} />}
           busy={!addressEdited() && !nativeTab() && props.controller.loading}
           disabled={!addressEdited() && !props.controller.activeTargetId}
           onClick={() => {
@@ -435,6 +421,8 @@ export function BrowserToolbar(
               if (!commitAddress()) {
                 props.controller.addressInput?.focus();
               }
+            } else if (!nativeTab() && props.controller.passkeyPending) {
+              props.controller.input.dismissPasskey();
             } else {
               props.controller.reloadPage();
             }

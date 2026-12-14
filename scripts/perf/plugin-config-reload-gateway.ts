@@ -1,17 +1,3 @@
-/**
- * Actual Gateway + config.patch + retained agent turns; all state and HTTP peers are synthetic.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-config-reload-gateway.ts \
- *   --root <new-dir> --baseline <visitor-plugin-dir> --candidate <visitor-plugin-dir> --team-shape
- * Acceptance: candidate numeric edits retain the instance, serve readyz=200 and new turns,
- * expose the new limit before old turns finish, and never signal a restart. Explicit generation reload must
- * still wait for old turns, then publish a replacement; it does not prove bundled export refresh. Baseline/candidate alternate (5 each);
- * unchanged config writes are A/A controls. Candidate median/p95 CPU and allocation must
- * not regress by over 20% against baseline; report controls separately. CPU is process CPU; allocation is sampled V8 bytes
- * including collected objects on the Gateway main isolate, not RSS or total worker allocation.
- * The deterministic localhost model exercises the real agent transport, not a live vendor model.
- * --team-shape reuses the offline fixture: 5,000 sessions, 64 MiB transcripts and 62,000
- * real 18 KB workspace files. It does not claim a 35 GiB database or btrfs equivalence.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -91,7 +77,6 @@ if (!sampleVariant) {
   }
   mkdirSync(path.join(root, "samples"));
   const results = [];
-  // Bundled native modules have immutable process identity; every source variant needs a new host.
   for (let run = 0; run < runs; run++) {
     for (const variant of values["candidate-only"] ? ["candidate"] : ["baseline", "candidate"]) {
       const sampleRoot = path.join(root, "samples", `${run}-${variant}`);
@@ -144,13 +129,11 @@ for (const name of ["home", "workspace", "tmp"]) {
   mkdirSync(path.join(root, name));
 }
 if (values.fixture) {
-  // Clone the session corpus; shared state/client custody initializes independently in each host.
   cpSync(path.join(values.fixture, "agents"), path.join(root, "agents"), {
     recursive: true,
     mode: constants.COPYFILE_FICLONE,
   });
 }
-// Bundled trust requires physical package containment, even for isolated proof sources.
 const bundledRoot = path.resolve("dist/extensions", `.plugin-config-proof-${randomUUID()}`);
 const pluginRoot = path.join(bundledRoot, "visitor-access");
 cpSync(path.resolve(sources[sampleVariant]), pluginRoot, {
@@ -304,7 +287,7 @@ await refreshPersistedInstalledPluginIndex({
 });
 const { resolvePluginArtifactDeclaredSurface } =
   await import("../../src/plugins/capability-artifact.js");
-const { computeDeclaredSurfaceHash } = await import("../../src/plugins/capability-summary.js");
+const { computeDeclaredSurfaceHash } = await import("../../src/plugins/declared-surface-hash.js");
 const { resolvePluginCapabilityConsent } = await import("../../src/plugins/capability-consent.js");
 await resolvePluginCapabilityConsent({
   config: cfg,
@@ -439,14 +422,12 @@ async function join(turns: Awaited<ReturnType<typeof heldTurn>>[]) {
   }
 }
 try {
-  // Normalize the first persisted source before warm A/A and A/B samples.
   await patch(2);
   await patch(1);
   await join([await heldTurn("warmup")]);
   const variant = sampleVariant;
   await withPluginLifecycleLeaseAsync({}, async () => {});
   await patch(1);
-  // Two identical no-op writes establish A/A overhead without plugin replacement.
   const controls = [];
   for (let control = 0; control < 2; control++) {
     const unchanged = await measure(() => patch(1));
