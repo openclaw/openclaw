@@ -560,7 +560,7 @@ describe("createSlackMessageHandler", () => {
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
 
-  it.each(["table", "caption", "stalled caption", "stalled mention"])(
+  it.each(["table", "caption", "stalled caption", "stalled mention", "stalled edit"])(
     "refreshes a queued %s while keeping prepared attachments",
     async (kind) => {
       const { resolveSlackMessageContent } = await import("./message-handler/prepare-content.js");
@@ -569,7 +569,8 @@ describe("createSlackMessageHandler", () => {
         blocks: [{ type: "table", rows: [[{ type: "raw_text", text }]] }],
       });
       const file = { id: "F123", name: "note.txt" };
-      const mention = kind === "stalled mention";
+      const editedMention = kind === "stalled edit";
+      const mention = editedMention || kind === "stalled mention";
       const text = mention ? "Ask <@U123>" : "Check";
       const isFile = kind !== "table";
       const message = makeMessage(isFile ? "51.002" : "51.001", text, {
@@ -597,6 +598,7 @@ describe("createSlackMessageHandler", () => {
         message,
         isDirectMessage: true,
         renderedPrimaryText: content?.renderedPrimaryText,
+        renderedMentions: content?.renderedMentions,
         ctxPayload: {
           agentText: content?.rawBody,
           rawText: content?.rawBody,
@@ -633,9 +635,9 @@ describe("createSlackMessageHandler", () => {
       if (stalled) {
         try {
           await started.promise;
-          if (!mention) {
+          if (!mention || editedMention) {
             const [pending] = Array.from(ctx.queuedMessages!.values());
-            pending!.text = "";
+            pending!.text = editedMention ? "Please ask <@U123>" : "";
           }
           await vi.advanceTimersByTimeAsync(3_000);
           late.resolve({
@@ -648,7 +650,9 @@ describe("createSlackMessageHandler", () => {
       }
       const updated = await read;
       await queuedLifecycle.onSettled?.();
-      if (mention) {
+      if (editedMention) {
+        expect(updated).toBe("Please ask <@U123> (Ada)\n[Slack file: note.txt]");
+      } else if (mention) {
         expect(content?.renderedPrimaryText).toBe("Ask <@U123> (Ada)");
         expect(updated).toBeUndefined();
       } else {
@@ -689,6 +693,14 @@ describe("createSlackMessageHandler", () => {
     expect(await read("GOLD", "123.000002")).toBe("GREEN");
     expect(await read("GOLD", "123.000004")).toBe("GOLD");
     expect(await read("BLUE")).toBe("GOLD");
+    ctx.resolveUserName = async (id) => {
+      if (id === "U123") {
+        Object.assign(pending!, { text: "Tell <@U456>", editedAt: 123.000006 });
+        return { name: "Ada" };
+      }
+      return { name: "Ben" };
+    };
+    expect(await read("Ask <@U123>", "123.000005")).toBe("Tell <@U456> (Ben)");
     await queued.onSettled?.();
   });
 

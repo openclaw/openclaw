@@ -140,20 +140,33 @@ function slackQueuedMessage(
           row.editedAt = editedAt;
         }
       }
-      const latest = queuedText();
+      let latest = queuedText();
       if (latest === originalText) {
         return undefined;
       }
-      const { resolveSlackUserMentions } = await import("./message-handler/prepare-content.js");
-      signal.throwIfAborted();
-      const { render } = await resolveSlackUserMentions(
-        [latest],
-        async (id) =>
-          (await lookup(() => prepared.ctx.resolveUserName(id, prepared.eventScope))) ?? {},
-      );
-      const supplemental = rawText.slice(primary.length).replace(/^\n/, "");
-      const body = [render(latest), supplemental].filter(Boolean).join("\n");
-      return agentText.slice(0, -rawText.length) + body;
+      const content = await import("./message-handler/prepare-content.js");
+      let remaining = content.SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE;
+      let names = prepared.renderedMentions;
+      const resolveName = async (id: string) => {
+        if (remaining === 0) {
+          return {};
+        }
+        remaining -= 1;
+        return (await lookup(() => prepared.ctx.resolveUserName(id, prepared.eventScope))) ?? {};
+      };
+      while (latest !== originalText) {
+        signal.throwIfAborted();
+        const resolved = await content.resolveSlackUserMentions([latest], resolveName, names);
+        const updated = queuedText();
+        if (updated === latest) {
+          const supplemental = rawText.slice(primary.length).replace(/^\n/, "");
+          const body = [resolved.render(latest), supplemental].filter(Boolean).join("\n");
+          return agentText.slice(0, -rawText.length) + body;
+        }
+        names = resolved.renderedMentions;
+        latest = updated;
+      }
+      return undefined;
     },
   };
 }
