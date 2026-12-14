@@ -126,6 +126,7 @@ async function runMediaOnlyTalkConsult(
     incognitoEntry?: true;
     store?: string;
     progressImagePath?: string;
+    sameRowCommentary?: string;
   } = {},
 ) {
   const cfg: OpenClawConfig = {
@@ -194,11 +195,25 @@ async function runMediaOnlyTalkConsult(
             message: attachSessionTranscriptRunId(
               makeAgentAssistantMessage({
                 content: [
+                  ...(caller.sameRowCommentary
+                    ? [
+                        {
+                          type: "text" as const,
+                          text: caller.sameRowCommentary,
+                          textSignature: JSON.stringify({ v: 1, id: "c1", phase: "commentary" }),
+                        },
+                      ]
+                    : []),
                   {
                     type: "text",
                     text: [caller.caption, ...media.map((entry) => `MEDIA:${entry.path}`)]
                       .filter(Boolean)
                       .join("\n"),
+                    ...(caller.sameRowCommentary
+                      ? {
+                          textSignature: JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+                        }
+                      : {}),
                   },
                 ],
               }),
@@ -617,6 +632,96 @@ it("keeps progress and final images of an incognito Talk consult out of managed 
     }
   }));
 
+it.each([
+  ["an image-only final", undefined],
+  ["a captioned final", "Here is the chart."],
+])(
+  "replaces the stored image with an error when ownership fails for same-row commentary and %s",
+  (_kind, caption) =>
+    withOpenClawTestState({ label: "talk-consult-media-same-row-failed" }, async (state) => {
+      const imagePath = path.join(state.workspaceDir, "chart.png");
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+      managedRecords.fail = (): never => {
+        throw new Error("managed media record write failed");
+      };
+
+      const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+        state,
+        [{ path: imagePath }],
+        { sameRowCommentary: "Drawing it now", caption },
+      );
+
+      expect(chatMediaDelivery).toBeUndefined();
+      expect(managedImages).toEqual([]);
+      const blocks = Array.isArray(displayContent) ? displayContent : [];
+      expect(blocks.map((block) => asOptionalRecord(block)?.type)).toEqual([
+        "text",
+        ...(caption ? ["text"] : []),
+        "attachment_error",
+      ]);
+      expect(asOptionalRecord(blocks[0])?.text).toBe("Drawing it now");
+      expect(asOptionalRecord(blocks.at(-1))?.attachment).toEqual(
+        expect.objectContaining({ code: "delivery-failed", kind: "image" }),
+      );
+      expect(JSON.stringify(displayContent)).not.toContain("/api/chat/media/outgoing/");
+      expect(JSON.stringify(displayContent)).not.toContain("MEDIA:");
+    }),
+);
+
+it("keeps the owned image and replaces the unowned one for same-row commentary when a later ownership write fails", () =>
+  withOpenClawTestState({ label: "talk-consult-media-same-row-partial" }, async (state) => {
+    const firstPath = path.join(state.workspaceDir, "first.png");
+    const secondPath = path.join(state.workspaceDir, "second.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(firstPath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    await fs.writeFile(secondPath, createSolidPngBuffer(1, 1, { r: 128, g: 64, b: 24 }));
+    managedRecords.fail = async (params, attach) => {
+      const blocks = params.blocks ?? [];
+      const first = blocks.findIndex((block) => block.type === "image");
+      expect(await attach({ ...params, blocks: blocks.slice(0, first + 1) })).toBe(true);
+      throw new Error("managed media record write failed");
+    };
+
+    const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+      state,
+      [{ path: firstPath }, { path: secondPath }],
+      { sameRowCommentary: "Drawing it now" },
+    );
+
+    expect(chatMediaDelivery).toBe("partial");
+    expect(managedImages).toHaveLength(1);
+    const [owned] = managedImages;
+    const blocks = Array.isArray(displayContent) ? displayContent : [];
+    expect(blocks.map((block) => asOptionalRecord(block)?.type)).toEqual([
+      "text",
+      "image",
+      "attachment_error",
+    ]);
+    expect(asOptionalRecord(blocks[1])?.url).toEqual(
+      expect.stringContaining(`/${owned?.record.attachmentId}/full`),
+    );
+    expect(JSON.stringify([blocks[0], blocks[2]])).not.toContain("/api/chat/media/outgoing/");
+  }));
+
+it("shows the image after same-row commentary when its ownership is stored", () =>
+  withOpenClawTestState({ label: "talk-consult-media-same-row-ok" }, async (state) => {
+    const imagePath = path.join(state.workspaceDir, "chart.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+
+    const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+      state,
+      [{ path: imagePath }],
+      { sameRowCommentary: "Drawing it now" },
+    );
+
+    expect(chatMediaDelivery).toBe("complete");
+    expect(managedImages).toHaveLength(1);
+    const blocks = Array.isArray(displayContent) ? displayContent : [];
+    expect(blocks.map((block) => asOptionalRecord(block)?.type)).toEqual(["text", "image"]);
+  }));
+
 it("keeps the attachment whose ownership committed when a later ownership write fails", () =>
   withOpenClawTestState({ label: "talk-consult-media-record-partial" }, async (state) => {
     const firstPath = path.join(state.workspaceDir, "first.png");
@@ -712,11 +817,16 @@ it("reports a partial chat media delivery when the same image is sent twice and 
     );
 
     expect(managedImages).toHaveLength(1);
+    const [owned] = managedImages;
     const blocks = Array.isArray(displayContent) ? displayContent : [];
-    expect(blocks.map((block) => asOptionalRecord(block)?.type)).toEqual([
-      "image",
+    // The withdrawal replaces the unowned block in place, so the committed row keeps its order.
+    expect(blocks.map((block) => asOptionalRecord(block)?.type).toSorted()).toEqual([
       "attachment_error",
+      "image",
     ]);
+    expect(
+      asOptionalRecord(blocks.find((block) => asOptionalRecord(block)?.type === "image"))?.url,
+    ).toEqual(expect.stringContaining(`/${owned?.record.attachmentId}/full`));
     expect(chatMediaDelivery).toBe("partial");
   }));
 

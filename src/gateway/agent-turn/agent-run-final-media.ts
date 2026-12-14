@@ -4,6 +4,7 @@ import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { rewritePreparedAssistantTranscriptMessageForRun } from "../../config/sessions/session-message-rewrite.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
@@ -12,6 +13,7 @@ import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-par
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -279,28 +281,43 @@ export async function finalizeAgentRunMedia(
                 messageId: rewritten.messageId,
                 blocks: content,
               });
-              const replacements = new Map(
-                [...unowned].map((block) => [block, toOwnershipFailureBlock(block)]),
-              );
+              const failures = new Map<string, AssistantDisplayContentBlock>();
+              for (const block of unowned) {
+                const failure = toOwnershipFailureBlock(block);
+                for (const url of readMediaBlockUrls(block)) {
+                  failures.set(url, failure);
+                }
+              }
+              // Replace the committed display blocks in place: re-running enrichment would keep
+              // the stored image when commentary precedes a media-only final in the same row.
               const withdrawn = await withSessionTranscriptWriteAssertion(
                 scope,
                 prepared.assertCurrent,
                 () =>
-                  enrichAssistantTranscriptMediaForRun({
+                  rewritePreparedAssistantTranscriptMessageForRun({
                     scope,
                     readSource: prepared.readSource,
                     runId,
                     expectedLifecycleRevision: reply.lifecycleRevision ?? null,
-                    content: content.map((block) => replacements.get(block) ?? block),
-                    mediaBySource: mediaBySource
-                      ? new Map(
-                          [...mediaBySource].map(([source, blocks]) => [
-                            source,
-                            blocks.map((block) => replacements.get(block) ?? block),
-                          ]),
-                        )
-                      : undefined,
-                    mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
+                    rewriteMessage: (message) => {
+                      const display = message[ASSISTANT_DISPLAY_CONTENT_FIELD];
+                      return Array.isArray(display)
+                        ? {
+                            ...message,
+                            [ASSISTANT_DISPLAY_CONTENT_FIELD]: display.map((block) => {
+                              const record = asOptionalRecord(block);
+                              const failure =
+                                record &&
+                                isManagedMediaBlock(record as AssistantDisplayContentBlock)
+                                  ? readMediaBlockUrls(record)
+                                      .map((url) => failures.get(url))
+                                      .find((entry) => entry !== undefined)
+                                  : undefined;
+                              return failure ?? block;
+                            }),
+                          }
+                        : message;
+                    },
                   }),
               );
               if (withdrawn) {
@@ -355,6 +372,13 @@ function isManagedMediaBlock(block: AssistantDisplayContentBlock): boolean {
     block.type === "audio" ||
     block.type === "video" ||
     block.type === "attachment"
+  );
+}
+
+function readMediaBlockUrls(block: Record<string, unknown>): string[] {
+  const attachment = block.type === "attachment" ? asOptionalRecord(block.attachment) : undefined;
+  return [block.url, block.openUrl, attachment?.url].filter(
+    (url): url is string => typeof url === "string" && url !== "",
   );
 }
 
