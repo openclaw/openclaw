@@ -12,10 +12,7 @@ export function iMessageHistoryParts(message: IMessagePayload) {
   return parts.get(message) ?? [{ id: message.id, guid: message.guid, text: message.text }];
 }
 
-export function combineIMessagePayloads(
-  payloads: IMessagePayload[],
-  source: "incoming" | "history" = "incoming",
-): IMessagePayload {
+export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePayload {
   if (payloads.length === 0) {
     throw new Error("combineIMessagePayloads: cannot combine empty payloads");
   }
@@ -26,7 +23,7 @@ export function combineIMessagePayloads(
 
   const seenTexts = new Set<string>();
   const textParts: string[] = [];
-  const historyParts: IMessagePayload[] | undefined = source === "incoming" ? [] : undefined;
+  const historyParts: IMessagePayload[] = [];
   const allAttachments: IMessageAttachment[] = [];
   let textLength = 0;
   let latestCreatedAt: string | undefined;
@@ -47,14 +44,13 @@ export function combineIMessagePayloads(
     if (!keepContent) {
       continue;
     }
-    const raw = payload.text ?? "";
-    const text = source === "incoming" ? raw.trim() : raw;
-    historyParts?.push({
+    historyParts.push({
       id: payload.id,
       guid: payload.guid,
-      text: text.slice(0, MAX_COALESCED_TEXT_CHARS + 1),
+      text: payload.text,
     });
-    if (text && textLength <= MAX_COALESCED_TEXT_CHARS) {
+    const text = textLength <= MAX_COALESCED_TEXT_CHARS ? (payload.text ?? "").trim() : "";
+    if (text) {
       const normalized = seenTexts.size > 0 ? text.toLowerCase() : undefined;
       if (normalized === undefined || !seenTexts.has(normalized)) {
         const separatorLength = textParts.length > 0 ? 1 : 0;
@@ -91,8 +87,6 @@ export function combineIMessagePayloads(
     reply_to_text: reply.reply_to_text ?? null,
     reply_to_sender: reply.reply_to_sender ?? null,
   };
-  if (historyParts) {
-    parts.set(combined, historyParts);
-  }
+  parts.set(combined, historyParts);
   return combined;
 }

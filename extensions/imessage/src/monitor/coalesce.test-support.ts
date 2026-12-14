@@ -28,10 +28,22 @@ describe("combineIMessagePayloads", () => {
     expect(combineIMessagePayloads([payload])).toBe(payload);
   });
 
-  it("keeps a later message beyond the cap when editing a batch clipped inside whitespace", () => {
-    const long = a(3000) + " ".repeat(1100) + "Z";
+  it.each([
+    [
+      "whitespace inside the cap",
+      a(3000) + " ".repeat(1100) + "Z",
+      "C",
+      `B ${a(3000)}${" ".repeat(998)}…[truncated]`,
+    ],
+    [
+      "distinct text after Unicode lowercase expansion",
+      "İ".repeat(2000) + "i",
+      "i\u0307".repeat(2000) + "iZ",
+      `B ${"İ".repeat(2000)}i ${"i\u0307".repeat(998)}…[truncated]`,
+    ],
+  ])("preserves %s when rebuilding edited history", (_name, second, third, expected) => {
     const first = { id: 1, guid: "row-1", chat_id: 42, sender: "+15555550100", text: "A" };
-    const combined = combineIMessagePayloads([first, { text: long }, { text: "C" }]);
+    const combined = combineIMessagePayloads([first, { text: second }, { text: third }]);
     const history = createIMessageGroupHistory();
     const row = {
       sender: first.sender,
@@ -40,7 +52,7 @@ describe("combineIMessagePayloads", () => {
     };
     history.histories.set("42", [row]);
     history.edit({ ...first, text: "B" });
-    expect(row.body).toBe(`B ${a(3000)}${" ".repeat(998)}…[truncated]`);
+    expect(row.body).toBe(expected);
   });
 
   it.each([
