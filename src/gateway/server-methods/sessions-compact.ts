@@ -19,13 +19,16 @@ import { persistCompactionBoundaryWithSessionEntryAsync } from "../../config/ses
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
+import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import {
   captureSessionTarget,
   runSessionMutation,
   SessionMutationPreemptTimeoutError,
 } from "../../sessions/session-controller.lifecycle.js";
-import { resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
+import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { recordSessionCompacted } from "../../sessions/session-state-events.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
@@ -121,7 +124,16 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
       }
       if (
         maxLines === undefined &&
-        resolveSessionDispatchKind(compactPrimaryKey, entry) === "acp"
+        (resolveSessionDispatchKind(compactPrimaryKey, entry) === "acp" ||
+          isAcpSessionKey(
+            (
+              await getSessionBindingService().resolveByConversationAsync({
+                channel: INTERNAL_MESSAGE_CHANNEL,
+                accountId: DEFAULT_ACCOUNT_ID,
+                conversationId: compactPrimaryKey,
+              })
+            )?.targetSessionKey,
+          ))
       ) {
         respondNotCompacted({
           ok: false,

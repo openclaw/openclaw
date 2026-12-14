@@ -8,6 +8,7 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
 import { embeddedRunMock, rpcReq } from "./test-helpers.js";
 import {
   seedLinearSessionTranscript,
@@ -105,21 +106,30 @@ test.each([55, undefined])(
   },
 );
 
-test("sessions.compact leaves an ACP session uncompacted instead of reporting success", async () => {
+test.each([
+  ["an ACP session key", "agent:main:acp:28be091c"],
+  [
+    "a dashboard bound to an ACP session",
+    "agent:main:dashboard:11111111-1111-4111-8111-111111111111",
+  ],
+])("sessions.compact leaves %s uncompacted instead of reporting success", async (_, sessionKey) => {
   const { storePath } = await createSessionStoreDir();
-  const scope = {
-    agentId: "main",
-    sessionId: "sess-acp-compact",
-    sessionKey: "agent:main:acp:28be091c",
-    storePath,
-  };
+  const scope = { agentId: "main", sessionId: "sess-acp-compact", sessionKey, storePath };
   await upsertSessionEntryCore(scope, sessionStoreEntry(scope.sessionId, initial));
   await seedLinearSessionTranscript({ ...scope, contents: ["Harness turn", "Harness reply"] });
+  if (!sessionKey.includes(":acp:")) {
+    await getSessionBindingService().bind({
+      targetSessionKey: "agent:claude:acp:22222222-2222-4222-8222-222222222222",
+      targetKind: "session",
+      placement: "current",
+      conversation: { channel: "webchat", accountId: "default", conversationId: sessionKey },
+    });
+  }
   embeddedRunMock.compactEmbeddedAgentSession.mockResolvedValueOnce({ ok: true, compacted: true });
 
   const { ws } = await openClient();
   try {
-    const response = await rpcReq(ws, "sessions.compact", { key: scope.sessionKey });
+    const response = await rpcReq(ws, "sessions.compact", { key: sessionKey });
     expect(response, JSON.stringify(response)).toMatchObject({
       ok: true,
       payload: {

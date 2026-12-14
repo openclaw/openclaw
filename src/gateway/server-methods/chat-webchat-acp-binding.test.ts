@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { bindSpawnedAcpSession } from "../../auto-reply/reply/commands-acp/bindings.js";
+import { handleCompactCommand } from "../../auto-reply/reply/commands-compact.js";
 import { handleSessionCommand } from "../../auto-reply/reply/commands-session.js";
 import { buildCommandTestParams } from "../../auto-reply/reply/commands.test-harness.js";
 import { resolveBoundAcpDispatchSessionKey } from "../../auto-reply/reply/dispatch-from-config.context.js";
@@ -68,6 +69,12 @@ describe("dashboard WebChat ACP binding", () => {
     });
     await closeOpenClawStateDatabaseAsync();
     expect(await resolveBinding()).toBe(targetSessionKey);
+    const compactParams = buildCommandTestParams("/compact", cfg, webchatContext());
+    compactParams.sessionKey = sessionKey;
+    compactParams.sessionEntry = { sessionId: "dashboard-session", updatedAt: Date.now() };
+    expect((await handleCompactCommand(compactParams, true))?.reply?.text).toBe(
+      "⚙️ Compaction unavailable: this conversation is bound to an ACP harness, which manages its own context; nothing was compacted.",
+    );
     expect(
       await resolveBinding(webchatContext(sessionKey.replace("main", "other"))),
     ).toBeUndefined();
