@@ -599,14 +599,18 @@ public enum OpenClawChatGatewayRequests {
             timeoutMs: 4000)
     }
 
+    /// Gateway protocol ceiling for `chat.message.get` (`CHAT_MESSAGE_MAX_CHARS`).
+    public static let fullMessageMaxChars = 8_000_000
+
     public static func fullMessage(
         sessionKey: String,
         agentID: String?,
-        messageID: String) -> OpenClawChatGatewayRequest
+        messageID: String,
+        maxChars: Int = 500_000) -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["messageId"] = AnyCodable(messageID)
-        params["maxChars"] = AnyCodable(500_000)
+        params["maxChars"] = AnyCodable(maxChars)
         return OpenClawChatGatewayRequest(
             method: "chat.message.get",
             params: params,

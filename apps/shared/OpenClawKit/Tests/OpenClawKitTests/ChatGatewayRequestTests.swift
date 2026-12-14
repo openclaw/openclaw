@@ -14,6 +14,7 @@ struct ChatGatewayRequestTests {
         #expect(request.params["sessionKey"]?.stringValue == "agent:research:main")
         #expect(request.params["messageId"]?.stringValue == "reply-id")
         #expect(request.params["maxChars"]?.intValue == 500_000)
+        #expect(OpenClawChatGatewayRequests.fullMessage(sessionKey: "main", agentID: nil, messageID: "reply-id", maxChars: OpenClawChatGatewayRequests.fullMessageMaxChars).params["maxChars"]?.intValue == 8_000_000)
         #expect(request.params["agentId"]?.stringValue == agentID)
         #expect(Set(request.params.keys) == (agentID == nil
                 ? ["sessionKey", "messageId", "maxChars"]

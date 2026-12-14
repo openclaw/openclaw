@@ -30,7 +30,7 @@ struct ChatFullMessageReaderRequest: Identifiable, Sendable {
 struct ChatFullMessageReader: View {
     private enum Phase {
         case loading
-        case loaded(String)
+        case loaded(String, partial: Bool)
         case failed(String)
     }
 
@@ -51,17 +51,24 @@ struct ChatFullMessageReader: View {
                             .font(OpenClawChatTypography.body)
                             .foregroundStyle(.secondary)
                     }
-                case let .loaded(markdown):
+                case let .loaded(markdown, partial):
                     ScrollView {
-                        ChatMarkdownRenderer(
-                            text: markdown,
-                            context: .assistant,
-                            variant: self.markdownVariant,
-                            textColor: OpenClawChatTheme.assistantText)
-                            .chatMarkdownFileLinks()
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(20)
+                        VStack(alignment: .leading, spacing: 12) {
+                            if partial {
+                                Text(String(localized: "This reply is longer than the Gateway returned. Showing the part it sent."))
+                                    .font(OpenClawChatTypography.body)
+                                    .foregroundStyle(.secondary)
+                            }
+                            ChatMarkdownRenderer(
+                                text: markdown,
+                                context: .assistant,
+                                variant: self.markdownVariant,
+                                textColor: OpenClawChatTheme.assistantText)
+                                .chatMarkdownFileLinks()
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(20)
                     }
                 case let .failed(message):
                     ContentUnavailableView(
@@ -104,7 +111,7 @@ struct ChatFullMessageReader: View {
                 self.phase = .failed(String(localized: "The full message has no readable text."))
                 return
             }
-            self.phase = .loaded(markdown)
+            self.phase = .loaded(markdown, partial: message.isTruncated)
         } catch is CancellationError {
             return
         } catch {

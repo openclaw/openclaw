@@ -85,10 +85,21 @@ extension OpenClawChatGatewayTransport {
 
     public func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage? {
         let target = self.sessionTarget(for: sessionKey, overrideAgentID: nil)
-        let request = OpenClawChatGatewayRequests.fullMessage(
-            sessionKey: target.sessionKey,
-            agentID: target.agentID,
-            messageID: messageID)
+        let first = try await self.fetchFullMessage(
+            OpenClawChatGatewayRequests.fullMessage(
+                sessionKey: target.sessionKey, agentID: target.agentID, messageID: messageID))
+        guard let message = first, message.isTruncated else { return first }
+        // The default cap clipped the reply. Retry at the protocol ceiling before reporting it partial.
+        let widened = try await self.fetchFullMessage(
+            OpenClawChatGatewayRequests.fullMessage(
+                sessionKey: target.sessionKey,
+                agentID: target.agentID,
+                messageID: messageID,
+                maxChars: OpenClawChatGatewayRequests.fullMessageMaxChars))
+        return widened ?? message
+    }
+
+    private func fetchFullMessage(_ request: OpenClawChatGatewayRequest) async throws -> OpenClawChatMessage? {
         let data = try await self.requestChatGateway(request)
         let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)
         guard result.ok, let encodedMessage = result.message else { return nil }

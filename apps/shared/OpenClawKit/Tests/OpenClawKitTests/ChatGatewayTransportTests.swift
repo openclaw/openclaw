@@ -104,6 +104,31 @@ struct ChatGatewayTransportTests {
         #expect(requests.first?.params["maxChars"]?.value as? Int == 500_000)
     }
 
+    @Test func ``full message recovery retries a clipped reply at the protocol ceiling``() async throws {
+        let recorder = RequestRecorder()
+        let transport: any OpenClawChatTransport = Transport(request: { request in
+            await recorder.append(request)
+            let clipped = request.params["maxChars"]?.value as? Int == 500_000
+            let truncated = clipped ? #","__openclaw":{"id":"message-1","truncated":true}"# : #","__openclaw":{"id":"message-1"}"#
+            return Data(#"""
+            {"ok":true,"message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"timestamp":1\#(truncated)}}
+            """#.utf8)
+        })
+        let message = try #require(await transport.requestFullMessage(sessionKey: "main", messageID: "message-1"))
+        #expect(!message.isTruncated)
+        let limits = await recorder.requests.map { $0.params["maxChars"]?.value as? Int }
+        #expect(limits == [500_000, OpenClawChatGatewayRequests.fullMessageMaxChars])
+    }
+
+    @Test func ``full message recovery keeps a still-clipped reply flagged as partial``() async throws {
+        let transport: any OpenClawChatTransport = Transport(request: { _ in
+            Data(#"""
+            {"ok":true,"message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"timestamp":1,"__openclaw":{"id":"message-1","truncated":true}}}
+            """#.utf8)
+        })
+        let message = try #require(await transport.requestFullMessage(sessionKey: "main", messageID: "message-1"))
+        #expect(message.isTruncated)
+    }
     @Test func `full message recovery reports an unavailable entry as nil`() async throws {
         let transport: any OpenClawChatTransport = Transport(request: { _ in
             Data(#"{"ok":false,"unavailableReason":"not_found"}"#.utf8)
