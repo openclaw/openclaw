@@ -98,6 +98,35 @@ export type RedemptionSender = {
   location_hint?: string | null;
 };
 
+function savedTunnelInviteTarget(
+  current: StoredClaw,
+  input: InviteRegistration,
+  peerKey: string,
+): InvitePublicationTarget | undefined {
+  const parsed = parseStatement(input.cap, "InviteCap");
+  if (!parsed.ok || !isIrohEndpointKey(peerKey)) {
+    return undefined;
+  }
+  const { body: cap, signer } = parsed.statement;
+  const invite = current.authority?.invites[cap.invite_id];
+  const profile = current.invite_reports?.[cap.invite_id]?.existingProfile;
+  if (
+    invite?.status !== "open" ||
+    !invite.created_by ||
+    invite.created_by === "root" ||
+    !isDeepStrictEqual(invite.cap, cap) ||
+    invite.proof_key !== bytesToHex(input.proofKey) ||
+    profile?.placeholder ||
+    profile?.id !== input.existingProfileId
+  ) {
+    return undefined;
+  }
+  const creator = current.authority?.owner_devices[invite.created_by]?.cert.body;
+  return creator?.device_pub === signer && creator.peer_keys.includes(peerKey)
+    ? { clawId: cap.claw_id, inviteId: cap.invite_id, secretHash: cap.secret_hash }
+    : undefined;
+}
+
 export function createOpenClawIdAuthority(
   store: {
     read: () => Promise<StoredClaw | undefined>;
@@ -501,7 +530,7 @@ export function createOpenClawIdAuthority(
       }).catch(refuseMemberRole);
     },
 
-    registerInvite(input: InviteRegistration, channel: Channel) {
+    registerInvite(input: InviteRegistration, channel: Channel, tunnelPeer?: string) {
       type SavedInvite =
         | AuthorityRefusal
         | (AuthorityAccepted & { profileId?: string; target: InvitePublicationTarget });
@@ -520,10 +549,16 @@ export function createOpenClawIdAuthority(
           now,
         });
         if (!result.ok) {
+          const target =
+            result.code === "invite_used" && channel === "tunnel" && tunnelPeer
+              ? savedTunnelInviteTarget(current, input, tunnelPeer)
+              : undefined;
           if (events.length > 0) {
             await commit(current);
           }
-          return { ok: false, code: result.code, detail: result.detail };
+          return target
+            ? { ok: true, status: "applied", events, target }
+            : { ok: false, code: result.code, detail: result.detail };
         }
         await assertSandboxGrantReady(input.cap);
         const inviteId = Object.keys(result.state.invites).find(

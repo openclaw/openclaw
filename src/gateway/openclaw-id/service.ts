@@ -568,14 +568,17 @@ export function createOpenClawIdService(params: {
     owner: OpenClawIdAuthority,
     channel: Channel,
     input: InviteRegistration,
+    tunnelPeer?: string,
   ): Promise<InviteRegistrationResult> => {
-    const result = await owner.registerInvite(input, channel);
+    const result = await owner.registerInvite(input, channel, tunnelPeer);
     if (!result.ok) {
       return result;
     }
     const { target, ...registration } = result;
     const checkTarget = inviteTargetCheck(owner, target);
-    await applyEvents(result.events);
+    if (result.events.length > 0) {
+      await applyEvents(result.events);
+    }
     const ready = await inviteRecipients.sync();
     const current = checkTarget();
     if (!current.ok) {
@@ -658,7 +661,7 @@ export function createOpenClawIdService(params: {
       membership: async (key) => (await owner.memberView(key)) ?? (await owner.ownerView(key)),
       prepareOwnerCheck: (key) => owner.prepareOwnerPeerCheck(key),
       submit: async (statement) => applyResult(await owner.submit(statement, "tunnel")),
-      registerInvite: (input) => registerMemberInvite(owner, "tunnel", input),
+      registerInvite: (input) => registerMemberInvite(owner, "tunnel", input, peerKey),
       seq: async () => (await owner.load())?.authority?.seq ?? 0,
       registerNodeInvite: async (input, isCallerOwner) => {
         const result = await owner.registerNodeInvite(input, "tunnel", isCallerOwner);

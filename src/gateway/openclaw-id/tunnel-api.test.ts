@@ -1,6 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bytesToBase64url,
   formatEd25519PublicKey,
@@ -20,6 +20,7 @@ import { applyMailboxMessage } from "./mailbox-reader.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import {
   acknowledgedInviteIssuer,
+  inviteIssuer,
   linkedClaw,
   nowSeconds,
   ownerInvite,
@@ -41,8 +42,8 @@ afterEach(() => {
   server = undefined;
 });
 
-async function tunnelApi(claw: LinkedClaw) {
-  const { service, log, effects } = serviceFor(claw.authority, acknowledgedInviteIssuer());
+async function tunnelApi(claw: LinkedClaw, config = acknowledgedInviteIssuer()) {
+  const { service, log, effects } = serviceFor(claw.authority, config);
   server = http.createServer((req, res) => {
     void service.serveTunnelApi(req, res, String(req.headers["x-test-peer"]));
   });
@@ -397,6 +398,53 @@ describe("OpenClaw ID tunnel API", () => {
     expect((await call(claw.w1, "POST", "membership", {})).status).toBe(405);
     expect((await call(claw.w1, "GET", "statements")).status).toBe(405);
     expect((await call(claw.w1, "GET", "nothing-here")).status).toBe(404);
+  });
+
+  it("confirms the same owner's saved invitation after the issuer recovers", async () => {
+    const claw = await linkedClaw();
+    const invite = await ownerInvite(claw, { email: "bob@example.com", role: "viewer" });
+    let available = false;
+    const { config, requests } = await inviteIssuer((body) =>
+      !available && body.includes(invite.inviteId) ? 503 : 204,
+    );
+    const { change, newPeer } = await sasApproval(claw);
+    expect(await claw.authority.submit(change, "tunnel")).toMatchObject({ ok: true });
+    const { call } = await tunnelApi(claw, config);
+    const body = { cap: invite.cap, proof_key: bytesToBase64url(invite.proofKey) };
+    const register = () => call(claw.w1, "POST", "invites", body);
+    expect(await register()).toMatchObject({
+      status: 409,
+      body: { error: { code: "invite_publication_pending" } },
+    });
+    expect(claw.authority.current()?.authority?.invites[invite.inviteId]?.status).toBe("open");
+    const writes = vi.spyOn(claw.store, "write");
+    const publications = () =>
+      requests.filter((request) => request.body.includes(invite.inviteId)).length;
+    expect(publications()).toBe(1);
+    available = true;
+    const used = { status: 409, body: { error: { code: "invite_used" } } };
+    expect(await call(newPeer, "POST", "invites", body)).toMatchObject(used);
+    expect(
+      await call(claw.w1, "POST", "invites", { ...body, existingProfileId: "other" }),
+    ).toMatchObject(used);
+    const changed = await signStatement(
+      "InviteCap",
+      { ...invite.cap.body, role: "operator" },
+      claw.device,
+    );
+    expect(await call(claw.w1, "POST", "invites", { ...body, cap: changed })).toMatchObject(used);
+    expect(
+      await call(claw.w1, "POST", "invites", {
+        ...body,
+        proof_key: bytesToBase64url(randomBytes(32)),
+      }),
+    ).toMatchObject({ status: 403, body: { error: { code: "bad_proof" } } });
+    expect(publications()).toBe(1);
+    const success = { status: 200, body: { status: "applied", seq: 2 } };
+    expect(await register()).toEqual(success);
+    expect(await register()).toEqual(success);
+    expect(publications()).toBe(2);
+    expect(writes.mock.calls).toHaveLength(0);
   });
 
   it("registers an invite from an owner device and lists it to owners", async () => {
