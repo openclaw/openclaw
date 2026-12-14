@@ -519,7 +519,7 @@ describe("sidebar session feedback", () => {
     const harness = createSessionsHarness("main", [key]);
     const first = { ...harness.result, hasMore: true, nextOffset: 1 };
     harness.publishList({ result: first });
-    const { gateway, publish } = createGatewayHarness(client);
+    const { gateway, publish, publishEvent } = createGatewayHarness(client);
     const hello = gateway.snapshot.hello!;
     publish({
       hello: {
@@ -529,7 +529,7 @@ describe("sidebar session feedback", () => {
     });
     const { sidebar } = await mountSidebar(gateway, harness.sessions);
     const button = await pageButton(sidebar);
-    return { sidebar, first, button, list: harness.list.mockClear(), harness };
+    return { sidebar, first, button, list: harness.list.mockClear(), harness, publishEvent };
   }
 
   async function mountWorkerPage() {
@@ -748,7 +748,8 @@ describe("sidebar session feedback", () => {
   });
 
   it("keeps a resolved parent through a schedule change and rechecks an overlapping refresh", async () => {
-    const { sidebar, first, list, parent, worker, child, describeWorker } = await mountWorkerPage();
+    const { sidebar, first, list, parent, worker, child, describeWorker, publishEvent } =
+      await mountWorkerPage();
     list.mockResolvedValue({
       ...sessionsResult([...first.sessions, child]),
       hasMore: false,
@@ -760,6 +761,7 @@ describe("sidebar session feedback", () => {
     await vi.waitFor(() => expect(children()).toContain(child.key));
     const pending = createDeferred<{ session: GatewaySessionRow }>();
     describeWorker.mockReturnValueOnce(pending.promise);
+    publishEvent("sessions.changed", { sessionKey: worker.key, reason: "patch" });
     list
       .mockResolvedValueOnce({
         ...sessionsResult([...first.sessions, { key: "agent:main:cron:weekly", kind: "direct" }]),

@@ -263,17 +263,19 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       row: listed?.archived ? undefined : listed,
     };
     let attempt = 0;
+    let outdated = false;
     const read = async () => {
       if (!current()) {
         return;
       }
-      let outdated = false;
+      const refresh = outdated;
+      outdated = false;
       lookup.refresh = () => {
         outdated = true;
       };
       let worker;
       try {
-        worker = (await sessions.describe({ key }, { client: connection.client })).session;
+        worker = (await sessions.describe({ key }, { client: connection.client, refresh })).session;
       } catch (error) {
         if (current() && isRetryableGatewayReadError(error, "sessions.describe")) {
           void sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt++), signal).then(
