@@ -258,7 +258,7 @@ it.each(["refused", "expired during refresh", "reserved"])(
   "ends Retry without revealing another link when %s",
   async (reason) => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 1));
-    const status = linked({ invites: [] });
+    const status = linked();
     const { container, request } = await mountPage([status]);
     const original = request.getMockImplementation()!;
     const actions: unknown[] = [];
@@ -277,11 +277,18 @@ it.each(["refused", "expired during refresh", "reserved"])(
       if (params?.action === "register_invite") {
         throw pending();
       }
+      if (params?.action === "submit") {
+        status.link = { ...status.link, invites: [] };
+        return {};
+      }
       if (reason === "refused") {
         throw Object.assign(new Error("Expired"), { details: { code: "expired" } });
       }
       if (reason === "reserved") {
-        status.link.invites = [{ ...pendingInvite, inviteId: String(params?.inviteId) }];
+        status.link = {
+          ...status.link,
+          invites: [{ ...pendingInvite, inviteId: String(params?.inviteId) }],
+        };
       }
       return { status: "ready" };
     });
@@ -305,10 +312,20 @@ it.each(["refused", "expired during refresh", "reserved"])(
     expect(container.querySelector(".ocid-access__url")).toBeNull();
     expect(actions).toEqual(["register_invite", "retry_invite_publication"]);
     await vi.waitFor(() => expect(button(container, "Invite someone")?.disabled).toBe(false));
+    const alert = container.querySelector(".ocid-access__invite-card [role=alert]")!;
+    button(container, "Invite someone")!.blur();
+    button(container, "Deny")!.click();
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain("No one is waiting for approval."),
+    );
+    expect(button(container, "Retry")).toBeUndefined();
+    expect(container.querySelector(".ocid-access__url")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    expect(alert.isConnected).toBe(true);
     button(container, "Invite someone")!.click();
     flush();
     expect(button(container, "Create invite link")).toBeDefined();
     expect(container.querySelector(".ocid-access__invite-card [role=alert]")).toBeNull();
-    expect(actions).toEqual(["register_invite", "retry_invite_publication"]);
+    expect(actions).toEqual(["register_invite", "retry_invite_publication", "submit"]);
   },
 );

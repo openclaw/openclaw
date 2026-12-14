@@ -14,10 +14,13 @@ export function createInviteLinkState(
   const checkTime = () => setCheckedAt(Date.now());
   const remaining = (made: CreatedInvite) =>
     made.expiresAt * 1000 - Math.max(checkedAt(), Date.now());
-  const ended = createMemo(() => {
+  const ended = createMemo<PeopleError | undefined>((previous) => {
     const made = invite();
     if (!made) {
       return undefined;
+    }
+    if (previous) {
+      return previous;
     }
     const failure = error();
     if (failure?.inviteEnded) {
