@@ -55,6 +55,18 @@ import { buildTestCtx } from "./test-ctx.js";
 const steerTargets = vi.hoisted(() => new Set<string>());
 const missingSteerTargets = vi.hoisted(() => new Set<string>());
 
+// mock-isolation: an authorized automations call reaches the scheduler without a hosted Gateway.
+vi.mock("../../gateway/call.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../gateway/call.js")>();
+  return {
+    ...actual,
+    callGateway: (async (...args: Parameters<typeof actual.callGateway>) =>
+      args[0]?.method === "cron.status"
+        ? { enabled: true }
+        : await actual.callGateway(...args)) as typeof actual.callGateway,
+  };
+});
+
 // mock-isolation: `/acp steer --session` resolves its target through a hosted Gateway.
 vi.mock("../../agents/tools/in-process-gateway.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/tools/in-process-gateway.js")>();
@@ -848,7 +860,10 @@ it.each(loopbackOwnerScenarios)(
                     ? "refused"
                     : text.includes("Tool not available")
                       ? "unavailable"
-                      : "allowed";
+                      : (result.isError !== true && /enabled\W+(true|yes)/i.test(text)) ||
+                          text.includes("gateway cron.status requires credentials")
+                        ? "allowed"
+                        : "failed";
                   details.push(text.slice(0, 300));
                 } finally {
                   await client.close();
