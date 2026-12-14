@@ -3,34 +3,37 @@ import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-s
 import { findMarkdownFileLinkSpans } from "../../packages/markdown-core/src/link-spans.js";
 import { splitMediaOutput } from "./parse-output.js";
 
-function lineStartBefore(text: string, offset: number) {
-  return Math.max(text.lastIndexOf("\n", offset - 1), text.lastIndexOf("\r", offset - 1)) + 1;
-}
-
-function lineEndAfter(text: string, offset: number) {
-  const lineBreak = /[\r\n]/g;
-  lineBreak.lastIndex = offset;
-  return lineBreak.exec(text)?.index ?? text.length;
-}
-
 function scanFileLinks(text: string, keepFileLink?: (destination: string) => boolean) {
   const links = findMarkdownFileLinkSpans(text);
   const spans: Array<(typeof links)[number] & { fileLink: true; keep: boolean }> = [];
+  const lineBreak = /[\r\n]/g;
+  let lineStart = 0;
+  let lineEnd = -1;
+  const advanceTo = (offset: number) => {
+    while (lineEnd < offset) {
+      if (lineEnd >= 0) {
+        lineStart = lineEnd + 1;
+      }
+      lineEnd = lineBreak.exec(text)?.index ?? text.length;
+      if (lineEnd === text.length) {
+        break;
+      }
+    }
+  };
   let index = 0;
   while (index < links.length) {
-    const lineStart = lineStartBefore(text, expectDefined(links[index], "file link").start);
+    advanceTo(expectDefined(links[index], "file link").start);
     const group: typeof links = [];
-    let lineEnd = text.length;
     let cursor = lineStart;
     let standalone = true;
     for (; index < links.length; index += 1) {
       const link = expectDefined(links[index], "file link");
-      if (link.start >= lineEnd) {
+      if (group.length > 0 && link.start > lineEnd) {
         break;
       }
       standalone &&= !text.slice(cursor, link.start).trim();
       cursor = link.end;
-      lineEnd = lineEndAfter(text, link.end);
+      advanceTo(link.end);
       group.push(link);
     }
     standalone &&= !text.slice(cursor, lineEnd).trim();
