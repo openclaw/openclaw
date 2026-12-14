@@ -22,7 +22,6 @@ it("waits for agent readiness before the single chat tools request despite healt
   const workDir = tempDirs.make("openai-chat-tools-ready-");
   const entry = join(workDir, "healthy-rpc.mjs");
   const clientLog = join(workDir, "client.log");
-  // Fixed external RPC result: health succeeds while agent admission is pending.
   writeFileSync(entry, "process.exit(0);\n");
   const readinessPending = createDeferred();
   const admit = createDeferred();
@@ -34,8 +33,6 @@ it("waits for agent readiness before the single chat tools request despite healt
   }> = [];
   let readyProbes = 0;
   let ready = false;
-  // Execute the scenario's actual startup-to-client boundary with a fixed healthy
-  // RPC and an owned HTTP listener. Config/cold recall and a live model are outside this proof.
   const scenario = readFileSync("scripts/e2e/lib/openai-chat-tools/scenario.sh", "utf8");
   const start = scenario.indexOf('gateway_pid="$(openclaw_e2e_start_gateway');
   const end = scenario.indexOf(

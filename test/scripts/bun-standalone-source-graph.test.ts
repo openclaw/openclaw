@@ -95,7 +95,6 @@ describe("standalone original-source graph", () => {
     expect(graph.isRuntimeImport(edge("./lazy.js"), { native: false })).toBe(false);
     expect(graph.isRuntimeImport(edge("./lazy.js"), { native: true })).toBe(false);
     expect(graph.isRuntimeImport(edge("vite"), { native: true })).toBe(true);
-    // A static import discovery missed is a build error, never a runtime lookup.
     expect(graph.isRuntimeImport(edge("vite", "import-statement"), { native: true })).toBe(false);
   });
 
@@ -690,7 +689,6 @@ describe("standalone original-source graph", () => {
       expect(versionOf(staged, "root-only")).toBe("root");
       expect(versionOf(staged, "@fixture/root-only")).toBe("root-scoped");
     }
-    // Four packages should retain their small local tables, not copy 27 hoisted names each.
     expect(countLinks(contextRoot) - before).toBeLessThanOrEqual(20);
 
     const physical = writePackage(path.join(sourceRoot, "node_modules"), "physical", "physical");
