@@ -15,7 +15,13 @@ type Workflow = {
       uses?: string;
       outputs?: Record<string, string>;
       "cache-mode"?: string;
-      steps?: { id?: string; name: string; run?: string; with?: Record<string, string> }[];
+      steps?: {
+        id?: string;
+        name: string;
+        run?: string;
+        with?: Record<string, string>;
+        env?: Record<string, string>;
+      }[];
     }
   >;
 };
@@ -137,6 +143,32 @@ describe("Google AI Ultra stable release validation", () => {
     );
   });
 
+  it("requires exact protected approval before any checkout and rejects missing or different approval", () => {
+    const steps = reusable.jobs.probe?.steps ?? [];
+    const gate = steps[0];
+    expect(gate?.name).toBe("Require the separately approved candidate commit");
+    expect(gate?.env).toEqual({
+      ADMITTED_SHA: "${{ needs.admit.outputs.target_sha }}",
+      APPROVED_SHA: "${{ secrets.OPENCLAW_GOOGLE_ULTRA_APPROVED_CANDIDATE_SHA }}",
+    });
+    expect(gate?.run).toBeDefined();
+    const candidate = "a".repeat(40);
+    for (const [admitted, approved, status] of [
+      [candidate, candidate, 0],
+      [candidate, "", 1],
+      [candidate, "b".repeat(40), 1],
+      ["", candidate, 1],
+      ["main", "main", 1],
+    ] as const) {
+      const result = spawnSync("bash", ["-eu", "-c", gate?.run ?? "false"], {
+        encoding: "utf8",
+        env: { ADMITTED_SHA: admitted, APPROVED_SHA: approved },
+      });
+      expect(result.status).toBe(status);
+      expect(result.stdout + result.stderr).not.toContain(candidate);
+    }
+  });
+
   it("denies Actions cache access to the credentialed candidate job", () => {
     expect(reusable.jobs.probe?.["cache-mode"]).toBe("none");
   });
@@ -174,7 +206,7 @@ describe("Google AI Ultra stable release validation", () => {
   );
 
   it.skipIf(process.platform !== "linux")(
-    "emits only an admitted candidate commit for the credentialed checkout",
+    "emits only the exact commit that hosted lineage admits",
     () => {
       const lineage = reusable.jobs.admit?.steps?.find((step) => step.id === "lineage");
       expect(lineage?.run).toBeDefined();
@@ -184,7 +216,9 @@ describe("Google AI Ultra stable release validation", () => {
       const checkout = reusable.jobs.probe?.steps?.find(
         (step) => step.name === "Checkout exact selected source",
       );
-      expect(checkout?.with?.ref).toBe("${{ needs.admit.outputs.target_sha }}");
+      expect(checkout?.with?.ref).toBe(
+        "${{ secrets.OPENCLAW_GOOGLE_ULTRA_APPROVED_CANDIDATE_SHA }}",
+      );
 
       const repo = tempDirs.make("ultra-lineage-fixture-");
       const git = (...args: string[]) =>

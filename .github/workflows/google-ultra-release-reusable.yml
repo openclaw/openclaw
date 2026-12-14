@@ -74,22 +74,26 @@ jobs:
     cache-mode: none
     timeout-minutes: 25
     steps:
+      - name: Require the separately approved candidate commit
+        shell: bash
+        env:
+          ADMITTED_SHA: ${{ needs.admit.outputs.target_sha }}
+          APPROVED_SHA: ${{ secrets.OPENCLAW_GOOGLE_ULTRA_APPROVED_CANDIDATE_SHA }}
+        run: |
+          if [[ ! "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ || "$APPROVED_SHA" != "$ADMITTED_SHA" ]]; then
+            echo '::error::The protected environment must independently approve the exact admitted candidate commit.' >&2
+            exit 1
+          fi
       - name: Checkout exact qualification probe tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: .release-harness
           persist-credentials: false
-      - name: Require the admitted candidate commit
-        shell: bash
-        env:
-          ADMITTED_SHA: ${{ needs.admit.outputs.target_sha }}
-        run: |
-          [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ ]]
       - name: Checkout exact selected source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.admit.outputs.target_sha }}
+          ref: ${{ secrets.OPENCLAW_GOOGLE_ULTRA_APPROVED_CANDIDATE_SHA }}
           path: source
           persist-credentials: false
       - name: Install locked selected-source dependencies
