@@ -1,4 +1,3 @@
-/** Real Gateway/node host and synthetic iMessage transport; aggregate pairing evidence only. */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -311,7 +310,6 @@ try {
   );
   await until(async () => {
     assert(node.exitCode === null && node.signalCode === null, "node host exited");
-    // Fresh direct-loopback nodes inherit the connection owner's silent device/surface approval.
     const list = (await call("node.list")) as { nodes: { connected: boolean }[] };
     return list.nodes.some((entry) => entry.connected);
   }, "paired node connection");
@@ -411,7 +409,6 @@ try {
       }
       const observedMs = Date.now() - started;
       if (observedMs >= evidence.steadyBoundary.nominalMs) {
-        // Settle the last real timer tick and durable observation without discarding its work.
         evidence.steadyBoundary.elapsedMs = observedMs;
         evidence.steadyBoundary.delayMs = observedMs - evidence.steadyBoundary.nominalMs;
         assert(
@@ -486,7 +483,6 @@ try {
       finishCapturedAt = Date.now();
       setPhase(finish);
       if (finish === "shutdown") {
-        // Keep the node connected until Gateway shutdown has drained the final sample.
         evidence.shutdownMs = (await stopGatewayGracefully(gateway, 30_000)).ms;
         expectedAfterRestart = finalBroadcast.stats;
       } else {
@@ -522,7 +518,6 @@ try {
   }
   if (expectedAfterRestart) {
     setPhase("reload");
-    // A new port and no node process prevent a fresh report from masking recovery.
     const reloadPort = await getFreePort();
     assert.notEqual(reloadPort, port, "recovery needs a separate node endpoint");
     gateway = startGateway(reloadPort, "gateway-restart");

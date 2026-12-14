@@ -1,4 +1,3 @@
-/** Client-owned Codex app-server rate-limit snapshots. */
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
@@ -12,13 +11,11 @@ type CodexRateLimitCacheState = {
   revision: number;
 };
 
-// The physical client has one notification observer even across same-build module copies.
 const rateLimitsByClient = defineCodexBuildState(
   "openclaw.codexAppServerRateLimits",
   () => new WeakMap<CodexAppServerClient, CodexRateLimitCacheState>(),
 )();
 
-/** Replaces one physical client's cache with an authoritative rate-limit read response. */
 export function rememberCodexRateLimitsRead(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
@@ -33,7 +30,6 @@ export function rememberCodexRateLimitsRead(
   }
 }
 
-/** Merges a sparse rolling notification into one physical client's latest read response. */
 export function mergeCodexRateLimitsUpdate(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
@@ -53,12 +49,10 @@ export function mergeCodexRateLimitsUpdate(
   });
 }
 
-/** Marker used to trust only primary Codex updates from one turn startup. */
 export function readCodexRateLimitsRevision(client: CodexAppServerClient): number {
   return rateLimitsByClient.get(client)?.revision ?? 0;
 }
 
-/** Reads one physical client's cached rate-limit payload within the max-age window. */
 export function readRecentCodexRateLimits(
   client: CodexAppServerClient,
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
@@ -80,8 +74,6 @@ function mergeRateLimitUpdate(current: JsonValue | undefined, update: JsonObject
     readObjectField(currentByLimitId, limitId) ??
     (currentPrimaryLimitId === limitId ? currentPrimary : undefined);
   const merged: JsonObject = { ...update, limitId };
-  // Rolling updates serialize unavailable account metadata as null. Preserve
-  // only those sparse fields; window and reached-state nulls remain authoritative.
   for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
     const previous = currentForLimit?.[key] ?? currentPrimary?.[key];
     if (merged[key] == null && previous != null) {

@@ -1,7 +1,6 @@
 import type { IncomingHttpHeaders } from "node:http";
 import type { GitHubAppSelection } from "../agents/github-credential-reader.js";
 
-/** Host-authenticated connection metadata. Values alone never grant current authority. */
 export type RepositoryConnectionIdentity = Readonly<{
   accountId: number;
   credentialSource?: Readonly<{ id: string; expiresAtMs: number }>;
@@ -54,7 +53,6 @@ export type RepositoryCredentialScope = Readonly<{
   assertCurrent: () => void;
 }>;
 
-/** Public App selection facts for policy; signing keys stay with the native issuer. */
 export type RepositoryAdmission = {
   kind: "repository-admission";
   host: string;
@@ -65,7 +63,6 @@ export type RepositoryAdmission = {
     >;
   };
 };
-/** Registered callbacks execute under the plugin instance and fail after its closure. */
 export type RepositoryIntegration = {
   version: 1;
   resolveConnectionIdentity: (context: {
@@ -95,6 +92,5 @@ export type RepositoryIntegration = {
     },
     run: (scope: RepositoryCredentialScope) => Promise<T>,
   ) => Promise<T>;
-  /** Choose image-only standing capacity; accounting and admission remain native. */
   preparedCapacity: "image" | "repository";
 };

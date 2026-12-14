@@ -85,7 +85,6 @@ console.log('forwarded');
 `,
       { code: 0, stdout: "forwarded\n" },
     );
-    // Borrowed and non-exit dispatches must not add diagnostic records.
     expect(exitBoundaries(result.stderr), result.failure).toMatchObject([
       { phase: "exit-listeners-enter", exitCode: 9 },
       { phase: "exit-listeners-throw", exitCode: 9 },

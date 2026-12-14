@@ -247,7 +247,6 @@ describe("X API authentication", () => {
       expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
       expect(error).toMatchObject({ retryable: failure !== "post-403" });
     } else {
-      // Network failures, unreadable bodies, and 5xx after dispatch stay ambiguous.
       expect(error).toBeInstanceOf(Error);
       expect(error).not.toBeInstanceOf(PlatformMessageNotDispatchedError);
       if (failure === "post-503") {

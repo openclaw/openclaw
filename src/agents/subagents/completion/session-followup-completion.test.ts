@@ -116,7 +116,6 @@ it("publishes to exactly one consumer after the caller joins physical execution 
   });
   try {
     expect(await owner.settle("first", final)).toEqual({ kind: "terminal", reply: final });
-    // Let the waiting consumer observe an incorrectly early publication.
     await Promise.resolve();
     expect(published).toBe(false);
     owner.finishExecution("first");

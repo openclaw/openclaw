@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Focused companion to the frozen Gateway workload; synthetic data only.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

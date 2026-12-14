@@ -266,8 +266,6 @@ export function buildBenchmarkCommandEnv(
       : ambientEnv.PATH,
     TMPDIR: path.join(cacheRoot, "tmp"),
     npm_config_cache: npmCache,
-    // Both source cuts must use the benchmark's selected pnpm, even when their
-    // packageManager fields name older releases.
     pnpm_config_pm_on_fail: treatment ? "error" : "ignore",
     npm_execpath: packageManager.executable,
   };
@@ -874,8 +872,6 @@ export async function runNodeCacheBenchmark(
                 cleanup: cleaned ? "removed-owned-active" : "retained-or-not-created",
                 ...(caseFailure ? { error: caseFailure.message } : {}),
               };
-              // The summary cannot time its own serialization. A failed write aborts
-              // the experiment rather than admitting an unrecorded pair.
               checkOutput();
               writeJsonAtomic(path.join(output, id + ".json"), record);
               if (caseFailure) {
@@ -931,7 +927,6 @@ export async function runNodeCacheBenchmark(
       } catch (error) {
         failure = normalizeError(error);
       } finally {
-        // Do not inspect or remove a workload while an uncertain child may own it.
         if (allSettled) {
           try {
             qualified?.deadline.throwIfExpired();
@@ -1069,7 +1064,6 @@ async function runVitestPairBenchmarkBeforeDeadline(
     records: correctness,
   });
 
-  // Timing state does not exist until both sides pass every correctness lane.
   mkdirSync(path.join(context.outputDir, "timing"), { recursive: false });
   const records: BenchmarkRunRecord[] = [];
   for (const plan of buildBenchmarkSchedule(context.manifest)) {

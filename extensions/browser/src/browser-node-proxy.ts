@@ -77,8 +77,6 @@ export function createBrowserNodeProxyRequest(params: {
   let target: "auto" | "node" | "host" = params.allowAutomaticHostFallback ? "auto" : "node";
   let route: BrowserProxyRoute | undefined;
   const dispatch = async (request: Parameters<BrowserProxyRequest>[0]) => {
-    // Bind cancellation once so every node action and its safe host fallback
-    // inherit their execution signal without overriding an explicit request.
     const requestWithSignal =
       request.signal || params.signal
         ? { ...request, signal: request.signal ?? params.signal }
@@ -121,8 +119,6 @@ export function createBrowserNodeProxyRequest(params: {
           {
             nodeId: proxyParams.nodeId,
             command,
-            // Keep the browser action, node watchdog, and Gateway RPC on distinct
-            // budgets so a detailed node timeout can cross both outer boundaries.
             timeoutMs: nodeInvokeTimeoutMs,
             params: {
               method: proxyParams.method,
@@ -166,8 +162,6 @@ export function createBrowserNodeProxyRequest(params: {
           `Browser proxy returned an invalid response from node ${JSON.stringify(selectedNode)}. Retry with action=status target="host" to check Gateway host browser control.`,
         );
       }
-      // A follow-up snapshot or setting belongs to the browser that already
-      // handled this action, even if that node subsequently becomes unavailable.
       target = "node";
       route = parseBrowserProxyRoute(proxy);
       const failure = parseBrowserProxyFailure(proxy);
@@ -183,8 +177,6 @@ export function createBrowserNodeProxyRequest(params: {
       if (target !== "auto" || !(error instanceof BrowserNodeSafeFallbackError)) {
         throw error;
       }
-      // These failures are detected before route dispatch. Retrying any later
-      // failure could duplicate a mutating browser action.
       target = "host";
       route = undefined;
       logger.warn(

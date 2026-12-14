@@ -5,7 +5,6 @@ import type { DB } from "../../state/openclaw-state-db.generated.js";
 export const PERSONAL_SCOPE = "session-workspace-personal-publication";
 export class SessionWorkspaceReservationBusyError extends Error {}
 
-/** Run admission and placement movement consult the same SQLite exclusion as publishers. */
 export function selectActiveSessionWorkspaceReservation(db: EngineConnection, sessionId: string) {
   return getNodeSqliteKysely<Pick<DB, "state_leases">>(db)
     .selectFrom("state_leases")

@@ -26,8 +26,7 @@ import type {
   StreamOptions,
 } from "../types.js";
 import type { AssistantMessageEventStream } from "../utils/event-stream.js";
-import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
-import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import {
   projectGoogleMessages,
   requiresGoogleToolCallId,
@@ -41,7 +40,6 @@ export type GoogleApiType = "google-generative-ai" | "google-vertex" | "google-i
 type GoogleThinkingOptions = {
   enabled: boolean;
   budgetTokens?: number;
-  /** `XHIGH` is Interactions-only; the GenerateContent SDK enum stops at HIGH. */
   level?: `${ThinkingLevel}` | "XHIGH";
 };
 
@@ -122,14 +120,21 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     requiresToolCallSignature: model.provider !== "google-gemini-cli",
   });
 
+  const prompt = context.systemPrompt
+    ? prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt)
+    : undefined;
+  const relocation = prompt?.relocation;
+  if (relocation) {
+    contents.unshift({ role: "user", parts: [{ text: relocation.relocatable }] });
+  }
   const config: GenerateContentConfig = {
     ...(options.temperature !== undefined && { temperature: options.temperature }),
     ...(options.topP !== undefined && { topP: options.topP }),
     ...(options.seed !== undefined && { seed: options.seed }),
     ...buildGoogleGenerationConfig(model, options.thinking, options.maxTokens),
     ...(options.stop !== undefined && options.stop.length > 0 && { stopSequences: options.stop }),
-    ...(context.systemPrompt && {
-      systemInstruction: sanitizeSurrogates(stripSystemPromptCacheBoundary(context.systemPrompt)),
+    ...(prompt && {
+      systemInstruction: relocation?.remainingPrompt ?? prompt.instructions,
     }),
     ...(context.tools && context.tools.length > 0 && { tools: convertGoogleTools(context.tools) }),
   };
@@ -164,7 +169,6 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
   };
 }
 
-/** Shared wire policy for the Gemini API and Vertex, with or without the Google SDK. */
 export function buildGoogleGenerationConfig(
   model: Pick<Model, "id" | "reasoning" | "maxTokens">,
   thinking: GoogleThinkingOptions | undefined,
@@ -208,8 +212,6 @@ export function buildGoogleGenerationConfig(
 
   let maxOutputTokens = maxTokens;
   if (maxTokens !== undefined && model.reasoning) {
-    // Pro cannot disable thinking. Bound its hidden work instead of letting a
-    // dynamic budget consume a tiny visible-answer allowance.
     if (model.id.toLowerCase().includes("gemini-2.5-pro") && thinking?.enabled === false) {
       thinkingConfig = { thinkingBudget: 128 };
     } else if (
@@ -317,9 +319,6 @@ export function buildGoogleInteractionsSimpleThinking<T extends GoogleApiType>(
 }
 
 function getDisabledGoogleThinkingConfig(model: Pick<Model, "id">): ThinkingConfig {
-  // Google docs: Gemini 3.1 Pro cannot disable thinking, and Gemini 3 Flash / Flash-Lite
-  // do not support full thinking-off either. For Gemini 3 and 4, use the lowest supported
-  // thinkingLevel without includeThoughts so hidden thinking remains invisible to OpenClaw.
   if (isGoogleGemini3ThinkingLevelModel(model.id)) {
     return {
       thinkingLevel: googleFlashSupportsMinimalThinking(model.id)
@@ -331,7 +330,6 @@ function getDisabledGoogleThinkingConfig(model: Pick<Model, "id">): ThinkingConf
     return {};
   }
 
-  // Gemini 2.x supports disabling via thinkingBudget = 0.
   return { thinkingBudget: 0 };
 }
 

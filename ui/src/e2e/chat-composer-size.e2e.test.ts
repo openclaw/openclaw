@@ -81,7 +81,6 @@ suite.define(() => {
           };
           await editor.focus();
           await measure("Stop");
-          // An outside pointer action selects the one-line, side-by-side layout.
           await page.mouse.click(100, 80);
           await expect
             .poll(() =>
@@ -182,7 +181,6 @@ suite.define(() => {
         await expect.poll(() => model.isVisible()).toBe(true);
         await page.setViewportSize({ width: 390, height: 844 });
         await expect.poll(() => model.isVisible()).toBe(false);
-        // Keyboard/programmatic focus expands the same editor, not just a pointer gesture.
         await editor.focus();
         await expect.poll(() => model.isVisible()).toBe(true);
       },
@@ -207,7 +205,6 @@ suite.define(() => {
       const composer = page.locator(".chat-footer .agent-chat__input");
       const editor = composer.locator("textarea");
       const height = () => composer.evaluate((element) => element.getBoundingClientRect().height);
-      // The content keeps its own editor and control spacing above the 88px floor.
       await expect.poll(height).toBeLessThanOrEqual(96);
       const compactHeight = await height();
       expect(compactHeight).toBeGreaterThanOrEqual(88);
@@ -227,7 +224,6 @@ suite.define(() => {
       await editor.fill("A mobile follow-up");
       const send = composer.getByRole("button", { name: "Send message", exact: true });
       await send.waitFor({ state: "visible" });
-      // A responsive layout can move the whole composer between protocol calls.
       const [composerBox, sendBox] = await send.evaluate((button) =>
         [button.closest(".agent-chat__input"), button].map((element) => {
           if (!element || element.getClientRects().length === 0) {

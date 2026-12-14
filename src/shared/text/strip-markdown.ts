@@ -9,15 +9,10 @@ import { markdownToIR, type MarkdownIR } from "../../../packages/markdown-core/s
 import { stripHtmlFromMarkdown } from "../../../packages/markdown-core/src/strip-html.js";
 
 type StripMarkdownOptions = {
-  /** Mark parsed assistant transcript-role headers in transports without rich text. */
   assistantTranscriptRoleHeaders?: boolean;
-  /** Prefix inserted before each marked transcript-role header. */
   assistantTranscriptRolePrefix?: string;
-  /** Link projection after formatting is removed. Default: label-and-url. */
   linkStyle?: "label" | "label-and-url";
-  /** Plain-text cleanup target. Speech removes decorative symbol and punctuation runs. */
   mode?: "plain-text" | "speech";
-  /** Omit authored HTML tags and raw-text content while preserving code literals. */
   stripHtml?: boolean;
 };
 
@@ -61,15 +56,11 @@ function cleanSpeechText(text: string): string {
     .trim();
 }
 
-/** Parse Markdown, then protect role headers exposed by the final plain-text projection. */
 export function stripMarkdown(
   text: string,
   options: StripMarkdownOptions = {},
   profile?: FormatCapabilityProfile,
 ): string {
-  // The IR parser preserves links when role annotations are enabled so this
-  // plain-text projection can still append explicit destinations. Direct rich
-  // renderers suppress overlapping active links later at their own boundary.
   const ir = markdownToIR(options.stripHtml ? stripHtmlFromMarkdown(text) : text, {
     assistantTranscriptRoleHeaders: options.assistantTranscriptRoleHeaders,
     autolink: false,
@@ -82,9 +73,6 @@ export function stripMarkdown(
     preserveSourceBlockSpacing: true,
     tableMode: "bullets",
   });
-  // Detect against the exact leading boundary transports receive. String.trim
-  // removes Unicode whitespace that the transcript header grammar intentionally
-  // does not treat as Markdown indentation.
   const effectiveProfile =
     profile && options.linkStyle === "label"
       ? { ...profile, constructs: { ...profile.constructs, linkLabel: "strip" as const } }
@@ -114,7 +102,6 @@ export function stripMarkdown(
   if (options.mode === "speech") {
     return cleanSpeechText(projected);
   }
-  // Keep trailing spaces through the last code span, accounting for inserted links and role prefixes.
   const lastCode = projectedIr.styles.findLast((span) => span.style === "code");
   return lastCode
     ? projected + expanded.text.slice(body.length, expanded.mapOffset(lastCode.end))

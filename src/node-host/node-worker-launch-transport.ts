@@ -91,7 +91,6 @@ type NodeWorkerLaunchTransport =
       container?: NodeWorkerContainerIdentity;
     };
 
-/** Resolves one exact Gateway-managed worker bundle from its isolated namespace. */
 function resolveNodeWorkerEntry(params: {
   bundleRoot: string;
   expectedBundleHash: string;
@@ -113,12 +112,9 @@ function resolveNodeWorkerEntry(params: {
   return entry;
 }
 
-/** Keep local IPC and container stdio as transport choices of one launch state machine. */
 export async function prepareNodeWorkerLaunchTransport(
   options: NodeWorkerLaunchTransportOptions,
 ): Promise<NodeWorkerLaunchTransport> {
-  // Only the trusted snapshot can grant inference custody. Never forward a
-  // caller-provided carrier, including to ordinary proxied children.
   const workerEnv = { ...options.workerEnv };
   let secretInput: SpawnSecretInput | undefined;
   if (options.descriptor.assignment.inference === "runtime-local") {
@@ -180,7 +176,6 @@ export async function prepareNodeWorkerLaunchTransport(
           : undefined;
       },
     } as const;
-    // Released v2026.9.4 workers require type-only IPC and must lead their own process group.
     if (
       supportsNodeWorkerProcessOwner() &&
       options.descriptor.admission.handshake.protocolFeatures.includes(
@@ -229,9 +224,6 @@ export async function prepareNodeWorkerLaunchTransport(
         });
         ownedAdapter = adapter;
         if (filesystem) {
-          // Attach before readiness: failed startup must release scratch too,
-          // but only the existing owner may certify descendant extinction.
-          // Filesystem mode is Linux-only; this native owner resolves on extinction.
           const cleaned = adapter.waitForExtinction().then(async () => {
             await filesystem.cleanup();
           });

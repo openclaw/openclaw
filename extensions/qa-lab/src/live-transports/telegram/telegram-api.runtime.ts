@@ -61,8 +61,6 @@ export function buildTelegramQaConfig(params: {
                 {
                   groupPolicy: "allowlist",
                   allowFrom: testerUserIds,
-                  // Concurrent leases share this group and QA sender. Only this
-                  // bot's mentions or reply chain may trigger an agent turn.
                   requireMention: true,
                 },
               ]),

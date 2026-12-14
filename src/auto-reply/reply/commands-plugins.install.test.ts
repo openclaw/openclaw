@@ -14,7 +14,6 @@ import {
 import { handlePluginsCommand } from "./commands-plugins.js";
 import { buildPluginsCommandParams } from "./commands.test-harness.js";
 
-// Default-selector assertions describe a stable build; beta cases set their own identity.
 const coreVersion = vi.hoisted(() => ({ value: "2026.8.1" }));
 vi.mock("../../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../version.js")>()),
@@ -318,8 +317,6 @@ describe("handleCommands /plugins install", () => {
   });
 
   it("installs a bundled local path without --force", async () => {
-    // Resolve the canonical bundled path from discovery: built checkouts
-    // resolve bundled sources to dist/extensions, not the source tree.
     const { getProcessBundledPluginSources } = await import("../../plugins/bundled-sources.js");
     const bundledPath =
       getProcessBundledPluginSources().get("discord")?.localPath ??

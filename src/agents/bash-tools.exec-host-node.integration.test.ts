@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished as onTestCleanup, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { captureRuntimeConfigAsyncReader, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -29,6 +29,7 @@ import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
+import * as nodeCommand from "../node-host/invoke-run-command.js";
 import { handleInvoke } from "../node-host/invoke.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -57,6 +58,7 @@ vi.mock("./tools/gateway.js", () => ({
 }));
 
 let state: OpenClawTestState;
+let printfRealPath: string;
 let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
@@ -65,12 +67,12 @@ let request: ExecuteNodeHostCommandParams & { workdir: string };
 let resolveDecision: (result: { decision: string }) => void;
 let decisionEntered: Deferred;
 beforeEach(async ({ onTestFinished }) => {
+  vi.stubEnv("BASH_ENV", undefined);
+  vi.stubEnv("ENV", undefined);
   const previousRegistry = captureActivePluginRegistrySnapshot();
   onTestFinished(() => {
     rollbackStagedPluginRegistry(previousRegistry);
   });
-  // A real Gateway already loaded its ingress channel before executing a tool.
-  // Keep this node-policy fixture from cold-loading the whole A2A plugin graph.
   stageActivePluginRegistry(
     createTestRegistry([
       { pluginId: "a2a", source: "test", plugin: createChannelTestPluginBase({ id: "a2a" }) },
@@ -79,6 +81,7 @@ beforeEach(async ({ onTestFinished }) => {
     "default",
   );
   state = await createOpenClawTestState({ label: "node-exec-policy" });
+  printfRealPath = await fs.realpath("/usr/bin/printf");
   await state.writeConfig({});
   await captureRuntimeConfigAsyncReader()();
   saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
@@ -747,7 +750,6 @@ it.each([
 );
 
 it("keeps ordinary node timeouts when background is requested", async () => {
-  // host=node ignores background and runs synchronously, so it is not a service.
   const tool = createExecTool({
     host: "node",
     node: "node-1",
@@ -947,7 +949,7 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
 it("uses prepared node policy without administrator access", async () => {
   rawPolicyReadable = false;
   resolveDecision({ decision: "deny" });
-  saveRules([{ pattern: "/usr/bin/printf", argPattern: "^node-policy-proof$" }], {
+  saveRules([{ pattern: printfRealPath, argPattern: "^node-policy-proof$" }], {
     security: "allowlist",
     ask: "on-miss",
     askFallback: "deny",
@@ -964,12 +966,98 @@ it("uses prepared node policy without administrator access", async () => {
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(false);
 });
 
+it.each([
+  "allowed",
+  "denied",
+  "canonical",
+  "gateway-only",
+  "both-allowlists",
+  "gateway-tightened",
+  "canonical-tightened",
+] as const)(
+  "keeps remote absolute-path matching independent of Gateway aliases (%s)",
+  async (policy) => {
+    const gatewayRestricted = policy === "gateway-only" || policy === "both-allowlists";
+    const canonical = policy === "canonical" || policy === "canonical-tightened";
+    const allowed = policy === "allowed" || canonical;
+    const nodeState = await createOpenClawTestState({
+      label: "remote-path-node",
+      scenario: "minimal",
+      applyEnv: false,
+    });
+    onTestCleanup(() => nodeState.cleanup());
+    const command = canonical
+      ? `${path.dirname(printfRealPath)}/./${path.basename(printfRealPath)}`
+      : printfRealPath;
+    const realpath = fs.realpath;
+    let nodeFilesystem = false;
+    using launches = vi.spyOn(nodeCommand, "runCommand");
+    using _ = vi.spyOn(fs, "realpath").mockImplementation(async (target, options) => {
+      const resolved = await realpath(target, options);
+      return !canonical && !nodeFilesystem && target === command
+        ? "/synthetic-gateway/bin/printf"
+        : resolved;
+    });
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    rpc.mockImplementation(async (method, options, params) => {
+      if (method !== "node.invoke" && method !== "exec.approvals.node.get") {
+        return invoke(method, options, params);
+      }
+      nodeFilesystem = true;
+      try {
+        return await withEnvAsync(nodeState.envVars, () => invoke(method, options, params));
+      } finally {
+        nodeFilesystem = false;
+      }
+    });
+    resolveDecision({ decision: "deny" });
+    withEnv(nodeState.envVars, () =>
+      saveRules(policy !== "denied" ? [{ pattern: printfRealPath }] : [], {
+        security: policy === "gateway-only" ? "full" : "allowlist",
+        ask: canonical || gatewayRestricted ? "off" : "on-miss",
+      }),
+    );
+    if (policy === "gateway-tightened" || policy === "canonical-tightened") {
+      afterPrepare = async () => {
+        withEnv(state.envVars, () => savePolicy({ security: "allowlist", ask: "off" }));
+      };
+    }
+    const tool = createExecTool({
+      host: "node",
+      node: "node-1",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      security: gatewayRestricted ? "allowlist" : "full",
+      ask: "off",
+      safeBins: [],
+    });
+    const execution = tool.execute("remote-path-proof", {
+      command: `${quoteCliArg(command)} remote-path-proof`,
+    });
+    if (allowed) {
+      expect((await execution).details).toMatchObject({
+        status: "completed",
+        aggregated: "remote-path-proof",
+      });
+    } else {
+      await expect(execution).rejects.toThrow(/exec denied/);
+    }
+    expect(calledRpc("exec.approval.request")).toBe(policy === "denied");
+    expect(invokeCount).toBe(allowed ? 1 : 0);
+    expect(launches).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  },
+);
+
 it.each(["empty", "always", "deny"] as const)(
   "keeps prepared %s policy restrictive without fetching raw settings",
   async (mode) => {
     rawPolicyReadable = false;
     resolveDecision({ decision: "deny" });
-    saveRules(mode === "empty" ? [] : [{ pattern: "/usr/bin/printf" }], {
+    saveRules(mode === "empty" ? [] : [{ pattern: printfRealPath }], {
       security: mode === "deny" ? "deny" : "allowlist",
       ask: mode === "always" ? "always" : "on-miss",
     });
@@ -987,7 +1075,7 @@ it.each(["hit", "argv-miss", "cwd-miss"] as const)(
     resolveDecision({ decision: "deny" });
     saveRules([
       {
-        pattern: "/usr/bin/printf",
+        pattern: printfRealPath,
         source: "allow-always",
         argPattern: buildCwdBoundHashedArgPattern(
           ["/usr/bin/printf", "node-policy-proof"],
@@ -1032,7 +1120,7 @@ it.each(["exact-command", "patterns"] as const)(
               commandText,
               patterns: [
                 {
-                  pattern: "/usr/bin/printf",
+                  pattern: printfRealPath,
                   argPattern: buildCwdBoundHashedArgPattern(
                     ["/usr/bin/printf", "node-policy-proof"],
                     request.workdir,
@@ -1059,7 +1147,7 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
   legacyPrepare = true;
   rawPolicyReadable = readable;
   resolveDecision({ decision: "deny" });
-  saveRules([{ pattern: "/usr/bin/printf" }]);
+  saveRules([{ pattern: printfRealPath }]);
   const execution = execute({ security: "allowlist", ask: "on-miss" });
   if (readable) {
     expect((await execution).details.status).toBe("completed");
@@ -1073,7 +1161,7 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
 
 it("does not let prepared allowlist facts survive policy revocation", async () => {
   rawPolicyReadable = false;
-  saveRules([{ pattern: "/usr/bin/printf" }]);
+  saveRules([{ pattern: printfRealPath }]);
   afterPrepare = async () => {
     savePolicy({ security: "deny", ask: "off" });
   };

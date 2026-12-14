@@ -291,7 +291,6 @@ it.each(["dismiss", "route", "disconnect", "reconnect", "replacement"] as const)
     }
     const calls = startSpy.mock.calls.length;
     await retry();
-    // A rejected stale activation stays consumed even if the context returns.
     state.connected = true;
     state.sessionKey = "main";
     await retry();

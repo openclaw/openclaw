@@ -34,10 +34,25 @@ it.each([
   ...[SKILL_READ_CHANGED_MESSAGE, SKILL_READ_UNAVAILABLE_MESSAGE].map(
     (notice) => [`⚠️ ${notice}`, `⚠️ ${notice}`, `⚠️ ${notice}`] as const,
   ),
+  [
+    new Error("Sandbox container mount inspection timed out.", { cause: new Error("Aborted") }),
+    "Sandbox container mount inspection timed out. | Aborted",
+    "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.",
+  ],
   ...storageFailures.map(([error, , summary]) => {
     const content = `⚠️ ${summary} For details, open Settings → Logs in the OpenClaw app or run \`openclaw logs --follow\` in your terminal.`;
     return [error, expect.any(String), content] as const;
   }),
+  [
+    "Managed worktree binding changed.",
+    "Managed worktree binding changed.",
+    "OpenClaw could not start this run because the managed worktree binding changed. Check the session's worktree before retrying.",
+  ],
+  [
+    "managed worktree was removed: /synthetic/workspace-main",
+    expect.any(String),
+    "The managed worktree was removed before this run could start. Select an available worktree or create a new one.",
+  ],
   [
     Object.assign(new Error("EACCES: permission denied, scandir '/synthetic/workspace-main'"), {
       code: "EACCES",
@@ -60,8 +75,6 @@ it.each([
         excludeFromContext: true,
         details: { runId: "failed-run", error: diagnostic },
       });
-      // A missing answer shows its own sentence as the card title; real failures keep the
-      // generic "Couldn't finish this reply" title.
       expect(report.selectReport(undefined)).toMatchObject({
         details: content.startsWith("No answer was returned.")
           ? { summaryAsTitle: true }
@@ -83,6 +96,105 @@ it.each([
   },
 );
 
+it.each([
+  [
+    "degenerate_output",
+    undefined,
+    "⚠️ The model returned only blank output in a tool call, so OpenClaw stopped this reply. Earlier actions in this turn may have completed; ask it to continue, or choose another model.",
+  ],
+  [
+    "incomplete_tool_call",
+    undefined,
+    "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.",
+  ],
+  [
+    "MCP_AUTHORIZATION_UNAVAILABLE",
+    undefined,
+    "OpenClaw couldn't check your sign-in. Wait a moment, then try again.",
+    "auth_unavailable",
+  ],
+  [
+    "refresh_contention",
+    undefined,
+    "Another sign-in is still in progress. Wait a moment, then try again.",
+    "refresh_contention",
+    "auth",
+  ],
+  ["unrecognized_provider_code", undefined, "Your request couldn't be completed."],
+  ["ECONNREFUSED not a structured code", undefined, "Your request couldn't be completed."],
+  [{ code: "degenerate_output" }, undefined, "Your request couldn't be completed."],
+  [
+    "degenerate_output",
+    "Host-authored recovery instructions.",
+    "Host-authored recovery instructions.",
+  ],
+])("keeps approved failure guidance (%j)", async (code, notice, content, kind?, reason?) => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const saved = report.selectReport(undefined);
+    expect(saved).toMatchObject({
+      content,
+      details: { cause: { provider: "fixture" }, ...(kind ? { summaryAsTitle: true } : {}) },
+    });
+    expect(saved?.details).not.toHaveProperty("cause.code");
+    expect(saved?.details).not.toHaveProperty("cause.failoverReason");
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:provider-code",
+      sessionId: "provider-code",
+    },
+    runId: "failed-run",
+    error: "Opaque upstream diagnostic /fixture/private",
+    errorObservation: {
+      provider: "fixture",
+      providerErrorCode: code,
+      providerRuntimeFailureKind: kind,
+      failoverReason: reason,
+    },
+    notice,
+  });
+});
+
+it.each([
+  [
+    "billing",
+    "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
+  ],
+  ["constructor", "Your request couldn't be completed."],
+])(
+  "renders a recognized provider reason without an error code (%s)",
+  async (failoverReason, content) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      expect(report.selectReport(undefined)).toMatchObject({ content });
+      return { ok: true, value: undefined };
+    });
+
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:provider-reason",
+        sessionId: "provider-reason",
+      },
+      runId: "failed-run",
+      error: "Opaque upstream diagnostic /fixture/private",
+      errorObservation: { provider: "fixture", failoverReason },
+    });
+  },
+);
+
 it("keeps the update-required code and its instructions in the failure notice", async () => {
   expect.hasAssertions();
   const message =
@@ -93,7 +205,6 @@ it("keeps the update-required code and its instructions in the failure notice", 
     }
     const appended = report.selectReport(undefined);
     expect(appended?.content).toContain("npm i -g @openai/codex");
-    // Control UI offers "Start a new session" only for this recorded code.
     expect(appended?.details).toMatchObject({
       cause: { provider: "openai", code: "harness_update_required" },
     });

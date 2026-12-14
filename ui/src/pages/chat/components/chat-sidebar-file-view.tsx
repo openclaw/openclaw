@@ -46,9 +46,7 @@ export function loadFileWrapPreference(): boolean {
 export function saveFileWrapPreference(wrap: boolean): void {
   try {
     getSafeLocalStorage()?.setItem(FILE_WRAP_PREFERENCE_KEY, String(wrap));
-  } catch {
-    // Preference persistence is best effort.
-  }
+  } catch {}
 }
 
 export function computeFileMatches(content: string, query: string): number[] {
@@ -131,7 +129,6 @@ export function SidebarFile(props: {
     }
   };
   const mountKey = createMemo(() => props.controls?.mountKey ?? props.content);
-  // Wrap the key so the initial zero key also mounts; only an identity change replaces the editor host.
   const mountIdentity = createMemo(() => ({ key: mountKey() }));
   return (
     <section
@@ -145,7 +142,7 @@ export function SidebarFile(props: {
         },
       ]}
     >
-      {/* Folder navigation hides the chrome; its retiring children still need valid controls. */}
+      {}
       <Show when={props.controls}>
         {(controls) => (
           <Show when={desktop() && !controls().workspace?.showingFolder}>
@@ -312,10 +309,7 @@ export function SidebarFile(props: {
                 {(fallback) => <HtmlPreviewSourceFallback {...fallback()} />}
               </Show>
               <Show when={mountIdentity()} keyed>
-                {(_identity) => (
-                  // The editor mount retains its callback through control replacement.
-                  <div class="file-view__mount" ref={props.controls?.editorRef} />
-                )}
+                {(_identity) => <div class="file-view__mount" ref={props.controls?.editorRef} />}
               </Show>
               <Show when={props.controls?.loadingEditor}>
                 <PanelLoadingSkeleton

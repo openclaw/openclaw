@@ -96,7 +96,6 @@ it.each([
     runOpenClawAgentWriteTransaction((db) => {
       if (root === "unknown") {
         ensureTranscriptSessionRoot(db, transcriptScope, 10);
-        // Migrated windows have no trusted entry provenance, even when an entry survives.
         db.db
           .prepare(
             "UPDATE session_windows SET session_entry_provenance = 0, acp_owned = 0, plugin_owner_id = NULL, hook_external_content_source = NULL WHERE session_id = ?",
@@ -128,7 +127,6 @@ it.each([
         return statement;
       },
     });
-    // Exercise the real writer's previous-entry read; async patch fallbacks can supply a same-ID entry.
     replaceSessionEntrySync(
       scope,
       root === "known"

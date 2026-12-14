@@ -1,4 +1,3 @@
-// TTS runtime exports expose host-owned text-to-speech helpers through the plugin SDK.
 export { maybeApplyTtsToPayload, textToSpeech } from "../tts/tts.js";
 export type { TtsResult } from "../tts/tts-runtime-types.js";
 export { prepareTtsPreferences, type PreparedTtsPreferences } from "../tts/tts-preferences.js";
@@ -10,7 +9,6 @@ export {
   TtsProviderSchema,
 } from "../config/zod-schema.core.js";
 
-/** Compatibility no-op retained for callers that prewarm facade runtimes generically. */
 export function prewarmTtsRuntimeFacade(): void {}
 
 export {

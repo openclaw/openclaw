@@ -30,7 +30,6 @@ export function readTrajectoryStorageEncoding(database: EngineConnection): strin
   return facts.textEncoding;
 }
 
-/** Prepare exact event bytes before entering the trajectory writer transaction. */
 export function prepareTrajectoryPayload(
   database: EngineConnection,
   eventJson: string,
@@ -44,7 +43,6 @@ export function prepareTrajectoryPayload(
     event_codec: null,
     event_utf8_bytes: utf8 ? rawBytes : null,
   };
-  // PostgreSQL owns physical compression through TOAST; UTF-16 retains native byte accounting.
   if (
     isPostgresSqlConnection(database) ||
     !utf8 ||
@@ -89,14 +87,12 @@ function decodePayload(bytes: unknown, codec: unknown, rawBytes: unknown): strin
   return utf8Decoder.decode(decoded);
 }
 
-/** Legacy rows retain their original TEXT; new rows decode without JSON reserialization. */
 export function readTrajectoryPayload(row: TrajectoryPayloadRecord): string {
   return row.event_codec === null
     ? row.event_json
     : decodePayload(row.event_payload, row.event_codec, row.event_utf8_bytes);
 }
 
-/** Keep narrow diagnostic projections in SQL instead of transferring expanded event bodies. */
 export function trajectoryEventJsonSql(
   database: EngineConnection,
   alias: "trajectory_runtime_events" | "event" | "te" = "trajectory_runtime_events",

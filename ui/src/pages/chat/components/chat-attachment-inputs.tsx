@@ -21,7 +21,7 @@ export function ChatAttachmentInputs(
         onSettled(() => props.inputHandle.bindInputs({ inputs, camera }));
         return (
           <>
-            {/* The lazy plus menu registers this retained host before camera activation. */}
+            {}
             <openclaw-chat-camera-capture
               ref={(element) => {
                 camera = element;

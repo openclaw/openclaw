@@ -1,9 +1,14 @@
 import path from "node:path";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { iterateProjectedAgentRunSessionKeys } from "../../infra/agent-run-projection.js";
 import { buildProjectedAgentRunIndex } from "../../infra/agent-run-registry.js";
+import { tryWithSessionColdFileUnlink } from "../../infra/session-cold-backup-custody.js";
 import { readDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { collectSessionControllerTargets } from "../../sessions/session-controller.lifecycle.js";
+import {
+  collectSessionControllerTargets,
+  runSessionMutation,
+} from "../../sessions/session-controller.lifecycle.js";
 import { runQueuedStoreWrite, type StoreWriterQueue } from "../../shared/store-writer-queue.js";
 import {
   resolveOpenClawAgentSqlitePath,
@@ -14,6 +19,7 @@ import {
   resolveOpenClawStateSqlitePath,
 } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { preparePersonalSessionPins } from "../../state/user-preferences-session-pins.js";
 import type { OpenClawConfig } from "../types.js";
 import type {
   SessionColdBatchInput,
@@ -30,7 +36,12 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
 import { runColdMutation } from "./session-cold-storage-mutation.js";
 import type { SessionColdReadPreparation } from "./session-cold-storage-read.js";
+import {
+  sessionDetachmentHasAdmission,
+  type SessionDetachmentCursor,
+} from "./session-cold-storage-selection.js";
 import { prepareSessionColdStorageTargets } from "./session-cold-storage-targets.js";
+import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
 import type {
   SessionColdBatchOptions,
   SessionColdBatchResult,
@@ -54,6 +65,12 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 
 const operations = new Map<string, StoreWriterQueue>();
 const cleanupCursors = new Map<string, SessionColdCleanupCursor>();
+const cleanupScans = new Map<
+  string,
+  { identity: string; fingerprint: string; idleUntil?: number }
+>();
+const pendingSweeps = new Map<string, { sessionId: string; afterSeq?: number }>();
+const detachCursors = new Map<string, SessionDetachmentCursor>();
 const log = createSubsystemLogger("session-cold-storage");
 const oversizedUntil = new Map<string, number>();
 let nextStore = 0;
@@ -61,6 +78,8 @@ const restoredUntil = new Map<string, number>();
 const RESTORE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const MAX_TRANSCRIPTS_PER_PASS = 128;
 const MAX_BATCH_BYTES = 64 * 1024 * 1024;
+const MAX_SWEEP_UNITS_PER_BATCH = 512;
+const CLEANUP_IDLE_RESCAN_MS = 6 * 60 * 60 * 1000;
 
 function workerDatabaseOptions(options: OpenClawAgentDatabaseOptions) {
   const sourceEnv = options.env ?? process.env;
@@ -80,15 +99,30 @@ async function archiveSessionColdBatch(
 ): Promise<SessionColdBatchResult> {
   const storePath = resolveOpenClawAgentSqlitePath(options.databaseOptions);
   const source = { readIdentity: options.readIdentity, readCustody: options.readCustody };
-  const assertCurrent = () => options.assertCurrent?.();
+  const assertCurrent = () => {
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
+  };
   return runQueuedStoreWrite({
     queues: operations,
     storePath,
     label: "session.cold.archive",
+    signal: options.signal,
     fn: async () => {
       assertCurrent();
       const cooled = new Set<string>();
       const now = Date.now();
+      const storeIdentity = [
+        source.readIdentity.key,
+        source.readIdentity.birthtime,
+        source.readIdentity.canonicalPath,
+      ].join("\0");
+      const scan = cleanupScans.get(storePath);
+      cleanupScans.delete(storePath);
+      const idleFingerprint =
+        scan?.identity === storeIdentity && scan.idleUntil !== undefined && scan.idleUntil > now
+          ? scan.fingerprint
+          : undefined;
       for (const cache of [restoredUntil, oversizedUntil]) {
         for (const [key, until] of cache) {
           if (until <= now) {
@@ -100,6 +134,7 @@ async function archiveSessionColdBatch(
       }
       const input: SessionColdBatchInput & { source: SessionColdSource } = {
         cleanupCursor: cleanupCursors.get(storePath),
+        cleanupIdleFingerprint: idleFingerprint,
         source,
         databaseOptions: workerDatabaseOptions(options.databaseOptions),
         admissionIdentities: [
@@ -110,13 +145,15 @@ async function archiveSessionColdBatch(
         liveSessionKeys: [...iterateProjectedAgentRunSessionKeys(buildProjectedAgentRunIndex())],
         cooledSessionIds: [...cooled],
         beforeMs: options.beforeMs,
+        detachBeforeMs: options.detachBeforeMs,
+        detachCursor: detachCursors.get(storePath),
         maxTranscripts: options.maxTranscripts,
         maxBytes: options.maxBytes,
       };
       const prepareBatch = () =>
         withSqliteMutationWorkerLifetime(
           input.databaseOptions,
-          async ({ assertCurrent: assertRequestCurrent, signal }) => {
+          async ({ assertCurrent: assertRequestCurrent, signal, commitGate }) => {
             const prepared = await prepareSqliteColdArchiveBatch(
               input,
               () => {
@@ -124,15 +161,21 @@ async function archiveSessionColdBatch(
                 assertCurrent();
               },
               signal,
+              commitGate,
             );
             assertRequestCurrent();
             assertCurrent();
             return prepared;
           },
+          options.signal,
         );
       let [batch] = await prepareBatch();
       if (batch?.needsReconcile) {
-        await reconcileSessionTranscriptIndexes({ ...input.databaseOptions, assertCurrent });
+        await reconcileSessionTranscriptIndexes({
+          ...input.databaseOptions,
+          assertCurrent,
+          signal: options.signal,
+        });
         [batch] = await prepareBatch();
       }
       assertCurrent();
@@ -189,14 +232,24 @@ async function archiveSessionColdBatch(
               throw new Error("Transcript became active; cold archival was canceled");
             }
           },
+          options.signal,
         );
         result.archivedTranscripts += committed.archivedTranscripts;
         result.externalizedTranscripts += committed.externalizedTranscripts;
       }
-      for (const sessionId of new Set([...included, ...batch.cleanupSessionIds])) {
-        let afterSeq: number | undefined = -1;
+      const pendingSweep = pendingSweeps.get(storePath);
+      const sweepIds = new Set([
+        ...(pendingSweep ? [pendingSweep.sessionId] : []),
+        ...included,
+        ...batch.cleanupSessionIds,
+      ]);
+      let remainingSweepUnits = MAX_SWEEP_UNITS_PER_BATCH;
+      for (const sessionId of sweepIds) {
+        let afterSeq = pendingSweep?.sessionId === sessionId ? pendingSweep.afterSeq : -1;
         let maxRows = 256;
-        while (true) {
+        let complete = false;
+        while (remainingSweepUnits > 0) {
+          remainingSweepUnits--;
           const swept = await runColdMutation(
             {
               kind: "cold-sweep",
@@ -207,10 +260,12 @@ async function archiveSessionColdBatch(
             },
             source,
             assertCurrent,
+            options.signal,
           );
           const unit = swept.sweep!;
           if (unit.rows === 0) {
             if (afterSeq === undefined) {
+              complete = true;
               break;
             }
             afterSeq = undefined;
@@ -218,31 +273,69 @@ async function archiveSessionColdBatch(
             if (afterSeq !== undefined) {
               afterSeq = unit.afterSeq;
             }
-            // A row ceiling bounds each admission; feedback leaves headroom below 50 ms.
             maxRows = Math.max(
               1,
               Math.min(256, Math.floor((unit.rows * 20) / Math.max(1, unit.elapsedMs))),
             );
           }
         }
+        if (!complete) {
+          pendingSweeps.set(storePath, { sessionId, afterSeq });
+          break;
+        }
+        pendingSweeps.delete(storePath);
       }
       if (included.length > 0 || batch.cleanupSessionIds.length > 0 || batch.freePages > 0) {
         await runColdMutation(
           { kind: "cold-maintain", databaseOptions: input.databaseOptions },
           source,
           assertCurrent,
+          options.signal,
         );
       }
       assertCurrent();
-      // Advance only after cleanup succeeds. Restarting loses progress, never pending work.
       if (batch.cleanupCursor) {
         cleanupCursors.set(storePath, batch.cleanupCursor);
       } else {
         cleanupCursors.delete(storePath);
       }
+      const fingerprint = batch.cleanupFingerprint;
+      if (
+        fingerprint !== undefined &&
+        included.length === 0 &&
+        batch.cleanupSessionIds.length === 0 &&
+        !pendingSweeps.has(storePath)
+      ) {
+        if (batch.cleanupSkipped) {
+          if (scan) {
+            cleanupScans.set(storePath, scan);
+          }
+        } else if (
+          input.cleanupCursor === undefined ||
+          (scan?.identity === storeIdentity &&
+            scan.idleUntil === undefined &&
+            scan.fingerprint === fingerprint)
+        ) {
+          cleanupScans.set(storePath, {
+            identity: storeIdentity,
+            fingerprint,
+            ...(batch.cleanupCursor ? {} : { idleUntil: Date.now() + CLEANUP_IDLE_RESCAN_MS }),
+          });
+        }
+      }
+      const lastDetach =
+        batch.detachCandidates?.length === SESSION_DETACH_BATCH_SIZE
+          ? batch.detachCandidates.at(-1)
+          : undefined;
+      if (lastDetach) {
+        detachCursors.set(storePath, lastDetach);
+      } else {
+        detachCursors.delete(storePath);
+      }
       return {
         archivedTranscripts: result.archivedTranscripts,
         externalizedTranscripts: result.externalizedTranscripts,
+        detachCandidates: batch.detachCandidates,
         envelopeBytes: batch.envelopeBytes,
         attemptedTranscripts: included.length + batch.oversizedTranscripts.length,
       };
@@ -282,7 +375,6 @@ export async function restoreSessionColdTranscript(
   if (memory) {
     memory.authority.assertCurrent();
     memory.binding?.actor.assertReadable();
-    // Memory sessions have no archive, including sessions that were never created or already closed.
     return;
   }
   assertCurrent?.();
@@ -309,7 +401,6 @@ export async function restoreSessionColdTranscript(
     const identity = await readDatabasePathIdentity(databasePath);
     assertPreparedCurrent();
     if (!identity.key.startsWith("file:")) {
-      // First writers may create this store; there is no cold transcript to restore yet.
       return;
     }
     return await withSessionHistoryWorkerDatabase(
@@ -392,6 +483,7 @@ export async function restoreSessionColdTranscript(
       ) {
         throw new Error("Cold transcript metadata changed its owning database while queued");
       }
+      cleanupScans.delete(storePath);
       const result = await runColdMutation(
         {
           kind: "cold-restore",
@@ -420,7 +512,6 @@ export async function restoreSessionColdTranscript(
       }
       signal?.throwIfAborted();
       assertCurrent?.();
-      // Keep viewed history hot without changing canonical transcript timestamps or bytes.
       const now = Date.now();
       for (const [id, until] of restoredUntil) {
         if (until <= now) {
@@ -435,6 +526,7 @@ export async function restoreSessionColdTranscript(
 export async function runSessionColdStorageMaintenance(params: {
   config: OpenClawConfig;
   assertCurrent?: () => void;
+  signal?: AbortSignal;
   onProgress?: (progress: SessionColdMaintenanceResult) => void;
 }): Promise<SessionColdMaintenanceResult> {
   const result: SessionColdMaintenanceResult = {
@@ -452,6 +544,7 @@ export async function runSessionColdStorageMaintenance(params: {
   const { stores, assertCurrent } = await prepareSessionColdStorageTargets(
     params.config,
     params.assertCurrent,
+    params.signal,
   );
   assertCurrent();
   const start = stores.length ? nextStore % stores.length : 0;
@@ -474,6 +567,7 @@ export async function runSessionColdStorageMaintenance(params: {
         ],
         nowMs,
         assertCurrent,
+        signal: params.signal,
       });
     }
     if (!config.enabled || remainingTranscripts <= 0 || remainingBytes <= 0) {
@@ -486,13 +580,87 @@ export async function runSessionColdStorageMaintenance(params: {
       readCustody,
       ownerStorePath,
       beforeMs,
+      detachBeforeMs:
+        config.detachArchivedAfterDays === undefined
+          ? undefined
+          : nowMs - config.detachArchivedAfterDays * 24 * 60 * 60 * 1000,
       maxTranscripts: remainingTranscripts,
       maxBytes: remainingBytes,
       assertCurrent,
+      signal: params.signal,
     });
     assertCurrent();
     result.archivedTranscripts += batch.archivedTranscripts;
     result.externalizedTranscripts += batch.externalizedTranscripts;
+    if (config.detachArchivedAfterDays !== undefined) {
+      const workerOptions = workerDatabaseOptions(databaseOptions);
+      const source = { readIdentity, readCustody };
+      let detachedSessions = 0;
+      if (batch.detachCandidates?.length) {
+        const readAdmissions = () => [
+          ...(collectSessionControllerTargets(undefined, ownerStorePath).get(ownerStorePath) ?? []),
+          ...iterateProjectedAgentRunSessionKeys(buildProjectedAgentRunIndex()),
+        ];
+        for (const candidate of batch.detachCandidates) {
+          let conflicted = false;
+          try {
+            const personalPins = await racePromiseWithAbortSignal(
+              preparePersonalSessionPins({ env: workerOptions.env }),
+              params.signal,
+            );
+            const key = normalizeStoreSessionKey(candidate.session_key);
+            if (
+              personalPins.sessionKeys.some((pin) => normalizeStoreSessionKey(pin) === key) ||
+              sessionDetachmentHasAdmission(candidate, readAdmissions())
+            ) {
+              continue;
+            }
+            const committed = await runSessionMutation({
+              diagnosticLabel: "archived-delete",
+              scope: ownerStorePath,
+              identities: [candidate.session_key, ...candidate.sessionIds],
+              assertCurrent,
+              signal: params.signal,
+              run: () =>
+                tryWithSessionColdFileUnlink(() =>
+                  runColdMutation(
+                    {
+                      kind: "cold-detach",
+                      databaseOptions: workerOptions,
+                      storePath: workerOptions.path,
+                      candidate,
+                    },
+                    source,
+                    (operation) => {
+                      assertCurrent();
+                      if (
+                        !personalPins.isCurrent() ||
+                        sessionDetachmentHasAdmission(candidate, readAdmissions())
+                      ) {
+                        conflicted = true;
+                        throw new Error("Session protection changed before cold detachment");
+                      }
+                      if (operation) {
+                        personalPins.retainOperation(operation);
+                      }
+                    },
+                    params.signal,
+                  ),
+                ),
+            });
+            detachedSessions += committed?.detachedSessions ?? 0;
+          } catch (error) {
+            assertCurrent();
+            if (!conflicted) {
+              const message = `Archived session detachment failed: ${String(error)}`;
+              result.detachError ??= message;
+              log.warn(message);
+            }
+          }
+        }
+      }
+      result.detachedSessions = (result.detachedSessions ?? 0) + detachedSessions;
+    }
     remainingTranscripts -= batch.attemptedTranscripts;
     remainingBytes -= batch.envelopeBytes;
     params.onProgress?.({ ...result });

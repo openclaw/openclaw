@@ -1,5 +1,3 @@
-// Real SSRF guard and deadline, with fetch redirected to a hanging loopback.
-// DNS pinning/dispatcher construction are bypassed; JWT verification is hermetic.
 import { afterEach, expect, it, vi } from "vitest";
 import { startHangingLoopbackServer } from "../../test-support/hanging-loopback-server.js";
 
@@ -7,7 +5,6 @@ const GOOGLECHAT_CERT_FETCH_TIMEOUT_MS = 30_000;
 const CHAT_CERTS_PATH = "/service_accounts/v1/metadata/x509/chat@system.gserviceaccount.com";
 
 const mockVerifySignedJwt = vi.hoisted(() => vi.fn());
-// vi.fn() used as a constructor requires a non-arrow factory.
 const mockOAuth2Client = vi.hoisted(() =>
   vi.fn(function (this: { verifySignedJwtWithCertsAsync: typeof mockVerifySignedJwt }) {
     this.verifySignedJwtWithCertsAsync = mockVerifySignedJwt;
@@ -28,8 +25,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Capture the production 30s deadline scheduled by buildTimeoutAbortSignal so it
-// can be fired deterministically after the loopback server confirms receipt.
 function captureCertFetchTimeout() {
   const originalSetTimeout = globalThis.setTimeout;
   let fireTimeout: (() => void) | undefined;
@@ -65,7 +60,6 @@ it("times out a stalled cert fetch through the real production guard", async () 
   const certFetchTimeout = captureCertFetchTimeout();
   let pendingVerify: Promise<{ ok: boolean; reason?: string }> | undefined;
 
-  // Keep the guard's composed timeout signal while redirecting transport.
   const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
     realFetch(`${server.origin}${CHAT_CERTS_PATH}`, {
       method: (init?.method as string | undefined) ?? "GET",
@@ -85,7 +79,6 @@ it("times out a stalled cert fetch through the real production guard", async () 
     expect(certFetchTimeout.scheduled()).toBe(true);
     expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
 
-    // Only the production deadline may settle the pending request.
     let verifySettled = false;
     const markSettled = () => {
       verifySettled = true;

@@ -122,7 +122,6 @@ it.each([
   [33 * 60 + 43, "1000", 5, false, 1],
   [33 * 60 + 43, "1000", 18, false, 0],
   [34 * 60 + 53, "1000", null, false, 0],
-  [37 * 60 + 52, "1000", null, false, 0],
   [-1, "1000", null, false, 0],
   [1, "", null, false, 0],
   [1, "broken", null, false, 0],

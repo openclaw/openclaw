@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { Agent } from "../../packages/agent-core/src/agent.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createHookRunner } from "../plugins/hooks.js";
 import { createMockPluginRegistry, TEST_PLUGIN_AGENT_CTX } from "../plugins/hooks.test-fixtures.js";
+import { AuthProfileAuthorizationError } from "./auth-profiles/authorization-contract.js";
 import { handleAgentEnd, handleAgentStart } from "./embedded-agent-subscribe.handlers.lifecycle.js";
 import { createContext } from "./embedded-agent-subscribe.handlers.lifecycle.test-helpers.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
@@ -70,6 +72,23 @@ describe("embedded lifecycle", () => {
         data: emitAgentEventMock.mock.calls[0]?.[0].data,
       });
     }
+  });
+
+  it("suggests retrying when account authorization is temporarily unavailable", async () => {
+    const agent = new Agent({
+      streamFn: () => Promise.reject(new AuthProfileAuthorizationError("unavailable")),
+    });
+    await agent.prompt("Summarize the project notes.");
+    const onAgentEvent = vi.fn();
+    await handleAgentEnd(createContext(agent.state.messages.at(-1), { onAgentEvent }));
+    expectEvent(onAgentEvent, {
+      phase: "error",
+      error: "OpenClaw couldn't check your sign-in. Wait a moment, then try again.",
+      errorObservation: expect.objectContaining({
+        providerErrorCode: "MCP_AUTHORIZATION_UNAVAILABLE",
+        providerRuntimeFailureKind: "auth_unavailable",
+      }),
+    });
   });
 
   it("omits raw HTML auth bodies from console diagnostics", async () => {

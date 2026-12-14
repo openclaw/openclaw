@@ -4,7 +4,6 @@ import type {
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-// Whatsapp tests cover agent tools login plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { startWebLoginWithQr, waitForWebLogin } from "../login-qr-api.js";
 import { registerWhatsAppLoginTool } from "./agent-tools-login.js";
@@ -52,9 +51,31 @@ describe("createWhatsAppLoginTool", () => {
     vi.clearAllMocks();
   });
 
-  it.each([false, undefined])("hides the login tool when owner status is %s", (senderIsOwner) => {
-    expect(resolveRegisteredLoginTool({ senderIsOwner })).toBeNull();
-  });
+  it.each([false, undefined])(
+    "lists the same login tool when owner status is %s but refuses every action",
+    async (senderIsOwner) => {
+      const owner = createOwnerLoginTool();
+      const tool = resolveRegisteredLoginTool({ senderIsOwner });
+      if (!tool) {
+        throw new Error("expected WhatsApp login tool for non-owner sender");
+      }
+      expect(tool.name).toBe(owner.name);
+      expect(tool.description).toBe(owner.description);
+      expect(tool.parameters).toBe(owner.parameters);
+
+      for (const action of ["start", "wait"]) {
+        await expect(
+          tool.execute(`tool-call-${action}`, { action }, new AbortController().signal),
+        ).rejects.toMatchObject({
+          name: "ToolAuthorizationError",
+          status: 403,
+          message: expect.stringContaining("It needs the Gateway owner's authority"),
+        });
+      }
+      expect(startWebLoginWithQrMock).not.toHaveBeenCalled();
+      expect(waitForWebLoginMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects credential persistence after the owning tool execution closes", async () => {
     const tool = createOwnerLoginTool();
@@ -163,6 +184,7 @@ describe("createWhatsAppLoginTool", () => {
   it.each([
     { label: "explicit start", args: { action: "start" } },
     { label: "omitted action", args: {} },
+    { label: "string force flag", args: { action: "start", force: "true" } },
   ])("passes string timeoutMs through to $label", async ({ args }) => {
     startWebLoginWithQrMock.mockResolvedValueOnce({
       connected: false,

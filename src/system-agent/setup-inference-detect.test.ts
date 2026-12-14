@@ -217,7 +217,6 @@ describe("setup inference discovery concurrency", () => {
         defaults: { workspace: "/fixture/workspace", model: "fixture/configured" },
       },
     };
-    // A scan that never answers must not delay choices known from config and manifests.
     fixture.detectInferenceBackends.mockImplementation(() => new Promise(() => {}));
     fixture.loadAuthProfileStore.mockImplementation(() => new Promise(() => {}));
 
@@ -240,7 +239,6 @@ describe("setup inference discovery concurrency", () => {
     const cli = pendingProbe<InferenceBackendCandidate[]>();
     const hook = pendingProbe<ProviderAppGuidedSetupCandidate | null>();
     const detection = detectWithProvider(hook.run, () => cli.run());
-    // Serial discovery cannot start the provider probe while CLI detection is pending.
     await Promise.all([cli.started, hook.started]);
     cli.result.resolve([environmentCandidate]);
     hook.result.resolve({ modelRef: "fixture/local-model" });

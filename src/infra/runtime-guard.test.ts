@@ -165,6 +165,7 @@ describe("runtime-guard", () => {
     ["doctor", "--lint", "--json"],
     ["update", "status"],
     ["update"],
+    ["--update", "--dry-run"],
     ["triage", "--json"],
     ["triage", "--non-interactive"],
     ["--profile", "fixture", "gateway", "status", "--deep"],
@@ -455,7 +456,6 @@ describe("sealed worker runtime", () => {
     process.argv = [process.execPath, "worker.mjs"];
     process.exitCode = 0;
     state.releaseStdin.mockClear();
-    // The executable owns IPC, not the test runner's real transport.
     disconnect = vi.spyOn(process, "disconnect").mockImplementation(() => {});
     vi.stubEnv("OPENCLAW_DEBUG", undefined);
   });

@@ -271,9 +271,7 @@ describe("qa-bus client", () => {
   });
 
   it("rejects immediately when a poll request is aborted", async () => {
-    const server = createServer((_req, _res) => {
-      // Keep the request open so the client abort path owns the outcome.
-    });
+    const server = createServer((_req, _res) => {});
 
     const baseUrl = await serve(server);
     const abort = new AbortController();
@@ -290,9 +288,7 @@ describe("qa-bus client", () => {
   });
 
   it("bounds stalled message requests with a total deadline", async () => {
-    const server = createServer((_req, _res) => {
-      // Accept the request without returning headers so the client deadline owns the outcome.
-    });
+    const server = createServer((_req, _res) => {});
     const baseUrl = await serve(server);
 
     const realAbortSignalTimeout = AbortSignal.timeout.bind(AbortSignal);

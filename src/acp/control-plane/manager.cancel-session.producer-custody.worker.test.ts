@@ -200,7 +200,6 @@ it("joins filtered cancellation to backend preparation cleanup", async ({ signal
       cancellation = selected.cancel().then(() => {
         settled = true;
       });
-      // Owner validation can await storage before cancellation reaches the held preparation.
       await withinTest(cancelled.promise, signal);
       expect(settled).toBe(false);
       expect(f.runTurn).not.toHaveBeenCalled();
@@ -260,8 +259,6 @@ it.for(["before-effect", "after-effect"] as const)(
       const turn = selected.start();
       const turnResult = Promise.allSettled([turn]);
       await withinTest(runtimeGate.reached(turn), signal);
-      // Selection is allowed; hold the first current-owner read after this invocation
-      // was aborted, while the backend cancellation effect has not started yet.
       const prepareControl = DEFAULT_DEPS.prepareSessionControlRead;
       let guarded = false;
       const intercepted = vi

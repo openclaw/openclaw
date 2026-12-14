@@ -47,7 +47,6 @@ function expectUnreachableGatewayTransportFailure(
   );
 }
 
-// This real-child custody proof includes SQLite auth startup; call.test.ts owns deadline timing.
 const STATE_CUSTODY_RPC_BUDGET_MS = 10_000;
 const CHANNEL_PROBE_TIMEOUT_MS = 2_000;
 
@@ -88,7 +87,6 @@ it.each<[string, string[]]>([
       (frame) => {
         expect(frame.params?.auth).toEqual({ deviceToken: "synthetic-stored-device-token" });
         expect(frame.params?.device).toMatchObject({ id: identity.deviceId, nonce: "test-nonce" });
-        // Acquire custody only after auth loading, before hello can trigger any writes.
         stateOwner ??= acquireGatewayStateOwner({
           databasePath: resolveOpenClawStateSqlitePath(env),
         });
@@ -163,7 +161,6 @@ it.each<[string, string[]]>([
   }
 });
 
-// Keep absent and seeded state for each real command entry point.
 it.each(
   (
     [

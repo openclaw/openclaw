@@ -1,14 +1,9 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-// This is a bounded transport for raw evidence, not an authorization cache.
-// Immutable responses replay through their original semantic validators.
-// Preview acquisition observations are separate and always refreshed at effect.
 export const MAX_REPLAY_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 16 * 1024 * 1024;
 const MAX_ENTRIES = 512;
-// Only closed graph identity/selection observations can cross the authenticated
-// preview handoff. Permissions, refs and branch comparisons never enter it.
 const acquisitionRoute = /^actions\/(?:artifacts\/[1-9][0-9]*|runs\/[1-9][0-9]*)$/u;
 const runAttemptRoute = /^actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*$/u;
 const immutableRoute =
@@ -28,9 +23,6 @@ export function createReleaseEvidenceReplay(
   payload,
   { shareAcquisitionReads = false } = {},
 ) {
-  // CLI acquisition may share raw observations, never a validation verdict.
-  // This map is process-local, excluded from serialize(), and discarded before
-  // every effect-boundary revalidation. Public helper transports remain live.
   const liveReads = new Map();
   const acquisitionReads = new Map();
   let acquiring = true;
@@ -162,8 +154,6 @@ export function createReleaseEvidenceReplay(
       return kind === "bytes" ? Buffer.from(found.data, "base64") : found.data;
     }
     if (payload !== undefined) {
-      // Historical runs and jobs can retain nonterminal rows. Fetch those live;
-      // only completed exact-attempt responses may enter the replay payload.
       if (runAttemptRoute.test(route) || route.includes("/jobs?")) {
         return load();
       }
@@ -229,9 +219,6 @@ export function createReleaseEvidenceReplay(
       }
     },
     async revalidate(client) {
-      // Preview owns graph authentication. Every publication boundary owns a
-      // fresh sweep of its complete dependency set, including metadata-only
-      // retained payloads; no permission or ref verdict crosses the handoff.
       acquiring = false;
       liveReads.clear();
       const artifacts = new Map();
@@ -251,8 +238,6 @@ export function createReleaseEvidenceReplay(
           artifacts.set(route.split("/").at(-2), expected);
         }
       }
-      // A complete producer inventory validates several exact artifact tuples
-      // in one request. Single artifacts retain the cheaper direct metadata read.
       const byProducer = new Map();
       for (const [id, expected] of artifacts) {
         const producer = String(expected.workflow_run.id);
@@ -298,7 +283,6 @@ export function createReleaseEvidenceReplay(
         }
         usedArchives.set(route, metadata);
       }
-      // The authority callback is synchronous and must run after the last wait.
       liveReads.clear();
     },
     observeArchive(artifactId, metadata) {

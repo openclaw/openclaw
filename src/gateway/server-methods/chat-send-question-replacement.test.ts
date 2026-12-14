@@ -157,7 +157,6 @@ it.each([
     kind === "without-display-run-id" ||
     kind === "reconnect-resume" ||
     kind === "frozen-allow" ||
-    // One grant answers every client and start: same person, same answer.
     kind === "native-app" ||
     kind === "system-input";
   expect(Boolean(replace)).toBe(replaced || kind === "requester-retired-after-admission");

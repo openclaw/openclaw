@@ -222,8 +222,6 @@ it.each([true, false])("uses the latest queued visibility from presented=%s", as
     expect(placeholder?.getAttribute("aria-label")).toBe("Incident summary");
     const original = contexts[0]!;
 
-    // Keep row props and the last near-viewport receipt unchanged. The canonical
-    // transcript presentation owner must retire work before another IO receipt.
     visible = false;
     presentation.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
     flush();

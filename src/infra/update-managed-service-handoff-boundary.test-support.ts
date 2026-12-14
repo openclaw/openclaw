@@ -130,7 +130,6 @@ export function createManagedServiceManagerBoundary({
       const env = {
         ...process.env,
         ...(kind === "launchd" ? LAUNCHD_GATEWAY_IDENTITY_ENV : {}),
-        // Source descendants run from the durable helper cwd, outside this checkout.
         TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
         OPENCLAW_STATE_DIR: root,
         OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
@@ -248,7 +247,6 @@ export function createManagedServiceManagerBoundary({
           updaterScript;
       }
       if (invocationCwd) {
-        // Remove the invocation cwd so recovery and triage must use the durable helper cwd.
         updaterScript =
           `const inputFs=require("node:fs");if(inputFs.readFileSync("update-input.txt","utf8")!=="selected target")process.exit(42);inputFs.rmSync(process.cwd(),{recursive:true});` +
           updaterScript;
@@ -433,12 +431,10 @@ export function createManagedServiceManagerBoundary({
           runningHelper.stdin?.end();
         }
         if (options.controlDisconnect === "transferred") {
-          // Only the updater's validation receipt permits revocation or activation.
           await withinTest(
             Promise.race([
               receipts.waitFor(validationStartedPath, "validating"),
               completion.then(async () => {
-                // A late receipt can follow helper closure through its independent pipe.
                 if (!(await pathExists(validationStartedPath))) {
                   throw new Error("Managed helper exited before starting validation");
                 }
@@ -449,12 +445,10 @@ export function createManagedServiceManagerBoundary({
           await expect(pathExists(commandsPath)).resolves.toBe(false);
           const validationClockAdvanceMs = options.validationClockAdvanceMs;
           if (validationClockAdvanceMs) {
-            // The receipt follows both writes, including the fake-clock elapsed value.
             expect(Number(await fs.readFile(validationStartedPath, "utf8"))).toBeGreaterThanOrEqual(
               validationClockAdvanceMs,
             );
           }
-          // A real updater child is now validating, but the service has received no stop.
           expect(parent).toMatchObject({ exitCode: null, signalCode: null });
           await expect(pathExists(commandsPath)).resolves.toBe(false);
           if (options.cancelDuringValidation) {
@@ -542,7 +536,6 @@ export function createManagedServiceManagerBoundary({
                 parked: true,
               });
             },
-            // The spawn fallback imports the actual activation API before requesting the stop.
             { timeout: 30_000 },
           );
           if (options.expireParentWhileStopPending) {
@@ -696,7 +689,6 @@ export function createManagedServiceManagerBoundary({
             process.kill(-updaterPid, "SIGKILL");
           } catch {}
         }
-        // Reap native commands before helper cleanup so fixtures cannot outlive their directory.
         await parentClosed;
         await helperCompletion;
       }
