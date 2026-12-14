@@ -22,6 +22,7 @@ import {
   sessionChanges,
 } from "../../sessions/session-row-changes.js";
 import { readSessionTranscriptUpdateVersion } from "../../sessions/transcript-events.js";
+import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import {
   readUserProfileAliasRevision,
@@ -50,15 +51,26 @@ type SessionsUsageCacheValue = SessionsUsageSnapshot & {
   changeRevision: number;
   accessRevision: number;
 };
-const sessionsUsageCache = new Map<string, UsageCacheEntry<SessionsUsageCacheValue>>();
-
 const USAGE_CHANGE_LOG_MAX = 4096;
-const usageSessionChanges: {
-  revision: number;
-  floor: number;
-  log: Array<{ revision: number; key?: string }>;
-  stop?: () => void;
-} = { revision: 0, floor: 0, log: [] };
+const usageSessionChanges = resolveGlobalSingleton(
+  Symbol.for("openclaw.usageSessionChanges"),
+  (): {
+    revision: number;
+    floor: number;
+    log: Array<{ revision: number; key?: string }>;
+    stop?: () => void;
+    snapshots: Map<string, UsageCacheEntry<SessionsUsageCacheValue>>;
+  } => ({ revision: 0, floor: 0, log: [], snapshots: new Map() }),
+  (changes) => {
+    changes.stop?.();
+    changes.stop = undefined;
+    changes.snapshots.clear();
+    changes.log.length = 0;
+    changes.floor = changes.revision;
+  },
+  "close-and-restart",
+);
+const sessionsUsageCache = usageSessionChanges.snapshots;
 
 function trackUsageSessionChanges(): number {
   usageSessionChanges.stop ??= sessionChanges.subscribeFacts((change) => {

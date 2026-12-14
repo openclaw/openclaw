@@ -261,6 +261,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       p.groupBy === "family" || p.includeHistorical === true ? "family" : "instance";
     const sqlOverview: UsageOverviewSqlPageOrder | undefined =
       p.projection === "overview" &&
+      !includeContextWeight &&
       !specificKey &&
       !p.query?.trim() &&
       !p.selectedHours?.length &&
@@ -470,7 +471,7 @@ export const usageHandlers: GatewayRequestHandlers = {
               model: merged.storeEntry?.model,
               usage,
               ...((!usage && !overviewSummaries) || loaded?.computing ? { computing: true } : {}),
-              hasContextWeight: Boolean(merged.contextWeight),
+              hasContextWeight: merged.hasContextWeight ?? Boolean(merged.contextWeight),
               contextWeight: includeContextWeight ? (merged.contextWeight ?? null) : undefined,
             });
           }

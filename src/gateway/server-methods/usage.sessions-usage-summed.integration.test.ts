@@ -19,6 +19,7 @@ import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runti
 import * as sessionCostUsage from "../../infra/session-cost-usage.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
+import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import {
   openOpenClawAgentDatabase,
@@ -323,9 +324,13 @@ it.for(["owner", "invited viewer"] as const)(
           }
           expect((await read()).totals.totalTokens).toBe(40);
           expect(overviewReads()).toBe(loaded);
+          await drainGlobalSingletonLifecycleState("restart");
+          observers.defer((await prepareUserProfileCatalog()).release);
+          expect((await read()).totals.totalTokens).toBe(40);
+          expect(overviewReads()).toBe(loaded + 1);
           await removeSessionMember(first, viewer.id, undefined, first.sessionId);
           const changed = await read();
-          expect(overviewReads()).toBe(loaded + 1);
+          expect(overviewReads()).toBe(loaded + 2);
           expect(changed.totals.totalTokens).toBe(who === "owner" ? 40 : 23);
           expect(changed.totals.totalTokens).toBe(rowTokens(changed));
         } finally {

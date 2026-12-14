@@ -113,6 +113,7 @@ export type UsageSessionSelection = UsageSessionSummaryTarget & {
   includedSessionIds?: string[];
   contextTarget?: { storeTarget: GatewayStoredSessionTarget["storeTarget"]; storedKey: string };
   contextWeight?: SessionEntry["systemPromptReport"];
+  hasContextWeight?: boolean;
 };
 
 export function projectUsageCreator(

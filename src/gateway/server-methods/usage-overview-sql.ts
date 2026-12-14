@@ -156,7 +156,7 @@ export function selectUsageOverviewSqlSessions(params: {
         label: resolveGatewaySessionDisplayName(row.sessionKey, entry),
         updatedAt: entry.updatedAt ?? row.mtimeMs,
         storeEntry: entry,
-        contextWeight: entry.systemPromptReport,
+        hasContextWeight: owned.hasContext,
       };
       const includedSessionIds = report.families?.[row.sessionKey];
       selected.push(

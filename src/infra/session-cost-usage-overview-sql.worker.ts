@@ -60,9 +60,8 @@ import type { UsageDailyBucket } from "./session-cost-usage.types.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
-const PAGE_ENTRY_PROJECTION = ["systemPromptReport"] as const;
-
-type OverviewDatabase = UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">;
+type OverviewDatabase = UsageTablesDatabase &
+  Pick<DB, "session_windows" | "session_nodes" | "session_entry_snapshots">;
 
 export type UsageOverviewSqlCreator = {
   actor: string | null;
@@ -135,7 +134,7 @@ type UsageOverviewSqlReport = {
   filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
   page: UsageOverviewSqlPageRow[];
   matched?: UsageOverviewSqlMatched;
-  entries: Record<string, { entry: SessionEntry; sessionFile: string }>;
+  entries: Record<string, { entry: SessionEntry; sessionFile: string; hasContext: boolean }>;
   families?: Record<string, string[]>;
   rangeKeys: string[];
   refresh: string[];
@@ -1134,19 +1133,28 @@ UNION ALL SELECT ${columns({
     }
   }
   if (pageKeys.size > 0) {
-    const pageEntries = selectSessionEntryRows({ db }, PAGE_ENTRY_PROJECTION).where(
-      "session_key",
-      "in",
-      sqliteStringSet([...pageKeys]),
-    );
+    const pageEntries = selectSessionEntryRows({ db }, "list")
+      .select((eb) =>
+        eb
+          .exists(
+            eb
+              .selectFrom("session_entry_snapshots")
+              .select(sql.lit(1).as("one"))
+              .whereRef("session_entry_snapshots.session_key", "=", "session_nodes.session_key")
+              .where("field", "=", "systemPromptReport"),
+          )
+          .as("has_context"),
+      )
+      .where("session_key", "in", sqliteStringSet([...pageKeys]));
     const fileOf = new Map(
       params.files.flatMap((file) => (file.sessionId ? [[file.sessionId, file.sessionFile]] : [])),
     );
     for (const row of iterateSqliteQuerySync(db, pageEntries)) {
-      const entry = parseSessionEntryJson(row, PAGE_ENTRY_PROJECTION);
+      const entry = parseSessionEntryJson(row, "list");
       if (entry) {
         report.entries[row.session_key] = {
           entry,
+          hasContext: Number(row.has_context) === 1,
           sessionFile: fileOf.get(entry.sessionId) ?? params.sessionFileOf(entry.sessionId),
         };
       }
