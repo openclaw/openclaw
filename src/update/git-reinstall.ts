@@ -8,10 +8,9 @@ import {
   resolveUpdateInstallationIdentity,
   updateInstallationMismatch,
 } from "./installation-identity.js";
-import { isManagedReleaseLauncher } from "./launcher.js";
 import { readTrial } from "./store.js";
 
-async function nextCommit(prefix: string, launcher: string, env: NodeJS.ProcessEnv) {
+async function nextCommit(prefix: string) {
   const slot = servingGitReleaseSlot(prefix);
   const selected = readPackageReleaseSlotSync(slot);
   const trial = await readTrial(prefix);
@@ -20,7 +19,7 @@ async function nextCommit(prefix: string, launcher: string, env: NodeJS.ProcessE
   }
   const { phase, target, buildId, previous, restoring, attempts } = trial;
   let root: string | undefined;
-  if (phase === "pending" && buildId && (await isManagedReleaseLauncher(launcher, env))) {
+  if (phase === "pending" && buildId) {
     root = await fs.realpath(path.resolve(prefix, target));
   } else if (!phase && selected) {
     const { readGitReleasePlacement } = await import("../infra/git-release.js");
@@ -61,7 +60,7 @@ export async function prepareGitReinstall(params: {
   ) {
     throw new Error("The saved Gateway release changed. Check the service and retry.");
   }
-  const previous = await nextCommit(prefix, launcher, env);
+  const previous = await nextCommit(prefix);
   if (previous === revision) {
     return;
   }
@@ -72,7 +71,7 @@ export async function prepareGitReinstall(params: {
     if (run.error) {
       throw run.error;
     }
-    const next = await nextCommit(prefix, launcher, env);
+    const next = await nextCommit(prefix);
     if (run.status === 0 && next === revision) {
       return;
     }
