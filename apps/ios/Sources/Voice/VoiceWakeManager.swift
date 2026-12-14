@@ -43,11 +43,13 @@ final class VoiceWakeManager {
     private var timedGeneration: UInt64?
     private var segmentArrivals: [TimeInterval] = []
     private var sentSegmentCount = 0
+    private var lastResultTimed = false
     private var onCommand: (@MainActor @Sendable (String) async throws -> Void)?
     private var userDefaultsObserver: NSObjectProtocol?
     private var suppressionReasons: Set<VoiceWakeSuppressionReason> = []
 
     private static let minPostTriggerArrivalGap: TimeInterval = 0.9
+    private static let triggerOnlySilenceWindow: TimeInterval = 5.0
     private let recognitionErrorRestartDelayNs: UInt64
     private let silenceWindow: TimeInterval
     private let audioSessionDeactivationAction: (@MainActor () throws -> Void)?
@@ -276,6 +278,7 @@ final class VoiceWakeManager {
         self.recognitionGeneration &+= 1
         self.segmentArrivals = []
         self.sentSegmentCount = 0
+        self.lastResultTimed = false
     }
 
     private func tearDownRecognitionPipeline() {
@@ -344,6 +347,11 @@ final class VoiceWakeManager {
         }
 
         guard let transcript else { return }
+        if self.lastResultTimed, segments.count < self.segmentArrivals.count {
+            self.sentSegmentCount = 0
+            self.segmentArrivals = []
+        }
+        self.lastResultTimed = segments.contains { $0.start > 0 || $0.duration > 0 }
         self.sentSegmentCount = min(self.sentSegmentCount, segments.count)
         self.segmentArrivals = Array(self.segmentArrivals.prefix(segments.count)) +
             Array(repeating: arrival, count: max(0, segments.count - self.segmentArrivals.count))
@@ -381,16 +389,30 @@ final class VoiceWakeManager {
             let unsent = zip(segments, arrivals).dropFirst(self.sentSegmentCount).map { segment, arrival in
                 WakeWordSegment(text: segment.text, start: arrival, duration: 0, range: segment.range)
             }
-            guard let cmd = WakeWordGate.match(
+            guard let match = WakeWordGate.match(
                 transcript: transcript,
                 segments: unsent,
                 config: WakeWordGateConfig(
                     triggers: self.activeTriggerWords,
-                    minPostTriggerGap: Self.minPostTriggerArrivalGap))?.command
-            else { return }
+                    minPostTriggerGap: Self.minPostTriggerArrivalGap)),
+                match.postGap <= Self.triggerOnlySilenceWindow
+            else {
+                self.sentSegmentCount = segments.count - self.trailingWakeWordLength(unsent)
+                return
+            }
             self.sentSegmentCount = segments.count
-            self.dispatch(cmd, recognitionGeneration: recognitionGeneration)
+            self.dispatch(match.command, recognitionGeneration: recognitionGeneration)
         }
+    }
+
+    private func trailingWakeWordLength(_ segments: [WakeWordSegment]) -> Int {
+        let normalize = { (text: Substring) in
+            text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
+        }
+        let words = segments.map { normalize(Substring($0.text)) }
+        return self.activeTriggerWords
+            .map { $0.split(whereSeparator: \.isWhitespace).map(normalize) }
+            .filter { !$0.isEmpty && words.suffix($0.count).elementsEqual($0) }.map(\.count).max() ?? 0
     }
 
     private func dispatch(_ cmd: String, recognitionGeneration: UInt64) {
