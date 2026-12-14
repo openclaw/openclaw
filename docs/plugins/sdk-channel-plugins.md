@@ -1119,9 +1119,10 @@ prefix when the file went elsewhere and every continuation reached the chat.
 
 OpenClaw checks each caption page separately. If the receipt reports rooms or
 threads, a page missing that information has unknown placement. A different
-page can't establish where it arrived. Unless every accepted page matches the
-intended destination, the full caption stays eligible for retry. This can
-repeat a page that arrived. If the provider permanently refused the caption
+page can't establish where it arrived. When the reported chunks match the source
+exactly and their destinations are known, retry includes only the missing
+chunks. When the split or a destination is uncertain, retry may repeat a
+page that arrived. If the provider permanently refused the caption
 itself, OpenClaw doesn't retry it.
 
 ## Scheduled channel administration
