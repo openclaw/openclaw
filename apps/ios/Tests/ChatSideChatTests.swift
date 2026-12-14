@@ -44,18 +44,36 @@ struct ChatSideChatTests {
     }
 
     @MainActor
-    @Test func `late history and a retry preserve the new answer exactly once`() {
+    @Test func `sending waits for Gateway history and a reset removes old answers`() {
         let transcript = ChatSideChatTranscript()
+        #expect(!transcript.canSend)
         let earlier = ChatSideChatExchange(question: "Where?", answer: "Here", ts: 1)
         let recent = ChatSideChatExchange(question: "When?", answer: "Now", ts: 2)
-        transcript.receiveAnswer(recent)
-        #expect(transcript.exchanges == [recent])
-        transcript.history = .failed
-        #expect(transcript.exchanges == [recent])
-        let newer = ChatSideChatExchange(question: "Who?", answer: "Me", ts: 3)
-        transcript.receiveHistory([earlier, recent, newer])
-        #expect(transcript.history == .loaded)
-        #expect(transcript.exchanges == [earlier, recent, newer])
+        transcript.receiveHistory([recent, earlier])
+        #expect(transcript.canSend)
+        #expect(transcript.exchanges == [earlier, recent])
+        transcript.receiveFailure("Who?", message: "Timed out")
+        transcript.receiveHistory([])
+        #expect(transcript.exchanges.isEmpty)
+        #expect(transcript.failed?.question == "Who?")
+    }
+
+    @MainActor
+    @Test func `retry checks for an answer that arrived after the failure appeared`() {
+        let transcript = ChatSideChatTranscript()
+        transcript.receiveHistory([])
+        transcript.receiveFailure("When?", message: "Timed out")
+        #expect(transcript.receiveHistory([]) == nil)
+        transcript.refreshFailedQuestion(retry: true)
+        #expect(!transcript.canSend)
+        #expect(transcript.receiveHistory([]) == "When?")
+        transcript.receiveFailure("When?", message: "Timed out")
+        transcript.receiveHistory([])
+        transcript.refreshFailedQuestion(retry: true)
+        let saved = ChatSideChatExchange(question: "When?", answer: "Now", ts: 3)
+        #expect(transcript.receiveHistory([saved]) == nil)
+        #expect(transcript.failed == nil)
+        #expect(transcript.exchanges == [saved])
     }
 
     @MainActor
@@ -63,8 +81,8 @@ struct ChatSideChatTests {
         let transcript = ChatSideChatTranscript()
         let previous = ChatSideChatExchange(question: "When?", answer: "Yesterday", ts: 1)
         transcript.receiveHistory([previous])
-        transcript.receiveFailure(previous.question, message: "Timed out", after: previous.ts)
-        #expect(transcript.history == .reconciling)
+        transcript.receiveFailure(previous.question, message: "Timed out")
+        #expect(transcript.history == .loading)
         #expect(!transcript.canSend)
         let other = ChatSideChatExchange(question: "Where?", answer: "Here", ts: 2)
         transcript.receiveHistory([previous, other])
@@ -73,7 +91,7 @@ struct ChatSideChatTests {
         #expect(transcript.canSend)
 
         transcript.refreshFailedQuestion()
-        #expect(transcript.history == .reconciling)
+        #expect(transcript.history == .loading)
         transcript.history = .failed
         #expect(!transcript.canSend)
         transcript.history = .loading
