@@ -15,6 +15,9 @@ import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js"
 import type { PendingContinuationSettlement } from "./get-reply.types.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 
+const STEERED_INPUT_WAITING_STATUS_TEXT =
+  "Got your message. Still working on it; the result will follow.";
+
 export function buildWaitingStatusPayload(params: {
   completion: ReplyCompletion;
   continuationPending?: boolean;
@@ -22,17 +25,20 @@ export function buildWaitingStatusPayload(params: {
   yieldAcknowledgment?: string;
   yielded?: boolean;
   hasVisibleMessageDelivery: boolean;
+  steeredInputUnanswered?: boolean;
 }): ReplyPayload | undefined {
   const text =
     params.yieldAcknowledgment?.trim() ||
     (params.mediaContinuation
       ? "I’m continuing this work and will send the result when it is ready."
-      : undefined);
+      : params.steeredInputUnanswered
+        ? STEERED_INPUT_WAITING_STATUS_TEXT
+        : undefined);
   if (
     !isRequiredReplyExpectation(params.completion.expectation) ||
     params.completion.outcome !== "pending" ||
     (!params.yielded && !params.continuationPending) ||
-    params.hasVisibleMessageDelivery ||
+    (params.hasVisibleMessageDelivery && !params.steeredInputUnanswered) ||
     !text
   ) {
     return undefined;

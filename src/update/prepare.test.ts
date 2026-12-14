@@ -21,6 +21,7 @@ import {
 } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
+import * as processExec from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
@@ -187,6 +188,7 @@ process.exit(result.status ?? 1);
     vi.stubEnv("GIT_COMMIT", "");
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const commands = vi.spyOn(processExec, "runCommandWithTimeout");
     try {
       openOpenClawStateDatabase({ env: process.env });
       await runReleaseUpdateCli({
@@ -202,6 +204,9 @@ process.exit(result.status ?? 1);
         endedAtMs: expect.any(Number),
       });
       expect(lastRun?.steps.find(({ step }) => step === "prepare:build")?.status).toBe("failed");
+      const argv = commands.mock.calls.map(([command]) => command.join(" "));
+      expect(argv.filter((command) => command.endsWith(":package.json"))).toHaveLength(1);
+      expect(argv.filter((command) => command.includes("--batch-check"))).toEqual([]);
       const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail;
       expect(detail).toContain("fixture build failed");
       expect(detail).not.toContain("\x1b");
@@ -1070,7 +1075,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         runningRoot: target.checkout,
-        target: { kind: "git", ...target, version: "2026.11.21" },
+        target: await resolveTarget({ kind: "git", channel: "dev", checkout: target.checkout }),
         prefix: root,
         node,
       }),

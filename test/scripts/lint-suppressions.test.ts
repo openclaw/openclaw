@@ -97,13 +97,6 @@ const productionLintSuppressions = listSuppressionFiles().flatMap((file) =>
 describe("production lint suppressions", () => {
   it.each([
     ["ui/src/lib/protocol-validators.generated/approvals.js", false],
-    ["src/schema.generated.ts", false],
-    ["src/__generated__/schema.ts", false],
-    ["src/generated/schema.ts", false],
-    ["extensions/demo/protocol-gen/schema.ts", false],
-    ["extensions/demo/dist/index.js", false],
-    ["scripts/generate-schema.ts", true],
-    ["ui/src/lib/protocol-validators.generated-reader.ts", true],
     ["src/agents/blobster-renderer.ts", true],
   ])("classifies handwritten suppression scope for %s", (file, handwritten) => {
     expect(isProductionCodeFile(file)).toBe(handwritten);

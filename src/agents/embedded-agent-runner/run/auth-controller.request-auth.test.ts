@@ -1,4 +1,5 @@
 import "../../auth-profiles/external-auth.test-support.js";
+import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { getProviderRequestAuth } from "../../../plugins/provider-auth-authority.js";
@@ -470,9 +471,23 @@ it.each([
           }
           if (scenario === "transport-refresh") {
             const current = runtime!.snapshot();
+            assert(current.preparedModelProfile);
             const prepareProfile = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
             refreshedRuntime = await prepareEmbeddedRunTransport({
               ...transportInput,
+              runParams: {
+                ...transportInput.runParams,
+                config: {
+                  ...transportInput.runParams.config,
+                  agents: {
+                    ...transportInput.runParams.config?.agents,
+                    defaults: {
+                      ...transportInput.runParams.config?.agents?.defaults,
+                      modelProfile: "fixture/missing",
+                    },
+                  },
+                },
+              },
               refreshTransport: {
                 provider,
                 modelId: model.id,

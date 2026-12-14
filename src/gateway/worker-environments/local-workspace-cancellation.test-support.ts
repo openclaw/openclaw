@@ -84,7 +84,10 @@ async function proveQueuedLocalWorkspaceCheckpoint(
           ...store,
           manifest: async (...args) => {
             const result = await store.manifest(...args);
-            if (result.kind === "scan" && !(args[1].kind === "scan" && args[1].prehash)) {
+            if (
+              result.kind === "scan" &&
+              (!result.preparedEntries || result.previousRoot === result.resultingRoot)
+            ) {
               void capture(...args);
               const afterScan = afterCapture;
               afterCapture = undefined;
@@ -109,7 +112,7 @@ async function proveQueuedLocalWorkspaceCheckpoint(
     await finishCapture.promise;
   };
   const third = projection.checkpoint();
-  await captured.promise;
+  await awaitGateBeforeSettlement(captured.promise, third, "Checkpoint finished without a capture");
   const later = projection.checkpoint();
   finishCapture.resolve();
   await Promise.all([third, later]);

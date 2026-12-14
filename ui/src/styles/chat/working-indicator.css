@@ -79,6 +79,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.chat-working-indicator__icon {
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.5;
+}
+
 .chat-working-indicator__elapsed {
   color: var(--muted);
 }

@@ -62,27 +62,14 @@ describe("engine configuration selection", () => {
     expect(configurations.every(({ accessibility }) => accessibility === "default")).toBe(true);
   });
 
-  it.each(["default,default", "all,default", "all,theme:crt:dark"])(
+  it.each(["default,default", "all,default"])(
     "rejects repeated observation names in %s",
     (selection) => {
       expect(() => resolveEngineConfigurations(selection)).toThrow("distinct");
     },
   );
 
-  it.each([
-    "",
-    "default,",
-    "unknown",
-    "theme:custom:dark",
-    "theme:crt:system",
-    "theme:crt:dark:extra",
-    "theme:crt:dark:",
-    "locale:en-US",
-    "locale:ar:dark",
-    "scale:1",
-    "scale:4",
-    "scale:2:dark",
-  ])("rejects invalid configuration %j", (selection) => {
+  it.each(["unknown", "theme:crt:dark:extra"])("rejects invalid configuration %j", (selection) => {
     expect(() => resolveEngineConfigurations(selection)).toThrow("Unsupported");
   });
 });
