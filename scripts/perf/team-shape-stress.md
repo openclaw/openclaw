@@ -25,9 +25,10 @@ checkout's source, workspace package artifacts, and `dist` build consistent;
 rebasing source invalidates previously built artifacts.
 
 ```sh
+proof_root=$(mktemp -d)
 node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
   --base /path/to/base --candidate /path/to/candidate \
-  --output "$PWD/.local/team-stress-comparison" \
+  --output "$proof_root/team-stress-comparison" \
   --operator-token-auth --skip-foreground-fanout-check \
   --minutes 10 --pairs 2
 ```
@@ -219,8 +220,9 @@ can contain runtime environment strings.
 For a setup check only:
 
 ```sh
+proof_root=$(mktemp -d)
 node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
-  --candidate "$PWD" --output "$PWD/.local/team-stress-smoke" \
+  --candidate "$PWD" --output "$proof_root/team-stress-smoke" \
   --operator-token-auth --skip-foreground-fanout-check \
   --smoke-seconds 30 --warmup-ms 0 --sessions 108 --transcript-mib 1 --mode timing
 ```
@@ -229,6 +231,10 @@ Short runs are explicitly labeled smoke, never performance evidence. Ordinary
 runs reject durations below ten minutes. Existing output directories are refused.
 For non-smoke runs, use an output directory outside the harness checkout or under
 an ignored directory such as `.local/`; unignored in-tree output is rejected before setup.
+The output ancestry must also be private: Doctor refuses group/other-writable ancestors
+without a sticky bit. An ignored directory is not automatically private; the temporary
+parent in these examples avoids relying on checkout permissions. Keep the S0 output path
+for the later `--sre-baseline` argument.
 On failure inspect the named controller/Gateway log; do not interpret partial
 output as a performance verdict. Interrupting the controller forwards termination
 to its owned workload; the workload tears down its Gateway and mock provider.
@@ -365,7 +371,10 @@ Both the workload timestamps and telemetry must cover the requested duration for
 each untraced timing arm. Invalid timing evidence withholds paired comparisons;
 measured service failures stay visible. For workspace builds, the identity covers `dist`,
 `dist-runtime`, installed `node_modules`, `packages`, `src`, `extensions`, and non-hidden
-root package files, including executable bits. This covers SDK/dependency links and the
+root package files, including executable bits. Workspace package directories are selected
+from `pnpm-workspace.yaml`, so shared pnpm aliases for the UI, examples, and tooling are
+covered too. Package globs respect their exclusions; links outside all selected inputs or
+the checkout remain refused. This covers SDK/dependency links and the
 source-side `node_modules/openclaw` reference to the root package without following cycles.
 Links must resolve within those fingerprinted inputs; Windows workspace junctions may use
 absolute targets. Escapes, missing targets, and special files are refused. The transient `.cache`, `.unrun`, `.vite`, and `.vite-temp`
@@ -379,8 +388,9 @@ validity: measured service failures and other target verdicts remain visible.
 To record a no-fault S0 for one build:
 
 ```sh
+proof_root=$(mktemp -d)
 node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
-  --candidate /path/to/built-main --output "$PWD/.local/sre-s0" \
+  --candidate /path/to/built-main --output "$proof_root/sre-s0" \
   --operator-token-auth --skip-foreground-fanout-check \
   --mode timing --sre-targets
 ```

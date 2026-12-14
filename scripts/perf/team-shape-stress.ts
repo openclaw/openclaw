@@ -4,6 +4,7 @@ import {
   closeSync,
   createReadStream,
   existsSync,
+  globSync,
   mkdirSync,
   lstatSync,
   openSync,
@@ -18,6 +19,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { parse as parseYaml } from "yaml";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { readProcessMachineIdentity } from "../../src/infra/current-machine-identity.ts";
 import { runManagedCommand } from "../lib/managed-child-process.mts";
@@ -509,6 +511,38 @@ export async function stressBuildDigest(
 ): Promise<string | null> {
   try {
     const directory = realpathSync(workspacePath ?? directoryPath);
+    const workspaceFile = path.join(directory, "pnpm-workspace.yaml");
+    let workspaceInputs: string[] = [];
+    if (workspacePath && existsSync(workspaceFile)) {
+      const workspace: unknown = parseYaml(readFileSync(workspaceFile, "utf8"));
+      if (
+        !isRecord(workspace) ||
+        !Array.isArray(workspace.packages) ||
+        !workspace.packages.every(
+          (value): value is string => typeof value === "string" && value.length > 0,
+        )
+      ) {
+        return null;
+      }
+      const patterns = workspace.packages;
+      if (
+        patterns.some((value) => {
+          const pattern = value.startsWith("!") ? value.slice(1) : value;
+          return !pattern || path.isAbsolute(pattern) || pattern.split(/[\\/]/u).includes("..");
+        })
+      ) {
+        return null;
+      }
+      workspaceInputs = globSync(
+        patterns.filter((value) => !value.startsWith("!")),
+        {
+          cwd: directory,
+          exclude: patterns.filter((value) => value.startsWith("!")).map((value) => value.slice(1)),
+        },
+      )
+        .map((value) => path.normalize(value))
+        .filter((value) => value !== ".");
+    }
     const inputs = workspacePath
       ? [
           "dist",
@@ -517,13 +551,18 @@ export async function stressBuildDigest(
           "packages",
           "src",
           "extensions",
+          ...workspaceInputs,
           ...readdirSync(directory, { withFileTypes: true })
             .filter(
               (entry) => !entry.name.startsWith(".") && (entry.isFile() || entry.isSymbolicLink()),
             )
             .map((entry) => entry.name),
         ]
-          .filter((input, index, all) => all.indexOf(input) === index)
+          .filter(
+            (input, index, all) =>
+              all.indexOf(input) === index &&
+              !all.some((parent) => parent !== input && input.startsWith(`${parent}${path.sep}`)),
+          )
           .toSorted()
       : [""];
     if (workspacePath && realpathSync(directoryPath) !== path.join(directory, "dist")) {

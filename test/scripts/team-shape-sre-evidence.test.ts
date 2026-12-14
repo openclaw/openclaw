@@ -1351,6 +1351,17 @@ it("fingerprints workspace build links and their runtime inputs without test cac
     );
   };
   write("package.json", '{"name":"openclaw","type":"module","exports":{".":"./dist/entry.js"}}');
+  write(
+    "pnpm-workspace.yaml",
+    "packages:\n  - .\n  - ui\n  - examples/*\n  - tools/*\n  - '!tools/excluded'\n",
+  );
+  write("ui/package.json", '{"name":"openclaw-control-ui"}');
+  write("ui/src/runtime.ts", "export const ui=1;");
+  write("examples/ai-chat/package.json", '{"name":"@openclaw/example-ai-chat"}');
+  write("tools/solid-lint/package.json", '{"name":"@openclaw/solid-lint"}');
+  link("node_modules/.pnpm/node_modules/openclaw-control-ui", "ui");
+  link("node_modules/.pnpm/node_modules/@openclaw/example-ai-chat", "examples/ai-chat");
+  link("node_modules/.pnpm/node_modules/@openclaw/solid-lint", "tools/solid-lint");
   write("openclaw.mjs", "import './dist/entry.js';");
   write("dist/entry.js", "export const gateway=1;");
   write("packages/plugin-sdk/src/core.ts", "export * from '../../../src/plugin-sdk/core.js';");
@@ -1393,6 +1404,10 @@ it("fingerprints workspace build links and their runtime inputs without test cac
     "extensions/codex/node_modules/.bin/tool",
     "package.json",
     "openclaw.mjs",
+    "ui/src/runtime.ts",
+    "examples/ai-chat/package.json",
+    "tools/solid-lint/package.json",
+    "pnpm-workspace.yaml",
   ]) {
     const original = fs.readFileSync(path.join(directory, name));
     fs.appendFileSync(path.join(directory, name), "\nchanged");
@@ -1411,6 +1426,11 @@ it("fingerprints workspace build links and their runtime inputs without test cac
   link("dist/cached", "node_modules/.cache");
   expect(await stressBuildDigest(dist, directory)).toBeNull();
   fs.unlinkSync(path.join(dist, "cached"));
+  write("tools/excluded/package.json", '{"name":"excluded"}');
+  link("node_modules/excluded", "tools/excluded");
+  expect(await stressBuildDigest(dist, directory)).toBeNull();
+  fs.unlinkSync(path.join(directory, "node_modules/excluded"));
+  expect(await stressBuildMatches(identity)).toBe(true);
   const dependency = path.join(dist, "extensions/codex/node_modules/dependency");
   fs.unlinkSync(dependency);
   link("dist/extensions/codex/node_modules/dependency", "packages/plugin-sdk");
