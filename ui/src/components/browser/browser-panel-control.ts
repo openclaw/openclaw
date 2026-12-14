@@ -19,7 +19,7 @@ registerBrowserEnglish();
 const CONTROL_CHECK_INTERVAL_MS = 30_000;
 
 interface BrowserPanelControlHost extends BrowserPanelStateWriter<
-  "controlling" | "controlAvailable" | "noticeText"
+  "controlling" | "controlAvailable" | "noticeText" | "login"
 > {
   readonly host: Pick<BrowserPanelHost, "sessionKey" | "dashboardTarget">;
   showLogin(login?: BrowserLogin, reveal?: boolean): Promise<void>;
@@ -27,7 +27,8 @@ interface BrowserPanelControlHost extends BrowserPanelStateWriter<
 }
 
 export function createBrowserPanelControl(host: BrowserPanelControlHost) {
-  let probed: { client: BrowserRequestClient; routeKey: string } | undefined;
+  type Probe = { client: BrowserRequestClient; routeKey: string; ended?: Set<string> };
+  let probed: Probe | undefined;
   let watch = 0;
   return {
     probe(client: BrowserRequestClient, force = false): void {
@@ -36,7 +37,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
         return;
       }
       const reveal = !probed;
-      const probe = { client, routeKey };
+      const probe: Probe = { client, routeKey, ended: new Set() };
       probed = probe;
       const current = () => probed === probe && host.operations.captureClient() === client;
       void requestBrowserOperatorControl(client, "read")
@@ -55,7 +56,9 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
               host.setState("controlAvailable", status.available);
             }
             const { login, pendingCancellationId } = status;
-            await host.showLogin(login, reveal);
+            const ended = login && probe.ended?.has(login.id);
+            probe.ended = undefined;
+            await host.showLogin(ended ? undefined : login, reveal);
             if (!pendingCancellationId || !current()) {
               return;
             }
@@ -77,6 +80,13 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
             }
           },
         );
+    },
+
+    loginEnded(id: string): void {
+      probed?.ended?.add(id);
+      if (host.login?.id === id && !host.login.sending) {
+        host.setState("login", null);
+      }
     },
 
     invalidateProbe(): void {

@@ -572,6 +572,29 @@ describe("Browser panel streaming", () => {
     expect(controller.activeTargetId).toBe("tab-a");
   });
 
+  it("ignores an ended sign-in in the first status reply", async () => {
+    const status = createDeferred<unknown>();
+    const { controller, host } = setup(async ({ path }) =>
+      path === "/control" ? status.promise : undefined,
+    );
+    host.sessionKey = "agent:main:chat";
+    controller.checkLogin();
+    controller.handleGatewayEvent({
+      type: "event",
+      event: "plugin.browser.login_ended",
+      payload: "done",
+    });
+    status.resolve({
+      available: true,
+      controlled: false,
+      byYou: false,
+      login: { id: "done", tab: otherRoute },
+    });
+    await flush();
+    expect(controller.controlAvailable).toBe(true);
+    expect(controller.login).toBeNull();
+  });
+
   it("clears sign-in on refresh after another window hands back the same open tab", async () => {
     let pending = true;
     const { controller, host } = setup(async (request) =>

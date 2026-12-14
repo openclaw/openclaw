@@ -266,7 +266,7 @@ describe("Browser panel", () => {
     },
   );
 
-  it.each(["available", "filtered", "returned", "fixed"])(
+  it.each(["available", "filtered", "returned", "fixed", "closed preference"])(
     "shows sign-in for a %s tab",
     async (state) => {
       stubScreenshotMedia();
@@ -308,6 +308,10 @@ describe("Browser panel", () => {
       const { panel, mounted } = mountPanel({
         client,
         sessionKey: "agent:main:chat",
+        preferredTab:
+          state === "closed preference"
+            ? { tab: { ...tab, targetId: "closed" }, revision: "1" }
+            : undefined,
         fixedTab: state === "fixed" ? { ...tab, targetId: other.targetId } : undefined,
       });
       if (state === "fixed") {
@@ -318,6 +322,10 @@ describe("Browser panel", () => {
       }
       const handback = () => mounted.queryByRole("button", { name: "Hand back to agent" });
       await waitForSolid(() => expect(handback()).toBeTruthy());
+      if (state === "closed preference") {
+        expect(panel.activeHostedTabId).toBe("account");
+        return;
+      }
       if (state === "returned") {
         panel.presented = false;
         await panel.updateComplete;

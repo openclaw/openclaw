@@ -70,14 +70,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return stream;
     },
     handleGatewayEvent: ({ event, payload }: GatewayEventFrame): void => {
-      if (
-        event === "plugin.browser.login_ended" &&
-        panel.login &&
-        panel.login.id === payload &&
-        !panel.login.sending
-      ) {
-        control.invalidateProbe();
-        panel.setState("login", null);
+      if (event === "plugin.browser.login_ended" && typeof payload === "string") {
+        control.loginEnded(payload);
       }
     },
 
@@ -475,6 +469,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       const selectionSucceeded = await panel.runAction(async (actionClient) => {
+        let missing = false;
         if (route) {
           const refreshed = await snapshots.refreshTabs(actionClient, () =>
             operations.isLive(epoch, actionClient),
@@ -499,18 +494,19 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             "activeTargetId",
             panel.running === false ? null : (selected?.id ?? targetId),
           );
-          if (refreshed === "accepted" && panel.running !== false && !selected) {
-            throw new Error(t("browser.tabUnavailable"));
-          }
-          if (panel.clearUnavailableView()) {
-            return;
-          }
+          missing = refreshed === "accepted" && !selected;
         }
         const selectedTargetId = panel.activeTargetId;
         if (!selectedTargetId) {
           return;
         }
         control.probe(actionClient);
+        if (missing) {
+          throw new Error(t("browser.tabUnavailable"));
+        }
+        if (route && panel.clearUnavailableView()) {
+          return;
+        }
         if (options?.focusBrowserTab !== false) {
           await focusBrowserTab(actionClient, selectedTargetId);
         }
