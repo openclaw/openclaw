@@ -182,6 +182,7 @@ openclaw-activity-page {
 }
 
 .activity-feed__session-row {
+  --session-row-surface: transparent;
   position: relative;
 }
 
@@ -422,13 +423,6 @@ openclaw-activity-page {
 .activity-feed__inspect-run:focus-visible {
   border-color: var(--border-strong);
   color: var(--text);
-}
-
-.activity-feed__lead .session-owner-chip .viewer-avatar {
-  width: 100%;
-  height: 100%;
-  border: 0;
-  font-size: 9px;
 }
 
 .activity-feed__session-source {
@@ -1198,11 +1192,12 @@ openclaw-activity-page {
   z-index: -1;
   inset: 0 -12px;
   border-radius: var(--radius-md);
+  background: var(--session-row-surface);
 }
 
-.activity-feed .activity-feed__session-row--link:hover::before,
-.activity-feed .activity-feed__session-row:focus-within::before {
-  background: var(--surface-hover);
+.activity-feed .activity-feed__session-row--link:hover,
+.activity-feed .activity-feed__session-row:focus-within {
+  --session-row-surface: var(--surface-hover);
 }
 
 .activity-feed .activity-feed__session-row + .activity-feed__session-row::after {
@@ -1487,40 +1482,10 @@ openclaw-activity-page {
   height: 16px;
 }
 
-.activity-feed__lead {
-  position: relative;
-  z-index: 1;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  pointer-events: none;
-}
-
-.activity-feed__lead > :is(openclaw-session-owner-chip, .activity-feed__unknown-avatar) {
-  position: absolute;
-  inset-inline-end: -4px;
-  inset-block-end: -4px;
-}
-
-.activity-feed__lead .session-owner-chip,
 .activity-feed__lead > .activity-feed__unknown-avatar {
-  width: 16px;
-  height: 16px;
+  width: 100%;
+  height: 100%;
   border: 0;
-  box-shadow: 0 0 0 2px var(--bg);
-  font-size: 9px;
-}
-
-.activity-feed__lead > .activity-feed__unknown-avatar svg {
-  width: 10px;
-  height: 10px;
-}
-
-.activity-feed__session-row:is(:hover, :focus-within) .activity-feed__lead .session-owner-chip,
-.activity-feed__session-row:is(:hover, :focus-within)
-  .activity-feed__lead
-  > .activity-feed__unknown-avatar {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) var(--surface-hover-amount), var(--bg));
 }
 
 .activity-feed .activity-feed__session-main {

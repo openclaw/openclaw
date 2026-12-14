@@ -380,6 +380,25 @@ describe("session activity semantics", () => {
     }
   });
 
+  it("uses the creator's own identity before falling back to the owner", () => {
+    const owner = { actor: { type: "human" as const, id: "owner", label: "Avery" } };
+    const unnamed = { id: "private@example.test" };
+    show({
+      rows: [
+        row("Reassigned", { id: "creator", label: "Maya" }, 3, {
+          owner: { actor: { type: "human", id: "other" } },
+        }),
+        row("Unnamed", unnamed, 2, { owner }),
+        row("Owner only", unnamed, 1, { owner, createdActor: undefined }),
+      ],
+    });
+    const label = (key: string) => attr(sessionSelector(key, ".session-owner-chip"), "aria-label");
+    expect(label("Reassigned")).toContain("Maya");
+    expect(label("Owner only")).toContain("Avery");
+    expect(find(sessionSelector("Unnamed", ".activity-feed__unknown-avatar"))).not.toBeNull();
+    expect(label("Unnamed")).toBeUndefined();
+  });
+
   it("renders agent-owned sessions and profile pictures without making agents or channels people", async () => {
     setAvatarGatewayOrigin("https://gateway.example.test");
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -444,6 +463,8 @@ describe("session activity semantics", () => {
       expect(find('[data-activity-person="research"]')).toBeNull();
       for (const key of ["Agent session", "Unattributed session"]) {
         expect(find(sessionSelector(key, ".session-owner-chip"))).toBeNull();
+        expect(find(sessionSelector(key, ".activity-feed__unknown-avatar"))).toBeNull();
+        expect(find(sessionSelector(key, ".session-row__agent"))).not.toBeNull();
       }
     });
   });

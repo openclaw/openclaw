@@ -26,7 +26,7 @@ export function createQuotaNativeAuthObserver(write) {
   const decoder = new StringDecoder("utf8");
   let pending = "";
   let dropping = false;
-  /** @param {Buffer | string} chunk */
+  /** @param {Uint8Array | string} chunk */
   return (chunk) => {
     const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
     for (const part of text.split(/(?<=\n)/u)) {
@@ -38,7 +38,9 @@ export function createQuotaNativeAuthObserver(write) {
           dropping = true;
         }
       }
-      if (!ended) continue;
+      if (!ended) {
+        continue;
+      }
       if (!dropping) {
         let frame;
         try {
