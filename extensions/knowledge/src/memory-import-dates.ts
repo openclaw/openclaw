@@ -17,8 +17,14 @@ export function memoryImportEntries(excerpt: string, verified: VerifiedLines) {
 }
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "sentence" });
-const monthName = new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" });
-const months = Array.from({ length: 12 }, (_, i) => monthName.format(Date.UTC(2000, i, 1)));
+const months = new Map<string, number>();
+for (const month of ["long", "short"] as const) {
+  const format = new Intl.DateTimeFormat("en", { month, timeZone: "UTC" });
+  for (let index = 0; index < 12; index++) {
+    months.set(format.format(Date.UTC(2000, index, 1)).toLowerCase(), index + 1);
+  }
+}
+const listMarker = /^[ \t]*(?:[-*+]|\d+[.)])\s+/u;
 
 function groundedSentence(text: string, value: string, sentences: readonly string[]) {
   if (sentences.filter((sentence) => sentence === text).length !== 1) {
@@ -33,9 +39,9 @@ function groundedSentence(text: string, value: string, sentences: readonly strin
   const [token] = match;
   if (token.length === 4) {
     const preceding = text.slice(0, match.index).trimEnd().split(/\s+/u).at(-1);
-    const month = preceding ? months.indexOf(preceding) : -1;
-    if (month >= 0) {
-      return value === token + "-" + String(month + 1).padStart(2, "0");
+    const month = preceding && months.get(preceding.toLowerCase().replace(/\.$/u, ""));
+    if (month) {
+      return value === token + "-" + String(month).padStart(2, "0");
     }
   }
   return token === value;
@@ -48,10 +54,13 @@ export function memoryImportDates(
   entries: readonly string[] | undefined,
 ): RememberItem[] {
   const sentences = entries
-    ?.join("\n")
-    .split(/\n(?:[ \t]*\n|(?=[ \t]*(?:[-*+]|#{1,6}|\d+[.)])\s))/u)
+    ?.map((line) => (/^[ \t]*#{1,6}\s/u.test(line) ? "" : line))
+    .join("\n")
+    .split(/\n(?:[ \t]*\n|(?=[ \t]*(?:[-*+]|\d+[.)])\s))/u)
     .flatMap((paragraph) =>
-      Array.from(segmenter.segment(paragraph.replaceAll("\n", " ")), (s) => s.segment.trim()),
+      Array.from(segmenter.segment(paragraph.replace(listMarker, "").replaceAll("\n", " ")), (s) =>
+        s.segment.trim(),
+      ),
     );
   return learning.items.map(({ occurred_at, due_at, valid_from, expires_at, ...rest }) => {
     const item: RememberItem = rest;
@@ -75,7 +84,10 @@ export function memoryImportDates(
       item.kind === "event" &&
       (entries.includes(value + " — " + item.text) ||
         entries.includes("- " + value + " — " + item.text));
-    if (structured || groundedSentence(item.text.replace(/\r?\n/gu, " "), value, sentences)) {
+    if (
+      structured ||
+      groundedSentence(item.text.replace(listMarker, "").replace(/\r?\n/gu, " "), value, sentences)
+    ) {
       item[key] = value;
     }
     return item;

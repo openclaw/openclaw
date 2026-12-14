@@ -266,6 +266,10 @@ function resolveRememberSubject(
 
 type ImportSource = { root: string; lines: readonly string[]; hash: string; clipped: boolean };
 
+function matchingEntries(lines: readonly string[], text: string) {
+  return lines.filter((line) => line.replace(/^- /u, "") === text || line.endsWith(" — " + text));
+}
+
 function sameImportPassage(
   source: ImportSource,
   original: Evidence | undefined,
@@ -273,6 +277,10 @@ function sameImportPassage(
   date: string | undefined,
 ) {
   if (!original) {
+    return false;
+  }
+  const current = matchingEntries(source.lines, text);
+  if (date && current.length > 1) {
     return false;
   }
   if (original.sha256 === source.hash && (!date || !source.clipped)) {
@@ -285,10 +293,7 @@ function sameImportPassage(
   if (passage.excerptTruncated) {
     return false;
   }
-  const matches = (line: string) =>
-    line.replace(/^- /u, "") === text || line.endsWith(" — " + text);
-  const previous = passage.excerpt.split(/\r?\n/u).filter(matches);
-  const current = source.lines.filter(matches);
+  const previous = matchingEntries(passage.excerpt.split(/\r?\n/u), text);
   if (previous.length !== 1 || current.length !== 1 || previous[0] !== current[0]) {
     return false;
   }
@@ -318,6 +323,8 @@ export function planRemember(
     const assertion = itemAssertionKey(item);
     const submitted = input.submittedImportItems?.[planned.length];
     const omitted = submitted && hasUnresolvedImportDate(submitted, item);
+    const undated = assertionKey({ assertion_origin: item.origin });
+    const datedImport = submitted && assertion !== undated;
     const proposedAssertion =
       omitted && submitted
         ? assertionKey({
@@ -344,30 +351,19 @@ export function planRemember(
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       const recorded = assertionKey(r.metadata, occurrence);
-      if (submitted && item.kind === "event" && r.metadata.attribution !== input.attribution) {
-        continue;
-      }
       if (
-        submitted &&
-        item.occurred_at &&
-        !occurrence &&
-        recorded === assertionKey({ assertion_origin: item.origin }) &&
+        datedImport &&
+        recorded === undated &&
+        input.importSource &&
         r.metadata.attribution === input.attribution &&
         r.body.trim() === item.text.trim() &&
-        input.importSource &&
         occurrenceEvidence(r.metadata)?.sha256 === input.importSource.hash &&
-        !input.items.some(
-          (other) =>
-            other.text === item.text &&
-            other.kind === item.kind &&
-            other.occurred_at &&
-            other.occurred_at !== item.occurred_at,
-        )
+        matchingEntries(input.importSource.lines, item.text).length <= 1
       ) {
         retained = retained === undefined ? r : null;
         continue;
       }
-      if (submitted && !item.occurred_at && (item.kind === "event" || recorded !== assertion)) {
+      if (submitted && !datedImport && (item.kind === "event" || recorded !== assertion)) {
         if (r.metadata.attribution !== input.attribution || r.body.trim() !== item.text.trim()) {
           continue;
         }
@@ -436,7 +432,7 @@ export function planRemember(
       }
     }
     const existing = current ?? correction ?? otherAttribution ?? retained;
-    const unresolved = retained && retained === existing ? Boolean(item.occurred_at) : omitted;
+    const unresolved = retained && retained === existing ? datedImport : omitted;
     const passage =
       partialDate && !submittedDigest && excerpt !== undefined ? { excerpt } : submittedDigest;
     const key = JSON.stringify([item.kind, text, entities, assertion, passage]),
