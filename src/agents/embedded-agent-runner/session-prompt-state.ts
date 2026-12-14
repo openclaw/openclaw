@@ -7,7 +7,11 @@ import type { ToolResultMessage } from "../../llm/types.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
-import { buildSafeToolName, normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
+import {
+  buildSafeToolName,
+  normalizeReservedToolNames,
+  safeToolNameCandidate,
+} from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata, getAgentToolListingScope } from "../agent-tool-metadata.js";
 import type { ClientToolDefinition } from "../command/shared-types.js";
@@ -477,8 +481,17 @@ export function prepareSessionToolSurface(
       if (listed.has(identity)) {
         continue;
       }
-      const returning = getPluginToolMeta(tool)?.mcp
-        ? params.legacyRefusalAliases?.has(tool.name)
+      const mcp = getPluginToolMeta(tool)?.mcp;
+      const aliases = params.legacyRefusalAliases;
+      const returning = mcp
+        ? aliases?.has(tool.name) ||
+          aliases?.has(
+            safeToolNameCandidate({
+              serverName: mcp.safeServerName,
+              toolName: mcp.toolName,
+              attempt: 1,
+            }),
+          )
         : pending?.has(tool.name) && !isUnverifiedMcpName(tool.name);
       if (returning) {
         (additions ??= []).push(tool);

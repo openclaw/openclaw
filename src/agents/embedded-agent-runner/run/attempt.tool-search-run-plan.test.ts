@@ -316,6 +316,7 @@ const mcpPinModes = [
   "legacy",
   "legacy-direct",
   "legacy-direct-offline",
+  "legacy-direct-offline-together",
   "legacy-direct-offline-policy",
   "legacy-direct-policy",
   "legacy-route",
@@ -440,7 +441,9 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   }
   for (const [tools, originalAvailable] of [
     ...(mode.includes("-offline") ? [[[], false] as const] : []),
-    ...(direct && ((legacy && !rebuilt) || mode.endsWith("-offline-policy"))
+    ...(direct &&
+    !mode.endsWith("-together") &&
+    ((legacy && !rebuilt) || mode.endsWith("-offline-policy"))
       ? [[initial, true] as const]
       : []),
     [both, true],
