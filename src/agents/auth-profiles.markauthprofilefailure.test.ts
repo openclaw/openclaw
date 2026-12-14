@@ -389,6 +389,40 @@ const managedSnapshot = createPluginMetadataSnapshotFixture({
 const withManagedProvider = (run: () => Promise<void>) =>
   withPluginMetadataSnapshotScope(managedSnapshot, run, { trustConfigIdentity: true });
 
+it.each([10_000, 120_000])(
+  "keeps the local timeout when a provider takes over a %i ms limit",
+  async (retryAfterMs) => {
+    const auth = fixture();
+    const id = "local:default";
+    const target = { ...auth, profileId: id };
+    await markFailure({ ...target, modelId: "limited", reason: "rate_limit", retryAfterMs });
+    const started = Date.now();
+    await markFailure({ ...target, modelId: "slow", reason: "timeout" });
+    const reloadOwner = () => {
+      clearRuntimeAuthProfileStoreSnapshots();
+      return loadStore(auth.agentDir);
+    };
+    const before = reloadOwner();
+    expect(isProfileInCooldown(before, id, started, "limited")).toBe(true);
+    expect(isProfileInCooldown(before, id, started, "slow")).toBe(true);
+    await withManagedProvider(async () => {
+      const observed = (store: AuthProfileStore) =>
+        ["limited", "slow", "third", "healthy"].map((model) =>
+          isProfileInCooldown(store, id, started, model),
+        );
+      const initial = observed(before);
+      await markFailure({ ...target, store: before, reason: "timeout", modelId: "third" });
+      const after = reloadOwner();
+      expect([initial, observed(after)]).toEqual([
+        [false, true, false, false],
+        [false, true, true, false],
+      ]);
+      expect(isProfileInCooldown(after, id, Date.now() + 30_000, "slow")).toBe(false);
+    });
+    expect(isProfileInCooldown(reloadOwner(), id, started, "limited")).toBe(false);
+  },
+);
+
 it("does not persist direct overload failures for self-managed providers", async () => {
   const auth = fixture();
   await withManagedProvider(() =>

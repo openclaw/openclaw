@@ -14,9 +14,8 @@ import type {
 } from "./types.js";
 import { computeNextProfileUsageStats, resolveUsageWindowUntil } from "./usage-failure-state.js";
 import {
-  isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
-  isProviderManagedCooldownReason,
+  withoutProviderManagedCooldowns,
   releaseModelCooldown,
 } from "./usage-state.js";
 
@@ -189,11 +188,8 @@ export function reduceAuthProfileFailure(
     return undefined;
   }
   const stored =
-    previousStats &&
-    input.providerManagesAvailability &&
-    isProviderManagedCooldownReason(previousStats.cooldownReason) &&
-    isActiveUnusableWindow(previousStats.cooldownUntil, now)
-      ? { ...previousStats, cooldownUntil: now }
+    previousStats && input.providerManagesAvailability
+      ? withoutProviderManagedCooldowns(previousStats, now)
       : previousStats;
   const existing =
     currentWhamResult?.available && stored?.blockedReason === "subscription_limit"

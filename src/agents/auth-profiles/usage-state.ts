@@ -145,6 +145,22 @@ export function isAuthCooldownBypassedForProvider(
   );
 }
 
+export function withoutProviderManagedCooldowns(
+  stats: ProfileUsageStats,
+  expiredAt?: number,
+): ProfileUsageStats {
+  const local = readModelCooldowns(stats).filter(
+    (entry) => !isProviderManagedCooldownReason(entry.reason),
+  );
+  if (local.length) {
+    return { ...stats, ...modelCooldownFields(local) };
+  }
+  if (!isProviderManagedCooldownReason(stats.cooldownReason)) {
+    return stats;
+  }
+  return { ...stats, ...clearedCooldown, cooldownUntil: expiredAt };
+}
+
 export function readAuthProfileUsageStats(
   store: AuthProfileStore,
   profileId: string,
@@ -152,11 +168,12 @@ export function readAuthProfileUsageStats(
   const stats = store.usageStats?.[profileId];
   if (
     !stats ||
-    !isAuthCooldownBypassedForProvider(store.profiles[profileId]?.provider, stats.cooldownReason)
+    (!stats.otherModelCooldowns && !isProviderManagedCooldownReason(stats.cooldownReason)) ||
+    !resolveProviderManagesOwnAvailability(store.profiles[profileId]?.provider ?? "")
   ) {
     return stats;
   }
-  return { ...stats, ...clearedCooldown };
+  return withoutProviderManagedCooldowns(stats);
 }
 
 export function resolveInlineProviderApiKeyUsageId(provider: string): string {
