@@ -440,17 +440,50 @@ export async function redactSensitiveAXNodeValues(
 ): Promise<void> {
   const sensitive = new SensitiveSnapshotValues();
   await collectSensitiveAXFields(send, nodes, sensitive);
+  redactAXLabels(nodes, sensitive);
+}
+
+export function redactAXLabels(nodes: RawAXNode[], sensitive: SensitiveSnapshotValues): void {
   if (!sensitive.needsRedaction) {
     return;
   }
+  const textChildren = new Set<string>();
   for (const node of nodes) {
     if (typeof node.value?.value === "string") {
       node.value.value = sensitive.redactSelection(axValue(node.role), node.value.value);
     }
-    for (const property of [node.name, node.description]) {
-      if (typeof property?.value === "string") {
-        property.value = sensitive.redact(property.value);
+    if (typeof node.description?.value === "string") {
+      node.description.value = sensitive.redact(node.description.value);
+    }
+    if (typeof node.name?.value === "string") {
+      const name = sensitive.redact(node.name.value);
+      if (name !== node.name.value) {
+        node.name.value = name;
+        for (const id of node.childIds ?? []) {
+          textChildren.add(id);
+        }
       }
+    }
+  }
+  if (!textChildren.size) {
+    return;
+  }
+  // Chromium can split a matched label across several spans. Follow its
+  // text and layout children, stopping at independently named controls.
+  const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+  for (const id of textChildren) {
+    const node = byId.get(id);
+    if (!node) {
+      continue;
+    }
+    const role = axValue(node.role);
+    if (role === "StaticText" || role === "InlineTextBox") {
+      node.name = { value: REDACTED_FIELD_VALUE };
+    } else if (role !== "generic" && role !== "none") {
+      continue;
+    }
+    for (const child of node.childIds ?? []) {
+      textChildren.add(child);
     }
   }
 }

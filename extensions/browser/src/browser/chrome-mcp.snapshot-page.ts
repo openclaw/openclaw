@@ -4,7 +4,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   evaluateChromeMcpScript,
   takeChromeMcpScreenshotOnTarget,
-  takeChromeMcpSnapshotOnTarget,
+  captureChromeMcpLabelRefs,
   type ChromeMcpScreenshotOptions,
 } from "./chrome-mcp-actions.js";
 import {
@@ -14,7 +14,6 @@ import {
 } from "./chrome-mcp-contracts.js";
 import { extractJsonMessage } from "./chrome-mcp-result.js";
 import { resolveChromeMcpSnapshotRef, withChromeMcpTarget } from "./chrome-mcp-routing.js";
-import { buildChromeMcpRouteSnapshot } from "./chrome-mcp.snapshot-result.js";
 import type { SnapshotUrlEntry } from "./snapshot-urls.js";
 
 const CHROME_MCP_OVERLAY_ATTR = "data-openclaw-mcp-overlay";
@@ -56,11 +55,11 @@ export async function takeChromeMcpLabeledScreenshot(
   return await withChromeMcpTarget(params, async (target) => {
     const built = params.refs
       ? undefined
-      : buildChromeMcpRouteSnapshot({ root: await takeChromeMcpSnapshotOnTarget(params, target) });
+      : await captureChromeMcpLabelRefs(params.targetId, target);
     if (built) {
       await target.assertDocumentAllowed?.(target.capturedDocument?.uid);
     }
-    const refs = params.refs ?? Object.keys(built?.refs ?? {});
+    const refs = params.refs ?? built?.refs ?? [];
     const documents = new Map<string, { refs: string[]; uids: string[] }>();
     for (const ref of refs) {
       const binding = resolveChromeMcpSnapshotRef(target.session, params.targetId, ref);

@@ -26,6 +26,7 @@ import {
   withChromeMcpTarget,
   type ChromeMcpPinnedTarget,
 } from "./chrome-mcp-routing.js";
+import { buildChromeMcpRouteSnapshot } from "./chrome-mcp.snapshot-result.js";
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
 import {
@@ -227,19 +228,17 @@ export async function takeChromeMcpSnapshot(
   params: ChromeMcpTargetOperation,
   sensitive = new SensitiveSnapshotValues(),
 ): Promise<ChromeMcpSnapshotNode> {
-  return await withChromeMcpTarget(params, (target) =>
-    takeChromeMcpSnapshotOnTarget(params, target, sensitive),
-  );
+  return await withChromeMcpTarget(params, async (target) => {
+    const root = await captureChromeMcpTree(params.targetId, target);
+    await redactChromeMcpSensitiveFieldValues(target, params, root, sensitive);
+    return root;
+  });
 }
 
-export async function takeChromeMcpSnapshotOnTarget(
-  params: ChromeMcpTargetOperation,
-  target: ChromeMcpPinnedTarget,
-  sensitive = new SensitiveSnapshotValues(),
-): Promise<ChromeMcpSnapshotNode> {
-  const root = await captureChromeMcpTree(params.targetId, target);
-  await redactChromeMcpSensitiveFieldValues(target, params, root, sensitive);
-  return root;
+export async function captureChromeMcpLabelRefs(targetId: string, target: ChromeMcpPinnedTarget) {
+  const root = await captureChromeMcpTree(targetId, target);
+  const { refs, truncated } = buildChromeMcpRouteSnapshot({ root });
+  return { refs: Object.keys(refs), truncated };
 }
 
 export async function probeChromeMcpSnapshot(params: ChromeMcpTargetOperation): Promise<void> {

@@ -14,6 +14,7 @@ import {
   takeChromeMcpSnapshot,
   uploadChromeMcpFile,
 } from "./chrome-mcp.js";
+import { takeChromeMcpLabeledScreenshot } from "./chrome-mcp.snapshot-page.js";
 import {
   buildAiSnapshotFromChromeMcpSnapshot,
   flattenChromeMcpSnapshotToAriaResult,
@@ -232,13 +233,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         <input aria-label="Card" autocomplete="cc-number" value="4242424242424242">
         <input aria-label="Security code" autocomplete="cc-csc" value="123">`);
         const [tab] = await listChromeMcpTabs(profileName, profile, { timeoutMs: 30_000 });
-        const capture = () =>
-          takeChromeMcpSnapshot({
-            profileName,
-            profile,
-            targetId: tab!.targetId,
-            timeoutMs: 10_000,
-          });
+        const target = { profileName, profile, targetId: tab!.targetId, timeoutMs: 10_000 };
+        const screenshot = await takeChromeMcpLabeledScreenshot(target);
+        expect(screenshot.labels).toBeGreaterThan(0);
+        expect(await page.locator("[data-openclaw-password]").count()).toBe(0);
+        const capture = () => takeChromeMcpSnapshot(target);
         await page.getByLabel("PIN", { exact: true }).evaluate((element) => {
           Object.defineProperty(element, "value", { get: () => "decoy" });
         });

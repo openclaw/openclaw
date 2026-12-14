@@ -1,6 +1,6 @@
 import type { lookup as dnsLookupCb } from "node:dns";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { CdpProtocolSend, RawAXNode } from "./cdp-ax.js";
+import { axValue, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
 import { prepareCdpPageSession } from "./cdp-page-session.js";
 import {
   buildRoleTree,
@@ -18,7 +18,11 @@ import {
   type RoleSnapshotOptions,
   type RoleSnapshotResult,
 } from "./pw-role-snapshot.js";
-import { collectSensitiveAXFields, SensitiveSnapshotValues } from "./sensitive-field-values.js";
+import {
+  collectSensitiveAXFields,
+  redactAXLabels,
+  SensitiveSnapshotValues,
+} from "./sensitive-field-values.js";
 import { appendRoleSnapshotDepthTruncationMarker } from "./snapshot-depth-limit.js";
 import { CONTENT_ROLES, INTERACTIVE_ROLES } from "./snapshot-roles.js";
 import { appendSnapshotUrls, type SnapshotUrlEntry } from "./snapshot-urls.js";
@@ -424,13 +428,17 @@ export async function snapshotRoleViaCdpSession(
   // A parent or sibling can name a control using a value from a later frame.
   // Resolve names only after collecting all included frames, before computing nth.
   for (const tree of built.trees) {
+    redactAXLabels(
+      tree.map((node) => node.raw),
+      sensitive,
+    );
     const counts = new Map<string, number>();
     for (const node of tree) {
-      node.value = sensitive.redactSelection(node.role, node.value);
+      node.value = axValue(node.raw.value);
       node.name =
         node.cursorInfo && !node.raw.name?.value
           ? sensitive.redactLabel(node.name, 100)
-          : sensitive.redact(node.name);
+          : axValue(node.raw.name);
       if (!node.ref) {
         continue;
       }
