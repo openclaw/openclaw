@@ -243,9 +243,9 @@ esac`,
   ])("$unitName cleanup", ({ unitName, uninstall }) => {
     it.each(["failure", "success", "missing"])("cleanup %s", async (mode) => {
       const disableFails = mode === "failure";
-      const definition = "[Service]\nExecStart=/usr/bin/clawdbot gateway\n";
+      const definition = `[Service]\nExecStart=${JSON.stringify(process.execPath)} ${JSON.stringify(fileURLToPath(new URL("../../openclaw.mjs", import.meta.url)))} gateway\n`;
       const unitPath = await writeUnit(unitName, definition);
-      const backup = "[Service]\nExecStart=/usr/bin/clawdbot gateway\n";
+      const backup = definition;
       await fs.writeFile(`${unitPath}.bak`, backup);
       if (unitName === "clawdbot-gateway.service") {
         vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
