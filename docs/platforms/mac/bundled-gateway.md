@@ -165,9 +165,25 @@ another `openclaw` beside it, the Gateway uses a temporary launcher to run the
 selected command by its original path. If you remove that command, the copy
 beside the runtime takes over. Other commands keep their usual search order.
 
-To refresh an older default-profile service, run `~/.openclaw/bin/openclaw --profile default gateway install --force`.
-For a named profile, use its own launcher and matching profile, for example
-`~/.openclaw-work/bin/openclaw --profile work gateway install --force`.
+To repair an older service, **update OpenClaw.app first**. Reopen it with the
+affected profile and let it finish preparing the local Gateway. The app refreshes
+its own launcher. Updating the CLI or reinstalling the service alone can leave
+the old launcher in place even when the command succeeds.
+
+For the default profile, check the launcher before reinstalling. For a named
+profile such as `work`, use `~/.openclaw-work/bin/openclaw` and `--profile work`.
+
+```bash
+cli=~/.openclaw/bin/openclaw
+if grep -Fq 'OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1' "$cli"; then
+  "$cli" --profile default gateway install --force
+else
+  echo "Launcher not refreshed. Check the profile and retry setup in OpenClaw.app."
+fi
+```
+
+If the check fails, use **Retry setup** in the updated app. Keep any custom
+launcher you installed yourself. The app leaves those files alone.
 
 In service mode:
 

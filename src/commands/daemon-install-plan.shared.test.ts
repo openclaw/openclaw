@@ -244,6 +244,15 @@ describe("resolveDaemonServicePathDirs", () => {
           using execPath = vi.spyOn(process, "execPath", "get");
           platform.mockReturnValue("darwin");
           execPath.mockReturnValue(pinned);
+          if (profile === "default") {
+            process.argv = [pinned, entrypoint("independent", true), "gateway"];
+            withEnv({ PATH: saved.PATH, OPENCLAW_PATH_BOOTSTRAPPED: undefined }, () => {
+              ensureOpenClawCliOnPath();
+              const child = spawnSync("openclaw", [], { encoding: "utf8" });
+              expect(child.stdout).toBe("runtime-sibling\n");
+            });
+          }
+          process.argv = [pinned, active, "gateway"];
           ensureOpenClawCliOnPath();
           expect(spawnSync("openclaw", [], { encoding: "utf8" }).stdout).toBe(profile);
           expect(spawnSync("which", ["node"], { encoding: "utf8" }).stdout.trim()).toBe(pinned);

@@ -11,6 +11,8 @@ import { shellEscape } from "../shared/shell-quote.js";
 import { resolveBrewPathDirs } from "./brew.js";
 import { isTruthyEnvValue } from "./env.js";
 import { resolveExecutableFromPathEnv } from "./executable-path.js";
+import { readInstallOwnerSync } from "./install-owner.js";
+import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
 import { canAccessSync, realpathExistingAncestorSync } from "./path-existence.js";
 import { isPathInside, safeStatSync } from "./path-guards.js";
 import { registerProcessExitCleanup } from "./process-exit-cleanup.js";
@@ -238,7 +240,11 @@ export function ensureOpenClawCliOnPath() {
   }
   process.env.OPENCLAW_PATH_BOOTSTRAPPED = "1";
 
-  const macGateway = process.platform === "darwin" && isGatewayServiceEnv(process.env);
+  const macGateway =
+    process.platform === "darwin" &&
+    isGatewayServiceEnv(process.env) &&
+    readInstallOwnerSync(resolveOpenClawPackageRootSync({ argv1: process.argv[1] }))?.owner ===
+      "macos-app";
   const existing = (process.env.PATH ?? "").split(path.delimiter);
   const existingPathParts = new Set(
     macGateway ? existing.filter(Boolean) : normalizeStringEntries(existing),
