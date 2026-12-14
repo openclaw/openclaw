@@ -449,40 +449,60 @@ describe("prepared reply routing", () => {
     "receipt only",
     "caption elsewhere",
     "prefix elsewhere",
+    "rendered prefix",
     "photo elsewhere",
     "returned receipt",
     "conflicting receipt",
     "text only",
     "caption first",
     "same room spelling",
+    "native voice",
+    "embedded caption",
+    "continuation refused",
+    "continuation elsewhere",
   ])("credits the recipient of each accepted part with %s", async (mode) => {
     const other = "!other:example.invalid";
+    const embedded = mode === "embedded caption";
+    const stopped = mode === "continuation refused";
+    const continued = mode === "continuation elsewhere";
+    const voice = mode === "native voice";
     const conflicting = mode === "conflicting receipt";
     const captionFirst = mode === "caption first";
     const equivalent = mode === "same room spelling";
     const photo = {
       channel: "matrix",
       messageId: "photo",
-      roomId: equivalent || conflicting || mode === "photo elsewhere" ? other : room.to,
+      roomId:
+        voice || embedded || equivalent || conflicting || mode === "photo elsewhere"
+          ? other
+          : room.to,
+      ...(embedded ? { content: "First" } : stopped || continued ? { content: "First " } : {}),
     };
     const caption = {
       channel: "matrix",
       messageId: "caption",
-      roomId: conflicting || mode === "photo elsewhere" ? room.to : other,
+      roomId:
+        voice || embedded || mode === "rendered prefix" || conflicting || mode === "photo elsewhere"
+          ? room.to
+          : other,
     };
     const textOnly = captionFirst || mode === "text only";
     const results = textOnly
       ? [{ ...caption, roomId: room.to }]
-      : mode === "receipt only"
+      : mode === "receipt only" || stopped
         ? [photo]
         : [photo, caption];
     const receipt = createMessageReceiptFromOutboundResults({ results, kind: "media" });
+    if (voice) {
+      receipt.parts[0]!.kind = "voice";
+    }
     if (textOnly) {
       receipt.parts[0]!.kind = "text";
     } else if (receipt.parts[1]) {
       receipt.parts[1].kind = "text";
     }
-    const partial = captionFirst || mode === "prefix elsewhere";
+    const partial =
+      stopped || mode === "rendered prefix" || captionFirst || mode === "prefix elsewhere";
     const refused = () =>
       new PlatformMessageNotDispatchedError("not dispatched", {
         cause: undefined,
@@ -526,7 +546,7 @@ describe("prepared reply routing", () => {
       ...destination,
       assertCurrent: () => undefined,
       plan: prepare({
-        text: "First page",
+        text: mode === "rendered prefix" ? "**First** page" : "First page",
         mediaUrls: ["https://example.invalid/a.png", "https://example.invalid/b.png"],
       }),
       onFinalDelivery: delivered,
@@ -535,14 +555,22 @@ describe("prepared reply routing", () => {
     expect(delivered).toHaveBeenCalledExactlyOnceWith({
       status: "pending",
       route:
-        conflicting || mode === "text only" || mode === "receipt only" || mode === "photo elsewhere"
+        voice ||
+        conflicting ||
+        mode === "text only" ||
+        mode === "receipt only" ||
+        mode === "photo elsewhere"
           ? room
           : undefined,
-      ...(captionFirst ? { captionRemainder: "page" } : {}),
+      ...(captionFirst || stopped || continued
+        ? { captionRemainder: "page" }
+        : embedded
+          ? { captionRemainder: "First" }
+          : {}),
       mediaRoutes: [
         conflicting
           ? "rejected"
-          : equivalent || textOnly || mode === "photo elsewhere"
+          : voice || embedded || equivalent || textOnly || mode === "photo elsewhere"
             ? undefined
             : room,
         undefined,

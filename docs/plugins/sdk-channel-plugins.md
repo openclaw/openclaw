@@ -1092,7 +1092,8 @@ A permanent refusal can block retry of the whole group.
 
 Record each accepted message in `receipt.parts`.
 
-- Use `kind: "media"` for each file and `kind: "text"` for each separate caption
+- Use `kind: "media"` for a file or `kind: "voice"` for a native voice note.
+  Use `kind: "text"` for each separate caption
   page. Keep the provider's order. Set `index` to the zero-based position among
   **all** parts. A photo, a caption page, and a second photo have indexes 0, 1,
   and 2.
@@ -1111,6 +1112,10 @@ For example, if the receipt places the file here and its separate caption
 elsewhere, only the caption needs a retry. This also applies to a single
 `sendMedia` request that returns a compound receipt before a later file fails,
 or one that throws a partial-delivery error with valid `mediaProgress`.
+
+If a file event carries the beginning of a caption, report that chunk as the
+event's `content` in the delivery progress callback. OpenClaw can retry that
+prefix when the file went elsewhere and every continuation reached the chat.
 
 OpenClaw checks each caption page separately. If the receipt reports rooms or
 threads, a page missing that information has unknown placement. A different

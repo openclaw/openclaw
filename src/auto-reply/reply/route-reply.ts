@@ -377,13 +377,22 @@ async function routeReplyOperation(
           ? intended
           : undefined
         : physical[0];
+      const embedded = evidence.embeddedCaption;
+      const prefixHere = !embedded || physical[0] === intended;
+      const complete = prefixHere && captionRoute && !evidence.caption;
+      let remainder = prefixHere && captionRoute ? evidence.captionRemainder : undefined;
+      if (embedded && !evidence.caption) {
+        if (!prefixHere && captionRoute) {
+          remainder = embedded.prefix;
+        } else if (prefixHere && !captionRoute) {
+          remainder = embedded.rest;
+        }
+      }
       params.onFinalDelivery({
         status,
-        route: evidence.caption === "missing" ? undefined : (evidence.caption ?? captionRoute),
+        route: evidence.caption === "rejected" ? "rejected" : complete ? captionRoute : undefined,
         mediaRoutes,
-        ...(evidence.captionRemainder && captionRoute
-          ? { captionRemainder: evidence.captionRemainder }
-          : {}),
+        ...(remainder ? { captionRemainder: remainder } : {}),
       });
       return;
     }
