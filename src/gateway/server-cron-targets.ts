@@ -35,7 +35,7 @@ import type { ScheduledRequesterRef } from "../cron/execution-context.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-scheduling.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
-import { preparesCronSessionEvents } from "../cron/service/timer-session-route.js";
+import { canReceiveDeferredSessionEvents } from "../cron/service/timer-session-route.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import {
   CRON_DEFERRED_NOTICE_OWNER,
@@ -293,6 +293,7 @@ export function createGatewayCronTargetResolver(
       createIfMissing?: true;
       liveAuthority?: AdmittedRunOperatorAuthority;
     },
+    onOverflow?: () => void,
   ) => {
     const key = jobKey(job.id);
     const store = inbox(key);
@@ -301,15 +302,23 @@ export function createGatewayCronTargetResolver(
       const entries = await store.entries();
       const retryThrough =
         !incoming && !isJobEnabled(job) ? job.state.unreadNoticeThroughMs : undefined;
-      const saved =
-        retryThrough === undefined
-          ? entries
-          : entries.filter(
-              ({ key: id, value }) =>
-                value.notBeforeRunAtMs <= retryThrough &&
-                value.overflowForJobCreatedAtMs === undefined &&
-                waitingForRun(job, key, id, value),
-            );
+      const saved = entries.filter(({ key: id, value }) => {
+        if (
+          value.overflowForJobCreatedAtMs === job.createdAtMs &&
+          automationEndsAfterSuccess(job)
+        ) {
+          if (waitingForRun(job, key, id, value)) {
+            onOverflow?.();
+          }
+          return false;
+        }
+        return (
+          retryThrough === undefined ||
+          (value.notBeforeRunAtMs <= retryThrough &&
+            value.overflowForJobCreatedAtMs === undefined &&
+            waitingForRun(job, key, id, value))
+        );
+      });
       if (!incoming && !saved.some(({ value }) => isDue(value.notBeforeRunAtMs))) {
         return undefined;
       }
@@ -349,7 +358,7 @@ export function createGatewayCronTargetResolver(
       for (const receiver of getLoadedJobs?.() ?? [job]) {
         if (
           !isJobEnabled(receiver) ||
-          !preparesCronSessionEvents(receiver) ||
+          !canReceiveDeferredSessionEvents(receiver) ||
           (receiver.agentId && normalizeAgentId(receiver.agentId) !== target.agentId)
         ) {
           continue;
@@ -1014,13 +1023,14 @@ export function createGatewayCronTargetResolver(
         );
       }
     },
-    restoreDeferredSessionEvents: async (job: CronStoredJob) =>
+    restoreDeferredSessionEvents: async (job: CronStoredJob, onOverflow?: () => void) =>
+      canReceiveDeferredSessionEvents(job) &&
       job.state.runningAtMs !== undefined &&
       (isJobEnabled(job) ||
         (job.state.oneShotEnded &&
           job.state.lastRunStatus === "error" &&
           job.state.unreadNoticeThroughMs !== undefined))
-        ? restoreAndEnqueueNotices(job)
+        ? restoreAndEnqueueNotices(job, undefined, onOverflow)
         : undefined,
     async releaseDeferredSessionEvents() {
       await Promise.all(

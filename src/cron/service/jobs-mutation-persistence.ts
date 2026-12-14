@@ -33,7 +33,7 @@ import {
   type CronAddOptions,
 } from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
-import { preparesCronSessionEvents } from "./timer-session-route.js";
+import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 import { resolveDeferredReceiverRunAt } from "./wake.js";
 
 export async function persistUpdatedJob(params: {
@@ -84,7 +84,7 @@ export async function persistUpdatedJob(params: {
     (isJobEnabled(previousJob) && !isJobEnabled(nextJob));
   const enabling = !isJobEnabled(previousJob) && isJobEnabled(nextJob);
   const touchesReceiver =
-    preparesCronSessionEvents(previousJob) || preparesCronSessionEvents(nextJob);
+    canReceiveDeferredSessionEvents(previousJob) || canReceiveDeferredSessionEvents(nextJob);
   const discardAll =
     disabling ||
     ownerChanged ||

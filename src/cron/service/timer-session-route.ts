@@ -1,5 +1,14 @@
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import type { CronStoredJob } from "../types.js";
+import { isTimeScheduledJob } from "./jobs-scheduling.js";
+
+export function canReceiveDeferredSessionEvents(job: CronStoredJob): boolean {
+  return (
+    isTimeScheduledJob(job) &&
+    preparesCronSessionEvents(job) &&
+    (job.payload.kind !== "systemEvent" || job.sessionTarget === "main")
+  );
+}
 
 export function preparesCronSessionEvents(job: CronStoredJob): boolean {
   return (

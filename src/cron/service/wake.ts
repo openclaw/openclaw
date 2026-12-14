@@ -12,12 +12,7 @@ import { resolveCronJobConfigRevision } from "../config-revision.js";
 import type { CronServiceContract } from "../service-contract.js";
 import type { CronJob } from "../types.js";
 import type { DeferredHookAction } from "../wake-contract.js";
-import {
-  computeJobNextRunAtMs,
-  hasScheduledNextRunAtMs,
-  isJobEnabled,
-  isTimeScheduledJob,
-} from "./jobs-scheduling.js";
+import { computeJobNextRunAtMs, hasScheduledNextRunAtMs, isJobEnabled } from "./jobs-scheduling.js";
 import {
   resolveCronNotificationQueueOwner,
   resolveCronFailureAlertSessionRoute,
@@ -26,7 +21,7 @@ import {
 } from "./notification-intents.js";
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import type { CronServiceState } from "./state.js";
-import { preparesCronSessionEvents } from "./timer-session-route.js";
+import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 
 function isRunningOnceReceiver(job: CronJob): boolean {
   return (
@@ -53,7 +48,7 @@ function forecastDeferredReceiverRunAt(
   if (
     !isJobEnabled(job) ||
     job.state.autoDisabled ||
-    !isTimeScheduledJob(job) ||
+    !canReceiveDeferredSessionEvents(job) ||
     !hasScheduledNextRunAtMs(next)
   ) {
     return undefined;
@@ -226,13 +221,7 @@ export async function wake(
       continue;
     }
     const runAtMs = forecastDeferredReceiverRunAt(candidate, nowMs, userTimezone);
-    if (
-      !target?.agentId ||
-      !target.sessionKey ||
-      !preparesCronSessionEvents(candidate) ||
-      (candidate.payload.kind === "systemEvent" && candidate.sessionTarget !== "main") ||
-      runAtMs === undefined
-    ) {
+    if (!target?.agentId || !target.sessionKey || runAtMs === undefined) {
       continue;
     }
     const jobTarget = state.deps.resolveSessionEventTarget?.({

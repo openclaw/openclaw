@@ -19,6 +19,8 @@ import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
@@ -205,7 +207,12 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
 });
 
 it("only reads the inbox for paused edits and manual runs that can receive notices", async () => {
-  const deps = cronTestDeps({ storePath: resolveDefaultCronStorePath(process.env), ...gateway() });
+  const resolver = gateway();
+  const deps = cronTestDeps({
+    storePath: resolveDefaultCronStorePath(process.env),
+    ...resolver,
+    resolveSessionEventTarget: resolver.resolveCronTarget,
+  });
   const cron = new CronService(deps);
   try {
     const input = cronTestInput({
@@ -215,6 +222,21 @@ it("only reads the inbox for paused edits and manual runs that can receive notic
     });
     const isolated = await cron.add(input);
     const paused = await cron.add({ ...input, ...receiver });
+    const registry = createEmptyPluginRegistry();
+    registry.services.push({
+      id: "test-events",
+      pluginId: "test-events",
+      source: "test",
+      origin: "workspace",
+      service: { id: "test-events", start() {} },
+    });
+    const event = await withPluginRuntimeRegistryScope(registry, () =>
+      cron.add({
+        ...input,
+        sessionTarget: "main",
+        schedule: { kind: "event", source: "test-events", options: {} },
+      }),
+    );
     const worker = await import("../plugin-state/plugin-state-worker-client.js");
     using read = vi
       .spyOn(worker, "listPluginStateInWorker")
@@ -228,6 +250,13 @@ it("only reads the inbox for paused edits and manual runs that can receive notic
     expect(read).not.toHaveBeenCalled();
     await expect(cron.run(paused.id, "force")).rejects.toThrow("inbox unavailable");
     expect(deps.runSessionEvent).not.toHaveBeenCalled();
+    read.mockClear();
+    await expect(cron.update(event.id, { name: "Renamed event" })).resolves.toMatchObject({
+      enabled: false,
+    });
+    await expect(cron.run(event.id, "force")).resolves.toMatchObject({ ran: true });
+    expect(deps.runSessionEvent).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
   } finally {
     cron.stop();
   }
@@ -260,7 +289,6 @@ it.each([
   "keep",
   "delete",
   "disable",
-  "failed clear",
   "failed recovery",
   "rejected enable",
   "unread",
@@ -273,6 +301,7 @@ it.each([
   "unread after rejected correction",
   "unread after rename",
   "recovered one-shot",
+  "automatic retry",
   "force delete",
   "empty scratch",
   "continuation",
@@ -309,6 +338,9 @@ it.each([
             return { status: "error", error: "Invalid input", executionStarted: false };
           }
           notices.start();
+          if (mode === "automatic retry" && turns.length === 1) {
+            return { status: "error", error: "429 rate limited" };
+          }
           if (mode === "adopted before error" && turns.length === 1) {
             return { status: "error", error: "Invalid input", executionStarted: true };
           }
@@ -346,7 +378,7 @@ it.each([
     await adapter.deferSessionEvent("future", job, undefined, () => {}, start + 2 * day);
     await cron.update(job.id, {
       schedule: { kind: "at", at: new Date(start + 900_000).toISOString() },
-      deleteAfterRun: ["delete", "force delete", "empty scratch"].includes(mode),
+      deleteAfterRun: ["delete", "force delete", "empty scratch", "automatic retry"].includes(mode),
     });
     now = start + day + 60_000;
     if (mode === "failed preparation" || mode === "failed restore") {
@@ -372,6 +404,14 @@ it.each([
       expect(await noticeStore(job.id).count()).toBe(3);
     } else {
       await cron.run(job.id, "due");
+    }
+    if (mode === "automatic retry") {
+      const retryAt = cron.getJob(job.id)?.state.nextRunAtMs;
+      expect(retryAt).toBeGreaterThan(now);
+      now = retryAt!;
+      resetSystemEventsForTest();
+      await cron.run(job.id, "due");
+      expect(turns.pop()).toEqual([]);
     }
     expect(turns).toEqual([[a]]);
     expect(cron.getJob(job.id)).toMatchObject({
@@ -405,7 +445,7 @@ it.each([
       await cron.update(job.id, { name: "Changed reminder" });
       expect(await noticeStore(job.id).count()).toBe(1);
     }
-    if (mode === "failed clear") {
+    if (mode === "disable") {
       const worker = await import("../plugin-state/plugin-state-worker-client.js");
       using clear = vi
         .spyOn(worker, "clearPluginStateInWorker")
@@ -445,8 +485,6 @@ it.each([
           expect(turns.pop()).toEqual([]);
         }
       }
-    } else if (mode === "disable") {
-      await cron.update(job.id, { enabled: false });
     } else if (mode === "delete") {
       await cron.update(job.id, { name: "Updated reminder" });
       await cron.update(job.id, { schedule });
@@ -523,11 +561,7 @@ it.each([
     await cron.run(job.id, "due");
     now += day;
     await cron.run(job.id, "due");
-    const discarded =
-      mode === "unread" ||
-      mode === "disable" ||
-      mode === "failed clear" ||
-      mode.startsWith("interrupted");
+    const discarded = mode === "unread" || mode === "disable" || mode.startsWith("interrupted");
     expect(turns).toEqual([[a], [], discarded ? [] : [b], mode === "continuation" ? [c] : []]);
   } finally {
     cron.stop();

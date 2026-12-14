@@ -22,7 +22,7 @@ import {
 } from "./run-queue.js";
 import type { CronRunMode, CronRunResult, CronServiceState } from "./state.js";
 import { captureCronServiceMutationSource } from "./store.js";
-import { preparesCronSessionEvents } from "./timer-session-route.js";
+import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 import { wake } from "./wake.js";
 
 async function requestManualCronRun(
@@ -39,7 +39,7 @@ async function requestManualCronRun(
       return preflight;
     }
     const pending =
-      !preflight.job.enabled && preparesCronSessionEvents(preflight.job)
+      !preflight.job.enabled && canReceiveDeferredSessionEvents(preflight.job)
         ? await state.deps.discardDeferredSessionEvents?.(id, preflight.job)
         : undefined;
     const retainedNoticeIds = pending?.overflow;

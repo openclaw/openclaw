@@ -188,7 +188,10 @@ export type CronServiceDeps = {
     },
     createIfMissing?: true,
   ) => void | Promise<void>;
-  restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
+  restoreDeferredSessionEvents?: (
+    job: CronStoredJob,
+    onOverflow?: () => void,
+  ) => Promise<(() => Promise<void>) | undefined>;
   deferredNoticeWarning?: (
     previous: CronStoredJob,
     job: CronStoredJob,
