@@ -26,9 +26,7 @@ export async function waitForQaHttpReady(
       } finally {
         await release();
       }
-    } catch {
-      // A release failure also retries, even after a healthy response.
-    }
+    } catch {}
     const remainingMs = deadline - Date.now();
     if (remainingMs > 0) {
       await sleep(Math.min(pollIntervalMs, remainingMs));

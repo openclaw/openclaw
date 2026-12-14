@@ -72,7 +72,6 @@ registerEnglishCatalog(registerSettingsEnglish);
 
 const EMPTY_SESSION_CATALOG_LABELS: ReadonlyMap<string, string> = new Map();
 
-/** Coordinates page-local drafts and requests; config and preference writes stay with their owners. */
 export function createConfigPage(
   context: ApplicationContext,
   route: () => { pageId: ConfigPageId; routeData: ConfigRouteData | null },
@@ -89,14 +88,12 @@ export function createConfigPage(
   const notifications = context.nativeNotifications
     ? projectOwner(context.nativeNotifications, (owner) => owner.snapshot)
     : null;
-  // Imperative owner notifications can arrive while a descendant is rendering.
   const [revision, publish] = createSignal(0, { ownedWrite: true });
   const rawSchema = createMemo(() => {
     revision();
     return context.runtimeConfig.state.configSchema;
   });
   const openclawIdEnabled = createMemo(() => applicationConfig.read().openclawIdEnabled === true);
-  // Refreshing config values must not rebuild the unchanged schema's presentation tree.
   const schema = createMemo(() => visibleConfigSchema(rawSchema(), openclawIdEnabled()));
   const invalidate = () => {
     publish((value) => value + 1);
@@ -148,7 +145,6 @@ export function createConfigPage(
   const customThemeImportOwner = new themeImport.CustomThemeImportOwner(invalidate);
   let configViewState: View.ConfigViewState = createConfigViewState();
   let runtimeConfigSource: ApplicationContext["runtimeConfig"] | null = null;
-  // Release command presentation before a reactive scope change can park its cleanup.
   let commandLifetime = Promise.withResolvers<void>();
   function retireCommands() {
     commandLifetime.resolve();
@@ -233,7 +229,6 @@ export function createConfigPage(
         normalizedMemoryLocation = "";
       } else {
         const source = `${routeData.pathname}${routeData.search}${routeData.hash}`;
-        // Retained Settings data can repeat while the canonical replacement loads.
         if (normalizedMemoryLocation !== source) {
           normalizedMemoryLocation = source;
           context.replace("memory", canonical);
@@ -265,7 +260,6 @@ export function createConfigPage(
     catalogs.retire();
   }
 
-  /** Reads current owners after each publication, never copies their state into a store. */
   function synchronize() {
     if (!connected) {
       return;
@@ -303,7 +297,6 @@ export function createConfigPage(
     updates.synchronize(pageId);
     const overlays = context.overlays.snapshot;
     const campaign = overlays.updateSchedule?.campaign;
-    // Live elapsed time ticks only for a running update read on this connection.
     const ticking =
       pageId === "updates" &&
       (campaign?.state === "countdown" ||
@@ -369,14 +362,12 @@ export function createConfigPage(
   }
 
   function resetConfigViewState() {
-    // Revealed secrets and raw caches never cross a capability/source epoch.
     configViewState = createConfigViewState();
     invalidate();
   }
 
   function configProps() {
     revision();
-    // Render the current route before its effect admits page-scoped work.
     const { pageId: renderPageId, routeData: renderRouteData } = route();
     const configObject = readConfigObject();
     const runtimeConfig = context.runtimeConfig;
@@ -417,8 +408,6 @@ export function createConfigPage(
       issues: configState.configIssues,
       loading: configState.configLoading,
       configLoaded: configState.configSnapshot !== null,
-      // config.get sends the settings document only to operator.admin; other readers get the
-      // Gateway's public display projection, whose absent values are undisclosed, not unset.
       configReadAccess: !context.gateway.snapshot.hello
         ? ("pending" as const)
         : hasOperatorAdminAccess(context.gateway.snapshot.hello.auth)
@@ -633,7 +622,6 @@ export function createConfigPage(
       showSectionDocs: renderPageId !== "communications",
       showRootTab: !includeSections?.length,
       includeSections,
-      // Advanced shows everything without a curated home elsewhere.
       excludeSections: renderPageId === "advanced" ? ADVANCED_EXCLUDED_SECTIONS : undefined,
       includeVirtualSections: renderPageId === "appearance" || renderPageId === "notifications",
       settingsLayout: renderPageId === "advanced" ? ("accordion" as const) : undefined,
@@ -641,7 +629,6 @@ export function createConfigPage(
       onNativeNotificationsRequestPermission: () =>
         context.nativeNotifications?.requestPermission(),
       onNativeNotificationsSendTest: () => context.nativeNotifications?.sendTest(),
-      // Downstream equality checks need a new value for the mutable owner snapshot.
       webPush: { ...webPush.read() },
       notificationAgents: { ...agents.read() },
       onNotificationAgentsLoad: () => void context.agents.ensureList(),
@@ -658,10 +645,8 @@ export function createConfigPage(
     synchronize();
     invalidate();
   };
-  // Route changes synchronize the config owners, lazy requests, and polling.
   createEffect(route, (next) => updateRoute(next.pageId, next.routeData));
   onSettled(() => {
-    // These notifications admit requests and retire connection-scoped work synchronously.
     const subscriptions = [
       context.gateway,
       context.runtimeConfig,
@@ -669,7 +654,6 @@ export function createConfigPage(
       context.agentSelection,
       context.overlays,
     ].map((source) => source.subscribe(refresh));
-    // Server selection intent can change while the stored preferences stay equal.
     subscriptions.push(context.theme.subscribe(refresh));
     let location = context.router.getState().location;
     subscriptions.push(

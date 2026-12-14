@@ -438,6 +438,7 @@ extension OpenClawChatViewModel {
         let writes = self.composerDraftWrites
         self.composerDraftSync.load = Task { [weak self] in
             await writes?.value
+            guard !Task.isCancelled else { return }
             let draft = await store.loadComposerDraft(key: key)
             let previews = await Self.composerPreviews(for: draft?.attachments.map(\.attachment) ?? [])
             await self?.composerDraftSync.send?.value
@@ -450,6 +451,7 @@ extension OpenClawChatViewModel {
                 draft = .init(text: "", revision: draft.revision, attachments: draft.attachments)
             }
             self.applyLoadedComposerDraft(draft, key: key, previews: previews)
+            await self.deliverAcceptedSuggestionDrafts()
         }
     }
 
@@ -505,17 +507,14 @@ extension OpenClawChatViewModel {
         self.restoreRejectedOutboxMessageIfProven()
     }
 
+    @concurrent
     private nonisolated static func composerPreviews(
         for attachments: [OpenClawChatOutboxAttachment]) async -> [OpenClawPlatformImage?]
     {
-        guard !attachments.isEmpty else { return [] }
-        return await Task.detached(priority: .userInitiated) {
-            attachments.map { stored in
-                stored.mimeType.hasPrefix("image/")
-                    ? ChatMediaImageDecoder.decodeComposerPreview(stored.data)
-                    : nil
-            }
-        }.value
+        attachments.map { stored in
+            guard !Task.isCancelled, stored.mimeType.hasPrefix("image/") else { return nil }
+            return ChatMediaImageDecoder.decodeComposerPreview(stored.data)
+        }
     }
 
     private static func pendingAttachment(

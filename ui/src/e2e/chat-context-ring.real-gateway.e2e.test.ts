@@ -30,7 +30,6 @@ const samples = Math.max(1, Number(process.env.RING_SAMPLES ?? 1));
 const historyPairs = Number(process.env.RING_HISTORY_PAIRS ?? 1500);
 const sessions = [
   { key: "agent:main:ring-alpha", label: "Ring alpha", pairs: historyPairs },
-  // A shorter history gives the second session a visibly different total.
   { key: "agent:main:ring-beta", label: "Ring beta", pairs: Math.ceil(historyPairs / 2) },
 ] as const;
 
@@ -39,7 +38,6 @@ type Step =
   | { kind: "exec"; command: string; input: number }
   | { kind: "hold"; release: Promise<void>; next: Step };
 
-/** Each model request takes the next scripted step; an empty script answers briefly. */
 async function startScriptedProvider() {
   const script: Step[] = [];
   let requests = 0;
@@ -50,7 +48,12 @@ async function startScriptedProvider() {
       await write(response, step.next);
       return;
     }
-    const usage = { input_tokens: step.input, output_tokens: 400, total_tokens: step.input + 400 };
+    const usage = {
+      input_tokens: step.input,
+      input_tokens_details: { cached_tokens: 0 },
+      output_tokens: 400,
+      total_tokens: step.input + 400,
+    };
     if (step.kind === "text") {
       writeOpenAiResponsesText(response, {
         text: step.text,
@@ -115,13 +118,10 @@ async function startScriptedProvider() {
 }
 
 type UsageFrame = { id: string; at: number; key?: string; index: number };
-/** Passes, holds or fails `sessions.usage` at the socket; everything else is untouched. */
 async function controlUsage(page: Page) {
   const state = {
     mode: "pass" as "pass" | "hold" | "fail",
-    // Scales lifetime cost in delivered responses so a refreshed total is visibly new.
     costScale: 1,
-    // Requests from this index on are priced double, so their totals differ from earlier ones.
     doubledFrom: Infinity,
     held: [] as Array<{ id: string; key?: string; deliver: () => void }>,
     requests: [] as UsageFrame[],
@@ -133,7 +133,6 @@ async function controlUsage(page: Page) {
         computing?: boolean;
         totalCost: number | null;
         cacheHitRate: number | null;
-        // Some usage lacks a price, so even a complete total is shown as a lower bound.
         lowerBound: boolean;
         partial: boolean;
       }
@@ -281,7 +280,6 @@ const marks = {
   usageTable: ".context-usage__popover .context-usage__usage",
 } as const;
 
-/** Times each section from the ring click with a mutation observer, independent of polling. */
 function installRingProbe(selectors: Record<string, string>) {
   type Probe = { t0?: number; marks: Record<string, number> };
   const probe: Probe = { marks: {} };
@@ -411,7 +409,6 @@ const suite = createControlUiE2eSuite({
   },
 });
 
-/** A long prior history gives the lifetime total real summarization work. */
 async function seedSession(key: string, label: string, pairs: number) {
   const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
     key,
@@ -472,8 +469,6 @@ async function closeRing(page: Page) {
 }
 
 const totalText = (page: Page) => popover(page).locator("[data-chat-session-cost]").textContent();
-// The session row's cells follow the header order; the cache rate stays withheld ("—") and the
-// cost carries a lower-bound marker until a complete reply for the current token count lands.
 const sessionCell = async (page: Page, column: "Cache" | "Cost") => {
   const headers = await popover(page)
     .locator('[role="table"] [role="columnheader"]')
@@ -489,7 +484,6 @@ const sessionCell = async (page: Page, column: "Cache" | "Cost") => {
   );
 };
 const settledRate = /^\d+\.\d{2}%$/;
-// The fixture's seeded history includes unpriced usage, so totals may carry the `≥` marker.
 const amount = (cell: string) => cell.replace(/^≥ /, "");
 const displayedUsd = (cell: string) =>
   /^\$[\d,]+\.\d+$/.test(amount(cell)) ? Number(amount(cell).slice(1).replaceAll(",", "")) : null;
@@ -512,7 +506,6 @@ suite.define(() => {
         page.screenshot({ path: path.join(outDir(), `${name}.png`) });
       for (const session of sessions) {
         await seedSession(session.key, session.label, session.pairs);
-        // One real turn stores the prompt report the breakdown presents.
         provider.script.push({ kind: "text", text: `Ready in ${session.label}.`, input: 30_000 });
         await client.request("chat.send", {
           sessionKey: session.key,
@@ -657,8 +650,6 @@ suite.define(() => {
         });
         await closeRing(page);
 
-        // Known values must paint while the refreshed usage read is still pending. Spend may have
-        // changed while the session was not observed, so the known cost is only a lower bound.
         let knownCost = alphaCost;
         const heldOpen = async (scenario: string, refreshes: boolean, act: () => Promise<void>) => {
           const prior = new Set(usage.state.held.map(({ id }) => id));
@@ -682,7 +673,6 @@ suite.define(() => {
               expect(await sessionCell(page, "Cost")).toBe(`≥ ${amount(knownCost)}`);
               expect(await sessionCell(page, "Cache")).toBe("—");
             } else {
-              // A retained pane keeps its accepted read, so it may still show it as exact.
               expect([knownCost, `≥ ${amount(knownCost)}`]).toContain(
                 await sessionCell(page, "Cost"),
               );
@@ -725,7 +715,6 @@ suite.define(() => {
 
         await openSession(page, alpha.key);
         {
-          // Tokens advance only once the first usage read is in flight.
           const advance = createDeferred();
           const gate = createDeferred();
           const finalStep = createDeferred();
@@ -753,7 +742,6 @@ suite.define(() => {
           await composer.fill(`Run the steps ${sample}.`);
           await send.click();
           await chatControls(page).stop.waitFor();
-          // The first read stays in flight while the run moves the token count.
           usage.state.mode = "hold";
           const alphaRequests = () =>
             usage.state.requests.filter((request) => request.key === alpha.key).length;
@@ -768,7 +756,6 @@ suite.define(() => {
           if (sample === 0) {
             await shot(page, "run-drift-held");
           }
-          // Both mounted consumers share one read across the token change; any follow-up stays held.
           expect(alphaRequests()).toBe(alphaBefore + 1);
           record({
             sample,
@@ -778,7 +765,6 @@ suite.define(() => {
           expect(heldForAlpha()).toHaveLength(1);
           const released = Date.now();
           const releasedId = usage.releaseOne(alpha.key);
-          // Its release starts exactly one coalesced follow-up while the next step stays gated.
           await expect.poll(alphaRequests).toBe(alphaBefore + 2);
           await page.waitForTimeout(1_000);
           expect(alphaRequests()).toBe(alphaBefore + 2);
@@ -820,13 +806,9 @@ suite.define(() => {
           expect(provisional.cost).toMatch(/^≥ \$/);
           usage.state.costScale += 1;
           gate.resolve();
-          // The last model step is held, so the final count cannot exist before this boundary.
-          // The ring shows the latest model call's prompt plus its 400 output tokens.
           const finalCount = /^70\.4k \//;
           const intermediate = await header();
           expect(intermediate).not.toMatch(finalCount);
-          // Record in the page when the ring first shows the final count; the read for that count
-          // is requested in the same update, so an earlier read can only be for an older count.
           await page.evaluate((source) => {
             const pattern = new RegExp(source);
             const observer = new MutationObserver(() => {
@@ -857,15 +839,11 @@ suite.define(() => {
           expect(finalCountAt).not.toBeNull();
           usage.release();
           await settle(page);
-          // The settled figures must come from a complete reply to the newest read requested after
-          // the boundary, while the ring stays on the final count.
           const settled = () => {
             const last = usage.state.requests
               .slice(finalBoundary)
               .findLast((request) => request.key === alpha.key);
             const reply =
-              // The observer runs as a microtask after the flush that sends the read, so allow
-              // a few milliseconds; an older count's read precedes the final paint by far more.
               last && last.at >= (finalCountAt ?? Infinity) - 50
                 ? usage.state.responses.find((response) => response.id === last.id)
                 : undefined;
@@ -897,7 +875,6 @@ suite.define(() => {
               { timeout: 90_000 },
             )
             .toBe(true);
-          // The shown amount is the final reply's, not one an earlier reply could also explain.
           const shownCost = displayedUsd(await sessionCell(page, "Cost"));
           const earlier = usage.state.responses
             .filter((response) => response.key === alpha.key && response.index < finalBoundary)

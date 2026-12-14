@@ -1,9 +1,3 @@
-/**
- * Measure real Code Mode execs with equivalent, independently bound MCP catalogs.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/code-mode-mcp-catalog-measure.ts
- * Parent controls: --baseline-dir <directory holding both changed runtime modules>.
- * Use --count in separate processes to count actual model builds and header renders.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";

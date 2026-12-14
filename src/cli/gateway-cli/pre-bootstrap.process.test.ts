@@ -15,8 +15,6 @@ const runtimeParent = fs.realpathSync(tempDirs.make("openclaw-selection-runtime-
 const childTempDir = fs.realpathSync(tempDirs.make("openclaw-selection-tmp-"));
 
 beforeEach(() => {
-  // TSX keys transforms by source path. Reuse that path, but recreate package
-  // assets after the previous child has joined; scenario state stays private.
   fs.rmSync(path.join(runtimeParent, "runtime"), { recursive: true, force: true });
 });
 
@@ -76,8 +74,6 @@ function cliEnv(root: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   };
 }
 
-// Keep parsing, environment selection, preaction, and config admission real.
-// Replace only the final Gateway action; the built rig proves listener startup.
 function gatewayRunCliScript(args: string[]): string {
   return `
       import { registerHooks } from "node:module";
@@ -393,7 +389,6 @@ describe("Gateway config selection before migration admission", () => {
         writeJson(selectedPath, clobbered);
         writeJson(`${selectedPath}.bak`, future);
       } else if (name === "discarded clobbered environment") {
-        // Missing metadata alone is valid; retain a real gateway-mode loss signal.
         current = {
           ...clobbered,
           env: { vars: { OPENCLAW_GATEWAY_TOKEN: "discarded-test-token" } },
@@ -535,7 +530,6 @@ describe("Gateway config selection before migration admission", () => {
             properties: { endpoint: { type: "string" } },
           },
         });
-        // Core schema accepts this config; only the plugin's own schema rejects it.
         writeJson(configPath, {
           gateway: { mode: "local" },
           plugins: { load: { paths: [pluginDir] }, entries: { [plugin]: { config: {} } } },

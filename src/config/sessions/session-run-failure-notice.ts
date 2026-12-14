@@ -1,5 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  projectSessionRunFailurePresentation,
+  rewriteSessionRunFailurePresentation,
+} from "../../sessions/session-run-error-presentation.js";
 import { readSessionTranscriptFailureRunId } from "../../sessions/transcript-events.js";
+import { readRunFailurePresentation } from "../../shared/run-failure-notice.js";
 import { patchSessionEntryTarget } from "./session-accessor.sqlite-entry.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
@@ -7,7 +12,6 @@ import { withPreparedTranscriptCorrection } from "./session-transcript-correctio
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { withSessionTranscriptWriteAssertion } from "./transcript-write-context.js";
 
-/** Amend only the emitting run's existing receipt in the admitted user's transcript. */
 export async function amendSessionFailureNotice(
   input: TranscriptEntryAnchor,
   terminal: { runId: string; sessionId?: string },
@@ -40,11 +44,22 @@ export async function amendSessionFailureNotice(
           return undefined;
         }
         const { desktopNotice: _old, ...details } = saved.details;
+        const original = projectSessionRunFailurePresentation({
+          summary: typeof saved.content === "string" ? saved.content : undefined,
+          summaryAsTitle: details.summaryAsTitle === true,
+          storedPresentation: readRunFailurePresentation(details.presentation),
+          errorKind: details.errorKind,
+          observation: details.cause,
+        });
         await transcript.replaceEvents(
           events.with(index, {
             ...saved,
             content: notice,
-            details: { ...details, summaryAsTitle: true },
+            details: {
+              ...details,
+              summaryAsTitle: true,
+              presentation: rewriteSessionRunFailurePresentation(notice, original, details.cause),
+            },
           }),
         );
         return transcript.generation && saved.id;

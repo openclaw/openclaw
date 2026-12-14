@@ -139,10 +139,6 @@ function stableComparableObject(value: unknown, pathValue: string[] = []): unkno
   );
 }
 
-/**
- * Normalize descriptions to match Discord's server-side storage semantics.
- * Discord collapses whitespace and removes whitespace between CJK characters.
- */
 function normalizeDescriptionForComparison(description: string): string {
   const collapsed = description.replace(/\s+/g, " ");
   const cjkBoundaryWhitespace =
@@ -375,12 +371,9 @@ export class Client {
     this.commandDeployHash = hash;
     try {
       await this.options.commandDeployHashStore?.register(this.commandDeployCacheKey, hash);
-    } catch {
-      // Cache persistence must not turn a successful Discord deploy into a startup failure.
-    }
+    } catch {}
   }
 
-  // Shared stores must not let one application's hash suppress another's deploy.
   private get commandDeployCacheKey(): string {
     return `app:${this.options.clientId}:global:reconcile`;
   }
@@ -427,8 +420,6 @@ export class Client {
         ) {
           throw error;
         }
-        // Reconcile cannot create before deleting at Discord's hard cap. Bulk
-        // overwrite replaces the complete set without an unsafe delete gap.
         await this.requestCommandDeploy(
           "put",
           Routes.applicationCommands(this.options.clientId),
@@ -445,7 +436,6 @@ export class Client {
             Routes.applicationCommand(this.options.clientId, command.id),
           );
         } catch (error) {
-          // Another deploy may have already removed this obsolete command.
           if (
             !(
               error instanceof DiscordError &&
@@ -469,9 +459,7 @@ export class Client {
       this.commandDeployHash = await this.options.commandDeployHashStore?.lookup(
         this.commandDeployCacheKey,
       );
-    } catch {
-      // Cache lookup failure is a miss. Reconcile repairs the canonical row after success.
-    }
+    } catch {}
   }
 
   private async requestCommandDeploy(
@@ -487,7 +475,6 @@ export class Client {
         ? await rest[method](path)
         : await rest[method](path, { body });
     } catch (error) {
-      // Annotate only this owner's requests; concurrent startup REST traffic is unrelated.
       if (error && typeof error === "object") {
         if (
           body !== undefined &&

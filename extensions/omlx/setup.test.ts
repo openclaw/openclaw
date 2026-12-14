@@ -192,7 +192,6 @@ describe("oMLX setup through the inference catalog", () => {
       models: [
         { id: "custom-chat", contextWindow: 8_192 },
         { id: modelId, contextWindow: 32_768 },
-        // No model_type: unknown, which is offered as chat.
         { id: "unclassified", contextWindow: 32_768 },
       ],
     });

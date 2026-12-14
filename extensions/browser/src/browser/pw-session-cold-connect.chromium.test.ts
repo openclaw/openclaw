@@ -18,9 +18,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_COLD_CONNECT_E2E === "1")(
         const targetId = await readTargetId(wedged);
         await wedged.evaluate(() => {
           setTimeout(() => {
-            for (;;) {
-              // Deliberately block this renderer after evaluate returns.
-            }
+            for (;;) {}
           }, 100);
         });
         await new Promise<void>((resolve) => {

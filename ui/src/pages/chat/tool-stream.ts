@@ -39,9 +39,6 @@ import {
 } from "./tool-stream-state.ts";
 import { handleStreamStatus, acceptsToolStreamSession } from "./tool-stream-status.ts";
 
-// How far a cyber notice has settled. A lower value never replaces a higher one
-// for the same run, which keeps reroutes and blocks safe from a late review
-// update and makes an automatic Daybreak escalation terminal.
 const PROVIDER_POLICY_PRECEDENCE = {
   buffering: 0,
   fallback: 1,
@@ -87,7 +84,6 @@ function refreshSessionStatusModel(host: ToolStreamHost, data: Record<string, un
   if (!agentId || !uiSessionEventMatches(host, targetSessionKey, agentId)) {
     return;
   }
-  // Results can be replayed from history; read current truth without replacing pending UI intent.
   void host.sessions.reconcileMutation(agentId);
 }
 
@@ -104,13 +100,10 @@ function publishToolStreamEntry(
 ) {
   host.toolStreamStructureChanged = (host.toolStreamStructureChanged ?? false) || !outputOnly;
   if (outputOnly) {
-    // Facts already advanced; build the immutable snapshot only at the existing publication.
     entry.messageDirty = true;
   } else {
     refreshToolStreamMessage(entry);
   }
-  // Live calls stay until durable history or run cleanup replaces them. Dropping
-  // a prefix here removes visible operations before their saved rows are loaded.
   if (force) {
     flushToolStreamSync(host);
     return;
@@ -145,7 +138,6 @@ function acceptActivityEvent(
     if (!toolCallId) {
       return true;
     }
-    // Admission historically trims IDs; invocation lookup retains their raw bytes.
     const ownerIdentity = `tool:${
       toolCallId === payload.data.toolCallId
         ? toolStreamIdentity
@@ -164,7 +156,6 @@ function acceptActivityEvent(
       return false;
     }
     identity = reviewId ? toolReviewSequenceIdentity(ownerIdentity, reviewId) : ownerIdentity;
-    // A metadata-only update must not fence out the full output at the same sequence.
     if (phase === "update" && payload.data.partialResult === undefined) {
       const previousOutput = host.activityEventSeqById?.get(ownerIdentity);
       if (previousOutput !== undefined && seq <= previousOutput) {
@@ -180,8 +171,6 @@ function acceptActivityEvent(
       payload.stream === "lifecycle" &&
       (payload.data?.phase === "end" || payload.data?.phase === "error");
     if (payload.stream === "compaction" || terminalLifecycle) {
-      // One visible compaction per run: older items and retry completions must
-      // not replace a newer operation restored or received on the live stream.
       identity = `compaction:${payload.runId}`;
     } else if (payload.stream === "thinking") {
       identity = `thinking:${payload.runId}`;
@@ -236,8 +225,6 @@ function handleUsageEvent(host: ToolStreamHost, payload: AgentEventPayload): boo
   if (current && payload.seq <= current.seq) {
     return true;
   }
-  // Keep the sequence with its count or unavailable fact across stream resets:
-  // recovery snapshots must not overwrite newer live usage or erase the recap.
   const usageByRun = new Map(host.chatRunUsageById);
   usageByRun.delete(payload.runId);
   usageByRun.set(payload.runId, { outputTokens, seq: payload.seq });
@@ -248,7 +235,6 @@ function handleUsageEvent(host: ToolStreamHost, payload: AgentEventPayload): boo
   return true;
 }
 
-/** True for the run this pane started or is sending, whose replies it already shows. */
 function ownsChatRun(host: ToolStreamHost, runId: string): boolean {
   return (
     host.chatRunId === runId ||
@@ -260,8 +246,6 @@ function ownsChatRun(host: ToolStreamHost, runId: string): boolean {
 }
 
 function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): boolean {
-  // The host's bounded-context warning rides the compaction stream. A run this pane owns already
-  // shows it as a status reply; for any other run, show it as a system warning.
   const boundedContext =
     payload.stream === "compaction" && payload.data?.phase === "context_bounded";
   const systemNotice = payload.stream === "notice" || boundedContext;
@@ -365,8 +349,6 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
   }
   const targetItemId = toTrimmedString(data.targetItemId);
   if ((phase === "started" || phase === "completed") && targetItemId) {
-    // Targeted decisions arrive again as generic tool-review metadata. Keep
-    // vendor notices only for strict-review requirements and targetless reviews.
     if (phase === "completed") {
       host.guardianNotices = current.filter((candidate) => candidate.key !== noticeKey);
     }
@@ -410,8 +392,6 @@ export function handleAgentEvent(
   if (!payload) {
     return false;
   }
-  // A shared connection can serve inline and grouped panes. Declining the
-  // optional stream must precede both live reduction and history sequence fences.
   if (
     payload.stream === "tool" &&
     payload.data.phase === "update" &&
@@ -421,9 +401,6 @@ export function handleAgentEvent(
     return false;
   }
 
-  // Filter the shared activity stream by session first. Chat-linked events use
-  // the client run id, but spawned and session-replayed events may not own the
-  // active chat run; individual run-owned projections apply their own match.
   const sessionKey = typeof payload.sessionKey === "string" ? payload.sessionKey : undefined;
   if (sessionKey && !uiSessionEventMatches(host, sessionKey, toTrimmedString(payload.agentId))) {
     return false;
@@ -434,9 +411,6 @@ export function handleAgentEvent(
     payload.data.toolCallId
       ? buildToolStreamIdentity(payload.runId, payload.data.toolCallId)
       : "";
-  // History can replay an older active-run snapshot after newer live activity.
-  // Fence activity by Gateway sequence so restore fills gaps
-  // without regressing a result or newer progress already rendered by this pane.
   if (!acceptActivityEvent(host, payload, toolStreamIdentity)) {
     return false;
   }
@@ -518,8 +492,6 @@ export function handleAgentEvent(
   const activityItem =
     payload.stream === "item" ? cleanAgentActivityItem({ ...payload.data }) : undefined;
   if (isAgentActivityItem(activityItem)) {
-    // Analysis items (Codex reasoning, context compaction) are not tool calls;
-    // a tool card would show a fabricated empty input and a completion.
     if (!acceptsToolStreamSession(host, payload) || activityItem.kind === "analysis") {
       return true;
     }
@@ -568,8 +540,6 @@ export function handleAgentEvent(
   if (phase === "review" && !approvalReview) {
     return true;
   }
-  // A started call owns its concrete identity even when later events omit or
-  // contradict it; an unnamed placeholder can still adopt its first real name.
   const name =
     phase !== "start" && entry?.name && entry.name !== "tool"
       ? entry.name
@@ -585,8 +555,6 @@ export function handleAgentEvent(
   const resultDetails = result?.details;
   const resultApprovalReviewOutcome =
     readToolApprovalReviewOutcome(data) ?? readToolApprovalReviewOutcome(resultDetails);
-  // Canvas output creates conversation items. Creation, identity adoption, and all
-  // non-output facts retain the structural publication path, including terminal state.
   const outputOnly =
     isUpdate &&
     entry !== undefined &&
@@ -596,7 +564,6 @@ export function handleAgentEvent(
     !resultApprovalReviewOutcome &&
     (!parentToolCallId || entry.parentToolCallId === parentToolCallId);
 
-  // Execution can overlap unfinished text; only an explicit receipt identifies its boundary.
   entry ??= createEntry(
     toolStreamIdentity,
     toolCallId,
@@ -606,7 +573,6 @@ export function handleAgentEvent(
   entry.name = name;
   entry.parentToolCallId ??= parentToolCallId;
   if (phase === "start" && !entry.parentToolCallId) {
-    // History must match this receipt to the imported transcript, not to newer buffered prose.
     bindTextBeforeRootTool(host, entry, source === "live" ? data.textLengthBeforeTool : undefined);
   }
   if (phase === "start" && data.args !== undefined) {
@@ -644,8 +610,6 @@ export function handleAgentEvent(
     entry.widgetInputPreview = widgetInputPreview;
   }
   if (isResult) {
-    // A ready widget replaces its visible preview in place. Bind only the same
-    // live text that preceded that preview, never a newer or replayed tail.
     if (
       source === "live" &&
       !data.isError &&

@@ -13,7 +13,6 @@ const otherSessionKey = "agent:main:composer-seams-other";
 const DRAFT = "first draft";
 const PROPOSED = "A rewritten draft.";
 
-// An icon composer action runs a host task: working with steps, then a proposal or a failure.
 const fixture = `export default { id: "composer-fixture", activate(host) {
   const proof = globalThis.composerProof = { outcomes: [], runs: 0, mode: "propose" };
   host.ui.registerAction({
@@ -133,7 +132,6 @@ async function open(page: Page) {
   return { gateway, textarea };
 }
 
-// Globals the fixture plugin and the mock Gateway install in the page.
 type ComposerProofWindow = Window & {
   composerProof?: {
     finish?: () => boolean;
@@ -167,7 +165,6 @@ suite.define(() => {
       const action = lead.getByRole("button", { name: "Rewrite", exact: true });
       await action.waitFor();
       expect(await action.getAttribute("aria-pressed")).toBe("false");
-      // Idle: no card and no text action bar above the composer.
       expect(await page.locator(".chat-footer__context").isVisible()).toBe(false);
       await action.click();
       const card = page.locator('.agent-chat__composer-task[data-state="working"]');
@@ -416,12 +413,10 @@ suite.define(() => {
       await expect.poll(() => working.count()).toBe(0);
       await go(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await working.getByText("Resuming").waitFor();
-      // The clock continues from the original start, not from the return.
       await working.getByText(/^1m 0\ds$/).waitFor();
       await page.waitForFunction(() =>
         (window as unknown as ComposerProofWindow).composerProof?.finishResume?.(),
       );
-      // The other chat's pane stays mounted, hidden; the result lands in this chat's composer.
       const shown = page.locator(".agent-chat__composer-combobox textarea:visible");
       await expect.poll(() => shown.inputValue()).toBe(PROPOSED);
     });
@@ -449,7 +444,6 @@ suite.define(() => {
           { key: otherSessionKey, kind: "direct", label: "Second", updatedAt: 1 },
         ],
       });
-      // In-app navigation keeps the pane and its composer state; only the chat changes.
       const other = controlUiSessionUrl(suite.server.baseUrl, otherSessionKey);
       await page.evaluate((url) => {
         history.pushState(null, "", url);

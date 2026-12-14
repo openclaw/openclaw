@@ -144,7 +144,6 @@ it.each([
   "reconciles archive ack after read at $readUpdatedAt and failed readback",
   async ({ readUpdatedAt, archived }) => {
     const row = archiveRow("archive-equal-time", 30);
-    // The stored future timestamp survives the archive's earlier wall-clock time.
     const result = patchReceipt(
       row.key,
       {
@@ -223,7 +222,6 @@ it("confirms a replacement archive held only by a row observer", async () => {
   rows = [];
   await sessions.refresh({ force: true, archivedFilter: "all" });
   rows = [{ ...previous, sessionId: "archive-successor", updatedAt: 30 }];
-  // The canonical list owns incarnation admission; a descriptor cannot replace it.
   expect(
     (await sessions.list({ agentId: "main", archivedFilter: "all" }))?.sessions[0]?.sessionId,
   ).toBe("archive-successor");
@@ -391,7 +389,6 @@ it.each(["before-response", "after-response"] as const)(
       reconnectSameClient(publish);
       createResponse.resolve({ key: "agent:main:stale" });
     } else {
-      // Resolving queues the RPC continuation; retire its epoch before that microtask runs.
       createResponse.resolve({ key: "agent:main:stale" });
       reconnectSameClient(publish);
     }

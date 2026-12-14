@@ -37,7 +37,6 @@ function parkedSelection(projection: SessionRowProjection): ParkedSelection {
   return selection;
 }
 
-/** Reconcile session lifecycle facts, including turns that never belonged to subagent_runs. */
 export async function sweepUnreachableSessionYields(
   resolveGatewayContext: GatewayContextResolver,
   signal: AbortSignal,

@@ -1,4 +1,5 @@
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
+import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -11,7 +12,7 @@ import {
 import type { OriginatingChannelType } from "../templating.js";
 import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
-import { resolveOriginMessageProvider } from "./origin-routing.js";
+import { resolveFollowupReplyOrigin, resolveOriginMessageProvider } from "./origin-routing.js";
 import {
   resolveFollowupReplyAnchor,
   resolveFollowupSourceMessageId,
@@ -65,15 +66,28 @@ export function resolveFollowupImplicitReply(
 }
 
 export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
-  const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
+  const origin = resolveFollowupReplyOrigin(turn.queued);
+  const channel = resolveOriginMessageProvider({
+    originatingChannel: turn.queued.originatingChannel,
+    provider: turn.queued.run.messageProvider,
+  });
+  const currentMessageId =
+    origin.currentMessageId ??
+    (channel && getChannelPlugin(channel)?.threading?.resolveReplyTransport
+      ? origin.transportCurrentMessageId
+      : undefined);
+  const anchorMessageId =
+    origin.currentMessageId ??
+    (turn.queued.messageIdChannel === undefined && !turn.queued.run.inputProvenance?.sourceChannel
+      ? resolveFollowupSourceMessageId(turn.queued)
+      : undefined);
   return {
     cfg: turn.config,
     currentMessageId,
-    // Resolve standalone anchors before dedupe and first-mode consumption, not on every send.
     implicitReplyToId:
-      turn.queued.prepareQueuedOriginReply && currentMessageId
-        ? currentMessageId
-        : !turn.queued.originatingReplyToId && currentMessageId
+      turn.queued.prepareQueuedOriginReply && anchorMessageId
+        ? anchorMessageId
+        : !turn.queued.originatingReplyToId && anchorMessageId
           ? resolveFollowupReplyAnchor(turn.queued)
           : undefined,
     messageProvider: turn.queued.run.messageProvider,
@@ -88,7 +102,6 @@ export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
   };
 }
 
-/** One threading budget for every deliverable batch of a queued answer. */
 export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
   const replyMessageProvider = resolveOriginMessageProvider({
     originatingChannel: params.originatingChannel,
@@ -112,6 +125,14 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
       }
     : undefined;
   const applyReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
+  const currentMessageId = params.currentMessageId;
+  const implicitReplyToId =
+    params.implicitReplyToId ??
+    (currentMessageId &&
+    replyMessageProvider &&
+    !getChannelPlugin(replyMessageProvider)?.threading?.resolveReplyTransport
+      ? currentMessageId
+      : undefined);
   return async (
     payloads: ReplyPayload[],
     options: FollowupDeliveryOptions = {},
@@ -122,7 +143,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         ? []
         : (normalizeReplyPayload(payload, {
             applyChannelTransforms: false,
-            providerNotice: { cfg: params.cfg },
+            providerNotice: { cfg: params.cfg, preview: true },
           }) ?? []),
     );
     const resolved: ReplyPayload[] = [];
@@ -131,7 +152,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         payload: incomingPayload,
         replyToMode,
         currentMessageId: params.currentMessageId,
-        implicitReplyToId: params.implicitReplyToId,
+        implicitReplyToId,
         replyThreading:
           params.originatingReplyThreading ??
           (replyToChannel === "slack" &&

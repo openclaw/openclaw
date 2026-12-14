@@ -44,8 +44,6 @@ function isRestartTraceEnabled(): boolean {
 }
 
 function formatMetricKey(key: string): string {
-  // Metric keys are log tokens, not structured JSON. Keep them compact and
-  // shell-friendly so trace lines remain grepable.
   const normalized = key.replace(/[^A-Za-z0-9]/gu, "");
   if (!normalized) {
     return "metric";
@@ -127,7 +125,6 @@ export function finishGatewayRestartTrace(name: string, metrics?: RestartTraceMe
   active = false;
 }
 
-/** Tracked runtime waits become visible if shutdown begins before they finish. */
 export async function measureGatewayRestartTrace<T>(
   name: string,
   run: () => Promise<T> | T,
@@ -137,7 +134,6 @@ export async function measureGatewayRestartTrace<T>(
   return await measureGatewayTraceSpan(name, run, metrics, false, trackPending);
 }
 
-/** Tracks shutdown joins even when detailed restart tracing is disabled. */
 export async function measureGatewayCloseStep<T>(
   name: string,
   run: () => Promise<T> | T,
@@ -154,7 +150,6 @@ export async function measureGatewayCloseStep<T>(
   );
 }
 
-/** A bounded snapshot for the process deadline; overlapping joins retain separate identities. */
 export function formatGatewayPendingCloseSteps(): string {
   if (pendingCloseCount === 0) {
     return "none";
@@ -173,9 +168,7 @@ export function formatGatewayPendingCloseSteps(): string {
           ),
         );
       }
-    } catch {
-      // Retiring an observed owner must not turn diagnostics into a shutdown failure.
-    }
+    } catch {}
     entries.push(`${step.name}=${Math.max(0, Math.round(now - step.startedAt))}ms${detail}`);
     if (entries.length === MAX_PENDING_CLOSE_STEPS) {
       break;
@@ -271,7 +264,7 @@ async function measureGatewayTraceSpan<T>(
       }
     }
     const now = nowMs();
-    if (trace) {
+    if (trace || (trackPending && isGatewayRestartTraceActive())) {
       emitRestartTrace(
         name,
         now - before,
@@ -356,8 +349,6 @@ export function collectGatewayProcessMemoryUsageMb(): ReadonlyArray<readonly [st
 }
 
 function normalizeRestartTraceHandoff(value: unknown): GatewayRestartTraceHandoff | null {
-  // Handoff values come from another process. Reject stale/future values so a
-  // reused shell environment cannot poison later restart measurements.
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return null;
   }

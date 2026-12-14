@@ -5,9 +5,7 @@ import type { ChatRunPlanSnapshot, ChatRunState } from "./server-chat-state.js";
 export type InFlightRunSnapshot = {
   runId: string;
   text: string;
-  /** The complete tail accounts for transcript handoff through this connection's event sequence. */
   textThroughEventSeq?: number;
-  /** Delivered rows own the pre-tool prefix, joined by blank lines; text is the remaining suffix. */
   textFromMessage?: number | number[];
   startedAt?: number;
   plan?: ChatRunPlanSnapshot;

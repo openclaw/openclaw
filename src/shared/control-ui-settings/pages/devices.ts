@@ -16,7 +16,6 @@ export const DEVICES_SETTINGS = defineSettingsPage({
       label: "Auto-allow skill CLIs",
       within: "devices.execApprovals.defaults",
     },
-    // An agent's own fields are named under its row, as in `devices.execApprovals.agents.main.ask`.
     "devices.execApprovals.agents.*": { label: "Agent policy" },
     "devices.execApprovals.allowlist.*": { label: "Allowed command patterns" },
     "tools.exec.node": { label: "Default binding" },

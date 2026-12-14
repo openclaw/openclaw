@@ -1,6 +1,5 @@
 type LazyValue<T> = T | (() => T);
 
-/** Returns a getter that resolves the supplied value at most once. */
 export function createCachedLazyValueGetter<T>(value: LazyValue<T>): () => T {
   let resolved = false;
   let cached!: T;

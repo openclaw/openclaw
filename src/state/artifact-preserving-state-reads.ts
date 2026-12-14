@@ -33,7 +33,6 @@ const liveStateReads = resolveGlobalSingleton(
   () => new AsyncLocalStorage<"runtime" | "startup-config">(),
 );
 
-/** Select live runtime state bytes without changing an inspection's side-effect policy. */
 export function withLiveStateReads<T>(operation: () => T, options?: { startupConfig: true }): T {
   return liveStateReads.run(options?.startupConfig ? "startup-config" : "runtime", operation);
 }
@@ -46,7 +45,6 @@ export function isStartupConfigStateRead(): boolean {
   return liveStateReads.getStore() === "startup-config";
 }
 
-/** Capture startup's wait policy before admission runs on a queued worker turn. */
 export function prepareStateReadAdmission<T>(
   databasePath: string,
   signal: AbortSignal,
@@ -61,11 +59,6 @@ export function prepareStateReadAdmission<T>(
     : prepare;
 }
 
-/**
- * `agentDatabases` makes every agent-database read a private whole-file copy. It is for
- * offline inspection (Doctor, update checks). Gateway requests read live databases through
- * their owner; a copy of a multi-GB agent database blocks writers for minutes.
- */
 export function withArtifactPreservingStateReads<T>(
   operation: () => T,
   options?: { agentDatabases?: true },
@@ -77,7 +70,6 @@ export function withArtifactPreservingStateReads(
   if (isArtifactPreservingStateRead("agent")) {
     return operation();
   }
-  // Mutable maintenance keeps source identities; only inspection opts into all readers.
   const scope = {
     agentDatabases: options.agentDatabases === true,
     readers: new Set<() => void>(),

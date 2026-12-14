@@ -89,7 +89,6 @@ function holdDuring(state: Awaited<ReturnType<typeof createState>>, stage: "root
       return run(command, {
         ...options,
         onNotification: (notification) => {
-          // This missing-file publication asks for authority after opening its worker root.
           insert();
           return options?.onNotification?.(notification);
         },
@@ -301,7 +300,6 @@ it.each(["default", "custom"] as const)(
         }),
       ).toMatchObject({ status: "created" });
       expect(reader).toBeDefined();
-      // Capture physical identity at publication, before any later open.
       await expect((await reader)!.read()).resolves.toMatchObject({
         store: { status: "missing", reason: "row" },
         state: { status: "missing", reason: "row" },

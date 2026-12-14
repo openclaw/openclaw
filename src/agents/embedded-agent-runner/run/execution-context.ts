@@ -21,7 +21,6 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 export type PreparedEmbeddedRunInput = {
   modelCallSequence?: { value: number };
   projectMemoryBudget?: ProjectMemoryBudget;
-  /** Retain lazy-writer cleanup with this prepared runtime after its logical result. */
   onInitialWriterPrepared: (resource: AsyncDisposable) => void;
   preReplyGeneration?: TranscriptLease;
   runParams: RunEmbeddedAgentParamsWithSessionFile;

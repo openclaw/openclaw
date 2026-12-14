@@ -21,7 +21,6 @@ export type ReplyModelLevelResolver = (
 export function createReplyModelLevelResolver(params: {
   selection: {
     provider: string;
-    /** Undefined with no model: defaults resolve to off. */
     model: string | undefined;
     agentRuntime?: string | null;
     thinkLevel?: ThinkLevel;
@@ -58,7 +57,6 @@ export function createReplyModelLevelResolver(params: {
             modelState.resolveDefaultThinkingLevel(modelSelection),
             abortSignal,
           ));
-        // Shared catalog discovery may continue, but the canceled reply cannot use it.
         assertReplyPreprocessingActive(abortSignal);
         const resolvedReasoningLevel =
           !selection.reasoningExplicit &&
@@ -97,7 +95,6 @@ export function createReplyModelLevelResolver(params: {
   };
 }
 
-/** Recompute model defaults for a primary probe while retaining explicit turn/session levels. */
 export async function createReplyProbeModelLevelResolver(params: {
   modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   abortSignal?: AbortSignal;

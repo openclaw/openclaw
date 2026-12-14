@@ -149,7 +149,6 @@ function repairMalformedOwnershipClaim(
   }
 }
 
-/** Claim durable shared-state write ownership for the active external supervisor. */
 export function claimOpenClawStateOwnership(
   managerId: string,
   options: OpenClawStateOwnershipOptions = {},
@@ -161,7 +160,6 @@ export function claimOpenClawStateOwnership(
     );
   }
   const normalizedManagerId = normalizeOpenClawStateManagerId(managerId);
-  // Changing cached write authority needs exclusive custody through commit and checkpoint.
   const lease = acquireStateDatabaseSchemaLease(resolveDatabasePath(options), {
     busyTimeoutMs: 0,
   });

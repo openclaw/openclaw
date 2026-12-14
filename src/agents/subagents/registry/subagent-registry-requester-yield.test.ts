@@ -805,7 +805,6 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
           requesterAgentId: "main",
         }),
       ).toEqual(new Set([REQUESTER_TURN]));
-      // A frozen wake that does not list the child attributes nothing.
       subagentRuns.set(running.runId, {
         ...subagentRuns.get(running.runId)!,
         requesterSettleWake: { status: "pending", attemptCount: 0 },

@@ -224,7 +224,6 @@ describe("collectLegacyCronStoreHealthFindings", () => {
     const removed = { ...sandbox.reservationFor(2), ownerKey: "cron:retired:removed" };
     await custody.reserve(active, () => {});
     await custody.reserve(removed, () => {});
-    // The saved cleanup outcome remains readable even if the Docker target is damaged.
     db.prepare(
       "UPDATE sandbox_persistent_execs SET phase = 'uncertain', backend_target_json = ? WHERE owner_key = ?",
     ).run("private-detail", removed.ownerKey);
@@ -960,7 +959,6 @@ describe("maybeRepairLegacyCronStore", () => {
   });
 
   it("warns and continues when the cron job store cannot be read", async () => {
-    // EISDIR is deterministic even under root, which can bypass permission failures.
     await fs.mkdir(storePath.replace(/\.json$/, "-quarantine.json"), { recursive: true });
     const prompter = makePrompter(true);
     await expect(repairCronStore(prompter)).resolves.toBeUndefined();
@@ -1080,7 +1078,6 @@ it("reports a moved partition, refuses --yes guessing, and binds only an explici
   try {
     await maintenance.run(async () => {
       admitOpenClawMaintenanceLiveAuthorityReads(databasePath);
-      // This preflight precedes the contribution that offers partition selection.
       await prepareDoctorMigrationBackups({
         schemas: { incompatible: [], indeterminate: [] },
         env: { ...process.env },

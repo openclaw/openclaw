@@ -94,7 +94,6 @@ export async function exportWidget(
       }
       const blob = snapshot.then(async (value) => (await globalThis.fetch(value)).blob());
       void blob.catch(() => {});
-      // ClipboardItem keeps the click's transient activation while its PNG promise resolves.
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
       return "png";
     } catch (error) {

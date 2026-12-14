@@ -90,7 +90,6 @@ async function hasContainedVirtualStore(directory: string, workdir: string): Pro
     if (!isRecord(manifest) || typeof manifest.virtualStoreDir !== "string") {
       return false;
     }
-    // pnpm records this relative to node_modules, or as an absolute guest path.
     const modules = path.posix.resolve(workdir, "node_modules");
     const relative = path.posix.relative(
       modules,
@@ -102,7 +101,6 @@ async function hasContainedVirtualStore(directory: string, workdir: string): Pro
   }
 }
 
-/** Only dependencies may survive installation; repository setup outputs remain private. */
 async function validateTemplate(
   directory: string,
   commit: string,
@@ -158,7 +156,6 @@ async function validateTemplate(
         if (field.startsWith("# ")) {
           continue;
         }
-        // Tracked source, including the frozen lockfile and ignore rules, is immutable.
         if (!field.startsWith("! ") && !field.startsWith("? ")) {
           return false;
         }
@@ -174,8 +171,6 @@ async function validateTemplate(
         const modulesIndex = parts.indexOf("node_modules");
         if (modulesIndex !== -1 && mode !== "source-only") {
           const modules = await fs.lstat(path.join(directory, ...parts.slice(0, modulesIndex + 1)));
-          // Git can report the directory, ignored children, or unignored packages.
-          // The generated directory boundary owns eligibility, not its ignore spelling.
           if (!modules.isDirectory()) {
             return false;
           }
@@ -210,7 +205,6 @@ function sandboxTemplateCacheKey(commonDir: string, templateRoot: string, identi
   return digest(`sandbox-v1\n${commonDir}\n${templateRoot}\n${identity}`);
 }
 
-/** The returned template retains its generation until the caller settles its clone. */
 export async function prepareLocalWorkspaceTemplate(params: LocalWorkspaceTemplateParams) {
   using _ = observeDiagnosticsTimelinePhases(`${TEMPLATE_PHASE}.select`);
   return await timeWorktreePreparationPhase("templatePrepare", () => selectTemplate(params));
@@ -613,7 +607,6 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
     const result = await prepareSandboxDependencyTemplate({
       directory,
       cfg: params.sandbox,
-      // Refreshes retain the template row, but must not reuse its retired builder.
       scopeKey: randomUUID(),
       identity,
       idleIoPriority: templateGuard.idleIoPriority,
@@ -645,8 +638,6 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
         : "pnpm virtual store is outside node_modules or unavailable"
       : result.reason;
     log.warn(`sandbox dependency template using source-only fallback: ${reason}`);
-    // The builder has retired. Reuse its clean source only after removing every
-    // generated output; changed or unverified tracked bytes still need a fresh checkout.
     if (valid) {
       return;
     }
@@ -671,10 +662,7 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
         [{ path: params.templateRoot, bytes: WORKTREE_SETUP_HEADROOM_BYTES }],
         "sandbox dependency template",
       ),
-    // Ready generations were validated after the builder stopped and have no writers.
     refresh: async (existing, preparing, templateOptions) => {
-      // Retain exact commit identity: lifecycle scripts and local packages can consume
-      // any source file. Reinstall after advancing; only the full checkout is skipped.
       const changed = await withWorktreeGitConfig(
         params.source,
         true,

@@ -169,8 +169,6 @@ function resolveOpenAIThinkingPayloadEffort(params: {
   const provider = normalizeOptionalLowercaseString(params.model.provider);
   const defaultEffort = mapThinkingLevelToReasoningEffort(params.thinkingLevel);
   const usesNativeMax = provider === "openai" && supportsOpenAIReasoningEffort(params.model, "max");
-  // Native max-capable models have family-specific lower bounds. Compatible
-  // providers keep literal minimal and max/xhigh until their owners opt in.
   const needsModelAwareEffort =
     provider === "openai" &&
     (params.thinkingLevel === "max" || (params.thinkingLevel === "minimal" && usesNativeMax));
@@ -474,9 +472,6 @@ export function createCodexNativeWebSearchWrapper(
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
-    // Under `tools.codeMode.enabled: "auto"` the config alone cannot prove the
-    // surface; the run-level wrapper passes it down via stream options so the
-    // provider-family wrapper stays aligned for the same request.
     const codeModeSurfaceFromOptions =
       (options as OpenClawSimpleStreamOptions | undefined)?.openclawCodeModeToolSurface === true;
     const codeModeVisibleToolNames = resolveCodeModeVisibleToolNames(context);
@@ -507,8 +502,6 @@ export function createCodexNativeWebSearchWrapper(
         isCodeModeEnabled(params.config)) &&
       codeModeVisibleToolNames
     ) {
-      // Every spread below must retain this request-scoped Set so the provider policy owner
-      // and final Responses egress agree on the same hosted-tool authorization fact.
       const allowedHostedToolTypes =
         (options as OpenClawSimpleStreamOptions | undefined)
           ?.openclawCodeModeAllowedHostedToolTypes ?? new Set<string>();

@@ -21,7 +21,6 @@ function fixture() {
   for (const directory of [homeDir, bundleRoot, packageRoot, entryRoot, sharedTemporaryRoot]) {
     fs.mkdirSync(directory);
   }
-  // External installation discovery and temp-root selection use this test-owned layout.
   vi.spyOn(openclawRoot, "resolveOpenClawPackageRootSync").mockReturnValue(packageRoot);
   vi.spyOn(temporaryDirectory, "resolvePreferredOpenClawTmpDir").mockReturnValue(
     sharedTemporaryRoot,
@@ -54,7 +53,6 @@ describe.runIf(process.platform === "linux")("node worker writable workspace gra
       const workspace = path.join(f.root, "workspace");
       fs.mkdirSync(workspace);
       const alias = path.join(workspace, "trusted");
-      // Temp selection can preserve an ordinary root beneath a symlinked ancestor.
       const target = kind === "bundle" ? f.bundleRoot : kind === "home" ? f.homeDir : f.root;
       fs.symlinkSync(target, alias);
       if (kind === "temporary") {

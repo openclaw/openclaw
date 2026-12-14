@@ -527,7 +527,6 @@ describe("subagent announce formatting", () => {
           skipMaintenance: true,
         },
       );
-      // Drop both read overrides so the real announce reader reaches the session worker.
       deliveryTesting.setDepsForTest({
         ...deliveryDeps,
         loadSessionEntry: undefined,

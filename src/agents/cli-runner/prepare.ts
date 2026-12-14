@@ -103,6 +103,7 @@ import {
 } from "../runtime-capabilities.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
+import { withSubagentStandingInstructions } from "../subagents/spawn/subagent-session-instructions.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { boundToolOperations, toolPolicyNames } from "../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
@@ -200,7 +201,6 @@ type PrivateCliBackendPreparedExecution = CliBackendPreparedExecution & {
 };
 
 type RunCliAgentPrepareParams = RunCliAgentParams & {
-  /** Ring-zero tool transport supplied only by the OpenClaw orchestrator. */
   systemAgentTool?: import("../tools/system-agent-tool.js").SystemAgentToolOptions;
 };
 
@@ -215,15 +215,14 @@ export async function prepareCliRunContext(
 async function prepareCliRunContextWithinReadFence(
   inputParams: RunCliAgentParams,
 ): Promise<PreparedCliRunContext> {
-  let params = inputParams.config ? inputParams : { ...inputParams, config: getRuntimeConfig() };
-  const cliSessionResumeAt =
-    params.cliSessionResumeAt ?? params.cliSessionBinding?.resumeCheckpointId;
-  if (cliSessionResumeAt !== params.cliSessionResumeAt) {
-    params = { ...params, cliSessionResumeAt };
-  }
+  const runConfig = inputParams.config ?? getRuntimeConfig();
+  let params: RunCliAgentParams = {
+    ...inputParams,
+    config: runConfig,
+    cliSessionResumeAt:
+      inputParams.cliSessionResumeAt ?? inputParams.cliSessionBinding?.resumeCheckpointId,
+  };
   if (params.sessionManager) {
-    // Caller-owned memory is authoritative even when empty. Correlation and native
-    // bindings survive; borrowed durable paths, writers, and turn leases do not.
     params = {
       ...params,
       sessionFile: `in-memory:${params.sessionManager.getSessionId()}`,
@@ -238,15 +237,11 @@ async function prepareCliRunContextWithinReadFence(
       onContextEngineTurnCandidate: undefined,
     };
   }
-  const runConfig = params.config!;
   const sessionOwner = normalizeAgentId(
     parseAgentSessionKey(params.sessionKey)?.agentId ||
       params.agentId?.trim() ||
       LEGACY_IMPLICIT_AGENT_ID,
   );
-  // Direct CLI-runner callers predate roster-aware ownership. Adapt that SDK
-  // input only for strict workspace admission; keep the original config object
-  // for backend hooks, sandboxing, and context-engine identity contracts.
   const workspaceConfig = hasAgentRosterProperty(runConfig)
     ? runConfig
     : ({
@@ -257,18 +252,10 @@ async function prepareCliRunContextWithinReadFence(
         },
       } satisfies OpenClawConfig);
   const { started, startedMonotonicMs } = captureCliRunStartTime();
-  // Recovery retry budgets measure elapsed time; keep a monotonic anchor so a
-  // wall-clock correction cannot shorten or extend an operator-configured timeout.
   const executionMode = params.executionMode ?? "agent";
   const isSideQuestion = executionMode === "side-question";
   const isControlOperation = params.controlOperation !== undefined;
-  // Control bytes must reach the resumed backend without turn hooks, prompts,
-  // tools, MCP, skills, or context-engine setup changing their execution.
   const skipsTurnPreparation = isSideQuestion || isControlOperation;
-  // Manual compaction resumes the session's cached native transcript, so it keeps the turn's
-  // request prefix (tool selection, MCP tool list, system prompt) for the provider cache to
-  // hit; hooks, history, context engine and prompt bytes stay skipped, and its MCP grant
-  // refuses every call. Node-placed Claude strips those transports, so it keeps skipping.
   const skipsTurnPrefix =
     isSideQuestion || (isControlOperation && params.sessionEntry?.execHost === "node");
   const runtimeChatType = params.chatType ?? params.sessionEntry?.chatType;
@@ -289,7 +276,6 @@ async function prepareCliRunContextWithinReadFence(
   }
   const suppliedSessionKey = params.sessionKey?.trim();
   if (suppliedSessionKey) {
-    // Native questions and MCP tools share explicit aliases; absent native keys stay sessionless.
     params = {
       ...params,
       sessionKey: canonicalizeMainSessionAlias({
@@ -299,13 +285,10 @@ async function prepareCliRunContextWithinReadFence(
       }),
     };
   }
-  // Every prompt/history read must observe prior deferred rewrites. Caller-owned
-  // memory remains independent of durable work sharing its correlation key.
   if (!params.isolatedCompletion && !isControlOperation && !params.sessionManager) {
     await waitForSessionMaintenance(params.sessionKey ?? params.sessionId);
   }
   const policySessionKey = params.runtimePolicySessionKey ?? params.sessionKey;
-  // Capture the requester before admission replaces agentId with the execution owner.
   const policyAgentId = resolveSessionAgentIds({
     sessionKey: policySessionKey,
     config: runConfig,
@@ -314,8 +297,6 @@ async function prepareCliRunContextWithinReadFence(
   const cwd = params.cwd ? resolveUserPath(params.cwd) : workspaceDir;
   const cwdHash = hashCliSessionText(cwd);
 
-  // params.agentId may identify a distinct runtime-policy requester. Backend
-  // config and managed process reuse must key from the resolved session owner.
   const backendResolved = resolveCliBackendConfig(params.provider, params.config, {
     agentId: workspaceResolution.agentId,
   });
@@ -325,21 +306,21 @@ async function prepareCliRunContextWithinReadFence(
   params = prepareCliRunModelAuthority(params);
   const backendAuthPolicy = resolveBundledCliBackendAuthPolicy(backendResolved.id);
   const canEnforceExactToolAvailability = cliBackendSupportsExactToolAvailability(backendResolved);
+  const { sessionAgentId } = resolveSessionAgentIds({
+    sessionKey: params.sessionKey,
+    config: params.config,
+    agentId: sessionOwner,
+  });
+  const agentDir = params.agentDir ?? resolveAgentDir(runConfig, sessionAgentId);
   using callerToolAuthorityResources = new DisposableStack();
   const callerToolAuthority = callerToolAuthorityResources.use(
     captureCliRunToolAuthority(params, {
       agentId: workspaceResolution.agentId,
       workspaceDir,
       cwd,
+      agentDir,
     }),
   );
-  const finishPreparation = (prepared: PreparedCliRunContext): PreparedCliRunContext => {
-    const resources = callerToolAuthorityResources.move();
-    prepared.preparedBackend.cleanup = sequenceCliCleanups(prepared.preparedBackend.cleanup, () =>
-      resources.dispose(),
-    );
-    return prepared;
-  };
   const toolPolicy = await resolveCliRuntimeToolPolicy({
     params,
     policySessionKey,
@@ -376,11 +357,10 @@ async function prepareCliRunContextWithinReadFence(
       permissionMode: params.sessionEntry?.permissionMode,
     },
   );
-  const internalParams = params as RunCliAgentPrepareParams;
+  const internalParams: RunCliAgentPrepareParams = params;
   params.assertCurrent?.();
   params.abortSignal?.throwIfAborted();
   if (nodeClaudePlacement && params.cliToolAvailability) {
-    // Only the personal library has an invocation-bound node callback adapter.
     params = {
       ...params,
       cliToolAvailability: {
@@ -390,8 +370,6 @@ async function prepareCliRunContextWithinReadFence(
     };
   }
   if (params.cliToolAvailability !== undefined && !canEnforceExactToolAvailability) {
-    // Cron persists this verbatim and failure alerts truncate at 200 characters,
-    // so keep the upgrade recovery and fail-closed outcome compact.
     throw new AgentHarnessToolPolicyError(
       `CLI backend "${backendResolved.id}" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
@@ -407,31 +385,25 @@ async function prepareCliRunContextWithinReadFence(
       `CLI backend ${backendResolved.id} cannot run with tools disabled because it exposes native tools`,
     );
   }
-  const { sessionAgentId } = resolveSessionAgentIds({
-    sessionKey: params.sessionKey,
-    config: params.config,
-    agentId: sessionOwner,
-  });
-  const agentDir = params.agentDir ?? resolveAgentDir(params.config ?? {}, sessionAgentId);
   const requestedAuthProfileId = params.authProfileId?.trim() || undefined;
   let effectiveAuthProfileId =
     requestedAuthProfileId ?? backendResolved.defaultAuthProfileId?.trim() ?? undefined;
   let authStore: AuthProfileStore | undefined;
   let resolvedProfileAuth: ResolvedProviderAuth | undefined;
-  const loadScopedAuthStore = (options: { profileId?: string } = {}) => {
+  const loadScopedAuthStore = (profileId?: string) => {
     params.assertCurrent?.();
     return loadAuthProfileStoreForRuntimeAsync(agentDir, {
       readOnly: true,
-      profileId: options.profileId,
+      profileId,
       externalCli: externalCliDiscoveryForProviderAuth({
         cfg: params.config,
         provider: params.provider,
-        ...(options.profileId ? { profileId: options.profileId } : {}),
+        profileId,
       }),
     });
   };
   if (effectiveAuthProfileId) {
-    authStore = await loadScopedAuthStore({ profileId: effectiveAuthProfileId });
+    authStore = await loadScopedAuthStore(effectiveAuthProfileId);
   } else if (
     backendResolved.autoSelectAuthProfile !== false &&
     (backendResolved.authEpochMode === "profile-only" || backendResolved.prepareExecution)
@@ -448,7 +420,6 @@ async function prepareCliRunContextWithinReadFence(
   let authCredential = effectiveAuthProfileId
     ? authStore?.profiles[effectiveAuthProfileId]
     : undefined;
-  // A later removal must not exempt the credential already copied for this turn.
   const savedAuthProfileIds = new Set(authStore?.runtimePersistedProfileIds);
   if (
     effectiveAuthProfileId &&
@@ -461,9 +432,6 @@ async function prepareCliRunContextWithinReadFence(
   ) {
     throw new Error("This saved sign-in is inactive. Test and activate it in Model Setup.");
   }
-  // Claude owns its native login and single-use refresh-token family. Never
-  // preflight, refresh, or forward OpenClaw's snapshot; the installed Claude
-  // process validates and refreshes its own current login.
   const usesNativeAuthProfile =
     effectiveAuthProfileId !== undefined &&
     backendAuthPolicy?.nativeAuthProfileIds?.includes(effectiveAuthProfileId);
@@ -483,16 +451,14 @@ async function prepareCliRunContextWithinReadFence(
       authProfileId,
       agentDir,
     );
-    const selectedAuthStore = await loadScopedAuthStore({ profileId: authProfileId });
+    const selectedAuthStore = await loadScopedAuthStore(authProfileId);
     selectedAuthStore.runtimePersistedProfileIds?.forEach((id) => savedAuthProfileIds.add(id));
     const resolvedAuth = await resolveApiKeyForProfile({
       cfg: params.config,
       store: selectedAuthStore,
       profileId: authProfileId,
       agentDir,
-      // Claude's selected profile is an account boundary. Never refresh or
-      // substitute a sibling account while preparing this run.
-      ...(backendAuthPolicy?.strictSelectedProfile ? { allowProfileFallback: false } : {}),
+      ...(backendAuthPolicy.strictSelectedProfile ? { allowProfileFallback: false } : {}),
     });
     params.assertCurrent?.();
     if (backendAuthPolicy.strictSelectedProfile && resolvedAuth?.profileId !== authProfileId) {
@@ -504,10 +470,10 @@ async function prepareCliRunContextWithinReadFence(
       );
     }
     const resolvedAuthProfileId = resolvedAuth?.profileId ?? authProfileId;
-    authStore = await loadScopedAuthStore({ profileId: resolvedAuthProfileId });
+    authStore = await loadScopedAuthStore(resolvedAuthProfileId);
     authCredential = resolvedAuth?.credential ?? authStore.profiles[resolvedAuthProfileId];
     if (
-      backendAuthPolicy?.strictSelectedProfile &&
+      backendAuthPolicy.strictSelectedProfile &&
       (!authCredential ||
         (authCredential.type === "oauth" && !hasUsableOAuthCredential(authCredential)))
     ) {
@@ -521,8 +487,6 @@ async function prepareCliRunContextWithinReadFence(
         source: `profile:${resolvedAuthProfileId}`,
         mode: resolvedAuth.profileType === "api_key" ? "api-key" : resolvedAuth.profileType,
       };
-      // Apply resolved strings only to static credentials with secret refs.
-      // OAuth CLI bridges need raw refreshed fields from the reloaded store.
       if (authCredential.type === "api_key") {
         authCredential = { ...authCredential, key: resolvedAuth.apiKey };
       } else if (authCredential.type === "token") {
@@ -531,33 +495,33 @@ async function prepareCliRunContextWithinReadFence(
     }
   }
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
-  // A producer-marked turn section (conversation metadata, a returned session result) goes
-  // beside this turn; the session's reusable system prompt keeps only the rest.
   const extraPrompt = splitExtraSystemPrompt(params);
-  const persistentExtraSystemPrompt = extraPrompt.persistent?.trim() ?? "";
+  const persistentExtraSystemPrompt =
+    (
+      await withSubagentStandingInstructions({
+        sessionKey: params.sessionKey,
+        agentId: sessionAgentId,
+        config: runConfig,
+        spawnDepth: params.sessionEntry?.spawnDepth,
+        persistent: extraPrompt.persistent,
+      })
+    )?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
-  const bindingExtraSystemPromptStatic =
-    bindingFacts?.extraSystemPromptStatic ?? params.extraSystemPromptStatic;
-  const baseExtraSystemPromptHash =
-    bindingExtraSystemPromptStatic !== undefined
-      ? hashCliSessionText(bindingExtraSystemPromptStatic.trim() || undefined)
-      : hashCliSessionText(persistentExtraSystemPrompt);
-  const requireExplicitMessageTarget =
-    params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey);
-  const hasCliSessionBindingFacts = bindingFacts !== undefined;
-  // Per-turn background restrictions must not replace the session-stable binding policy.
+  const baseExtraSystemPromptHash = hashCliSessionText(
+    bindingFacts?.extraSystemPromptStatic ??
+      params.extraSystemPromptStatic ??
+      persistentExtraSystemPrompt,
+  );
+  const subagent = isSubagentSessionKey(params.sessionKey);
+  const requireExplicitMessageTarget = params.requireExplicitMessageTarget ?? subagent;
+  const bindingPolicy = bindingFacts ?? params;
   const bindingRequireExplicitMessageTarget =
-    bindingFacts?.requireExplicitMessageTarget ??
-    (hasCliSessionBindingFacts
-      ? isSubagentSessionKey(params.sessionKey)
-      : requireExplicitMessageTarget);
-  const bindingSourceReplyDeliveryMode = hasCliSessionBindingFacts
-    ? bindingFacts.sourceReplyDeliveryMode
-    : params.sourceReplyDeliveryMode;
+    bindingPolicy.requireExplicitMessageTarget ?? subagent;
+  const bindingSourceReplyDeliveryMode = bindingPolicy.sourceReplyDeliveryMode;
   const hasBindingMessageToolPolicy =
     bindingSourceReplyDeliveryMode !== undefined ||
     bindingRequireExplicitMessageTarget ||
-    (bindingFacts ?? params).requireExplicitMessageTarget !== undefined;
+    bindingPolicy.requireExplicitMessageTarget !== undefined;
   const messageToolPolicyHash = hasBindingMessageToolPolicy
     ? hashCliSessionText(
         JSON.stringify({
@@ -567,17 +531,13 @@ async function prepareCliRunContextWithinReadFence(
       )
     : undefined;
 
-  const modelId = (params.model ?? "default").trim() || "default";
+  const modelId = params.model?.trim() || "default";
   const { modelId: normalizedCatalogModel, contextWindow: selectorWindow } =
     resolveCliModelSelection(modelId, backendResolved);
   const isClaudeCli = isClaudeCliBackendId(params.provider);
+  const localClaude = isClaudeCli && !nodeClaudePlacement;
   const localFork = params.controlOperation === "fork" && !skipsTurnPrefix;
-  if (
-    isClaudeCli &&
-    !nodeClaudePlacement &&
-    !params.nativeModelId &&
-    (!skipsTurnPreparation || localFork)
-  ) {
+  if (localClaude && !params.nativeModelId && (!skipsTurnPreparation || localFork)) {
     const { getPublishedPreparedModelCatalogOwnerSnapshot } =
       await import("../prepared-model-catalog.js");
     const owner = getPublishedPreparedModelCatalogOwnerSnapshot({
@@ -634,8 +594,6 @@ async function prepareCliRunContextWithinReadFence(
   }
   const selectedModel = params.requesterModel ?? boundModel;
   const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
-  // A CLI-native alias (Claude Code's `fable`) sizes context from the model the
-  // CLI's own menu resolves it to; OpenClaw keeps no alias table of its own.
   const requestedContextModelId = params.nativeModelId ?? modelId;
   const { contextWindowInfo, providerThinkingLevel, modelHasVision } = resolveCliModelCapabilities({
     run: params,
@@ -646,8 +604,6 @@ async function prepareCliRunContextWithinReadFence(
     normalizedModel: normalizedCatalogModel,
     contextModelIds: [requestedContextModelId, normalizedContextModelId],
   });
-  // Callers without a prepared answer (session forks, compaction) list the same media tools as
-  // the session's turns, so their tool list and system prompt keep the turns' cached prefix.
   params = { ...params, modelHasVision: params.modelHasVision ?? modelHasVision };
   let openClawHistoryMessages: unknown[] | undefined;
   const { turnAudience, promptBuildHookContext } = await prepareCliTurnHookContext(
@@ -665,6 +621,18 @@ async function prepareCliRunContextWithinReadFence(
   const projectMemoryBudget = projectMemoryBudgetForRun(getAgentRunContext(params.runId));
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
   if (!skipsTurnPreparation) {
+    let handingOff = false;
+    const beforePromptHooks = async () => {
+      if (
+        params.beforePrompt &&
+        (promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
+          promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext))
+      ) {
+        handingOff = true;
+        await params.beforePrompt();
+        handingOff = false;
+      }
+    };
     try {
       promptBuildHookResult = await resolvePromptBuildHookResult({
         config: runConfig,
@@ -672,9 +640,13 @@ async function prepareCliRunContextWithinReadFence(
         messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
         hookCtx: promptBuildHookContext,
         hookRunner: promptBuildHookRunner,
+        beforePromptHooks: params.beforePrompt ? beforePromptHooks : undefined,
         projectMemoryBudget,
       });
     } catch (error) {
+      if (handingOff) {
+        throw error;
+      }
       cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
     }
   }
@@ -695,7 +667,7 @@ async function prepareCliRunContextWithinReadFence(
 
   const sessionLabel = params.sessionKey ?? params.sessionId;
   const canonicalWorkspace = resolveUserPath(
-    resolveAgentWorkspaceDir(params.config ?? {}, workspaceResolution.agentId),
+    resolveAgentWorkspaceDir(runConfig, workspaceResolution.agentId),
   );
   const bootstrapWorkspaceDir = await resolveRunBootstrapWorkspaceDir(
     { ...params, ...workspaceResolution, sessionRoot: params.sessionEntry?.sessionRoot },
@@ -720,16 +692,14 @@ async function prepareCliRunContextWithinReadFence(
           warn: (message) => cliBackendLog.warn(message),
         }),
       });
-  // Ring-zero OpenClaw runs replace the bundle MCP surface entirely: no
-  // loopback server, no plugin/user servers. A selectable backend also removes
-  // its native tools, leaving only this openclaw stdio server.
   const memoryScribe = createMemoryScribeWork(params.toolBindings?.knowledge_scribe);
   const systemAgentMcpConfig = internalParams.systemAgentTool
     ? buildSystemAgentToolsMcpServerConfig(internalParams.systemAgentTool)
     : undefined;
-  const canUseGatewayTools = !nodeClaudePlacement && !skipsTurnPrefix && !systemAgentMcpConfig;
-  const bundleMcpEnabled =
-    canUseGatewayTools && backendResolved.bundleMcp && params.disableTools !== true;
+  const localTurnPrefix = !nodeClaudePlacement && !skipsTurnPrefix;
+  const canUseGatewayTools =
+    localTurnPrefix && !systemAgentMcpConfig && params.disableTools !== true;
+  const bundleMcpEnabled = canUseGatewayTools && backendResolved.bundleMcp;
   const mcpLoopbackRuntime = bundleMcpEnabled
     ? (getActiveMcpLoopbackRuntime() ?? (await mcp.startCliMcpLoopbackRuntime()))
     : undefined;
@@ -741,7 +711,7 @@ async function prepareCliRunContextWithinReadFence(
       skipPreparation: skipsTurnPrefix,
     });
   const shouldMaterializeRuntimePolicy =
-    runtimeToolsAllowPolicy !== undefined && canUseGatewayTools && params.disableTools !== true;
+    runtimeToolsAllowPolicy !== undefined && canUseGatewayTools;
   const skillLibraryAuthoring: RunCliAgentParams["skillLibraryAuthoring"] =
     resolveStableCliSkillAuthoring(
       params.sessionKey,
@@ -749,8 +719,9 @@ async function prepareCliRunContextWithinReadFence(
         ? { ...params.skillLibraryAuthoring, defaultTarget: "personal" }
         : params.skillLibraryAuthoring,
     );
+  const nativeWebSearchEnabled = resolveCliNativeWebSearchEnabled(params, backendResolved);
   const nativeWebSearchSelected =
-    resolveCliNativeWebSearchEnabled(params, backendResolved) &&
+    nativeWebSearchEnabled &&
     managedNativeTools.some((name) =>
       backendResolved.projectNativeToolAuthority?.([name]).includes("web_search"),
     );
@@ -769,12 +740,9 @@ async function prepareCliRunContextWithinReadFence(
           ...(nativeWebSearchSelected ? { webSearchDisabled: true as const } : {}),
         }
       : undefined;
-  const mcpToolAuthAgentDir = mcpContextBase
-    ? resolveRuntimeAuthProfileAgentDir(agentDir)
-    : undefined;
   const mcpToolAuth = mcpContextBase
     ? {
-        ...(mcpToolAuthAgentDir ? { agentDir: mcpToolAuthAgentDir } : {}),
+        agentDir: resolveRuntimeAuthProfileAgentDir(agentDir),
         store: authStore ?? (await loadScopedAuthStore()),
       }
     : undefined;
@@ -790,14 +758,11 @@ async function prepareCliRunContextWithinReadFence(
       cwd,
       runtimeToolsAllowPolicy,
     });
-  // Keep configured MCP on the bridge even when local Claude retains native
-  // tools for node exec. Exact tool selection remains a separate policy.
   const storeAdmission = params.sessionManager
     ? undefined
     : (params.admittedRunContext ?? params.preparedRunAdmission)?.operationalRunInstance;
   await using loopbackBundleMcp =
     mcpLoopbackRuntime &&
-    mcpContextBase &&
     (bridgeConfiguredMcp ||
       params.cliToolAvailability !== undefined ||
       shouldMaterializeRuntimePolicy ||
@@ -814,6 +779,10 @@ async function prepareCliRunContextWithinReadFence(
         })
       : undefined;
   params.assertCurrent?.();
+  const scopedMcpTools = {
+    ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
+    ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
+  };
   const mcpProjection = mcpContextBase
     ? await mcp.prepareCliMcpToolProjection(params, {
         agentId: workspaceResolution.agentId,
@@ -825,10 +794,9 @@ async function prepareCliRunContextWithinReadFence(
         policyAgentId,
         scope: {
           cfg: runConfig,
-          ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
-          ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
-          ...(mcpToolAuth ? { authProfileStore: mcpToolAuth.store } : {}),
-          ...(mcpToolAuth?.agentDir ? { authProfileStoreAgentDir: mcpToolAuth.agentDir } : {}),
+          ...scopedMcpTools,
+          authProfileStore: mcpToolAuth?.store,
+          authProfileStoreAgentDir: mcpToolAuth?.agentDir,
         },
         forGrant: turnAudience.forGrant,
         resolvePolicyTools: resolveMcpLoopbackPolicyTools,
@@ -842,7 +810,6 @@ async function prepareCliRunContextWithinReadFence(
     resolveNativeMcpCapabilityProfile,
   );
   params.assertCurrent?.();
-  // The CLI runner mints its grant from these names: a tool the grant refuses is not authority.
   const hookFilteredProjectedTools = applyEmbeddedAttemptToolsAllow(
     mcpProjection.tools.filter((tool) => !isAgentToolRunPolicyDenied(tool)),
     promptBuildToolsAllow,
@@ -865,7 +832,7 @@ async function prepareCliRunContextWithinReadFence(
     params = {
       ...params,
       cliToolAvailability: {
-        native: params.cliToolAvailability?.native ?? [], // empty or operator-managed
+        native: params.cliToolAvailability?.native ?? [],
         openClaw: hookFilteredProjectedTools.flatMap(toolPolicyNames),
       },
     };
@@ -879,14 +846,13 @@ async function prepareCliRunContextWithinReadFence(
     hookFilteredProjectedTools,
     params.cliToolAvailability?.openClaw,
   );
-  // Mirror the embedded runner's bootstrap routing for backends that transport
-  // OpenClaw's system prompt, using the final native or mediated file access.
   params = withCliToolSearch(params, backendResolved.nativeToolSearch);
+  const projectedToolNames = projectedTools.map((tool) => tool.name);
   const hasBootstrapFileAccess = resolveCliBootstrapFileAccess({
     backend: backendResolved,
     params,
     managedNativeTools,
-    projectedToolNames: projectedTools.map((tool) => tool.name),
+    projectedToolNames,
   });
   const bootstrapRouting =
     skipsTurnPrefix || !canTransportSystemPrompt(backendResolved.config)
@@ -933,12 +899,15 @@ async function prepareCliRunContextWithinReadFence(
     : nodeSkillWorkshop
       ? [nodeSkillWorkshop]
       : [];
+  const promptToolNames = bundleMcpEnabled
+    ? projectedToolNames
+    : promptTools.map((tool) => tool.name);
   const cliMcpSchemaHash =
     bundleMcpEnabled &&
     !nodeExec &&
     canEnforceExactToolAvailability &&
     backendResolved.id !== "claude-cli" &&
-    (params.cliMcpStartup || promptTools.some(({ name }) => name === "sessions_spawn"))
+    (params.cliMcpStartup || promptToolNames.includes("sessions_spawn"))
       ? hashCliSessionText(JSON.stringify(buildMcpToolSchema(promptTools)))
       : undefined;
   if (params.cliMcpStartup && params.cliMcpStartup.schemaHash !== cliMcpSchemaHash) {
@@ -947,14 +916,12 @@ async function prepareCliRunContextWithinReadFence(
     );
   }
   const toolAuthorityFingerprint = params.toolAuthorityFingerprint;
-  // The MCP grant below needs admitted params. Authorized enrichment itself runs after the
-  // session continuity decision so it can report that decision for this same turn.
   if (promptBuildHookRunner && toolAuthorityFingerprint) {
     params = await admitCliRunParams(params, workspaceResolution.agentId);
   }
   params.assertCurrent?.();
-  const messageToolAvailable = promptTools.some(
-    (tool) => normalizeToolPolicyName(tool.name) === "message",
+  const messageToolAvailable = promptToolNames.some(
+    (name) => normalizeToolPolicyName(name) === "message",
   );
   const resultContentSourceByToolName = new Map(
     promptTools.flatMap((tool) =>
@@ -970,17 +937,15 @@ async function prepareCliRunContextWithinReadFence(
     tools: projectedTools,
     promptBuildRestrictsTools,
     hostOwnedTools,
-    nativeAuthorityAllowed: !skipsTurnPrefix && !nodeClaudePlacement,
+    nativeAuthorityAllowed: localTurnPrefix,
     projectNativeToolAuthority: backendResolved.projectNativeToolAuthority,
   });
-  // The grant and continuation carry operation IDs. The CLI itself enables the
-  // model-facing MCP names, which need not match those IDs for a grouped tool.
   if (params.cliToolAvailability && projectedTools.some((tool) => boundToolOperations(tool))) {
     params = {
       ...params,
       cliToolAvailability: {
         ...params.cliToolAvailability,
-        openClaw: projectedTools.map((tool) => tool.name),
+        openClaw: projectedToolNames,
       },
     };
   }
@@ -993,8 +958,6 @@ async function prepareCliRunContextWithinReadFence(
     bootstrapTruncationNotice,
     contextFiles,
   });
-  // A retired live child takes its bearer with it. Mint from this turn's original
-  // projection and request scope, with a separate capture and on-disk overlay per child.
   const prepareProcessGrant = async (
     runtime: NonNullable<typeof mcpLoopbackRuntime>,
     projection: NonNullable<typeof mcpGrant>,
@@ -1009,9 +972,8 @@ async function prepareCliRunContextWithinReadFence(
         runtimeOwnerToken: runtime.ownerToken,
         bindQuestionAnswerAuthority: (assertActive) =>
           bindQuestionAnswerAuthorityForSession(projection.context.sessionKey, assertActive),
-        ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
-        ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
-        ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
+        ...scopedMcpTools,
+        toolAuth: mcpToolAuth,
         observeMemoryImport: memoryScribe?.observe,
         turnAudience: mcpProjection.grantAudience,
       },
@@ -1034,6 +996,11 @@ async function prepareCliRunContextWithinReadFence(
     };
     let activeToken = mcpClientGrant.token;
     let activeCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
+    const captureNativeAuthority = (names: readonly string[] | null) => {
+      if (!activeCapture || !activeCapture.captureNativeToolAuthority(names)) {
+        throw new Error("Native tool authority capture is no longer active.");
+      }
+    };
     const mcpClientGrantCapture = {
       transportToken: mcpClientGrant.token,
       adoptProcessToken: (processToken: string) => {
@@ -1084,9 +1051,7 @@ async function prepareCliRunContextWithinReadFence(
             captureNativeTools: (tools: unknown) => {
               params.assertCurrent?.();
               params.abortSignal?.throwIfAborted();
-              if (!activeCapture || !activeCapture.captureNativeToolAuthority(null)) {
-                throw new Error("Native tool authority capture is no longer active.");
-              }
+              captureNativeAuthority(null);
               if (
                 !Array.isArray(tools) ||
                 !tools.every((name): name is string => typeof name === "string")
@@ -1100,12 +1065,10 @@ async function prepareCliRunContextWithinReadFence(
                 selected ? tools.filter((name) => selected.includes(name)) : tools,
               );
               assertNativeCronCreatorCapabilities(capabilities);
-              const allowed = resolveCliNativeWebSearchEnabled(params, backendResolved)
+              const allowed = nativeWebSearchEnabled
                 ? capabilities
                 : capabilities.filter((name) => name !== "web_search");
-              if (!activeCapture.captureNativeToolAuthority(allowed)) {
-                throw new Error("Native tool authority capture is no longer active.");
-              }
+              captureNativeAuthority(allowed);
             },
           }
         : {}),
@@ -1137,30 +1100,24 @@ async function prepareCliRunContextWithinReadFence(
           deferTools: Boolean(params.cliToolAvailability?.discovery?.length),
         })
       : undefined;
-    const loopbackServerConfig =
-      rawLoopbackServerConfig && backendResolved.bundleMcpMode === "claude-config-file"
-        ? applyClaudeManagedMcpTimeout(rawLoopbackServerConfig)
-        : rawLoopbackServerConfig;
+    const managedLoopback =
+      rawLoopbackServerConfig && backendResolved.bundleMcpMode === "claude-config-file";
+    const loopbackServerConfig = managedLoopback
+      ? applyClaudeManagedMcpTimeout(rawLoopbackServerConfig)
+      : rawLoopbackServerConfig;
     const exclusiveMcp = exclusiveTools || bridgeConfiguredMcp;
-    const nativeMcpCapabilityProfile = await resolveNativeMcpCapabilityProfile();
     const preparedBackend = await prepareCliBundleMcpConfig({
       enabled: bundleMcpEnabled || systemAgentMcpConfig !== undefined,
       mode: backendResolved.bundleMcpMode,
       backend: backendResolved.config,
       workspaceDir,
       config: params.config,
-      // The bridged catalog already applies configured-server overrides.
       toolOverrides:
         exclusiveMcp && !systemAgentMcpConfig
           ? { ...params.toolOverrides, mcpServers: undefined, mcpToolsDeny: undefined }
           : params.toolOverrides,
       agentDir,
-      // Bridged and restricted runs exclude native servers outside their catalog.
-      ...(systemAgentMcpConfig
-        ? { exclusiveConfig: systemAgentMcpConfig }
-        : exclusiveMcp && loopbackServerConfig
-          ? { exclusiveConfig: loopbackServerConfig }
-          : {}),
+      exclusiveConfig: systemAgentMcpConfig ?? (exclusiveMcp ? loopbackServerConfig : undefined),
       additionalConfig: exclusiveMcp ? undefined : loopbackServerConfig,
       env: mcpClientGrantCapture
         ? {
@@ -1175,7 +1132,7 @@ async function prepareCliRunContextWithinReadFence(
               storeAdmission,
               sessionId: params.sessionId,
               sessionKey: params.sessionKey,
-              capabilityProfile: nativeMcpCapabilityProfile,
+              capabilityProfile: await resolveNativeMcpCapabilityProfile(),
               runtimeToolsAllow: runtimeToolsAllowPolicy,
             }
           : undefined,
@@ -1194,8 +1151,6 @@ async function prepareCliRunContextWithinReadFence(
       executionMode,
       toolAvailability: params.cliToolAvailability,
       env: preparedBackend.env,
-      // Bundled owners may project this through a native per-process system-prompt
-      // channel. Keep it private so exact isolated inference does not expand the SDK.
       ...(params.isolatedCompletion
         ? {
             isolatedCompletionCwd: cwd,
@@ -1207,7 +1162,6 @@ async function prepareCliRunContextWithinReadFence(
     } satisfies Parameters<NonNullable<typeof backendResolved.prepareExecution>>[0];
     try {
       params.assertCurrent?.();
-      // Only bundled backends receive this private credential bridge.
       const backendPrepareContext = backendAuthPolicy
         ? { ...prepareExecutionContext, authCredential }
         : prepareExecutionContext;
@@ -1215,8 +1169,6 @@ async function prepareCliRunContextWithinReadFence(
         (await backendResolved.prepareExecution?.(backendPrepareContext)) ?? undefined;
     } catch (error) {
       if (error instanceof CliBackendAuthProfilePreparationError && effectiveAuthProfileId) {
-        // Preserve the selected-profile fact across lazy plugin preparation so
-        // the generic runner can settle it once without backend-owned writes.
         throw new CliAuthProfilePreparationError({
           message: error.message,
           profileId: effectiveAuthProfileId,
@@ -1256,26 +1208,23 @@ async function prepareCliRunContextWithinReadFence(
       authCredential &&
       preparedExecution,
     );
-    const authEpoch = await resolveCliAuthEpoch({
+    const authIdentity = {
       provider: params.provider,
       agentDir,
       authProfileId: effectiveAuthProfileId,
       skipLocalCredential: skipLocalCredentialEpoch,
-    });
+    };
+    const authEpoch = await resolveCliAuthEpoch(authIdentity);
     const authBindingFingerprint = params.onSuccessfulAuthBinding
       ? await resolveCliAuthBindingFingerprint({
-          provider: params.provider,
+          ...authIdentity,
           config: runConfig,
-          agentDir,
-          ...(effectiveAuthProfileId ? { authProfileId: effectiveAuthProfileId } : {}),
-          ...(resolvedProfileAuth ? { resolvedAuth: resolvedProfileAuth } : {}),
-          ...(skipLocalCredentialEpoch ? { skipLocalCredential: true } : {}),
+          resolvedAuth: resolvedProfileAuth,
         })
       : undefined;
     const prepareNativeSkills = async () => {
-      // Exact Claude execution strips native plugins; keep those skills in the host prompt.
       const plugin =
-        skipsTurnPrefix || nodeClaudePlacement || params.cliToolAvailability !== undefined
+        !localTurnPrefix || params.cliToolAvailability !== undefined
           ? { args: [], cleanup: async () => {} }
           : await prepareClaudeCliSkillsPlugin({
               backendId: backendResolved.id,
@@ -1300,30 +1249,13 @@ async function prepareCliRunContextWithinReadFence(
     };
     let nativeSkills = await prepareNativeSkills();
     const claudeSkillsPlugin = nativeSkills.plugin;
-    const preparedCleanup = sequenceCliCleanups(
-      preparedBackendCleanup || claudeSkillsPlugin.args.length > 0
-        ? async () => {
-            if (!nativeSkills.claimed) {
-              await nativeSkills.plugin.cleanup();
-            }
-          }
-        : undefined,
-      preparedBackendCleanup,
-    );
-    cleanupPreparedResources = preparedCleanup;
-    const preparedBackendEnv =
-      preparedExecution?.env && Object.keys(preparedExecution.env).length > 0
-        ? { ...preparedBackend.env, ...preparedExecution.env }
-        : preparedBackend.env;
-    const preparedBackendBeforeExecution =
-      preparedBackend.beforeExecution || preparedExecution?.beforeExecution
-        ? async () => {
-            await preparedBackend.beforeExecution?.();
-            await preparedExecution?.beforeExecution?.();
-          }
-        : undefined;
+    cleanupPreparedResources = sequenceCliCleanups(async () => {
+      if (!nativeSkills.claimed) {
+        await nativeSkills.plugin.cleanup();
+      }
+    }, preparedBackendCleanup);
     const { liveSession: _liveSession, ...processPerTurnBackend } = preparedBackend.backend;
-    const preparedBackendFinal = {
+    const preparedBackendFinal: PreparedCliRunContext["preparedBackend"] = {
       ...preparedBackend,
       ...(backendAuthPolicy &&
       effectiveAuthProfileId &&
@@ -1336,110 +1268,97 @@ async function prepareCliRunContextWithinReadFence(
           ? processPerTurnBackend
           : preparedBackend.backend,
       ...(preparedExecution?.clearEnv ? { resetEnv: preparedExecution.clearEnv } : {}),
-      ...(preparedBackendEnv ? { env: preparedBackendEnv } : {}),
-      ...(preparedBackendBeforeExecution
-        ? { beforeExecution: preparedBackendBeforeExecution }
-        : {}),
-      ...(nativeSkills.claim ? { claimLiveSessionResources: nativeSkills.claim } : {}),
-      ...(preparedExecution?.secretInput ? { secretInput: preparedExecution.secretInput } : {}),
-      ...(mcpClientGrantCapture ? { mcpClientGrantCapture } : {}),
-      ...(preparedCleanup ? { cleanup: preparedCleanup } : {}),
+      backendPreparedEnv: preparedExecution?.env,
+      claimLiveSessionResources: nativeSkills.claim,
+      secretInput: preparedExecution?.secretInput,
+      mcpClientGrantCapture,
+      cleanup: cleanupPreparedResources,
     };
+    if (preparedExecution?.env && Object.keys(preparedExecution.env).length > 0) {
+      preparedBackendFinal.env = { ...preparedBackend.env, ...preparedExecution.env };
+    }
+    if (preparedBackend.beforeExecution || preparedExecution?.beforeExecution) {
+      preparedBackendFinal.beforeExecution = async () => {
+        await preparedBackend.beforeExecution?.();
+        await preparedExecution?.beforeExecution?.();
+      };
+    }
     const executionTarget = resolveCliExecutionTarget({
       params,
       backendId: backendResolved.id,
       execute: preparedExecution?.execute,
     });
-    // These tools follow the turn's client (Control UI caps, gateway task delivery), so
-    // subagent-completion and channel turns drop them. Their flips still change the system
-    // prompt, which restarts a warm process, and a resumed CLI lists the current tools; only
-    // the native session and its context must survive.
-    const sessionPromptToolNames = promptTools
-      .map((tool) => tool.name)
-      .filter((name) => !CALLER_SURFACE_TOOL_NAMES.has(name))
-      .toSorted();
     const promptToolNamesHash = bundleMcpEnabled
-      ? hashCliSessionText(JSON.stringify(sessionPromptToolNames))
+      ? hashCliSessionText(
+          JSON.stringify(
+            promptToolNames.filter((name) => !CALLER_SURFACE_TOOL_NAMES.has(name)).toSorted(),
+          ),
+        )
       : undefined;
-    // `sessionMode: none` may still use a live transport in-process, but neither a
-    // returned nor previously stored id is authority for cross-process continuity.
-    const ignoreCliSessionCandidate = preparedBackendFinal.backend.sessionMode === "none";
-    // Native controls target the already-owned transcript without rebuilding its turn-time MCP
-    // topology. Re-validating that topology here would discard the session being compacted.
-    const controlOperationCliSessionId = isControlOperation
-      ? params.cliSessionBinding?.sessionId?.trim() || params.cliSessionId?.trim()
-      : undefined;
-    const reusableCliSessionCandidate: CliReusableSession = ignoreCliSessionCandidate
-      ? { mode: "none" }
-      : controlOperationCliSessionId
-        ? { mode: "reuse", sessionId: controlOperationCliSessionId }
-        : params.cliSessionBinding
-          ? resolveCliSessionReuse({
-              binding: params.cliSessionBinding,
-              authProfileId: effectiveAuthProfileId,
-              authEpoch,
-              authEpochVersion: CLI_AUTH_EPOCH_VERSION,
-              extraSystemPromptHash,
-              messageToolPolicyHash,
-              promptToolNamesHash,
-              cwdHash,
-              mcpConfigHash: preparedBackendFinal.mcpConfigHash,
-              mcpResumeHash: preparedBackendFinal.mcpResumeHash,
-            })
-          : params.cliSessionId
-            ? { mode: "reuse", sessionId: params.cliSessionId }
-            : { mode: "none" };
-    const backendReusableCliSession: CliReusableSession =
-      reusableCliSessionCandidate.mode === "reuse-with-drift" &&
-      !canTransportSystemPrompt(preparedBackendFinal.backend)
-        ? { mode: "invalidate", invalidatedReason: "system-prompt" }
-        : reusableCliSessionCandidate;
-    const candidateClaudeCliSessionId =
-      resolveCliSessionId(backendReusableCliSession)?.trim() || undefined;
-    // Control operations must keep the exact native session they were asked to mutate.
-    // Ordinary-turn transcript recovery must not turn `/compact` into a fresh session.
-    const hasClaudeCliCandidate =
-      !isControlOperation &&
-      !nodeClaudePlacement &&
-      candidateClaudeCliSessionId !== undefined &&
-      isClaudeCliBackendId(params.provider);
-    const claudeCliTranscriptMissing =
-      hasClaudeCliCandidate &&
-      !(await claudeCliSessionTranscriptHasContent({
-        sessionId: candidateClaudeCliSessionId,
-        workspaceDir: cwd,
-      }));
-    const managedClaudeLiveSessionGeneration =
-      claudeCliTranscriptMissing &&
-      backendResolved.id === "claude-cli" &&
-      "liveSession" in preparedBackendFinal.backend &&
-      preparedBackendFinal.backend.liveSession === "claude-stdio" &&
-      preparedBackendFinal.backend.output === "jsonl" &&
-      preparedBackendFinal.backend.input === "stdin" &&
-      getCliLiveSessionGeneration({
-        backendId: backendResolved.id,
-        agentId: workspaceResolution.agentId,
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-      });
-    const hasManagedClaudeLiveSession = Boolean(managedClaudeLiveSessionGeneration);
-    const claudeCliTranscriptOrphanedToolUse =
-      hasClaudeCliCandidate &&
-      !claudeCliTranscriptMissing &&
-      (await claudeCliSessionTranscriptHasOrphanedToolUse({
-        sessionId: candidateClaudeCliSessionId,
-        workspaceDir: cwd,
-        throughCheckpointId: params.forkCliSessionOnResume ? params.cliSessionResumeAt : undefined,
-      }));
-    const claudeCliInvalidatedReason: "missing-transcript" | "orphaned-tool-use" | undefined =
-      claudeCliTranscriptMissing && !hasManagedClaudeLiveSession
-        ? "missing-transcript"
-        : claudeCliTranscriptOrphanedToolUse
-          ? "orphaned-tool-use"
-          : undefined;
-    const reusableCliSession: CliReusableSession = claudeCliInvalidatedReason
-      ? { mode: "invalidate", invalidatedReason: claudeCliInvalidatedReason }
-      : backendReusableCliSession;
+    const backend = preparedBackendFinal.backend;
+    const ignoreCliSessionCandidate = backend.sessionMode === "none";
+    let reusableCliSession: CliReusableSession = { mode: "none" };
+    if (!ignoreCliSessionCandidate) {
+      const binding = params.cliSessionBinding;
+      const controlSessionId = isControlOperation
+        ? binding?.sessionId?.trim() || params.cliSessionId?.trim()
+        : undefined;
+      if (controlSessionId) {
+        reusableCliSession = { mode: "reuse", sessionId: controlSessionId };
+      } else if (binding) {
+        reusableCliSession = resolveCliSessionReuse({
+          binding,
+          authProfileId: effectiveAuthProfileId,
+          authEpoch,
+          authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+          extraSystemPromptHash,
+          messageToolPolicyHash,
+          promptToolNamesHash,
+          cwdHash,
+          mcpConfigHash: preparedBackendFinal.mcpConfigHash,
+          mcpResumeHash: preparedBackendFinal.mcpResumeHash,
+        });
+        if (reusableCliSession.mode === "reuse-with-drift" && !canTransportSystemPrompt(backend)) {
+          reusableCliSession = { mode: "invalidate", invalidatedReason: "system-prompt" };
+        }
+      } else if (params.cliSessionId) {
+        reusableCliSession = { mode: "reuse", sessionId: params.cliSessionId };
+      }
+    }
+    const candidateId = resolveCliSessionId(reusableCliSession)?.trim();
+    let managedClaudeLiveSessionGeneration: string | undefined;
+    if (candidateId && localClaude && !isControlOperation) {
+      const transcript = { sessionId: candidateId, workspaceDir: cwd };
+      if (await claudeCliSessionTranscriptHasContent(transcript)) {
+        if (
+          await claudeCliSessionTranscriptHasOrphanedToolUse({
+            ...transcript,
+            throughCheckpointId: params.forkCliSessionOnResume
+              ? params.cliSessionResumeAt
+              : undefined,
+          })
+        ) {
+          reusableCliSession = { mode: "invalidate", invalidatedReason: "orphaned-tool-use" };
+        }
+      } else {
+        if (
+          backendResolved.id === "claude-cli" &&
+          backend.liveSession === "claude-stdio" &&
+          backend.output === "jsonl" &&
+          backend.input === "stdin"
+        ) {
+          managedClaudeLiveSessionGeneration = getCliLiveSessionGeneration({
+            backendId: backendResolved.id,
+            agentId: workspaceResolution.agentId,
+            sessionId: params.sessionId,
+            sessionKey: params.sessionKey,
+          });
+        }
+        if (!managedClaudeLiveSessionGeneration) {
+          reusableCliSession = { mode: "invalidate", invalidatedReason: "missing-transcript" };
+        }
+      }
+    }
     const reusableCliSessionId = resolveCliSessionId(reusableCliSession);
     const invalidatedReason =
       reusableCliSession.mode === "invalidate" ? reusableCliSession.invalidatedReason : undefined;
@@ -1516,7 +1435,7 @@ async function prepareCliRunContextWithinReadFence(
           openClawMcpToolNames: systemAgentMcpConfig
             ? ["openclaw"]
             : bundleMcpEnabled
-              ? projectedTools.map((tool) => tool.name)
+              ? projectedToolNames
               : [],
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;
@@ -1532,38 +1451,45 @@ async function prepareCliRunContextWithinReadFence(
     if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
       throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }
-    // Saved history replays unless another account already ran this session. Caller-owned
-    // memory cannot authorize durable history; a session-less backend's only continuity is
-    // the session transcript, and its raw-reseed opt-in still decides delivery.
     const rawTranscriptReseedReason = !(params.sessionManager || cliHistoryAdmission?.target)
       ? "auth-unknown"
       : reusableCliSessionId
         ? "session-expired"
         : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
-    const sessionPromptContext =
-      skipsTurnPreparation || params.isolatedCompletion
-        ? undefined
-        : await loadCliSessionPromptContext({
-            ...params,
-            allowRawTranscriptReseed,
-            rawTranscriptReseedReason,
-            nativeSessionId: reusableCliSessionId,
-            forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
-            liveForkRequester: cliHistoryAdmission?.liveForkRequester,
-            recoverForkImages:
-              Boolean(forkSource) &&
-              !reusableCliSessionId &&
-              !cliHistoryAdmission?.forkRequesterUserEntryId &&
-              executionTarget.kind === "plugin",
-            forkImageInput:
-              (params.forkCliSessionOnResume ||
-                (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
-              executionTarget.kind === "plugin"
-                ? { workspaceDir, config: runConfig }
-                : undefined,
-            tools: promptTools,
-          });
-    // Fresh native sessions receive only account-owned history via stdin.
+    const privateContext = executionTarget.kind === "plugin";
+    const includeTurnContext = !skipsTurnPreparation && !params.isolatedCompletion;
+    const sessionPromptContext = includeTurnContext
+      ? await loadCliSessionPromptContext({
+          ...params,
+          allowRawTranscriptReseed,
+          // Claude only; a context engine owns its own selection.
+          switchRoute:
+            isClaudeCli &&
+            (params.contextEngineLogicalTurnLease?.engine.info.id ??
+              runConfig.plugins?.slots?.contextEngine ??
+              "legacy") === "legacy"
+              ? `${params.provider}/${modelId}`
+              : undefined,
+          contextTokens: contextWindowInfo.tokens,
+          config: runConfig,
+          rawTranscriptReseedReason,
+          nativeSessionId: reusableCliSessionId,
+          forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
+          liveForkRequester: cliHistoryAdmission?.liveForkRequester,
+          recoverForkImages:
+            Boolean(forkSource) &&
+            !reusableCliSessionId &&
+            !cliHistoryAdmission?.forkRequesterUserEntryId &&
+            privateContext,
+          forkImageInput:
+            (params.forkCliSessionOnResume ||
+              (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
+            privateContext
+              ? { workspaceDir, config: runConfig }
+              : undefined,
+          tools: promptTools,
+        })
+      : undefined;
     const shouldPrepareOpenClawHistoryPrompt =
       !skipsTurnPreparation && (!reusableCliSessionId || allowRawTranscriptReseed);
     const authorizedPromptBuildResult = await runCliAuthorizedPromptBuild({
@@ -1574,7 +1500,7 @@ async function prepareCliRunContextWithinReadFence(
       projectMemoryBudget,
       messages: async () =>
         (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
-      activeToolNames: promptTools.map((tool) => tool.name),
+      activeToolNames: promptToolNames,
       invalidatedReason,
       nativeSessionId: reusableCliSessionId,
       history: {
@@ -1586,13 +1512,9 @@ async function prepareCliRunContextWithinReadFence(
       },
     });
     params.assertCurrent?.();
-    const effectiveReplyGuidance =
-      skipsTurnPreparation || params.isolatedCompletion
-        ? undefined
-        : buildCliVisibleReplyGuidance(params, {
-            messageToolAvailable,
-            requireExplicitMessageTarget,
-          });
+    const effectiveReplyGuidance = includeTurnContext
+      ? buildCliVisibleReplyGuidance(params, { messageToolAvailable, requireExplicitMessageTarget })
+      : undefined;
     const finalizedTranscriptPrompt =
       (params.finalizePromptForResolvedTools ||
         sessionPromptContext?.durableContext ||
@@ -1607,17 +1529,15 @@ async function prepareCliRunContextWithinReadFence(
     let preparedPrompt = prepareCliToolResolvedPrompt(params, messageToolAvailable, preparedSkills);
     let historyPromptCurrentTurn = preparedPrompt;
     if (skipsTurnPreparation && !skipsSystemPromptBuild) {
-      // A control operation resumes the session's native transcript: its system prompt leaves
-      // out the facts the session's turns moved into their messages, as theirs does.
       systemPrompt =
         splitCliRuntimeFacts(systemPrompt, {
           backendId: backendResolved.id,
-          privateContext: executionTarget.kind === "plugin",
+          privateContext,
         })?.remainingPrompt ?? systemPrompt;
     } else if (!skipsTurnPreparation) {
       const current = buildCliCurrentPrompt(params, reusableCliSession, {
         ...sessionPromptContext,
-        privateContext: executionTarget.kind === "plugin",
+        privateContext,
       });
       ({
         prompt: preparedPrompt,
@@ -1625,11 +1545,11 @@ async function prepareCliRunContextWithinReadFence(
         promptContext,
         promptForHooks,
       } = await prepareCliTurnPromptContext({
-        configuredTimezone: params.config?.agents?.defaults?.userTimezone,
+        configuredTimezone: runConfig.agents?.defaults?.userTimezone,
         userMessage: params.userTurnTranscriptRecorder?.message,
         prompt: preparedPrompt,
         systemPrompt,
-        privateContext: executionTarget.kind === "plugin",
+        privateContext,
         backendId: backendResolved.id,
         runtimeFactsInTurn: params.runtimeFactsInTurn,
         deliveryGuidance: effectiveReplyGuidance,
@@ -1641,14 +1561,13 @@ async function prepareCliRunContextWithinReadFence(
           authorizedPromptBuildResult?.prependContext,
         ],
         requesterProfileId: operatorAuthority?.profileId,
-        capabilityToolNames: new Set(promptTools.map((tool) => tool.name)),
+        capabilityToolNames: new Set(promptToolNames),
         sessionKey: params.sessionKey,
         agentId: sessionAgentId,
-        backend: preparedBackendFinal.backend,
+        backend,
         isNewSession:
           !reusableCliSessionId?.trim() || reusableCliSession.mode === "reuse-with-drift",
         thinkLevel: params.thinkLevel,
-        // Operator-kept orchestration tools that survived every later native-tool cap.
         nativeDelegationTools: keptManagedNativeTools(managedNativeTools, params, backendResolved),
         runtimeContextFragments: extraPrompt.turn
           ? [
@@ -1664,7 +1583,9 @@ async function prepareCliRunContextWithinReadFence(
       const preferResumableText =
         params.currentInboundEventKind === "room_event" && Boolean(reusableCliSessionId);
       historyPromptCurrentTurn = current.renderPrompt(preparedPrompt);
-      preparedPrompt = current.renderPrompt(preparedPrompt, preferResumableText);
+      preparedPrompt = preferResumableText
+        ? current.renderPrompt(preparedPrompt, true)
+        : historyPromptCurrentTurn;
       if (promptForHooks !== undefined) {
         promptForHooks = current.renderPrompt(promptForHooks, preferResumableText);
       }
@@ -1714,8 +1635,68 @@ async function prepareCliRunContextWithinReadFence(
           .join("\n\n").length,
       },
     });
-    const buildPreparedContext = (preparedParams: PreparedCliRunContext["params"]) => ({
+    let preparedEngine: Awaited<ReturnType<typeof prepareCliContextEngine>> | undefined;
+    let contextEngine: PreparedCliRunContext["contextEngine"];
+    if (!skipsTurnPreparation) {
+      const host = buildGenericCliContextEngineHostSupport({
+        backendId: backendResolved.id,
+        capabilities: backendResolved.contextEngineHostCapabilities,
+      });
+      preparedEngine = await prepareCliContextEngine({
+        run: params,
+        config: runConfig,
+        agentDir: resolveAgentDir(runConfig, sessionAgentId),
+        workspaceDir,
+        host,
+      });
+      cleanupPreparedResources = sequenceCliCleanups(
+        preparedEngine.cleanup,
+        cleanupPreparedResources,
+      );
+      if (preparedEngine.engine.info.id !== "legacy") {
+        contextEngine = preparedEngine.engine;
+        assertContextEngineHostSupport({ contextEngine, operation: "agent-run", host });
+      }
+    }
+    const hadSessionFile = !skipsTurnPreparation && (await hasCliSessionTranscript(params));
+    const preparedParams = await admitCliRunParams(
+      {
+        ...params,
+        config: runConfig,
+        prompt: preparedPrompt,
+        imagePrompt: params.imagePrompt ?? params.prompt,
+        transcriptPrompt: finalizedTranscriptPrompt,
+        ...(requireExplicitMessageTarget ? { requireExplicitMessageTarget: true } : {}),
+      },
+      workspaceResolution.agentId,
+    );
+    grant?.bindMcpClientGrantAdmission(
+      preparedParams.admittedRunContext,
+      preparedSkills.skillsSnapshot,
+    );
+    if (!isControlOperation) {
+      recordAdmittedModelRoutingDecision({
+        admittedRunContext: preparedParams.admittedRunContext,
+        abortSignal: preparedParams.abortSignal,
+        requestedProvider:
+          params.modelRoutingProvenance?.requestedProvider ??
+          params.modelProvider ??
+          params.provider,
+        requestedModel: params.modelRoutingProvenance?.requestedModel ?? params.model ?? "default",
+        selectedProvider: params.modelProvider ?? params.provider,
+        selectedModel: normalizedModel,
+        selectionMode: requestedAuthProfileId ? "explicit" : "automatic",
+        credentialProfileId: effectiveAuthProfileId,
+        fallbackSelected: params.modelRoutingProvenance?.stage === "fallback",
+        fallbackReason: params.modelRoutingProvenance?.fallbackReason,
+      });
+    }
+    const contextHandoff = shouldPrepareOpenClawHistoryPrompt
+      ? sessionPromptContext?.contextHandoff
+      : undefined;
+    const prepared: PreparedCliRunContext = {
       params: preparedParams,
+      ...(contextHandoff && { contextHandoff }),
       memoryScribe,
       bindQuestionAnswerAuthority,
       sessionEventSourcePolicy,
@@ -1728,7 +1709,6 @@ async function prepareCliRunContextWithinReadFence(
       cwd,
       backendResolved,
       hostOwnedTools,
-      // Materialized reads use the sandbox path map to credit the original installation.
       mcpSkillReadContext: preparedSkills.usagePaths
         ? { skillUsagePaths: preparedSkills.usagePaths }
         : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },
@@ -1778,11 +1758,7 @@ async function prepareCliRunContextWithinReadFence(
             }),
           }
         : {}),
-      ...(loopbackServerConfig &&
-      !systemAgentMcpConfig &&
-      backendResolved.bundleMcpMode === "claude-config-file"
-        ? { managedMcpToolTimeoutMs: CLAUDE_MANAGED_MCP_TIMEOUT_MS }
-        : {}),
+      ...(managedLoopback ? { managedMcpToolTimeoutMs: CLAUDE_MANAGED_MCP_TIMEOUT_MS } : {}),
       executionTarget,
       ...(pluginExecutionConsumer ? { pluginExecutionConsumer } : {}),
       reusableCliSession,
@@ -1814,96 +1790,28 @@ async function prepareCliRunContextWithinReadFence(
       ...(resultContentSourceByToolName.size > 0 ? { resultContentSourceByToolName } : {}),
       cwdHash,
       ...(bundleMcpEnabled ? { mcpDeliveryCapture: true as const } : {}),
-    });
-    const admitFinalParams = async () => {
-      const preparedParams = await admitCliRunParams(
-        {
-          ...params,
-          config: runConfig,
-          prompt: preparedPrompt,
-          // History and runtime context may mention images already delivered to the native session.
-          imagePrompt: params.imagePrompt ?? params.prompt,
-          transcriptPrompt: finalizedTranscriptPrompt,
-          ...(requireExplicitMessageTarget ? { requireExplicitMessageTarget: true } : {}),
-        },
-        workspaceResolution.agentId,
-      );
-      grant?.bindMcpClientGrantAdmission(
-        preparedParams.admittedRunContext,
-        preparedSkills.skillsSnapshot,
-      );
-      if (!isControlOperation) {
-        recordAdmittedModelRoutingDecision({
-          admittedRunContext: preparedParams.admittedRunContext,
-          abortSignal: preparedParams.abortSignal,
-          requestedProvider:
-            params.modelRoutingProvenance?.requestedProvider ??
-            params.modelProvider ??
-            params.provider,
-          requestedModel:
-            params.modelRoutingProvenance?.requestedModel ?? params.model ?? "default",
-          selectedProvider: params.modelProvider ?? params.provider,
-          selectedModel: normalizedModel,
-          selectionMode: requestedAuthProfileId ? "explicit" : "automatic",
-          credentialProfileId: effectiveAuthProfileId,
-          fallbackSelected: params.modelRoutingProvenance?.stage === "fallback",
-          fallbackReason: params.modelRoutingProvenance?.fallbackReason,
-        });
-      }
-      return preparedParams;
-    };
-    if (skipsTurnPreparation) {
-      const preparedParams = await admitFinalParams();
-      return finishPreparation({ ...buildPreparedContext(preparedParams), hadSessionFile: false });
-    }
-    // Context remains session-owned. Trusted helper runs may borrow a different
-    // agentDir only for model/auth execution.
-    const contextEngineAgentDir = resolveAgentDir(runConfig, sessionAgentId);
-    const contextEngineHostSupport = buildGenericCliContextEngineHostSupport({
-      backendId: backendResolved.id,
-      capabilities: backendResolved.contextEngineHostCapabilities,
-    });
-    const preparedContextEngine = await prepareCliContextEngine({
-      run: params,
-      config: runConfig,
-      agentDir: contextEngineAgentDir,
-      workspaceDir,
-      host: contextEngineHostSupport,
-    });
-    if (preparedContextEngine.cleanup) {
-      cleanupPreparedResources = sequenceCliCleanups(
-        preparedContextEngine.cleanup,
-        cleanupPreparedResources,
-      );
-      preparedBackendFinal.cleanup = cleanupPreparedResources;
-    }
-    const contextEngine =
-      preparedContextEngine.engine.info.id !== "legacy" ? preparedContextEngine.engine : undefined;
-    if (contextEngine) {
-      assertContextEngineHostSupport({
-        contextEngine,
-        operation: "agent-run",
-        host: contextEngineHostSupport,
-      });
-    }
-    const hadSessionFile = await hasCliSessionTranscript(params);
-    const preparedParams = await admitFinalParams();
-    return finishPreparation({
-      ...buildPreparedContext(preparedParams),
-      ...(managedClaudeLiveSessionGeneration
-        ? { requiredClaudeLiveSessionGeneration: managedClaudeLiveSessionGeneration }
-        : {}),
       hadSessionFile,
-      contextEngine,
-      deferContextEngineDisposalUntil: preparedContextEngine.deferDisposalUntil,
-      contextEngineTurnPrompt: params.transcriptPrompt ?? params.prompt,
-      ...(promptContext ? { promptContext } : {}),
-      ...(promptForHooks !== undefined ? { promptForHooks } : {}),
-      ...(nodeSkillWorkshop ? { nodeSkillWorkshop } : {}),
-      ...historyInput,
-    });
+      ...(preparedEngine
+        ? {
+            contextEngine,
+            deferContextEngineDisposalUntil: preparedEngine.deferDisposalUntil,
+            contextEngineTurnPrompt: params.transcriptPrompt ?? params.prompt,
+            ...(managedClaudeLiveSessionGeneration
+              ? { requiredClaudeLiveSessionGeneration: managedClaudeLiveSessionGeneration }
+              : {}),
+            ...(promptContext ? { promptContext } : {}),
+            ...(promptForHooks !== undefined ? { promptForHooks } : {}),
+            ...(nodeSkillWorkshop ? { nodeSkillWorkshop } : {}),
+            ...historyInput,
+          }
+        : {}),
+    };
+    const resources = callerToolAuthorityResources.move();
+    preparedBackendFinal.cleanup = sequenceCliCleanups(cleanupPreparedResources, () =>
+      resources.dispose(),
+    );
+    return prepared;
   } catch (err) {
-    // Keep caller authority alive until the composed preparation cleanup settles.
     return await throwCliPreparationFailure(params, err, cleanupPreparedResources);
   }
 }

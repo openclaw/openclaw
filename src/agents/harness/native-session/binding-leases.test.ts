@@ -108,18 +108,15 @@ describe("native session binding leases", () => {
         lease: { token: "peer-owner", expiresAt: Date.now() + 120_000 },
       });
       const pending = transact((current) => ({ next: current, result: true }));
-      // Observe rejection before advancing timers.
       const settled = pending.catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(1_000);
       vi.setSystemTime(Date.now() + jumpMs);
       if (jumpMs > 0) {
-        // Release only after checking the deadline against the forward wall-clock jump.
         await vi.advanceTimersByTimeAsync(1_000);
         values.set(testKey, { value: "peer" });
         await vi.advanceTimersByTimeAsync(1_000);
         await expect(settled).resolves.toBe(true);
       } else {
-        // A wall-clock deadline would take ~140s; the monotonic budget stays at 70s.
         await vi.advanceTimersByTimeAsync(71_000);
         await expect(pending).rejects.toThrow("Binding lease timed out: binding");
         vi.clearAllTimers();
@@ -354,7 +351,6 @@ describe("native session binding leases", () => {
         },
       }));
       const apply = vi.fn(() => bindingMutation("late write"));
-      // Start outside the lease's async context, after its first fence.
       const outcome = mutationGate.observe(transact(apply));
       const failure = new SqliteWorkerError("settlement outcome unknown", "outcome-unknown");
       try {

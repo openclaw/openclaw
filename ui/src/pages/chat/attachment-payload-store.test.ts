@@ -137,7 +137,6 @@ it("retains document Open and Download after complete outbox hydration", async (
 });
 
 it("drops a saved plugin reference that no longer validates instead of restoring it as a file", async () => {
-  // Saved drafts come back from IndexedDB untyped, so these stand in for tampered records.
   const reference = (workContext: object) => ({
     blob: new browserBlob(["reference"]),
     mimeType: "text/plain",

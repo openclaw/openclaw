@@ -56,7 +56,6 @@ setInterval(() => {}, 1000);
         );
 
         if (process.platform === "win32") {
-          // Windows custody retains its existing refusal after forced tree cleanup.
           await expect(work).rejects.toMatchObject({
             code: "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN",
           });

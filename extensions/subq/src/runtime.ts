@@ -10,7 +10,6 @@ import {
   decodeSubQDecisionResult,
 } from "./decision-codec.js";
 
-// The shared Decision runtime admits at most 1 MiB.
 const MAX_BYTES = 1024 * 1024;
 type Context = Parameters<DecisionProviderV1["evaluate"]>[1];
 

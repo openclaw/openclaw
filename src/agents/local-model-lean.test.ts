@@ -7,7 +7,6 @@ import {
   resolveLocalModelLeanPreserveToolNames,
 } from "./local-model-lean.js";
 
-// Tool Search overlays are covered by tool-search-runtime-config.test.ts.
 function tools(names: string[]): AnyAgentTool[] {
   return names.map((name) => ({ name })) as AnyAgentTool[];
 }

@@ -27,7 +27,6 @@ function renderDiscovery(
   return container;
 }
 
-/** Installed skills sit in one summary line until the Installed chip lists them. */
 function showInstalled(container: HTMLElement) {
   [...container.querySelectorAll<HTMLButtonElement>(".plugin-catalog-chip")]
     .find((chip) => chip.textContent === "Installed")!
@@ -108,59 +107,35 @@ describe("unified skill discovery", () => {
     expect(search).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["", "calendar"])(
-    "waits for an accepted library before claiming empty discovery (query=%s)",
-    (clawhubQuery) => {
-      const props = { report: createReport([]), clawhubQuery, clawhubResults: [] };
-      const container = renderDiscovery({ ...props, libraryEntries: undefined });
+  describe.each(["", "calendar"])("discovery (query=%s)", (clawhubQuery) => {
+    it.each([
+      { source: "pending library", error: null },
+      { source: "failed first report", error: "Installed skill inventory unavailable" },
+    ])("waits for known inventory with a $source", ({ error }) => {
+      const props = { clawhubQuery, clawhubResults: [], report: createReport([]), error };
+      const unknown = error ? { ...props, report: null } : { ...props, libraryEntries: undefined };
+      const container = renderDiscovery(unknown);
+      const alert = () => container.querySelector('[role="alert"]')?.textContent ?? null;
+      expect(alert()).toBe(error);
       expect(container.querySelector(".settings-empty")).toBeNull();
       expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.disabled).toBe(
         false,
       );
 
-      renderDiscovery(
-        { ...props, libraryEntries: undefined, clawhubResults: [remoteSkill()] },
-        container,
-      );
-      expect(container.querySelector('[data-skill-id="remote:@alice/repo"]')).not.toBeNull();
-
-      // An accepted empty library remains known during later refreshes or failures.
-      renderDiscovery({ ...props, libraryEntries: [], readCategories: () => null }, container);
-      expect(container.querySelector(".settings-empty")?.textContent).toBe(
-        clawhubQuery ? "No skills match your search." : "No skills yet. Search ClawHub to add one.",
-      );
-    },
-  );
-
-  it.each(["", "calendar"])(
-    "does not infer empty discovery from a failed first report (query=%s)",
-    (clawhubQuery) => {
-      const error = "Installed skill inventory unavailable";
-      const container = renderDiscovery({ report: null, error, clawhubQuery, clawhubResults: [] });
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(error);
-      expect(container.querySelector(".settings-empty")).toBeNull();
-      expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.disabled).toBe(
-        false,
-      );
-
-      renderDiscovery(
-        { report: null, error, clawhubQuery, clawhubResults: [remoteSkill()] },
-        container,
-      );
+      renderDiscovery({ ...unknown, clawhubResults: [remoteSkill()] }, container);
       expect(container.querySelector('[data-skill-id="remote:@alice/repo"]')).not.toBeNull();
       expect(container.querySelector(".settings-empty")).toBeNull();
 
-      // An accepted empty report remains known even if its later refresh fails.
       renderDiscovery(
-        { report: createReport([]), error, clawhubQuery, clawhubResults: [] },
+        error ? props : { ...props, libraryEntries: [], readCategories: () => null },
         container,
       );
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(error);
+      expect(alert()).toBe(error);
       expect(container.querySelector(".settings-empty")?.textContent).toBe(
         clawhubQuery ? "No skills match your search." : "No skills yet. Search ClawHub to add one.",
       );
-    },
-  );
+    });
+  });
 
   it("shows first content before installed status and adopts the route result once", async () => {
     const entry = libraryEntry();
@@ -349,7 +324,6 @@ describe("unified skill discovery", () => {
       },
       clawhubResults: [remoteSkill()],
     });
-    // The local namesake stays an installed skill; the registry row keeps its own Add action.
     expect(shelfText(container)).toContain("Repo");
     expect(container.querySelectorAll(".plugin-catalog-card")).toHaveLength(1);
     expect(container.querySelectorAll(".plugin-catalog-card__install")).toHaveLength(1);
@@ -409,7 +383,6 @@ describe("unified skill discovery", () => {
     });
     expect(shelfText(container)).toContain("62");
     expect(container.querySelector('[data-skill-id="remote:@alice/remote-0"]')).not.toBeNull();
-    // Registry joins may inspect each installed origin, not rescan all origins per feed row.
     expect(originReads).toBeLessThanOrEqual(skills.length * 3);
     expect(sourceReads).toBeLessThanOrEqual(skills.length * 3);
   });

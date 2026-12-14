@@ -1,8 +1,6 @@
 import { Buffer } from "node:buffer";
 import { EventEmitter } from "node:events";
 import type { ProxylineOptions } from "@openclaw/proxyline";
-// Gateway client tests cover WebSocket protocol negotiation, auth persistence,
-// proxy bypass setup, command dispatch, reconnect, and error handling.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -2306,7 +2304,6 @@ describe("GatewayClient connect auth payload", () => {
         "clear device token params",
       );
       expect(params.deviceId).toBeTypeOf("string");
-      expect(params).toHaveProperty("deviceId");
       expect(onReconnectPaused).toHaveBeenCalledWith({
         code: 1008,
         reason: "connect failed",

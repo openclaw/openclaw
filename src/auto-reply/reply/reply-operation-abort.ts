@@ -74,7 +74,6 @@ export function resolveReplyOperationAbortReason(
   signal: AbortSignal | undefined = replyOperation?.abortSignal,
 ): "user" | "restart" | "superseded" | undefined {
   const errorStopReason = resolveAgentRunErrorLifecycleFields(error, undefined).stopReason;
-  // Operation-owned settlement precedes the caller signal, which precedes thrown markers.
   return hasReplyOperationAbort(replyOperation, "aborted_for_restart", isAgentRunRestartAbortReason)
     ? "restart"
     : isReplyOperationSuperseded(replyOperation)

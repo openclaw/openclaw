@@ -356,6 +356,59 @@ final class ChatHistoryProjectionTests: XCTestCase {
         }
     }
 
+    func testCorrectedAnswerReleasesThePreviousTailWhileReusingThePrefix() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        func prompt(_ name: String, at time: Int) throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"user","content":"Question","timestamp":\(time),"__openclaw":{\
+            "senderIdentity":{"type":"profile","id":"\(name)"},"senderName":"\(name)"}}
+            """.utf8))
+        }
+        let prefix = try [
+            prompt("Alex", at: 1),
+            OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Done")], timestamp: 2),
+            OpenClawChatMessage(
+                role: "user",
+                content: [.init(type: "text", text: "Context")],
+                timestamp: 3,
+                provenance: .init(kind: "internal_system", sourceTool: "cli_harness_context")),
+            prompt("Blair", at: 4),
+        ]
+        let reply = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "Corrected")], timestamp: 5)
+        weak var previous: NSString?
+        autoreleasepool {
+            var original = reply
+            let detail = NSString(string: UUID().uuidString)
+            original.details = AnyCodable(detail)
+            original.content[0].text = "Draft"
+            previous = detail
+            model.replaceMessages(prefix + [original])
+            _ = self.checked(self.inputs(model))
+        }
+        XCTAssertNotNil(previous)
+        model.replaceMessages(prefix + [reply])
+        let projected = self.checked(self.inputs(model))
+        XCTAssertEqual(projected.rows.map(\.id), [prefix[0].id, prefix[1].id, prefix[3].id, reply.id])
+        XCTAssertNil(previous)
+        let line = ChatReplyLine(name: "Blair", targetID: prefix[3].presentationID)
+        XCTAssertEqual(projected.replyLines[reply.presentationID], line)
+        let expanded = self.checked(self.inputs(model, collapse: false))
+        XCTAssertTrue(expanded.replyLines.isTriviallyIdentical(to: projected.replyLines))
+
+        let next = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Another")], timestamp: 6)
+        model.replaceMessages(prefix + [reply, next])
+        let appended = self.checked(self.inputs(model, collapse: false))
+        XCTAssertEqual(appended.inspectionRows.firstIndex { $0.id == next.id }, 4)
+        XCTAssertEqual(appended.replyLines[reply.presentationID], line)
+
+        model.replaceMessages(prefix + [reply])
+        let restored = self.checked(self.inputs(model, collapse: false))
+        XCTAssertEqual(restored.inspectionRows, projected.inspectionRows)
+        XCTAssertEqual(restored.replyLines, projected.replyLines)
+    }
+
     func testTerminalPrefixMatchesFreshProjectionWithLateRunsAndSameIDEdits() {
         let model = self.model()
         defer { model.detachTransport() }
@@ -382,6 +435,31 @@ final class ChatHistoryProjectionTests: XCTestCase {
         _ = self.checked(self.inputs(model))
         rows.append(message("assistant", "Arrived late", "old", 5))
         model.replaceMessages(rows)
+        _ = self.checked(self.inputs(model))
+    }
+
+    func testNextQuestionRechecksNestedWorkAcrossTurns() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = """
+        [
+          {"role":"user","content":"First","__openclaw":{"runId":"trip:user"}},
+          {"role":"assistant","content":"Done","__openclaw":{"runId":"trip:user"}},
+          {"role":"user","content":"Continue"},
+          {"role":"custom","customType":"openclaw.nested-tool.v1","__openclaw":{"runId":"trip:user:user"},
+           "content":[{"type":"toolCall","id":"inner","parentToolCallId":"outer","name":"read"}]},
+          {"role":"assistant","content":"Late answer","provider":"openai","model":"sample","phase":"final_answer",
+           "__openclaw":{"runId":"trip:user:user"}}
+        ]
+        """
+        let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(history.utf8))
+        model.replaceMessages(Array(rows.prefix(2)))
+        _ = self.history.project(self.inputs(model))
+        model.replaceMessages(Array(rows.prefix(3)))
+        _ = self.checked(self.inputs(model))
+        model.replaceMessages(rows)
+        _ = self.history.project(self.inputs(model))
+        model.replaceMessages(rows + [.init(role: "user", content: [.init(type: "text", text: "Next")], timestamp: 6)])
         _ = self.checked(self.inputs(model))
     }
 
@@ -463,6 +541,40 @@ final class ChatHistoryProjectionTests: XCTestCase {
         check { model.switchSession(to: "another-session") }
     }
 
+    func testOnlyTheLatestAnswerAcrossSeparateSegmentsHoldsTheReadingPosition() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = ChatAssistantListCell.History()
+        func row(_ role: String, _ text: String, run: String? = "run", phase: String? = nil) -> ChatTranscriptRow {
+            .message(.init(
+                role: role,
+                content: [.init(type: "text", text: text)],
+                timestamp: nil,
+                transcriptRunID: run,
+                phase: phase))
+        }
+        func keys(_ rows: [ChatTranscriptRow], live: Bool) -> [ChatReadingRowKey] {
+            history.project(rows: rows, model: model, liveRunID: live ? "run" : nil, hasLive: live, search: false)
+                .map(ChatReadingRowKey.init)
+        }
+        let question = row("user", "Where do I turn?")
+        let earlier = row("assistant", "Take the left fork.", phase: "final_answer")
+        let update = row("assistant", "Road update", run: nil)
+        let prefix = [question, earlier, update]
+        let final = row("assistant", "Then follow the river.", phase: "final_answer")
+        let prefixKeys = prefix.map { ChatReadingRowKey.cell(.row($0.id)) }
+        let expected = prefixKeys + [.answer("run")]
+        XCTAssertEqual(keys(prefix, live: true), expected)
+        XCTAssertEqual(keys(prefix + [final], live: false), expected)
+
+        let step = row("assistant", "Checking the trail.", phase: "commentary")
+        let partial = prefix + [step]
+        XCTAssertEqual(keys(partial, live: true), prefixKeys + [.cell(.row(step.id)), .answer("run")])
+        XCTAssertEqual(keys(partial, live: false), [
+            .cell(.row(question.id)), .answer("run"), .cell(.row(update.id)), .cell(.row(step.id)),
+        ])
+    }
+
     func testTerminalCellProjectionMatchesFullGroupingIncludingLateRunsAndCorrections() {
         let model = self.model()
         defer { model.detachTransport() }
@@ -500,6 +612,43 @@ final class ChatHistoryProjectionTests: XCTestCase {
             }
             check(history, corrected, nil, live: false)
         }
+    }
+
+    func testToolDiffUpdatesTheStepWithoutInvalidatingHistory() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let call = OpenClawChatPendingToolCall(
+            toolCallId: "edit", name: "apply_patch", args: nil, startedAt: 1, isError: nil, runID: "run")
+        model.turnToolCallsById[call.id] = call
+        let changed = Mutex(false)
+        let inputs = withObservationTracking { self.inputs(model) } onChange: { changed.withLock { $0 = true } }
+        let stat = ChatToolDiffStat(added: 3, removed: 1)
+        model.turnToolCallsById[call.id]?.diffStat = stat
+        let steps = self.checked(inputs).toolItems(for: "run", live: model.toolActivities)
+        XCTAssertEqual(steps.first?.liveDiffStat, stat)
+        XCTAssertFalse(changed.withLock { $0 })
+        model.turnToolCallsById[call.id]?.isComplete = true
+        XCTAssertTrue(changed.withLock { $0 })
+    }
+
+    func testInlineToolsReadOnlyTheNamedCallsFromTheirRun() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        for (id, run) in [("first", "run"), ("other", "parallel"), ("edit", "run")] {
+            model.turnToolCallsById[id] = .init(
+                toolCallId: id, name: "apply_patch", args: nil, startedAt: 1, isError: nil, runID: run)
+        }
+        let message = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "toolCall", id: "other"), .init(type: "toolCall", id: "edit")],
+            timestamp: 1,
+            transcriptRunID: "run")
+        let inputs = ChatRowPassInputs(
+            contextWindowTokens: nil,
+            liveToolCalls: ChatRowPassInputs.liveToolCallsByRun(model.transcriptTools))
+        model.turnToolCallsById["edit"]?.diffStat = .init(added: 3, removed: 1)
+        let edit = try XCTUnwrap(model.turnToolCallsById["edit"])
+        XCTAssertEqual(inputs.tools(for: message, model: model), [edit])
     }
 
     func testToolUpdatesReuseClosedReceiptsUntilHistoryChangesOutsideTheTurn() throws {
@@ -558,6 +707,97 @@ final class ChatHistoryProjectionTests: XCTestCase {
             message: .init(["role": "assistant", "content": "Task finished."]),
             errorMessage: nil)))
         XCTAssertEqual(self.checked(self.inputs(model)).rows.last?.workMessage?.rawText, "Task finished.")
+    }
+
+    func testMacPermissionFailureStaysVisibleAfterTheAnswer() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Take a screenshot.","timestamp":1},
+          {"role":"assistant","provider":"openai","model":"test-model","timestamp":2,
+           "content":[{"type":"toolCall","id":"capture","name":"computer"}]},
+          {"role":"toolResult","toolCallId":"capture","toolName":"computer","isError":true,"timestamp":3,
+           "content":"Capture failed.","details":{"status":"error","permissionMissing":{
+             "nodeId":"mac-1","nodeName":"Field notebook","command":"screen.snapshot",
+             "capabilities":["screenRecording"],"state":"denied"}}},
+          {"role":"assistant","provider":"openai","model":"test-model","timestamp":4,
+           "phase":"final_answer","content":"I couldn’t take a screenshot."}
+        ]
+        """#.utf8))
+        model.replaceMessages(messages)
+        let rows = self.checked(self.inputs(model)).rows
+        XCTAssertEqual(rows.compactMap(\.workMessage).map(\.id), [messages[0].id, messages[1].id, messages[3].id])
+        let refusal = try XCTUnwrap(rows[1].workMessage)
+        let request = try XCTUnwrap(ChatToolActivity.items(message: refusal).first?.permissionRequest)
+        XCTAssertEqual(request.nodeName, "Field notebook")
+        XCTAssertEqual(request.capabilities, ["screenRecording"])
+        XCTAssertEqual(request.state, .denied)
+
+        let repeated = AnyCodable(["permissionMissing": AnyCodable([
+            "nodeId": AnyCodable("mac-1"),
+            "command": AnyCodable("screen.snapshot"),
+            "capabilities": AnyCodable([AnyCodable("camera"), AnyCodable("camera")]),
+            "state": AnyCodable("denied"),
+        ])])
+        XCTAssertNil(ChatToolActivity.permissionRequest(in: repeated))
+        let nullName = AnyCodable(["permissionMissing": AnyCodable([
+            "nodeId": AnyCodable("mac-1"),
+            "nodeName": AnyCodable(NSNull()),
+            "command": AnyCodable("screen.snapshot"),
+            "capabilities": AnyCodable([AnyCodable("screenRecording")]),
+            "state": AnyCodable("denied"),
+        ])])
+        XCTAssertNil(ChatToolActivity.permissionRequest(in: nullName))
+
+        // Two refusals of the same call each keep their notice instead of folding into one attempt row.
+        XCTAssertNil(try ChatToolRepeats.key(for: XCTUnwrap(ChatToolActivity.items(message: refusal).first)))
+
+        func recovery(_ state: String, _ capabilities: String) throws -> ChatPermissionNotice.Recovery {
+            let json = #"{"nodeId":"mac-1","command":"camera.list","capabilities":"# + capabilities +
+                #","state":""# + state + #""}"#
+            return try ChatPermissionNotice.recovery(
+                for: JSONDecoder().decode(NodePermissionRequest.self, from: Data(json.utf8)))
+        }
+        XCTAssertEqual(try recovery("denied", #"["screenRecording"]"#), .permissions)
+        XCTAssertEqual(try recovery("stale-grant", #"["accessibility"]"#), .permissions)
+        XCTAssertEqual(try recovery("not-determined", #"["camera"]"#), .permissions)
+        XCTAssertEqual(try recovery("disabled-in-openclaw", #"["cameraEnabled"]"#), .capabilities)
+        XCTAssertEqual(try recovery("disabled-in-openclaw", #"["location"]"#), .permissions)
+        XCTAssertEqual(try recovery("restart-required", #"["screenRecording"]"#), .relaunch)
+    }
+
+    func testLiveMacPermissionRefusalStandsAloneWhileHistoryHoldsOnlyTheCall() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Read the notes, then take a screenshot.","timestamp":1},
+          {"role":"assistant","timestamp":2,"__openclaw":{"id":"read-call","runId":"run"},
+           "content":[{"type":"toolCall","id":"read","name":"read","arguments":{"path":"notes.md"}}]},
+          {"role":"toolResult","toolCallId":"read","toolName":"read","timestamp":3,
+           "__openclaw":{"id":"read-result","runId":"run"},"content":"Notes"},
+          {"role":"assistant","timestamp":4,"__openclaw":{"id":"capture-call","runId":"run"},
+           "content":[{"type":"toolCall","id":"capture","name":"computer"}]}
+        ]
+        """#.utf8))
+        model.replaceMessages(messages)
+        var call = OpenClawChatPendingToolCall(
+            toolCallId: "capture", name: "computer", args: nil, startedAt: 4, isError: true, runID: "run")
+        call.isComplete = true
+        call.result = AnyCodable(["details": AnyCodable(["permissionMissing": AnyCodable([
+            "nodeId": AnyCodable("mac-1"),
+            "command": AnyCodable("screen.snapshot"),
+            "capabilities": AnyCodable([AnyCodable("screenRecording")]),
+            "state": AnyCodable("denied"),
+        ])])])
+        model.turnToolCallsById[call.id] = call
+
+        // The saved call, not a live copy, carries the refusal out of the activity group.
+        let rows = self.checked(self.inputs(model)).rows.compactMap(\.workMessage)
+        let capture = try XCTUnwrap(rows.first { $0.id == messages[3].id })
+        XCTAssertTrue(capture.standsAlone)
+        XCTAssertEqual(rows.count { $0.content.contains { $0.id == "capture" } }, 1)
     }
 
     func testDisplayFiltersSearchAndCollapsePreserveReceiptOrder() throws {

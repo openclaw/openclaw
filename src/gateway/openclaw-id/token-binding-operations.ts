@@ -1,11 +1,9 @@
-// Device-token bindings: which tunnel device key each issued token belongs to.
 import type { StoredClaw } from "./claw-store.js";
 
 export type DeviceTokenRef = { deviceId: string; role: string; peerKey: string };
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-/** The serialized writes over the claw record's token bindings. */
 export function createTokenBindingOperations(owner: {
   serialize: <T>(work: () => Promise<T>) => Promise<T>;
   load: () => Promise<StoredClaw | undefined>;
@@ -13,7 +11,6 @@ export function createTokenBindingOperations(owner: {
 }) {
   const { serialize, load, commit } = owner;
   return {
-    /** Records (or replaces) the device key a token was issued to. */
     bindToken(deviceId: string, role: string, peerKey: string): Promise<void> {
       return serialize(async () => {
         const current = await load();
@@ -33,7 +30,6 @@ export function createTokenBindingOperations(owner: {
       });
     },
 
-    /** Drops the bindings of tokens whose revocation was confirmed. */
     unbindTokens(tokens: readonly DeviceTokenRef[]): Promise<void> {
       return serialize(async () => {
         const current = await load();
@@ -53,7 +49,6 @@ export function createTokenBindingOperations(owner: {
       });
     },
 
-    /** Drops the bindings of removed device keys; returns the (device, role) tokens to revoke. */
     unbindPeers(peerKeys: readonly string[]): Promise<Array<{ deviceId: string; role: string }>> {
       return serialize(async () => {
         const current = await load();

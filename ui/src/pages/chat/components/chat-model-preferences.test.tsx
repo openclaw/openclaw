@@ -15,7 +15,6 @@ import { ChatModelControls } from "./chat-model-controls.tsx";
 
 type Props = Parameters<typeof ChatModelControls>[0];
 
-// Cold loading is covered by browser proof; these cases exercise the loaded controls.
 beforeAll(async () => {
   await Promise.all([
     import("./chat-model-picker-panel.tsx"),
@@ -24,7 +23,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  // jsdom has no Web Animations API; the browser suite owns motion proof.
   vi.stubGlobal("matchMedia", (query: string) =>
     createMediaQueryList(query, query === "(prefers-reduced-motion: reduce)"),
   );

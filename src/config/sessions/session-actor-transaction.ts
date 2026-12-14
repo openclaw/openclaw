@@ -20,7 +20,6 @@ let current:
     }
   | undefined;
 
-/** Lends a private working copy only for the writer's synchronous transaction. */
 export function withSessionActorTransactionState<T>(
   database: { db: EngineConnection },
   state: SessionActorStoredState,
@@ -47,7 +46,6 @@ export function withSessionActorTransactionState<T>(
   }
 }
 
-/** The actor appends a carrier and publishes its prompt rewrite in the same transaction. */
 export function retainSessionActorDeferredRewrite(
   database: { db: EngineConnection },
   generation: string,
@@ -58,7 +56,6 @@ export function retainSessionActorDeferredRewrite(
   }
 }
 
-/** Enrich the mutation owner's one final authority receipt before it is published. */
 export function prepareSessionActorTranscriptAuthority(
   database: { db: EngineConnection },
   authority: SessionTranscriptAuthority,
@@ -74,7 +71,6 @@ export function prepareSessionActorTranscriptAuthority(
   return current.publishTranscript?.(postimage) ?? postimage;
 }
 
-/** Unbound native and SDK callers keep their existing database readers. */
 export function readSessionActorTransactionState(
   database: { db: EngineConnection },
   target?: { sessionKey?: string; sessionId?: string },
@@ -97,7 +93,6 @@ export function readSessionActorTransactionState(
 
 const sharedCollections = new WeakSet<object>();
 
-/** Rows and payloads are replaced, never edited; detach their collection on its first write. */
 export function writableSessionActorMap<K, V>(rows: Map<K, V>): Map<K, V> {
   return sharedCollections.has(rows) ? new Map(rows) : rows;
 }
@@ -126,7 +121,6 @@ export function replaceSessionActorStoredEntry(
   state.window = postimage.window;
 }
 
-/** Fork only mutable containers; discarded working state cannot change the resident preimage. */
 export function forkSessionActorStoredState(
   state: SessionActorStoredState,
 ): SessionActorStoredState {

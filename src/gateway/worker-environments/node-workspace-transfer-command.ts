@@ -2,7 +2,6 @@ import type { NodeWorkerWorkspaceExecResult } from "../../worker/node-workspace-
 import type { NodeWorkerWorkspaceTransferInput } from "../../worker/node-workspace-transfer-protocol.js";
 import type { WorkerWorkspaceCommand } from "./tunnel-contract.js";
 
-/** Keep transfer budgets and result validation independent of optional caller guards. */
 export function createNodeWorkspaceTransferCommand(
   exec: (command: WorkerWorkspaceCommand) => Promise<NodeWorkerWorkspaceExecResult>,
 ) {

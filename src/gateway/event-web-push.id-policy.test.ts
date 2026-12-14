@@ -21,7 +21,6 @@ import {
 const mocks = vi.hoisted(() => ({ subscriptions: vi.fn(), paired: vi.fn(), send: vi.fn() }));
 let authorityCompleted = createDeferred();
 
-// Membership, canonical profile roles and session visibility use their real owners.
 // mock-isolation: Select synthetic paired subscriptions and capture provider delivery.
 vi.mock("../infra/push-web.js", () => ({
   getWebPushEventBindings: (async (mayNotify) => {
@@ -214,7 +213,6 @@ describe("Web Push ID canonical profile policy", () => {
             ? undefined
             : () => (membership === "removed" ? undefined : principal),
         );
-        // An untargeted session event: every current member who can read the session.
         createNotificationDelivery([createWebPushNotificationDestination(() => cfg)]).handleEvent(
           "cron",
           { action: "finished", status: "error", jobId: "membership-job" },
@@ -247,7 +245,6 @@ describe("Web Push OpenClaw ID owner alerts", () => {
       const owner = ensureProfileForEmail("push-owner@example.test");
       const cfg: OpenClawConfig = { gateway: { openclawId: { enabled: true } } };
       setRuntimeConfigSnapshot(cfg);
-      // An agent filter does not apply to alerts about the claw itself.
       const ownerBrowser = {
         ...makeSubscription("owner-browser", owner.id),
         devicePreferences: { enabled: true, label: "", agentIds: ["research"] },

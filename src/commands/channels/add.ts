@@ -1,5 +1,4 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
-// Implements guided and non-interactive `openclaw channels add` account setup.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
@@ -45,7 +44,6 @@ export type ChannelsAddOptions = {
 
 const CHANNEL_ADD_CONTROL_OPTION_KEYS = new Set(["agent", "channel", "account"]);
 
-// CLI registration is selection-scoped; only legacy setup needs metadata coercion.
 function buildChannelSetupInput(opts: ChannelsAddOptions, mode: "legacy" | "contract") {
   const valueMetadataByAttributeName =
     mode === "legacy"
@@ -82,7 +80,6 @@ function buildChannelSetupInput(opts: ChannelsAddOptions, mode: "legacy" | "cont
   return input;
 }
 
-/** Add or configure a channel account, using the wizard when no concrete flags are supplied. */
 export async function channelsAddCommand(
   opts: ChannelsAddOptions,
   runtime: RuntimeEnv = defaultRuntime,
@@ -160,7 +157,6 @@ export async function channelsAddCommand(
           { cfg: nextConfig, workspaceDir: resolveWorkspaceDir() },
         )
       : undefined;
-    // May load a scoped plugin when the channel is not already registered.
     const loadScopedPlugin = async (
       channelId: ChannelId,
       pluginId?: string,

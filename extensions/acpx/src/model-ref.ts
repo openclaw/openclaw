@@ -15,8 +15,6 @@ export function withAcpxSessionOptions(input: EnsureInput): DelegateEnsureInput 
   return { ...rest, ...(sessionOptions ? { sessionOptions } : {}) };
 }
 
-// Try the exact harness id first. ACPX owns live catalog validation and vendor aliases;
-// only its typed rejection allows retrying an OpenClaw provider/model reference.
 export async function withOpenClawModelRef<T>(
   requested: string,
   apply: (model: string) => Promise<T>,

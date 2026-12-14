@@ -598,7 +598,6 @@ it("refuses a queued /followup when its requester loses operator.write and says 
       { timeout: 10_000 },
     );
     expect(runtime.execute).not.toHaveBeenCalled();
-    // The person sees the cause-table sentence in the chat transcript, not only a log line.
     await vi.waitFor(
       async () =>
         expect(await loadTranscriptEvents(fixture.scope)).toContainEqual(
@@ -730,7 +729,6 @@ it("preserves opt-in strict refusal and admits an explicit fresh followup", asyn
       expect.objectContaining({ runId: followupId, state: "queued" }),
     ]);
     expect(fixture.context.chatRunState.resolveBuffer(followupId).text).toBe("");
-    // Dequeue reads current policy while retaining the new source's human identity.
     const run = await steering.drain();
     expect(run.prompt).toContain("Answer Bob's separate request.");
     expect(run.prompt).not.toContain("/followup");
@@ -748,7 +746,6 @@ it("preserves opt-in strict refusal and admits an explicit fresh followup", asyn
     fixture.params.message = "Raw follow-up awaiting approval.";
     fixture.context.dedupe.clear();
     rotateAgentEventLifecycleGeneration();
-    // A new followup does not revive the original refused input, even after restart.
     expect(await fixture.send()).toHaveBeenCalledWith(
       false,
       undefined,

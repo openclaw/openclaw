@@ -4,15 +4,11 @@ import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { CronRunLogEntry } from "../../api/types.ts";
 import { waitForCronPage } from "./cron-page.test-support.tsx";
 import { cronRpc, emitEvent, mountCronPage } from "./cron-rpc.test-support.ts";
-import { createCronViewJob } from "./view.test-support.ts";
+import { createCronViewJob, cronRunsResponse as runPage } from "./view.test-support.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
-function runPage(entries: CronRunLogEntry[]) {
-  return { entries, total: entries.length, offset: 0, hasMore: false };
-}
 
 it.each([true, false])(
   "keeps a draft and its revision only when a run link targets the same job (%s)",

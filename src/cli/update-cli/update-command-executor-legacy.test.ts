@@ -143,8 +143,6 @@ it.skipIf(process.platform === "win32").each([
       child.once('exit',code=>{if(process.connected)process.disconnect();process.exitCode=code??1;});
       child.once('error',error=>{process.stderr.write(String(error));process.exitCode=1;});
     `;
-    // The published parent has no modern executor. Keep its descendant alive
-    // after parent death so the grandchild, not transport teardown, proves refusal.
     const child = spawn(process.execPath, [...importArgs, "--input-type=module", "-e", original], {
       detached: true,
       stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -166,7 +164,7 @@ it.skipIf(process.platform === "win32").each([
     }
     const closed = once(child, "close");
     const exited = once(child, "exit");
-    void exited.catch(() => {}); // Admission can fail before the exit join.
+    void exited.catch(() => {});
     let termination: ReturnType<typeof killProcessTree>;
     const killGroup = () => {
       if (child.pid && !termination) {
@@ -197,7 +195,6 @@ it.skipIf(process.platform === "win32").each([
           code: 1,
           signal: null,
         });
-        // Process exit does not order delivery across stdout and stderr pipes.
         expect(JSON.parse(read("second-error.json"))).toEqual({
           name: "UpdateCommandRecoveryPendingError",
           message: "Legacy finalizer lifetime could not be acquired.",
@@ -265,13 +262,11 @@ it.skipIf(process.platform === "win32").each([
         }
       }
     } finally {
-      // Failed assertions must also release the independently grouped native leaf.
       fs.writeFileSync(file("proceed"), "go");
       killGroup();
       await closed.finally(() => termination?.force());
       const leafPidFile = file("leaf-pid");
       if (fs.existsSync(leafPidFile)) {
-        // Cleanup hang guard after the owner released/killed the group, not a readiness race.
         await waitForDead(
           Number(fs.readFileSync(leafPidFile, "utf8")),
           AbortSignal.timeout(LEAF_CLEANUP_GUARD_MS),

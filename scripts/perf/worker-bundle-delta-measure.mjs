@@ -1,16 +1,3 @@
-/**
- * Real worker installer, two canonical build artifacts, retained older archive, and a shared
- * 1,400,000-byte/s loopback uplink. Fresh node state and compile cache for every sample.
- * node --import ./scripts/tsx.mjs scripts/perf/worker-bundle-delta-measure.mjs \
- *   --older /absolute/old/worker.json --newer /absolute/new/worker.json \
- *   --base <baseline-commit> --output /absolute/new-results
- * For a build-graph comparison, also pass --baseline-older and --baseline-newer worker.json
- * artifacts, --base HEAD (same installer), and --sqlite-open (fresh thread and first DB open).
- * One warm-up pair, five ABAB pairs. Acceptance: fewer response bytes, lower median/p95
- * install wall time, identical pinned tree, and successful first-turn prewarm.
- * Imports in each frozen installer source are rebased to unchanged current dependencies;
- * its module URL lives inside the sample runtime so real retained-archive discovery runs.
- */
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import fs from "node:fs/promises";
@@ -49,7 +36,6 @@ const repo = process.cwd();
 const output = path.resolve(values.output);
 await fs.mkdir(output);
 process.env.OPENCLAW_STATE_DIR = path.join(output, "gateway-state");
-// Artifact response staging uses the production secure-temp policy.
 delete process.env.OPENCLAW_INTERNAL_WORKER_TMPDIR;
 const read = async (file) => JSON.parse(await fs.readFile(file, "utf8"));
 const candidateOlder = await read(values.older);
@@ -62,7 +48,6 @@ const artifacts = {
   after: [candidateOlder, candidateNewer],
 };
 
-// A fresh native thread imports the sealed entry, then opens and closes a new shared database.
 async function measureSqliteOpen(bundleRoot, home) {
   const state = path.join(home, "sqlite-state");
   await fs.mkdir(state);
@@ -157,7 +142,6 @@ const { readWorkerBundleDirectoryManifest, DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS:
   await importRepo("src/shared/worker-bundle-archive.ts");
 const { hashWorkerBundleManifest } = await importRepo("src/shared/worker-bundle-hash.ts");
 const service = createNodeWorkerBundleTransferService();
-// Keep the baseline Gateway's compression path, as well as its node installer, frozen.
 const beforeHttp = {};
 for (const name of ["artifact-transfer-delta", "artifact-transfer-http"]) {
   const file = "src/gateway/worker-environments/" + name + ".ts";
@@ -401,7 +385,6 @@ try {
   console.log(JSON.stringify(summary));
   assert(summary.after.bytes.every((value) => value < summary.before.bytes[0]));
   assert(summary.after.medianMs < summary.before.medianMs);
-  // Five samples make p95 the observed maximum; SQLite open timings are reported, not gated.
 } finally {
   childProcess.execFile = execFile;
   syncBuiltinESMExports();

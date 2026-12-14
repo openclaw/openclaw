@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
@@ -6,7 +7,10 @@ import { ContextPreparationTimeoutError } from "../../agents/failover/local-prep
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
-import { throwFallbackFailureSummary } from "../../agents/model-fallback-attempt.js";
+import {
+  appendFailedCandidateAttempt,
+  throwFallbackFailureSummary,
+} from "../../agents/model-fallback-attempt.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
@@ -83,6 +87,20 @@ it("keeps wrapped skill delivery-limit guidance visible without diagnostics", ()
   expect(
     knownReply(error, { Provider: "webchat", Surface: "webchat", ChatType: "direct" }),
   ).toMatchObject({ text: reply.text, isError: true });
+});
+
+it("shows a trusted terminal notice in Control UI and chat without diagnostics", () => {
+  const notice = "⚠️ Exec failed: invalid arguments";
+  const error = new Error(notice, { cause: new AgentRunTerminalNoticeError(notice) });
+  for (const options of [{}, { shouldSurfaceToControlUi: true }]) {
+    expect(buildExternalRunFailureReply({ message: notice, error }, options)).toEqual({
+      text: notice,
+      isGenericRunnerFailure: false,
+    });
+  }
+  expect(
+    externalReply(Object.assign(new Error(notice), { name: "AgentRunTerminalNoticeError" })),
+  ).toEqual(genericFailure);
 });
 
 it.each([
@@ -316,7 +334,6 @@ const missingFallback: FallbackAttempt = {
   reason: "model_not_found",
   error: "ClawRouter catalog does not offer anthropic/claude-opus-5-5 to this key",
 };
-// Rate-limit and auth ordering can run the requested route after its fallbacks.
 const fallbackSummary = (requested: FallbackAttempt, order: "requested-first" | "reordered") => {
   const route = (attempt: FallbackAttempt, routeOrigin: ModelFallbackRouteOrigin) => ({
     provider: attempt.provider,
@@ -339,7 +356,6 @@ const fallbackSummary = (requested: FallbackAttempt, order: "requested-first" | 
       lastError: new FailoverError(last.error, {
         ...last,
         reason: last.reason ?? "unknown",
-        // The fallback leg's own public copy must not label the requested route's failure.
         userMessage: last === missingFallback ? "⚠️ fallback-authored copy" : undefined,
       }),
       label: "models",
@@ -483,7 +499,6 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
     }
 
     expect(knownReply(err)?.text).toContain("billing");
-    // The chat error handler resolves the same facts and passes them in.
     const message = err instanceof Error ? err.message : String(err);
     const failoverFacts = resolveReplyFailoverFacts(err, message);
     const failureSummary = resolveReplyFailureSummary({
@@ -497,6 +512,42 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
     ).toContain("billing");
   },
 );
+
+it.each([
+  { diagnostic: "finished summary", status: 401, hasRawError: false, subtype: undefined },
+  { diagnostic: "contradictory HTTP status", status: 500, hasRawError: true, subtype: undefined },
+  { diagnostic: "provider response", status: 401, hasRawError: true, subtype: "api_key_rejected" },
+])("requires provider evidence for an access subtype: $diagnostic", (fixture) => {
+  const requested = { provider: "fixture", model: "requested" };
+  const rawError = '401 {"error":{"code":"invalid_api_key","message":"Incorrect API key"}}';
+  const error = new FailoverError(fixture.hasRawError ? "Provider request failed" : rawError, {
+    ...requested,
+    reason: "auth",
+    status: fixture.status,
+    rawError: fixture.hasRawError ? rawError : undefined,
+  });
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({ attempts, candidate: requested, error });
+  const [attempt] = attempts;
+  expect(attempt).toBeDefined();
+  if (!attempt) {
+    throw new Error("Expected the requested route attempt");
+  }
+  const fallback = { provider: "other", model: "fallback", reason: "overloaded" } as const;
+  const aggregate = new FailoverError("All models failed", {
+    ...fallback,
+    requested,
+    attempts: [
+      { ...attempt, reason: "auth" },
+      { ...fallback, error: "Service overloaded" },
+    ],
+  });
+  for (const terminal of [error, aggregate]) {
+    expect(
+      resolveReplyFailoverFacts(terminal, terminal.message).specificProviderAccessFailure,
+    ).toBe(fixture.subtype);
+  }
+});
 
 it("keeps a single provider's own billing copy", () => {
   const copy = "⚠️ Your Google AI plan has no credit left. Add credit in AI Studio.";

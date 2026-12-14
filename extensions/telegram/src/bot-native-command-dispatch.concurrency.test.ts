@@ -114,7 +114,6 @@ describe("Telegram commands during buffered message processing", () => {
           if (authorized) {
             controlEntered.resolve();
           } else if (ctx.CommandAuthorized !== true) {
-            // Core admission blocks a guest control if Telegram fails to reject it.
             await release.promise;
           }
         }
@@ -154,8 +153,6 @@ describe("Telegram commands during buffered message processing", () => {
             MessageThreadId: 99,
           });
         }
-        // Topic 100 has no active turn. Telegram drops the person's batched message there before
-        // session dispatch; the Stop reply counts it. Without one (/help row), nothing ran.
         expect(apiCalls).toHaveBeenCalledWith(
           "sendMessage",
           expect.objectContaining({
