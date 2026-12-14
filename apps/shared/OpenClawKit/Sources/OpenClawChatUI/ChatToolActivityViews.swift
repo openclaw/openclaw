@@ -232,6 +232,18 @@ extension ChatToolActivityItem {
         self.resultText ?? self.outcomeText
     }
 
+    #if os(iOS)
+    @MainActor var progressReceipt: ChatToolProgressReceipt? {
+        let call = self.call
+        guard call.name == "progress_card", !self.isResultFragment else { return nil }
+        return ChatToolProgressReceipt(
+            state: self.displayState,
+            arguments: call.args,
+            details: self.receiptDetails,
+            text: self.receiptText)
+    }
+    #endif
+
     /// web lib/chat/tool-cards.ts:132-141: the result block, its details, then the recorded JSON result.
     var exitCode: Int? {
         self.recordedExitCode ?? OpenClawChatMessageContent.exitCode(in: self.receiptDetails) ??
@@ -661,7 +673,15 @@ struct ChatToolActivityRow: View, Equatable {
     var body: some View {
         // Compare the item before constructing the content: its initializer prepares
         // the diff, which unchanged siblings must not repeat on every tool update.
+        #if os(iOS)
+        if self.attempts.count < 2, let receipt = self.item.progressReceipt {
+            ChatToolProgressRow(item: self.item, receipt: receipt)
+        } else {
+            ChatToolActivityRowContent(item: self.item, attempts: self.attempts)
+        }
+        #else
         ChatToolActivityRowContent(item: self.item, attempts: self.attempts)
+        #endif
     }
 }
 

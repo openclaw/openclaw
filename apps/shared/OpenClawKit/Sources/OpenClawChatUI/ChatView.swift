@@ -67,6 +67,7 @@ public struct OpenClawChatView: View {
     @State private var completedMarkdown = ChatCompletedMarkdownCache()
     @State private var selectedText: ChatMessageActionText?
     @State private var selectedWork: ChatToolSheetSelection?
+    @State private var activitySheet: ChatActivitySheet?
     #else
     @State private var turnRecapResolver = ChatTurnRecapResolver()
     @State private var turnRecap: ChatTurnRecap?
@@ -211,6 +212,7 @@ public struct OpenClawChatView: View {
                 markdownVariant: self.markdownVariant)
         }
         #if os(iOS)
+        .environment(\.openClawActivitySheet, self.showsComposer ? self.$activitySheet : nil)
         .sheet(item: self.$selectedWork) { selection in
             ChatToolGroupPresentation(
                 selection: selection,
