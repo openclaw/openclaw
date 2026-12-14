@@ -285,13 +285,15 @@ function sameImportPassage(
   if (passage.excerptTruncated) {
     return false;
   }
-  const matches = (line: string) => {
-    const entry = line.replace(/^- /u, "");
-    return entry === text || (date !== undefined && entry === date + " — " + text);
-  };
+  const matches = (line: string) =>
+    line.replace(/^- /u, "") === text || line.endsWith(" — " + text);
   const previous = passage.excerpt.split(/\r?\n/u).filter(matches);
   const current = source.lines.filter(matches);
-  return previous.length === 1 && current.length === 1 && previous[0] === current[0];
+  if (previous.length !== 1 || current.length !== 1 || previous[0] !== current[0]) {
+    return false;
+  }
+  const entry = previous[0]!.replace(/^- /u, "");
+  return entry === text || (date !== undefined && entry === date + " — " + text);
 }
 
 export function planRemember(

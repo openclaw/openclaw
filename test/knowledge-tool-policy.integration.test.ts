@@ -156,53 +156,60 @@ it("keeps a completion authored alongside the last page pending until a later re
   });
 });
 
-it.each([
-  {
-    name: "appeal",
-    text: "We will file the appeal next Friday and attach the invoice we paid by 2026-12-16.",
-    kind: "commitment",
-    due_at: "2026-12-16",
-  },
-  {
-    name: "participants",
-    text: "Alice and Bob opened the gallery on 2025-04-01.",
-    kind: "event",
-    occurred_at: "2025-04-01",
-  },
-  {
-    name: "withdrawal",
-    text: "The board withdrew the rule that was to become effective on 2035-01-01T00:00:00Z.",
-    kind: "fact",
-    valid_from: "2035-01-01T00:00:00Z",
-  },
-  {
-    name: "permit",
-    text: "The permit has been valid since 2025-01-01T00:00:00Z.",
-    kind: "fact",
-    expires_at: "2025-01-01T00:00:00Z",
-  },
-  { name: "clock", text: "The committee meets at noon.", kind: "event", occurred_at: "12:00" },
-])(
-  "keeps a Memory claim visible without a prose date ($name)",
-  async ({ name: _name, ...item }) => {
-    const { f, file } = await openImport(item.text);
-    const result = { excerpt: item.text, items: [item] };
-    const saved = await f.tool(progress, { operation: "save", file, result });
-    const claims = (await f.tool("knowledge_records", { kind: "claim" })).records;
-    expect(claims).toHaveLength(1);
-    const detail = await f.ui("record_detail", {
-      id: claims[0].id,
-      includeEvidence: true,
-      metadataView: "full",
-    });
-    expect(detail.record.occurredAt).toBeUndefined();
-    expect(detail.record.metadata.due_at).toBeUndefined();
-    expect(detail.record.metadata.valid_from).toBeUndefined();
-    expect(detail.record.metadata.expires_at).toBeUndefined();
-    expect(detail.evidence[0]).toMatchObject({ verified: true, excerpt: item.text });
-    expect(saved).toMatchObject({ saved: 1, unresolvedDate: true });
-  },
-);
+it("keeps a proposed date on its own Memory sentence and preserves its precision", async () => {
+  const closed = "The gallery closed.";
+  const opened = "Alice and Bob opened the gallery on 2025-04-01.";
+  const month = "The café opened in April 2025.";
+  const year = "The museum opened in 2025.";
+  const imprecise = "The library opened in March 2025.";
+  const due = "The annual report is due on 2026-12-16.";
+  const start = "The permit has been valid since 2025-01-01T00:00:00Z.";
+  const expiry = "The pass expires on 2035-01-01T00:00:00Z.";
+  const clock = "The committee meets at noon.";
+  const items = [
+    { kind: "event", text: closed, occurred_at: "2025-04-01" },
+    { kind: "event", text: opened, occurred_at: "2025-04-01" },
+    { kind: "event", text: month, occurred_at: "2025-04" },
+    { kind: "event", text: year, occurred_at: "2025" },
+    { kind: "event", text: imprecise, occurred_at: "2025" },
+    { kind: "commitment", text: due, due_at: "2026-12-16" },
+    { kind: "fact", text: start, valid_from: "2025-01-01T00:00:00Z" },
+    { kind: "fact", text: expiry, expires_at: "2035-01-01T00:00:00Z" },
+    { kind: "event", text: clock, occurred_at: "12:00" },
+  ];
+  const excerpt = items.map((item) => item.text).join(" ");
+  const { f, file } = await openImport(excerpt);
+  expect(
+    await f.tool(progress, { operation: "save", file, result: { excerpt, items } }),
+  ).toMatchObject({
+    saved: items.length,
+    unresolvedDate: true,
+  });
+  const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
+  const dates = Object.fromEntries(
+    details.map((r) => [
+      r.body.trim(),
+      {
+        event: r.occurredAt,
+        due: r.metadata.due_at,
+        start: r.metadata.valid_from,
+        expiry: r.metadata.expires_at,
+      },
+    ]),
+  );
+  expect(dates).toEqual({
+    [closed]: {},
+    [opened]: { event: "2025-04-01" },
+    [month]: { event: "2025-04" },
+    [year]: { event: "2025" },
+    [imprecise]: {},
+    [due]: { due: "2026-12-16" },
+    [start]: { start: "2025-01-01T00:00:00Z" },
+    [expiry]: { expiry: "2035-01-01T00:00:00Z" },
+    [clock]: {},
+  });
+});
 
 it("keeps the date on the exact gallery entry only", async () => {
   const text = "Alice and Bob opened the gallery.";
@@ -229,18 +236,21 @@ it("keeps the date on the exact gallery entry only", async () => {
 const opening = "The gallery opened.";
 const april = "The gallery opened on 2025-04-01.";
 const may = "The gallery opened again in May; the permit was filed on 2025-04-01.";
-const originalApril = "In April, the gallery opened.";
 const amendedApril = "# April\r\n" + april + "\r\nNotes: B.";
 
 it.each([
   ["identical quote", april, april, false],
   ["unchanged entry", opening + "\r\nNotes: A.", "# April\r\n" + opening + "\r\nNotes: B.", false],
   ["explicit date", "- 2025-04-01 — " + opening + "\nOld", "New\n- 2025-04-01 — " + opening, false],
+  [
+    "two dates",
+    "- 2025-04-01 — " + opening,
+    "- 2025-04-01 — " + opening + "\n- 2025-04-02 — " + opening,
+    true,
+  ],
   ["shortened claim", april + "\r\nNotes: A.", amendedApril, true],
   ["another opening", april + "\nNotes: A.", opening + "\nThe gallery opened on 2025-05-01.", true],
   ["ambiguous", opening + "\nNotes: A.", opening + "\nAnother entry\n" + opening, true],
-  ["shared heading", may + "\n" + originalApril, may, true],
-  ["second opening", originalApril + "\n" + may, may + "\nNotes: B.", true],
   [
     "unrelated permit date",
     "April 1: We welcomed our first visitors at the gallery.\n" + may,

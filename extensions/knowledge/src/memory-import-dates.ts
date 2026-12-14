@@ -17,42 +17,47 @@ export function memoryImportEntries(excerpt: string, verified: VerifiedLines) {
 }
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "sentence" });
-const monthYear = new Intl.DateTimeFormat("en", {
-  month: "long",
-  year: "numeric",
-  timeZone: "UTC",
-});
+const monthName = new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" });
+const months = Array.from({ length: 12 }, (_, i) => monthName.format(Date.UTC(2000, i, 1)));
 
-function groundedSentence(text: string, value: string, entries: readonly string[]) {
-  const sentences = entries.flatMap((line) =>
-    Array.from(segmenter.segment(line), (s) => s.segment.trim()),
-  );
-  if (sentences.filter((sentence) => sentence === text).length !== 1) return false;
+function groundedSentence(text: string, value: string, sentences: readonly string[]) {
+  if (sentences.filter((sentence) => sentence === text).length !== 1) {
+    return false;
+  }
   const tokens =
     text.match(
       /(?<![\p{L}\d-])\d{4}(?:-\d{2}(?:-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\d-])/gu,
     ) ?? [];
-  if (tokens.length !== 1) return false;
-  if (tokens[0] === value) return true;
-  return (
-    value.length === 7 &&
-    isOccurrencePeriod(value) &&
-    text.includes(monthYear.format(new Date(value + "-01T00:00:00Z")))
-  );
+  if (tokens.length !== 1) {
+    return false;
+  }
+  const token = tokens[0]!;
+  if (token.length === 4) {
+    const preceding = text.slice(0, text.indexOf(token)).trimEnd().split(/\s+/u).at(-1);
+    const month = preceding ? months.indexOf(preceding) : -1;
+    if (month >= 0) {
+      return value === token + "-" + String(month + 1).padStart(2, "0");
+    }
+  }
+  return token === value;
 }
+
+const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
 
 export function memoryImportDates(
   learning: MemoryImportLearning,
   entries: readonly string[] | undefined,
 ): RememberItem[] {
+  const sentences = entries?.flatMap((line) =>
+    Array.from(segmenter.segment(line), (s) => s.segment.trim()),
+  );
   return learning.items.map(({ occurred_at, due_at, valid_from, expires_at, ...rest }) => {
     const item: RememberItem = rest;
-    if (!entries) return item;
     const proposed = { occurred_at, due_at, valid_from, expires_at };
-    const fields = (["occurred_at", "due_at", "valid_from", "expires_at"] as const).filter(
-      (key) => proposed[key] != null,
-    );
-    if (fields.length !== 1) return item;
+    const fields = dateFields.filter((key) => proposed[key] != null);
+    if (!entries || !sentences || fields.length !== 1) {
+      return item;
+    }
     const key = fields[0]!;
     const value = proposed[key];
     if (
@@ -60,14 +65,17 @@ export function memoryImportDates(
       (key === "due_at" && item.kind !== "commitment") ||
       ((key === "valid_from" || key === "expires_at") && !value.endsWith("Z")) ||
       !(validSourceDate(value) || (key === "occurred_at" && isOccurrencePeriod(value)))
-    )
+    ) {
       return item;
+    }
     const structured =
       key === "occurred_at" &&
       item.kind === "event" &&
       (entries.includes(value + " — " + item.text) ||
         entries.includes("- " + value + " — " + item.text));
-    if (structured || groundedSentence(item.text, value, entries)) item[key] = value;
+    if (structured || groundedSentence(item.text, value, sentences)) {
+      item[key] = value;
+    }
     return item;
   });
 }
@@ -76,7 +84,5 @@ export function hasUnresolvedImportDate(
   proposal: MemoryImportLearning["items"][number],
   saved: RememberItem,
 ) {
-  return (["occurred_at", "due_at", "valid_from", "expires_at"] as const).some(
-    (key) => proposal[key] != null && saved[key] == null,
-  );
+  return dateFields.some((key) => proposal[key] != null && saved[key] == null);
 }
