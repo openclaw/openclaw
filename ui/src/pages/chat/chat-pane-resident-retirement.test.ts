@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import {
+  collectGarbageForTest,
+  collectGarbageUntilCollected,
+} from "../../test-helpers/garbage-collection.ts";
 import "./chat-pane.tsx";
 import { loadChatHistory } from "./chat-history.ts";
 import { PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
@@ -98,10 +101,9 @@ it("collects retired concrete bodies and dormant projections while the pane and 
     pane.transcript.renderSession(state.sessionKey, (transcript) => {
       transcript.syncMessageRows(index.messageRowKeysById, index.transcriptMessageKeys, {
         messages: state.chatMessages,
-        showToolCalls: input.showToolCalls,
         search: null,
       });
-      transcript.preserveReaderPosition();
+      expect(transcript.contentElement).toBeNull();
     });
     const actionContext: Parameters<typeof createTranscriptActions>[0] = {};
     const onFocusComposer = vi.fn();
@@ -152,7 +154,14 @@ it("collects retired concrete bodies and dormant projections while the pane and 
   const run = getChatSessionProjection(state).runs["settled"]!;
   expect(run.message).toBeUndefined();
   expect(JSON.stringify(run).length).toBeLessThan(1_000);
-  await collectGarbageForTest();
+  expect(
+    await collectGarbageUntilCollected([
+      projection,
+      retired!.message,
+      retired!.content,
+      retired!.media,
+    ]),
+  ).toBe(true);
   expect(isAlive(projection)).toBe(false);
   expect(isAlive(retired!.message)).toBe(false);
   expect(isAlive(retired!.content)).toBe(false);

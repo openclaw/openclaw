@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { collectGarbageForTest } from "../../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../../test-helpers/garbage-collection.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { makeMessage } from "../chat-thread.test-support.ts";
 import {
@@ -99,7 +99,7 @@ describe("long completed runs", () => {
     };
     try {
       const { references, remaining, retainedAnswerRow, control } = populate();
-      await collectGarbageForTest();
+      expect(await collectGarbageUntilCollected([...references, control])).toBe(true);
       expect(control.deref()).toBeUndefined();
       expect(references.filter((reference) => reference.deref() !== undefined)).toEqual([]);
       const next = indexFor(

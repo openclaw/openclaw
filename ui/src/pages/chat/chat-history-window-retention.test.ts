@@ -1,12 +1,20 @@
 // @vitest-environment node
-import { createSessionProjection } from "@openclaw/gateway-client/browser";
+import { createSessionProjection, reduceSessionProjection } from "@openclaw/gateway-client/browser";
 import { expect, it } from "vitest";
 import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import {
+  collectGarbageForTest,
+  collectGarbageUntilCollected,
+} from "../../test-helpers/garbage-collection.ts";
+import {
+  CHAT_RESIDENT_ENTRY_TARGET,
+  CHAT_RESIDENT_WEIGHT_TARGET,
+  messageWeight,
+} from "./chat-history-cost.ts";
 import { extendChatHistoryWindow, reconcileHistoryTail } from "./chat-history-page-preparation.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import { chatHistoryPageSelector } from "./chat-history-request.ts";
-import { prepareChatHistoryPacket } from "./chat-history-window.ts";
+import { prepareChatHistoryPacket, projectResidentChatHistory } from "./chat-history-window.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import {
   admitChatHistoryPages,
@@ -25,6 +33,84 @@ const durable = (seq: number) => ({
   content: `source-${seq}`,
   __openclaw: { id: `source-${seq}`, seq },
 });
+
+function isAlive(reference: WeakRef<object>): boolean {
+  return reference.deref() !== undefined;
+}
+
+it.each(
+  (["older", "newer", "both"] as const).flatMap((direction) =>
+    (["count", "weight"] as const).flatMap((budget) =>
+      [true, false].map((fits) => ({ direction, budget, fits })),
+    ),
+  ),
+)(
+  "bounds uncovered live display at the $direction edge ($budget, fits: $fits)",
+  ({ direction, budget, fits }) => {
+    const messages =
+      budget === "count"
+        ? Array.from({ length: CHAT_RESIDENT_ENTRY_TARGET - (fits ? 2 : 1) }, (_, index) =>
+            durable(100 + index),
+          )
+        : [{ ...durable(100), content: "x".repeat(CHAT_RESIDENT_WEIGHT_TARGET - 2048) }];
+    const outside = direction === "older" ? 98 : 10_000;
+    const pinned = {
+      ...durable(outside),
+      role: "assistant",
+      __openclaw: { id: "active", seq: outside, runId: "active" },
+    };
+    const candidate = {
+      ...durable(outside + 1),
+      content: budget === "weight" ? "y".repeat(fits ? 512 : 4096) : "live display",
+    };
+    const pagination: ChatHistoryPagination = {
+      hasMore: direction !== "newer",
+      ...(direction !== "newer" ? { olderCursor: "older:page" } : {}),
+      ...(direction !== "older" ? { hasNewer: true, newerCursor: "newer:page" } : {}),
+      segments: [
+        prepareChatHistoryPacket(
+          messages,
+          { hasMore: direction !== "newer" },
+          direction !== "older" ? "newer:page" : undefined,
+        ),
+      ],
+    };
+    let projection = createSessionProjection({ sessionKey: "budget" }, messages);
+    projection = reduceSessionProjection(projection, {
+      type: "runDelta",
+      runId: "active",
+      message: pinned,
+    });
+    projection = reduceSessionProjection(projection, {
+      type: "messagePersisted",
+      message: pinned,
+    });
+    projection = reduceSessionProjection(projection, {
+      type: "messagePersisted",
+      message: candidate,
+    });
+    const old = durable(98);
+    if (direction === "both") {
+      projection = reduceSessionProjection(projection, { type: "messagePersisted", message: old });
+    }
+    const result = projectResidentChatHistory(projection, pagination, null);
+    expect(result.projection.messages).toContain(pinned);
+    expect(result.projection.messages.includes(candidate)).toBe(direction !== "older" && fits);
+    expect(result.projection.messages).not.toContain(old);
+    expect(result.projection.messages.length).toBeLessThanOrEqual(CHAT_RESIDENT_ENTRY_TARGET);
+    expect(
+      1 +
+        result.projection.messages.reduce((weight, message) => weight + messageWeight(message), 0),
+    ).toBeLessThanOrEqual(CHAT_RESIDENT_WEIGHT_TARGET);
+    expect(result.pagination).toBe(pagination);
+    expect(result.pagination.segments?.flatMap((page) => page.sources)).not.toContain(
+      nativeHistoryMessageSourceIdentity(candidate),
+    );
+    expect(result.pagination.segments?.flatMap((page) => page.sources)).not.toContain(
+      nativeHistoryMessageSourceIdentity(pinned),
+    );
+  },
+);
 
 async function seedPackets(direction: "older" | "newer") {
   const readerRows = Array.from({ length: 401 }, (_, index) => ({
@@ -102,11 +188,11 @@ it.each(["older", "newer"] as const)(
     expect(host.chatHistoryPagination.segments).toHaveLength(8);
     expect(host.chatMessages).toHaveLength(408);
     await collectGarbageForTest();
-    expect(probes.control.deref()).toBeUndefined();
-    expect(probes.discarded.deref()).toBeDefined();
-    expect(probes.content.deref()).toBeDefined();
-    expect(probes.media.deref()).toBeDefined();
-    expect(probes.reader.deref()).toBeDefined();
+    expect(isAlive(probes.control)).toBe(false);
+    expect(isAlive(probes.discarded)).toBe(true);
+    expect(isAlive(probes.content)).toBe(true);
+    expect(isAlive(probes.media)).toBe(true);
+    expect(isAlive(probes.reader)).toBe(true);
 
     const incoming = row(direction === "older" ? 93 : 108);
     const packet = prepareChatHistoryPacket([incoming], { hasMore: true });
@@ -139,11 +225,13 @@ it.each(["older", "newer"] as const)(
     };
     assertReader();
 
-    await collectGarbageForTest();
-    expect(probes.discarded.deref()).toBeUndefined();
-    expect(probes.content.deref()).toBeUndefined();
-    expect(probes.media.deref()).toBeUndefined();
-    expect(probes.reader.deref()).toBeDefined();
+    expect(
+      await collectGarbageUntilCollected([probes.discarded, probes.content, probes.media]),
+    ).toBe(true);
+    expect(isAlive(probes.discarded)).toBe(false);
+    expect(isAlive(probes.content)).toBe(false);
+    expect(isAlive(probes.media)).toBe(false);
+    expect(isAlive(probes.reader)).toBe(true);
 
     reopenChatHistoryBoundary(
       host,
@@ -162,7 +250,7 @@ it.each(["older", "newer"] as const)(
     expect(host.chatMessages.map(nativeHistoryMessageSourceIdentity)).not.toContain(
       discardedSource,
     );
-    expect(probes.discarded.deref()).toBeUndefined();
+    expect(isAlive(probes.discarded)).toBe(false);
   },
 );
 

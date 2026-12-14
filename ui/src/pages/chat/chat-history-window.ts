@@ -50,6 +50,7 @@ export function invalidateChatHistoryPacketSources(
 function admitResidentLiveSources(
   initialPagination: ChatHistoryPagination,
   projection: SessionProjectionState,
+  detachedLiveEntries: Set<number>,
 ): ChatHistoryPagination {
   if (!initialPagination.segments?.length) {
     return initialPagination;
@@ -79,14 +80,14 @@ function admitResidentLiveSources(
       previousSource = source;
       continue;
     }
+    const olderGap = segments[0]!.hasOlder && firstHeld >= 0 && index < firstHeld;
+    const newerGap = Boolean(pagination.hasNewer && (lastHeld < 0 || index > lastHeld));
+    if (entry.live && !olderGap && newerGap) {
+      detachedLiveEntries.add(index);
+    }
     // Live receipts can precede a stale tail. Admit only inside its certified
     // coverage; an evicted prefix or detached newer gap still needs a server page.
-    if (
-      !entry.live ||
-      !source ||
-      (segments[0]!.hasOlder && firstHeld >= 0 && index < firstHeld) ||
-      (pagination.hasNewer && (lastHeld < 0 || index > lastHeld))
-    ) {
+    if (!entry.live || !source || olderGap || newerGap) {
       continue;
     }
     const owner = previousSource === null ? 0 : owners.get(previousSource)!;
@@ -614,7 +615,8 @@ export function projectResidentChatHistory(
   readerSource: string | null | undefined,
   pinnedRunId?: string | null,
 ) {
-  const coverage = admitResidentLiveSources(pagination, projection);
+  const detachedLiveEntries = new Set<number>();
+  const coverage = admitResidentLiveSources(pagination, projection, detachedLiveEntries);
   const localOutputs = projection.entries
     .filter((entry) => entry.localOutput)
     .map((entry) => entry.message);
@@ -629,6 +631,23 @@ export function projectResidentChatHistory(
   // Reserve the same lifecycle occurrences the final reducer will retain;
   // publication must not restore uncharged pins after fitting ordinary pages.
   const pins = pages ? readSessionProjectionResidencyMessages(projection, pinnedRunIds) : [];
+  if (pages) {
+    const remainingPins = new Map<unknown, number>();
+    for (const message of pins) {
+      remainingPins.set(message, (remainingPins.get(message) ?? 0) + 1);
+    }
+    // A delivery beyond a detached newer edge owns display, not page coverage.
+    // Offer only spare capacity; lifecycle pins have already been charged.
+    for (let index = projection.entries.length - 1; index >= 0; index--) {
+      const entry = projection.entries[index]!;
+      const pinCount = remainingPins.get(entry.message) ?? 0;
+      if (pinCount) {
+        remainingPins.set(entry.message, pinCount - 1);
+      } else if (detachedLiveEntries.has(index) && !entry.pending && !entry.localOutput) {
+        ordinaryMessages.push(entry.message);
+      }
+    }
+  }
   const admitted = selectChatHistoryResidency(
     projection.messages,
     coverage,

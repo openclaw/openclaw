@@ -3,7 +3,10 @@
 import { createSessionProjection } from "@openclaw/gateway-client/browser";
 import { Show, createComponent, createSignal, flush, merge } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import {
+  collectGarbageForTest,
+  collectGarbageUntilCollected,
+} from "../../test-helpers/garbage-collection.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { publishResidentChatMessages } from "./chat-history-window.ts";
@@ -97,7 +100,7 @@ it.each(["hidden eviction", "closed panel", "session replacement"] as const)(
     setData(readData());
     await Promise.resolve();
     flush();
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([retained, control])).toBe(true);
     expect(retained.deref()).toBeUndefined();
     expect(second.container.textContent).not.toContain("report.pdf");
   },

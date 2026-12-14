@@ -7,7 +7,7 @@ import { createNestedToolActivity } from "../../../../src/sessions/nested-tool-a
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../test-helpers/garbage-collection.ts";
 import * as automationProjection from "./chat-automation-projection-loader.ts";
 import "./chat-pane.tsx";
 import { hasVisibleOlderHistoryPage } from "./chat-history-page-visibility.ts";
@@ -873,7 +873,7 @@ it.each(["fit", "raw"] as const)(
       // Mock result histories own resolved promises independently of the producer.
       request.mockClear();
       const control = await (async () => new WeakRef({ unowned: true }))();
-      await collectGarbageForTest();
+      expect(await collectGarbageUntilCollected([rejected!, control])).toBe(true);
       expect(control.deref()).toBeUndefined();
       expect(rejected?.deref()).toBeUndefined();
       expect(state.chatMessages.map(nativeHistorySeq)).toEqual([7]);

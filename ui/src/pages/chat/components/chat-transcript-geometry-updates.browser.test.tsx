@@ -13,6 +13,7 @@ import { createPaneTestHost } from "../chat-pane.test-support.ts";
 import { makeMessage } from "../chat-thread.test-support.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
 import type { ChatWidgetLayout } from "../session-message-cache.ts";
+import { prepareMessageGroupFrame } from "./chat-message-group-frame.ts";
 import { createMessageGroup } from "./chat-message.test-support.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
@@ -36,6 +37,8 @@ vi.mock("../chat-pane-layout-view.tsx", async (importOriginal) => {
   const { createPaneLayoutFixture } = await import("../chat-pane-layout.test-support.tsx");
   return createPaneLayoutFixture(PaneLayout);
 });
+
+vi.mock("./chat-message-group-frame.ts", { spy: true });
 
 function geometryMessages(count: number) {
   return Array.from({ length: count }, (_, index) => ({
@@ -231,6 +234,102 @@ function scrollReader(viewport: HTMLElement, offset: number) {
   viewport.dispatchEvent(new Event("scroll"));
   flush();
 }
+
+it.each(["older", "newer"] as const)(
+  "keeps short-window survivor nodes while rendering the %s replacement",
+  async (direction) => {
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent =
+      ".geometry-transcript-fixture .chat-thread-viewport { height: 2000px !important; padding: 0 !important; }";
+    onTestFinished(() => style.remove());
+    const messages = Array.from({ length: 14 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      content: `reply-fact body ${index + 1}`,
+      timestamp: (index + 1) * 10,
+      __openclaw: { id: `reply-fact-${index + 1}`, seq: index + 1, runId: `turn-${index >> 1}` },
+    }));
+    const initial = direction === "older" ? messages.slice(4) : messages.slice(0, 10);
+    const incoming = direction === "older" ? messages.slice(0, 10) : messages.slice(4);
+    const survivors = messages.slice(4, 10);
+    const { host, viewport } = await mountPane(false, 100, undefined, 0, initial);
+    const bubble = (message: (typeof messages)[number]) =>
+      host.querySelector<HTMLElement>(`[data-entry-id="${message.__openclaw.id}"]`);
+    const visible = (message: (typeof messages)[number]) => {
+      const element = bubble(message);
+      const row = element?.closest<HTMLElement>(".chat-virtual-row");
+      if (!row || row.dataset.preparedRow === "true") {
+        return false;
+      }
+      const bounds = element.getBoundingClientRect();
+      const view = viewport.getBoundingClientRect();
+      return bounds.height > 0 && bounds.bottom > view.top && bounds.top < view.bottom;
+    };
+    await expect.poll(() => viewport.clientHeight).toBe(2000);
+    await expect.poll(() => initial.every(visible)).toBe(true);
+    await expect
+      .poll(() =>
+        initial.every((message) => {
+          const height = bubble(message)
+            ?.closest<HTMLElement>(".chat-virtual-row")
+            ?.getBoundingClientRect().height;
+          return height !== undefined && Math.abs(height - 100) < 0.5;
+        }),
+      )
+      .toBe(true);
+    const before = survivors.map((message) => {
+      const node = expectDefined(bubble(message), "initial survivor");
+      return { node, row: node.closest<HTMLElement>(".chat-virtual-row")?.dataset.virtualRowKey };
+    });
+    const preparation = vi.mocked(prepareMessageGroupFrame);
+    const boundaryBefore = expectDefined(
+      preparation.mock.calls
+        .map(([group]) => group)
+        .find((group) => group.messages.some(({ message }) => message === survivors[0])),
+      "first surviving user group",
+    );
+    const previousBoundaryId = direction === "older" ? undefined : "reply-fact-4";
+    expect(boundaryBefore.replyPreviousMessageId).toBe(previousBoundaryId);
+    preparation.mockClear();
+
+    host.fixtureMessages = incoming;
+    await host.updateComplete;
+    await settleLayout();
+    // Fresh prefix/tail nodes are a positive control for the actual replacement.
+    await expect.poll(() => incoming.every(visible)).toBe(true);
+    const retained = new Set<unknown>(survivors);
+    const incomingSources = new Set<unknown>(incoming);
+    const prepared = preparation.mock.calls.flatMap(([group]) =>
+      group.messages.map((entry) => entry.message),
+    );
+    expect(prepared.some((message) => incomingSources.has(message) && !retained.has(message))).toBe(
+      true,
+    );
+    const boundaryAfter = expectDefined(
+      preparation.mock.calls
+        .map(([group]) => group)
+        .find((group) => group.messages.some(({ message }) => message === survivors[0])),
+      "refreshed first surviving user group",
+    );
+    expect(boundaryAfter).not.toBe(boundaryBefore);
+    expect(boundaryAfter.replyPreviousMessageId).toBe(
+      direction === "older" ? "reply-fact-4" : undefined,
+    );
+    expect(boundaryBefore.replyPreviousMessageId).toBe(previousBoundaryId);
+    // Boundary adjacency changes at 5; latest-assistant status changes at 10.
+    // The complete interior turn 7–8 keeps every frame dependency unchanged.
+    expect(prepared).toContain(survivors[5]);
+    const unchanged = new Set<unknown>(survivors.slice(2, 4));
+    expect(prepared.filter((message) => unchanged.has(message))).toHaveLength(0);
+    for (const [index, message] of survivors.entries()) {
+      const node = expectDefined(bubble(message), "replacement survivor");
+      expect(node.textContent).toContain(message.content);
+      expect(node).toBe(before[index]!.node);
+      expect(node.closest<HTMLElement>(".chat-virtual-row")?.dataset.virtualRowKey).toBe(
+        before[index]!.row,
+      );
+    }
+  },
+);
 
 it.each([30, "estimate", "oversized"] as const)(
   "keeps a measuring predecessor paintable without moving retained content (%s)",

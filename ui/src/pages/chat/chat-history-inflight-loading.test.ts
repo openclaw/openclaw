@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../test-helpers/garbage-collection.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import {
   activeHistory,
@@ -67,8 +67,9 @@ it("keeps no-run terminal recovery hot and releases aborted active-run bodies be
     retired.read.abort();
     await expect(retired.pending).resolves.toBeUndefined();
     retired.request.mockClear();
+    expect(retired.source.weak).toBeDefined();
     const control = new WeakRef({ unowned: true });
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([retired.source.weak!, control])).toBe(true);
     expect(control.deref()).toBeUndefined();
     expect(retired.source.weak?.deref()).toBeUndefined();
 

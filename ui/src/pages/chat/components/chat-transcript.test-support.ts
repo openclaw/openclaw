@@ -132,13 +132,46 @@ export async function flushDeferredRowPrune(): Promise<void> {
   }
 }
 
-export function mockScrolledRects(height: number): void {
+export function mockScrolledRects(height: number, rowHeight?: (row: HTMLElement) => number): void {
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     let top = 0;
     for (let parent = this.parentElement; parent; parent = parent.parentElement) {
       top -= parent.scrollTop;
     }
-    return new DOMRect(0, top, 800, height);
+    const row = this.closest<HTMLElement>(".chat-virtual-row");
+    const block = row?.parentElement;
+    if (!rowHeight || !row || !block?.classList.contains("chat-virtual-block")) {
+      return new DOMRect(0, top, 800, height);
+    }
+    const size = (element: HTMLElement) =>
+      element.style.height === "0px" ? 0 : rowHeight(element);
+    top +=
+      (Number.parseFloat(block.style.top) || 0) +
+      (Number.parseFloat(block.parentElement?.style.marginTop ?? "") || 0);
+    if (row.dataset.preparedRow === "true") {
+      const before = /^calc\(100% \+ (-?[\d.]+)px\)$/.exec(row.style.bottom);
+      top += before ? -Number(before[1]) - size(row) : Number.parseFloat(row.style.top) || 0;
+    } else {
+      // Active rows flow below real predecessors and spacer elements. Resizing
+      // one must move the downstream reading anchor before compensation.
+      for (
+        let previous = row.previousElementSibling;
+        previous;
+        previous = previous.previousElementSibling
+      ) {
+        if (!(previous instanceof HTMLElement)) {
+          continue;
+        }
+        if (previous.classList.contains("chat-virtual-row")) {
+          if (previous.dataset.preparedRow !== "true") {
+            top += size(previous);
+          }
+        } else {
+          top += Number.parseFloat(previous.style.height) || 0;
+        }
+      }
+    }
+    return new DOMRect(0, top, 800, size(row));
   });
 }
 

@@ -509,6 +509,7 @@ it("keeps ordinary neighbors as HTML beside retained rows", async () => {
 
 it("keeps reverse medium forecasts after row measurement while the tail streams", async () => {
   const view = await transcriptFixture(24_000, true, false, "data-only", 600, false, 1, true);
+  mockScrolledRects(600, (row) => Number.parseFloat(row.style.height) || 100);
   await view.scrollTo(180);
   await view.frame();
   await view.scrollTo(120.5);

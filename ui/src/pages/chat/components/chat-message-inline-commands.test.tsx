@@ -3,14 +3,11 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { projectAgentToolActivity } from "../../../../../src/infra/agent-activity-events.js";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import { prepareHistoryGroups } from "../../../test-helpers/chat-activity-fixtures.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { inlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import { createActivityGroupHarness } from "./chat-message-native.test-support.tsx";
-import {
-  createToolGroup,
-  prepareHistoryGroups,
-  type TestMessageEntry,
-} from "./chat-message.test-support.ts";
+import { createToolGroup, type TestMessageEntry } from "./chat-message.test-support.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
 function operation(key: string, name: string, args: unknown, parentToolCallId?: string) {

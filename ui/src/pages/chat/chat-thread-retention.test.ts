@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from "vitest";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import {
+  collectGarbageForTest,
+  collectGarbageUntilCollected,
+} from "../../test-helpers/garbage-collection.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { buildItems, createProps, makeMessage } from "./chat-thread.test-support.ts";
@@ -44,7 +47,7 @@ it.each([false, true])(
       };
     };
     const { peer, hidden, control } = populate();
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([hidden, control])).toBe(true);
     expect(control.deref()).toBeUndefined();
     expect(hidden.deref()).toBeUndefined();
     expect(buildCachedChatItems(peer)).not.toHaveLength(0);
@@ -92,7 +95,7 @@ describe("tool expansion state", () => {
     expect(hasLiveTarget(messageReference)).toBe(true);
 
     resetChatThreadState(paneId);
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([messageReference, collectionControl])).toBe(true);
     expect(messageReference.deref()).toBeUndefined();
     expect([...getExpandedToolCards(sessionKey).values()]).toEqual([true]);
   });
@@ -130,7 +133,7 @@ it("releases repeated hidden retirements without losing independent raw survivor
     };
   };
   const { references, prior, retained, control } = populate();
-  await collectGarbageForTest();
+  expect(await collectGarbageUntilCollected([...references, control])).toBe(true);
   expect(control.deref()).toBeUndefined();
   expect(references.map(hasLiveTarget)).toEqual([false, false, false, false]);
   for (const [index, view] of ["visible", "unfiltered"].entries()) {
@@ -182,7 +185,7 @@ it.each(["current", "turn"] as const)(
       return { reference, rows, remaining: messages.filter((source) => source !== retired) };
     };
     const { reference, rows, remaining } = populate();
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([reference, ...rows])).toBe(true);
     expect(reference.deref()).toBeUndefined();
     expect(rows.map(hasLiveTarget)).toEqual([false, false]);
     expect(remaining.at(-1)?.content).toBe("answer");
@@ -235,7 +238,7 @@ it.each(["current", "turn"] as const)(
       };
     };
     const { reference, rows, remaining, runId, control } = populate();
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([reference, ...rows, control])).toBe(true);
     expect(control.deref()).toBeUndefined();
     expect(reference.deref()).toBeUndefined();
     expect(rows.map(hasLiveTarget)).toEqual([false, false]);
@@ -307,7 +310,7 @@ it("releases hidden-tool Canvas memos held by a surviving raw neighbor without a
     };
   };
   const { references, rawReference, retained, control } = populate();
-  await collectGarbageForTest();
+  expect(await collectGarbageUntilCollected([rawReference, ...references, control])).toBe(true);
   expect(control.deref()).toBeUndefined();
   expect(rawReference.deref()).toBeUndefined();
   expect(references.map(hasLiveTarget)).toEqual([false, false]);

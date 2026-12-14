@@ -834,22 +834,25 @@ describe("persistent chat session snapshots", () => {
     },
   );
 
-  it.each([1, 4, 7])("upgrades schema v%s without retaining obsolete transcripts", async (version) => {
-    const record = { sessionKey, payload: "retained" };
-    const database = await openDatabase(version, {
-      [SNAPSHOTS]: [record],
-      ...(version !== 1 ? { [METADATA]: [record] } : {}),
-      ...(version === 7 ? { [SIDEBAR]: [record] } : {}),
-    });
-    database.close();
-    const reader = new SessionSnapshotStore();
-    await (version === 1 ? reader.delete(sessionKey) : reader.loadSavedAtIndex());
-    expect(await readRawRecord(sessionKey)).toBeUndefined();
-    expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
-    if (version === 7) {
-      expect(await readRawRecord(sessionKey, SIDEBAR)).toEqual(record);
-    }
-  });
+  it.each([1, 4, 7])(
+    "upgrades schema v%s without retaining obsolete transcripts",
+    async (version) => {
+      const record = { sessionKey, payload: "retained" };
+      const database = await openDatabase(version, {
+        [SNAPSHOTS]: [record],
+        ...(version !== 1 ? { [METADATA]: [record] } : {}),
+        ...(version === 7 ? { [SIDEBAR]: [record] } : {}),
+      });
+      database.close();
+      const reader = new SessionSnapshotStore();
+      await (version === 1 ? reader.delete(sessionKey) : reader.loadSavedAtIndex());
+      expect(await readRawRecord(sessionKey)).toBeUndefined();
+      expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
+      if (version === 7) {
+        expect(await readRawRecord(sessionKey, SIDEBAR)).toEqual(record);
+      }
+    },
+  );
 
   it.each(["all", "session"] as const)(
     "broadcasts %s invalidation without clearing unrelated peer memory",

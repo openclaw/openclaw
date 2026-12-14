@@ -3,7 +3,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../test-helpers/garbage-collection.ts";
 import "./chat-pane.tsx";
 import * as automationProjection from "./chat-automation-projection-loader.ts";
 import * as historyBudget from "./chat-history-request-budget.ts";
@@ -406,7 +406,7 @@ it("releases rejected broad bodies while the smaller adaptive reply is pending",
     expect(request.mock.calls.map(([, params]) => params.limit)).toEqual([400, 354]);
     request.mockClear();
     const control = await (async () => new WeakRef({ unowned: true }))();
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([rejected!, control])).toBe(true);
     expect(control.deref()).toBeUndefined();
     expect(rejected?.deref()).toBeUndefined();
     expectNativeHistoryRange(state.chatMessages, 1, 383);

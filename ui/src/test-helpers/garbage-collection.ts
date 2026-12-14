@@ -36,3 +36,17 @@ export async function collectGarbageForTest(): Promise<void> {
     session.disconnect();
   }
 }
+
+export async function collectGarbageUntilCollected(
+  targets: readonly WeakRef<object>[],
+): Promise<boolean> {
+  // Like Node's gcUntil, bound nondeterministic collection without accepting a
+  // partially released owner: every supplied target must be collected.
+  for (let collection = 0; collection < 10; collection++) {
+    await collectGarbageForTest();
+    if (targets.every((target) => target.deref() === undefined)) {
+      return true;
+    }
+  }
+  return false;
+}

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../test-helpers/garbage-collection.ts";
 import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import { chatHistoryRequests, retireChatHistoryRead } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -210,8 +210,16 @@ it("releases an aborted tail before module delivery and publishes only current v
       retireChatHistoryRead(host);
       request.mockClear();
     }
+    expect(retired.source.weak).toBeDefined();
     const control = new WeakRef({ unowned: true });
-    await collectGarbageForTest();
+    expect(
+      await collectGarbageUntilCollected([
+        retired.source.weak!,
+        reset.source.weak!,
+        compact.source.weak!,
+        control,
+      ]),
+    ).toBe(true);
     expect(delivery.delivered).toBe(false);
     // Observe bounded event-loop/GC turns before releasing the module in finally.
     for (const outcome of outcomes) {

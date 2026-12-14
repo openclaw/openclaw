@@ -871,21 +871,21 @@ it.each([
     await pane.loadOlderMessages(false);
     const { segments: acceptedSegments, ...acceptedEdges } = state.chatHistoryPagination;
     if (!replacement && !full) {
-    expect(acceptedSegments).toEqual([
-      {
-        sources: empty ? [] : ["seq:5", "seq:6"],
-        hasOlder: true,
-        olderCursor: "older-A",
-        hasNewer: false,
-        boundedPacket: true,
-      },
-    ]);
-    expectHistoryPagination(
-      state,
-      exhausted
-        ? { hasMore: false, totalMessages: 6 }
-        : { hasMore: true, olderCursor: "older-B", totalMessages: 6 },
-    );
+      expect(acceptedSegments).toEqual([
+        {
+          sources: empty ? [] : ["seq:5", "seq:6"],
+          hasOlder: true,
+          olderCursor: "older-A",
+          hasNewer: false,
+          boundedPacket: true,
+        },
+      ]);
+      expectHistoryPagination(
+        state,
+        exhausted
+          ? { hasMore: false, totalMessages: 6 }
+          : { hasMore: true, olderCursor: "older-B", totalMessages: 6 },
+      );
     }
 
     await loadChatHistory(state, { deferBranches: true });
@@ -902,21 +902,22 @@ it.each([
         totalMessages: replacement.totalMessages,
       });
     } else {
-    expect(state.chatMessages).toEqual(held);
-    expectHistoryPagination(state, acceptedEdges);
-    expect(state.chatHistoryPagination.segments).toEqual([
-      {
-        sources: empty ? [] : ["seq:5", "seq:6"],
-        hasOlder: !exhausted,
-        olderCursor: exhausted ? undefined : "older-B",
-        hasNewer: false,
-        boundedPacket: undefined,
-      },
-    ]);
-    expect(
-      readChatSessionSnapshot(state.chatMessagesBySession, state, { sessionKey: state.sessionKey })
-        ?.pagination,
-    ).toEqual(state.chatHistoryPagination);
+      expect(state.chatMessages).toEqual(held);
+      expectHistoryPagination(state, acceptedEdges);
+      expect(state.chatHistoryPagination.segments).toEqual([
+        {
+          sources: empty ? [] : ["seq:5", "seq:6"],
+          hasOlder: !exhausted,
+          olderCursor: exhausted ? undefined : "older-B",
+          hasNewer: false,
+          boundedPacket: undefined,
+        },
+      ]);
+      expect(
+        readChatSessionSnapshot(state.chatMessagesBySession, state, {
+          sessionKey: state.sessionKey,
+        })?.pagination,
+      ).toEqual(state.chatHistoryPagination);
     }
   },
 );

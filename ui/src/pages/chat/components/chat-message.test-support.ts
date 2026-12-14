@@ -1,7 +1,4 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
-import { prepareChatHistoryFixture } from "../../../test-helpers/chat-activity-fixtures.ts";
-import { attachHistoryActivity } from "../chat-history-snapshot.ts";
 import { groupMessages } from "../chat-thread-grouping.ts";
 
 export type TestMessage = Record<string, unknown>;
@@ -52,22 +49,6 @@ export function createToolResultMessage(
   overrides: TestMessage = {},
 ): TestMessage {
   return createMessage("toolResult", content, { toolCallId, toolName, ...overrides });
-}
-
-export function prepareHistoryGroups(groups: MessageGroup[]): MessageGroup[] {
-  const entries = groups.flatMap((group) => group.messages);
-  const history = attachHistoryActivity(
-    prepareChatHistoryFixture(
-      entries.map(({ key, message }) =>
-        Object.assign({}, asOptionalRecord(message), { messageId: key }),
-      ),
-    ),
-  );
-  let index = 0;
-  return groups.map((group) => ({
-    ...group,
-    messages: group.messages.map((entry) => ({ ...entry, message: history.messages[index++]! })),
-  }));
 }
 
 export const createMediaBlock = (overrides: TestMessage) => ({ type: "image", ...overrides });

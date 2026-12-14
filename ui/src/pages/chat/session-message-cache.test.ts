@@ -11,13 +11,15 @@ import {
   cacheChatSessionSnapshot,
   clearChatMessagesFromCache,
   createChatWidgetLayout,
-  MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
   observeChatCache,
   readChatMessagesFromCache,
   readChatSessionSnapshot,
   type ChatMessageCache,
 } from "./session-message-cache.ts";
-import { serializedArrayItemWeight } from "./session-snapshot-budget.ts";
+import {
+  MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
+  serializedArrayItemWeight,
+} from "./session-snapshot-budget.ts";
 import type { ChatSessionSnapshot } from "./session-snapshot-contract.ts";
 
 function createCacheContext(

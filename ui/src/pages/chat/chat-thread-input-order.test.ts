@@ -3,7 +3,11 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import type { BuildChatItemsProps } from "./chat-thread-contract.ts";
-import { nativeMessage, pendingText as acceptedInput, queued } from "./chat-thread-fixtures.test-support.ts";
+import {
+  nativeMessage,
+  pendingText as acceptedInput,
+  queued,
+} from "./chat-thread-fixtures.test-support.ts";
 import * as chatInputs from "./chat-thread-inputs.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";

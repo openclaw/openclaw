@@ -13,16 +13,19 @@ import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
-import { disposeSelectedSessionMessageSubscription, syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import {
+  disposeSelectedSessionMessageSubscription,
+  syncSelectedSessionMessageSubscription,
+} from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requestCalls } from "./chat-host.test-support.ts";
 import { inlineCommandPresentation } from "./chat-inline-command-presentation.ts";
-import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
 import {
   cleanupConnectionLifecycle,
   disconnect,
   reconnectPane,
 } from "./chat-pane-connection.test-support.ts";
+import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
 import { nativeHistoryMessage } from "./chat-pane.test-support.ts";
 import { applyChatCacheSnapshot, cacheChatSessionSnapshot } from "./session-message-cache.ts";
 
@@ -114,7 +117,7 @@ describe("chat pane connection lifecycle", () => {
     "settles grouped output closed before initial admission (disposed: %s)",
     async (disposed) => {
       const pending = createDeferred<{ key: string }>();
-      const messages = [{ role: "assistant", content: "Reply during admission" }];
+      const messages = [nativeHistoryMessage(2, "Reply during admission")];
       const { pane, state, request } = reconnectPane(
         { messages, sessionId: "pending-reader" },
         { "sessions.messages.subscribe": () => pending.promise },
@@ -322,7 +325,7 @@ describe("chat pane connection lifecycle", () => {
     const interrupted = createDeferred<ChatHistoryResult>();
     const acceptedHello = createDeferred();
     const history = {
-      messages: [{ role: "assistant", content: "Saved reply" }],
+      messages: [nativeHistoryMessage(2, "Saved reply")],
       sessionId: "retained",
     };
     const { pane, state, request } = reconnectPane(

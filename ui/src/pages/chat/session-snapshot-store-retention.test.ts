@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { assert, describe, expect, it, vi } from "vitest";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../test-helpers/garbage-collection.ts";
 import { MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import {
@@ -41,7 +41,7 @@ describe("persistent chat session snapshot retention", () => {
       expect(memory.has(sessionKey)).toBe(false);
       expect.soft(store.readSavedAt(sessionKey)).toBe(1);
       expect.soft(await readSnapshot()).toEqual(snapshot("durable"));
-      await collectGarbageForTest();
+      expect(await collectGarbageUntilCollected([evicted, collectionControl])).toBe(true);
       expect(collectionControl.deref()).toBeUndefined();
       expect(evicted.deref()).toBeUndefined();
       await store.flush();
@@ -71,7 +71,7 @@ describe("persistent chat session snapshot retention", () => {
     }
     await store.flush();
     expect(memoryCache.has(sessionKey)).toBe(false);
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([evicted, collectionControl])).toBe(true);
     expect(collectionControl.deref()).toBeUndefined();
     expect(evicted.deref()).toBeUndefined();
     expect(store.readSavedAt(key("agent:main:newer-0"))).not.toBeNull();

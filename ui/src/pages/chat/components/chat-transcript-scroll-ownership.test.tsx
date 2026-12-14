@@ -23,6 +23,7 @@ import {
 } from "./chat-transcript-scroll-events.ts";
 import {
   installTranscriptDomMocks,
+  mockScrolledRects,
   resetTranscriptTestDom,
   resizeObservers,
   transcriptDomState,
@@ -405,6 +406,7 @@ it.each([
 it("grows the native range before compensating fractional row growth above a reader", async () => {
   const flushFrames = stubAnimationFrames();
   transcriptDomState.measuredRowHeight = 120;
+  mockScrolledRects(600, (row) => row.offsetHeight);
   const { policy, transcript, mount } = createPolicyTranscript("measurement-extent");
   const rows = numberedContentRows(12);
   const { container, renderRows } = await mount(rows);
@@ -432,9 +434,6 @@ it("grows the native range before compensating fractional row growth above a rea
   renderRows(rows);
   await vi.advanceTimersByTimeAsync(0);
   const row = measuredRowBeforeReader(container);
-  Object.defineProperty(row, "getBoundingClientRect", {
-    value: () => new DOMRect(0, -200, 800, row.offsetHeight),
-  });
   const before = container.scrollTop;
   writeExtents.length = 0;
   Object.defineProperty(row, "offsetHeight", { configurable: true, value: 160.375 });

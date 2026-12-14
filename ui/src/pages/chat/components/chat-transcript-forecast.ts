@@ -42,8 +42,7 @@ export function indexes(
   }
   const result: number[] = [];
   const limit = forecast.wholeViewport ? prepareRowLimit : 1;
-  const endIndex =
-    forecast.wholeViewport && last.start >= top + height ? last.index - 1 : last.index;
+  const endIndex = last.start >= top + height ? last.index - 1 : last.index;
   for (
     let index = direction < 0 ? endIndex : first.index;
     index >= first.index && index <= endIndex;

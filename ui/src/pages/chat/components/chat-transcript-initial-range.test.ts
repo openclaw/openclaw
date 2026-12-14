@@ -363,6 +363,7 @@ it.each([false, true])(
 it.each([
   { delta: 1200, expected: [40] },
   { delta: -1200, expected: [22] },
+  { delta: -1260, expected: [21] },
 ])(
   "keeps approaching rows paintable until active admission during a $delta px fling",
   ({ delta, expected }) => {

@@ -2,7 +2,10 @@
 
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createNestedToolActivity } from "../../../../../src/sessions/nested-tool-activity.ts";
-import { prepareChatHistoryFixture } from "../../../test-helpers/chat-activity-fixtures.ts";
+import {
+  prepareChatHistoryFixture,
+  prepareHistoryGroups,
+} from "../../../test-helpers/chat-activity-fixtures.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { attachHistoryActivity } from "../chat-history-snapshot.ts";
 import { buildChatItems } from "../chat-thread-build.ts";
@@ -18,7 +21,6 @@ import {
   createToolGroup,
   createToolResultBlock,
   createToolResultMessage,
-  prepareHistoryGroups,
 } from "./chat-message.test-support.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 

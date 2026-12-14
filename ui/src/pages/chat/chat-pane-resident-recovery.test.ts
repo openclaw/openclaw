@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
 import { expect, it } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import {
+  collectGarbageForTest,
+  collectGarbageUntilCollected,
+} from "../../test-helpers/garbage-collection.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { nativeHistorySeq } from "./chat-pane-history.test-support.ts";
 import { residentPane } from "./chat-pane-resident.test-support.ts";
@@ -83,7 +86,14 @@ it("releases hidden recovered bodies while the pane and another expansion stay a
   }
   expect(recovery.get("source-601") === undefined).toBe(true);
   expect(recovery.get("source-602")?.status).toBe("loaded");
-  await collectGarbageForTest();
+  expect(
+    await collectGarbageUntilCollected([
+      retired.message,
+      retired.content,
+      retired.media,
+      retired.control,
+    ]),
+  ).toBe(true);
   expect(alive(retired.message)).toBe(false);
   expect(alive(retired.content)).toBe(false);
   expect(alive(retired.media)).toBe(false);

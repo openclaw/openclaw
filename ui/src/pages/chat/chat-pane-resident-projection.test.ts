@@ -1,21 +1,68 @@
 /* @vitest-environment jsdom */
 
-import { expect, it, vi } from "vitest";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import { expectDefined } from "@openclaw/normalization-core";
+import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  collectGarbageForTest,
+  collectGarbageUntilCollected,
+} from "../../test-helpers/garbage-collection.ts";
 import "./chat-pane.tsx";
 import { loadChatHistory } from "./chat-history.ts";
-import { nativeHistorySeq, expectNativeHistoryRange } from "./chat-pane-history.test-support.ts";
+import { admitChatHistoryPages } from "./chat-pane-history-packets.runtime.ts";
+import {
+  nativeHistorySeq,
+  expectNativeHistoryRange,
+  createRefreshChatPane,
+} from "./chat-pane-history.test-support.ts";
 import {
   residentPane,
   residentAt,
   olderPages,
   isAlive,
 } from "./chat-pane-resident.test-support.ts";
+import * as transcriptResidency from "./chat-pane-transcript-residency.ts";
 import * as duplicatePreparation from "./chat-thread-duplicates.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems } from "./chat-thread.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
+
+it.each(["older", "newer"] as const)(
+  "retains exact survivor sources while retiring the %s replacement boundary",
+  (direction) => {
+    const { pane, state } = createRefreshChatPane();
+    onTestFinished(() => pane.chatProps?.transcript.dispose());
+    const messages = Array.from({ length: 14 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      content: `reply-fact body ${index + 1}`,
+      timestamp: (index + 1) * 10,
+      __openclaw: { id: `reply-fact-${index + 1}`, seq: index + 1, runId: `turn-${index >> 1}` },
+    }));
+    const initial = direction === "older" ? messages.slice(4) : messages.slice(0, 10);
+    const incoming = direction === "older" ? messages.slice(0, 10) : messages.slice(4);
+    const survivors = messages.slice(4, 10);
+    const retained = new Set<unknown>(survivors);
+    expect(admitChatHistoryPages(state, [{ messages: initial }], "around")).toBe("messages");
+    pane.render();
+    const before = expectDefined(pane.chatProps, "initial pane props");
+    const retirement = vi.spyOn(transcriptResidency, "retireChatTranscriptSources");
+    onTestFinished(() => retirement.mockRestore());
+
+    expect(admitChatHistoryPages(state, [{ messages: incoming }], "around")).toBe("messages");
+    expect(state.chatMessages).toEqual(incoming);
+    expect(survivors.every((message) => state.chatMessages.includes(message))).toBe(true);
+    pane.render();
+    const after = expectDefined(pane.chatProps, "replacement pane props");
+    expect(after.paneId).toBe(before.paneId);
+    expect(after.transcript).toBe(before.transcript);
+    expect(retirement).toHaveBeenCalledExactlyOnceWith(
+      before.paneId,
+      before.transcript,
+      state,
+      initial.filter((message) => !retained.has(message)),
+    );
+  },
+);
 
 it("accepts off-window persistence before retiring its exact stream and run owners", async () => {
   const { state } = await residentAt();
@@ -255,7 +302,14 @@ it.each(["plain", "bundle"] as const)(
     expect(isAlive(control)).toBe(false);
     expect(isAlive(retired!.media)).toBe(true);
     await olderPages(pane, 6);
-    await collectGarbageForTest();
+    expect(
+      await collectGarbageUntilCollected([
+        retired!.message,
+        retired!.content,
+        retired!.media,
+        control,
+      ]),
+    ).toBe(true);
     expect(isAlive(retired!.message)).toBe(false);
     expect(isAlive(retired!.content)).toBe(false);
     expect(isAlive(retired!.media)).toBe(false);

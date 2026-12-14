@@ -146,7 +146,10 @@ describe("chat pane retained presentation lifecycle", () => {
       const transitions: boolean[] = [];
       const observe = () => transitions.push(binding.isPresented());
       pane.element.addEventListener(PRESENTATION_CHANGED_EVENT, observe);
-      return { transitions, release: () => pane.element.removeEventListener(PRESENTATION_CHANGED_EVENT, observe) };
+      return {
+        transitions,
+        release: () => pane.element.removeEventListener(PRESENTATION_CHANGED_EVENT, observe),
+      };
     });
     onTestFinished(() => {
       presentations.forEach(({ release }) => release());

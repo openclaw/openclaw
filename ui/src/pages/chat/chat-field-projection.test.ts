@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createRoot, flush } from "solid-js";
 import { expect, it, onTestFinished } from "vitest";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../test-helpers/garbage-collection.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
@@ -30,7 +30,7 @@ it("does not retain a disposed first reader through a live host field", async ()
     dispose();
     return reference;
   });
-  await collectGarbageForTest();
+  expect(await collectGarbageUntilCollected([retained])).toBe(true);
   expect(owner.value).toBe("owned");
   expect(retained.deref()).toBeUndefined();
 });

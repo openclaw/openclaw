@@ -3,7 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { t } from "../../i18n/index.ts";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../test-helpers/garbage-collection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -329,7 +329,7 @@ it("keeps cold paging claims fenced and releases retired staged bodies before mo
     expect(retired.request).not.toHaveBeenCalled();
     expect(retired.pane.history.olderError).toBeNull();
     const control = new WeakRef({ unowned: true });
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([retired.weak, control])).toBe(true);
     expect(control.deref()).toBeUndefined();
     expect(retired.weak.deref()).toBeUndefined();
     expect(autofillRequest).not.toHaveBeenCalled();

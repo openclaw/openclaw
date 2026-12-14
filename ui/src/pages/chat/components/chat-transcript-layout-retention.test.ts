@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { collectGarbageForTest } from "../../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../../test-helpers/garbage-collection.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { buildChatItems } from "../chat-thread-build.ts";
 import { makeMessage } from "../chat-thread.test-support.ts";
@@ -58,7 +58,7 @@ describe("transcript layout lifetime", () => {
     const obsolete = retire();
     const control = new WeakRef({ unowned: true });
 
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([obsolete, control])).toBe(true);
     expect(hasLiveTarget(control)).toBe(false);
     expect(hasLiveTarget(obsolete)).toBe(false);
     expect(scheduled.frames.size + scheduled.idleCallbacks.size).toBe(0);
@@ -112,7 +112,7 @@ describe("transcript layout lifetime", () => {
     };
     const obsolete = retire();
     const control = new WeakRef({ unowned: true });
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([...obsolete, control])).toBe(true);
     expect(hasLiveTarget(control)).toBe(false);
     expect(obsolete.map(hasLiveTarget)).toEqual([false, false, false]);
     expect(scheduled.frames.size + scheduled.idleCallbacks.size).toBe(0);
@@ -131,7 +131,7 @@ describe("transcript layout lifetime", () => {
     };
     const obsolete = project();
     const control = new WeakRef({ unowned: true });
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([...obsolete, control])).toBe(true);
     expect(hasLiveTarget(control)).toBe(false);
     expect(obsolete.map(hasLiveTarget)).toEqual(obsolete.map(() => false));
     expect(owner.firstMessageKey).toBe("message");
@@ -224,7 +224,7 @@ describe("transcript layout lifetime", () => {
     };
     const { obsolete, geometry, control } = renderAndDisconnect();
     try {
-      await collectGarbageForTest();
+      expect(await collectGarbageUntilCollected([...obsolete, control])).toBe(true);
       expect(hasLiveTarget(control)).toBe(false);
       expect(obsolete.map(hasLiveTarget)).toEqual(obsolete.map(() => false));
       expect(host.layout.rows).toEqual(geometry);
@@ -433,7 +433,7 @@ describe("transcript layout lifetime", () => {
           }
         }
         const control = new WeakRef({ unowned: true });
-        await collectGarbageForTest();
+        expect(await collectGarbageUntilCollected([removed, ...obsolete, control])).toBe(true);
         expect({
           controlAlive: control.deref() !== undefined,
           removedDomAlive: removed.deref() !== undefined,
@@ -479,7 +479,7 @@ describe("transcript layout lifetime", () => {
     const obsolete = admitAndDispose();
     const control = new WeakRef({ unowned: true });
 
-    await collectGarbageForTest();
+    expect(await collectGarbageUntilCollected([obsolete, control])).toBe(true);
     expect(hasLiveTarget(control)).toBe(false);
     expect(hasLiveTarget(obsolete)).toBe(false);
     expect(host.layout.rows).toEqual([]);

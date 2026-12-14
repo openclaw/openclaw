@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../test-helpers/garbage-collection.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { activeHistory, historyMessage, toolEvent } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -77,7 +77,9 @@ it("releases aborted progress and empty-event wire bodies before their cold modu
       retired.host.request.mockClear();
     }
     const control = new WeakRef({ unowned: true });
-    await collectGarbageForTest();
+    expect(
+      await collectGarbageUntilCollected([...progress.references, ...live.references, control]),
+    ).toBe(true);
     expect(control.deref()).toBeUndefined();
     for (const retired of reads) {
       expect(retired.references.every((reference) => reference.deref() === undefined)).toBe(true);

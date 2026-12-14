@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
+import { collectGarbageUntilCollected } from "../../test-helpers/garbage-collection.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
@@ -67,7 +67,7 @@ it("cached panel actions release old definitions and use current controls", asyn
     return { retained: new WeakRef(items), actions: render(items, firstControls) };
   })();
   expect(render(definitions(), currentControls)).toBe(actions);
-  await collectGarbageForTest();
+  expect(await collectGarbageUntilCollected([retained])).toBe(true);
   expect(retained.deref()).toBeUndefined();
   const action = actions.find((entry) => entry.id === "panel-plugin:fixture/activity");
   if (!action || action.kind === "status") {

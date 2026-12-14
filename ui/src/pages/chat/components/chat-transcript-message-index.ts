@@ -418,9 +418,7 @@ export function projectTranscriptIndex(
         key,
         item.kind === "agent-run-frame" ? item.outcome.kind : undefined,
         ...(item.kind === "message" ? [item.message] : sources),
-        ...sources.map((message) =>
-          messageReactions?.get(persistedMessageEntryId(message) ?? ""),
-        ),
+        ...sources.map((message) => messageReactions?.get(persistedMessageEntryId(message) ?? "")),
       ];
       const revision = rowRevisions(item, revisionInputs, () => {
         const messages = groups.flatMap<unknown>((group) =>

@@ -9,8 +9,8 @@ import {
 } from "../../../../src/infra/agent-activity-events.js";
 import { jsonUtf8Bytes } from "../../../../src/infra/json-utf8-bytes.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { collectGarbageUntilCollected } from "../../test-helpers/garbage-collection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
 import type { ChatHistoryDeltaResult, ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   activeHistory,
@@ -750,7 +750,9 @@ it("releases an unrelated body during pending history without treating retiremen
   reduceChatSessionProjection(state, { type: "residencyChanged", messages: [] });
   expect(getChatSessionProjection(state).runs["old-run"]?.revision).toBe(revision);
   const alive = (reference: WeakRef<object>) => reference.deref() !== undefined;
-  await collectGarbageForTest();
+  expect(
+    await collectGarbageUntilCollected([references.body, references.content, references.control]),
+  ).toBe(true);
   expect(alive(references.control)).toBe(false);
   expect(alive(references.body)).toBe(false);
   expect(alive(references.content)).toBe(false);
