@@ -15,7 +15,6 @@ export function registerComfyProviders(cfg?: OpenClawConfig) {
   const captured = createCapturedPluginRegistration(cfg ? { config: cfg } : undefined);
   plugin.register(captured.api);
   return {
-    ...captured,
     image: requireRegisteredProvider(captured.imageGenerationProviders, "comfy"),
     music: requireRegisteredProvider(captured.musicGenerationProviders, "comfy"),
     video: requireRegisteredProvider(captured.videoGenerationProviders, "comfy"),

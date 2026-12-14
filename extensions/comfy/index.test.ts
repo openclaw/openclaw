@@ -8,36 +8,6 @@ import plugin from "./index.js";
 
 type ComfyManifest = {
   providerAuthChoices?: Array<{ choiceId?: string; method?: string; provider?: string }>;
-  imageGenerationProviderMetadata?: {
-    comfy?: { configSignals?: Array<{ rootPath?: string; overlayPath?: string }> };
-  };
-  configSchema?: {
-    properties?: {
-      image?: {
-        properties?: {
-          generate?: unknown;
-          edit?: {
-            properties?: {
-              inputImageNodeIds?: unknown;
-              inputImageBindings?: unknown;
-              inputImageUploadType?: unknown;
-            };
-          };
-        };
-      };
-      models?: {
-        type?: string;
-        additionalProperties?: {
-          properties?: {
-            generate?: unknown;
-            edit?: {
-              properties?: { inputImageNodeIds?: unknown; inputImageBindings?: unknown };
-            };
-          };
-        };
-      };
-    };
-  };
 };
 
 function readManifest(): ComfyManifest {
@@ -77,42 +47,5 @@ describe("comfy provider plugin", () => {
         onboardingScopes: ["image-generation"],
       },
     ]);
-  });
-
-  it("publishes generation/edit and per-model workflow schemas", () => {
-    const image = readManifest().configSchema?.properties?.image?.properties;
-    expect(image?.generate).toBeDefined();
-    expect(image?.edit?.properties?.inputImageNodeIds).toMatchObject({
-      type: "array",
-      minItems: 1,
-      maxItems: 10,
-    });
-    expect(image?.edit?.properties?.inputImageBindings).toMatchObject({
-      type: "array",
-      minItems: 1,
-      maxItems: 10,
-      items: { required: ["nodeId", "targetInputName"] },
-    });
-    expect(image?.edit?.properties?.inputImageUploadType).toMatchObject({
-      enum: ["input", "temp"],
-    });
-
-    const models = readManifest().configSchema?.properties?.models;
-    expect(models?.type).toBe("object");
-    expect(models?.additionalProperties?.properties?.generate).toBeDefined();
-    expect(
-      models?.additionalProperties?.properties?.edit?.properties?.inputImageNodeIds,
-    ).toBeDefined();
-    expect(
-      models?.additionalProperties?.properties?.edit?.properties?.inputImageBindings,
-    ).toBeDefined();
-
-    const signals = readManifest().imageGenerationProviderMetadata?.comfy?.configSignals ?? [];
-    expect(
-      signals.some(
-        (signal) =>
-          signal.rootPath === "plugins.entries.comfy.config" && signal.overlayPath === "image.edit",
-      ),
-    ).toBe(true);
   });
 });

@@ -88,90 +88,6 @@
           },
           "requiredAny": ["workflow", "workflowPath"],
           "required": ["promptNodeId", "apiKey"]
-        },
-        {
-          "rootPath": "plugins.entries.comfy.config",
-          "overlayPath": "image.generate",
-          "mode": {
-            "path": "mode",
-            "default": "local",
-            "allowed": ["local"]
-          },
-          "requiredAny": ["workflow", "workflowPath"],
-          "required": ["promptNodeId"]
-        },
-        {
-          "rootPath": "models.providers.comfy",
-          "overlayPath": "image.generate",
-          "mode": {
-            "path": "mode",
-            "default": "local",
-            "allowed": ["local"]
-          },
-          "requiredAny": ["workflow", "workflowPath"],
-          "required": ["promptNodeId"]
-        },
-        {
-          "rootPath": "plugins.entries.comfy.config",
-          "overlayPath": "image.generate",
-          "mode": {
-            "path": "mode",
-            "allowed": ["cloud"]
-          },
-          "requiredAny": ["workflow", "workflowPath"],
-          "required": ["promptNodeId", "apiKey"]
-        },
-        {
-          "rootPath": "models.providers.comfy",
-          "overlayPath": "image.generate",
-          "mode": {
-            "path": "mode",
-            "allowed": ["cloud"]
-          },
-          "requiredAny": ["workflow", "workflowPath"],
-          "required": ["promptNodeId", "apiKey"]
-        },
-        {
-          "rootPath": "plugins.entries.comfy.config",
-          "overlayPath": "image.edit",
-          "mode": {
-            "path": "mode",
-            "default": "local",
-            "allowed": ["local"]
-          },
-          "requiredAny": ["workflow", "workflowPath"],
-          "required": ["promptNodeId"]
-        },
-        {
-          "rootPath": "models.providers.comfy",
-          "overlayPath": "image.edit",
-          "mode": {
-            "path": "mode",
-            "default": "local",
-            "allowed": ["local"]
-          },
-          "requiredAny": ["workflow", "workflowPath"],
-          "required": ["promptNodeId"]
-        },
-        {
-          "rootPath": "plugins.entries.comfy.config",
-          "overlayPath": "image.edit",
-          "mode": {
-            "path": "mode",
-            "allowed": ["cloud"]
-          },
-          "requiredAny": ["workflow", "workflowPath"],
-          "required": ["promptNodeId", "apiKey"]
-        },
-        {
-          "rootPath": "models.providers.comfy",
-          "overlayPath": "image.edit",
-          "mode": {
-            "path": "mode",
-            "allowed": ["cloud"]
-          },
-          "requiredAny": ["workflow", "workflowPath"],
-          "required": ["promptNodeId", "apiKey"]
         }
       ]
     }
@@ -302,13 +218,7 @@
       "id": "image-workflow",
       "title": "Image workflow",
       "order": 30,
-      "properties": ["image", "image.generate", "image.edit"]
-    },
-    {
-      "id": "per-model-workflows",
-      "title": "Per-model workflows",
-      "order": 35,
-      "properties": ["models"]
+      "properties": ["image"]
     },
     {
       "id": "video-workflow",
@@ -408,129 +318,6 @@
         "type": "integer",
         "minimum": 1000
       },
-      "models": {
-        "type": "object",
-        "additionalProperties": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "workflowPath": { "type": "string" },
-            "workflow": { "type": "object" },
-            "promptNodeId": { "type": "string" },
-            "promptInputName": { "type": "string" },
-            "seedNodeId": { "type": "string" },
-            "seedInputName": { "type": "string" },
-            "inputImageNodeId": { "type": "string" },
-            "inputImageNodeIds": {
-              "type": "array",
-              "minItems": 1,
-              "maxItems": 10,
-              "items": { "type": "string", "minLength": 1 }
-            },
-            "inputImageBindings": {
-              "type": "array",
-              "minItems": 1,
-              "maxItems": 10,
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["nodeId", "targetInputName"],
-                "properties": {
-                  "nodeId": { "type": "string", "minLength": 1 },
-                  "inputName": { "type": "string", "minLength": 1 },
-                  "targetNodeId": { "type": "string", "minLength": 1 },
-                  "targetInputName": { "type": "string", "minLength": 1 }
-                }
-              }
-            },
-            "inputImageInputName": { "type": "string" },
-            "inputImageUploadType": { "type": "string", "enum": ["input", "temp"] },
-            "outputNodeId": { "type": "string" },
-            "pollIntervalMs": { "type": "integer", "minimum": 100 },
-            "timeoutMs": { "type": "integer", "minimum": 1000 },
-            "generate": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "workflowPath": { "type": "string" },
-                "workflow": { "type": "object" },
-                "promptNodeId": { "type": "string" },
-                "promptInputName": { "type": "string" },
-                "seedNodeId": { "type": "string" },
-                "seedInputName": { "type": "string" },
-                "inputImageNodeId": { "type": "string" },
-                "inputImageNodeIds": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 10,
-                  "items": { "type": "string", "minLength": 1 }
-                },
-                "inputImageBindings": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 10,
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["nodeId", "targetInputName"],
-                    "properties": {
-                      "nodeId": { "type": "string", "minLength": 1 },
-                      "inputName": { "type": "string", "minLength": 1 },
-                      "targetNodeId": { "type": "string", "minLength": 1 },
-                      "targetInputName": { "type": "string", "minLength": 1 }
-                    }
-                  }
-                },
-                "inputImageInputName": { "type": "string" },
-                "inputImageUploadType": { "type": "string", "enum": ["input", "temp"] },
-                "outputNodeId": { "type": "string" },
-                "pollIntervalMs": { "type": "integer", "minimum": 100 },
-                "timeoutMs": { "type": "integer", "minimum": 1000 }
-              }
-            },
-            "edit": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "workflowPath": { "type": "string" },
-                "workflow": { "type": "object" },
-                "promptNodeId": { "type": "string" },
-                "promptInputName": { "type": "string" },
-                "seedNodeId": { "type": "string" },
-                "seedInputName": { "type": "string" },
-                "inputImageNodeId": { "type": "string" },
-                "inputImageNodeIds": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 10,
-                  "items": { "type": "string", "minLength": 1 }
-                },
-                "inputImageBindings": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 10,
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["nodeId", "targetInputName"],
-                    "properties": {
-                      "nodeId": { "type": "string", "minLength": 1 },
-                      "inputName": { "type": "string", "minLength": 1 },
-                      "targetNodeId": { "type": "string", "minLength": 1 },
-                      "targetInputName": { "type": "string", "minLength": 1 }
-                    }
-                  }
-                },
-                "inputImageInputName": { "type": "string" },
-                "inputImageUploadType": { "type": "string", "enum": ["input", "temp"] },
-                "outputNodeId": { "type": "string" },
-                "pollIntervalMs": { "type": "integer", "minimum": 100 },
-                "timeoutMs": { "type": "integer", "minimum": 1000 }
-              }
-            }
-          }
-        }
-      },
       "image": {
         "type": "object",
         "additionalProperties": false,
@@ -568,62 +355,7 @@
           "inputImageUploadType": { "type": "string", "enum": ["input", "temp"] },
           "outputNodeId": { "type": "string" },
           "pollIntervalMs": { "type": "integer", "minimum": 100 },
-          "timeoutMs": { "type": "integer", "minimum": 1000 },
-          "generate": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "workflowPath": { "type": "string" },
-              "workflow": { "type": "object" },
-              "promptNodeId": { "type": "string" },
-              "promptInputName": { "type": "string" },
-              "seedNodeId": { "type": "string" },
-              "seedInputName": { "type": "string" },
-              "outputNodeId": { "type": "string" },
-              "pollIntervalMs": { "type": "integer", "minimum": 100 },
-              "timeoutMs": { "type": "integer", "minimum": 1000 }
-            }
-          },
-          "edit": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "workflowPath": { "type": "string" },
-              "workflow": { "type": "object" },
-              "promptNodeId": { "type": "string" },
-              "promptInputName": { "type": "string" },
-              "seedNodeId": { "type": "string" },
-              "seedInputName": { "type": "string" },
-              "inputImageNodeId": { "type": "string" },
-              "inputImageNodeIds": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 10,
-                "items": { "type": "string", "minLength": 1 }
-              },
-              "inputImageBindings": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 10,
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["nodeId", "targetInputName"],
-                  "properties": {
-                    "nodeId": { "type": "string", "minLength": 1 },
-                    "inputName": { "type": "string", "minLength": 1 },
-                    "targetNodeId": { "type": "string", "minLength": 1 },
-                    "targetInputName": { "type": "string", "minLength": 1 }
-                  }
-                }
-              },
-              "inputImageInputName": { "type": "string" },
-              "inputImageUploadType": { "type": "string", "enum": ["input", "temp"] },
-              "outputNodeId": { "type": "string" },
-              "pollIntervalMs": { "type": "integer", "minimum": 100 },
-              "timeoutMs": { "type": "integer", "minimum": 1000 }
-            }
-          }
+          "timeoutMs": { "type": "integer", "minimum": 1000 }
         }
       },
       "video": {

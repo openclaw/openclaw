@@ -64,7 +64,6 @@ your graph.
 ## What it supports
 
 - Image generation and editing from a workflow JSON (edits accept up to ten ordered reference images)
-- Named image models: separate workflow graphs per model ID under one connection
 - Video generation from a workflow JSON, text-to-video or image-to-video (1 reference image)
 - Music/audio generation through the shared `music_generate` tool, with an optional 1 reference image
 - Output download from a configured node, or from all matching output nodes when none is configured
@@ -336,81 +335,6 @@ In cloud mode, the `subfolder` returned by the upload endpoint is organizational
 storage path, so graph references use the bare file name. In local mode, a returned subfolder is a
 real storage path and is included in the graph reference (`subfolder/name`).
 
-### Per-model workflows
-
-A `models` map selects a different workflow graph per model ID on the same connection:
-
-```json5
-{
-  plugins: {
-    entries: {
-      comfy: {
-        config: {
-          mode: "local",
-          baseUrl: "http://127.0.0.1:8188",
-          image: {
-            generate: {
-              workflowPath: "./workflows/t2i-api.json",
-              promptNodeId: "6",
-              outputNodeId: "9",
-            },
-            edit: {
-              workflowPath: "./workflows/edit-api.json",
-              promptNodeId: "16",
-              inputImageNodeIds: ["20", "21"],
-              outputNodeId: "99",
-            },
-          },
-          models: {
-            "portrait-model": {
-              workflowPath: "./workflows/portrait-api.json",
-              promptNodeId: "104",
-              inputImageNodeIds: ["30"],
-              outputNodeId: "9",
-              generate: { timeoutMs: 180000 },
-              edit: { timeoutMs: 300000 },
-            },
-          },
-        },
-      },
-    },
-  },
-}
-```
-
-Request `comfy/portrait-model` to run that model's graph instead of the default `comfy/workflow`
-graph. Each model entry carries its own graph and node mapping; the `generate` and `edit`
-sub-entries override individual settings (commonly `timeoutMs`) for that operation. A reference
-request for a model that has neither an `edit` sub-entry nor an entry-level graph with reference
-slots fails before upload. Connection and timing settings (`mode`, `baseUrl`, `headers`, `apiKey`,
-`allowPrivateNetwork`, `pollIntervalMs`, `timeoutMs`, `inputImageUploadType`) inherit from the
-shared and capability sections unless overridden.
-
-### Configuration precedence
-
-Settings resolve from the most general to the most specific layer; the innermost defined value wins
-for each key:
-
-1. Shared top-level keys (`mode`, `baseUrl`, `headers`, `apiKey`, ...)
-2. Capability section (`image`, `video`, or `music`)
-3. Operation sub-entry (`image.generate` / `image.edit`) — image only
-4. Per-model entry (`models["<id>"]`) — image only
-5. Per-model operation sub-entry (`models["<id>"].generate` / `.edit`) — image only
-
-Graph source keys (`workflow` / `workflowPath`) are replaced atomically with their mapping keys
-(`promptNodeId`, `promptInputName`, `seedNodeId`, `seedInputName`, `outputNodeId`, and the
-reference-slot keys) when a layer introduces its own graph. A layer that does not define a graph
-source inherits the parent graph source and its mapping, with individual mapping keys overridable.
-Per-model entries never inherit another model's or the default model's graph: a named model must
-define its own graph at the entry level or in an operation sub-entry.
-
-### Model discovery
-
-`openclaw infer image providers` lists `comfy/workflow` plus every configured named model, with
-per-model edit reference limits derived from each model's configured slots. The media generation
-tools' provider list additionally reports each model's available modes (`generate`, `edit`), so an
-operator can tell which configured models accept reference images.
-
 `apiKey` accepts either a literal string or a [secret reference](/gateway/config-secrets-env#secrets) object.
 
 ## Workflow details
@@ -469,15 +393,7 @@ operator can tell which configured models accept reference images.
     ```
 
     For multi-slot graphs, configure `inputImageNodeIds` (or `inputImageBindings`) so each
-    reference lands on the intended node. For a specific named model, use its model ID instead of
-    `comfy/workflow`:
-
-    ```bash
-    openclaw infer image edit \
-      --model comfy/portrait-model \
-      --prompt "make this a portrait" \
-      --file ./references/photo.png
-    ```
+    reference lands on the intended node.
 
   </Accordion>
 

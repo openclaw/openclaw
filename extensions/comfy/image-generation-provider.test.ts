@@ -11,7 +11,6 @@ import {
   parseComfyJsonBody,
   registerComfyProviders,
 } from "./test-helpers.js";
-import { listComfyImageModelCatalog } from "./workflow-runtime.js";
 
 const randomIntMock = vi.hoisted(() => vi.fn<(max: number) => number>());
 const cryptoFixture = vi.hoisted(() => ({
@@ -456,15 +455,14 @@ it("uses cloud endpoints, auth headers, and partner-node extra_data", async () =
   expect(result.metadata).toEqual({ promptId: "job", outputNodeIds: ["9"] });
 });
 
-function generateWithEditConfig(edit: Record<string, unknown>, model = "workflow") {
+function generateWithEditConfig(edit: Record<string, unknown>) {
   return comfyProviders.image.generateImage({
     provider: "comfy",
-    model,
+    model: "workflow",
     prompt: "edit fixture",
     cfg: buildComfyConfig({
       image: {
-        generate: testWorkflowConfig(),
-        edit,
+        ...edit,
       },
     }),
     inputImages: [
@@ -501,22 +499,19 @@ it("advertises per-graph reference limits and rejects eleven before fetch", asyn
   const tenSlotProviders = registerComfyProviders(
     buildComfyConfig({
       image: {
-        generate: testWorkflowConfig(),
-        edit: {
-          workflow: {
-            "16": { inputs: { text: "" } },
-            ...Object.fromEntries(
-              Array.from({ length: 10 }, (_, index) => [
-                String(20 + index),
-                { inputs: { image: "" } },
-              ]),
-            ),
-            "99": { inputs: {} },
-          },
-          promptNodeId: "16",
-          inputImageNodeIds: Array.from({ length: 10 }, (_, index) => String(20 + index)),
-          outputNodeId: "99",
+        workflow: {
+          "16": { inputs: { text: "" } },
+          ...Object.fromEntries(
+            Array.from({ length: 10 }, (_, index) => [
+              String(20 + index),
+              { inputs: { image: "" } },
+            ]),
+          ),
+          "99": { inputs: {} },
         },
+        promptNodeId: "16",
+        inputImageNodeIds: Array.from({ length: 10 }, (_, index) => String(20 + index)),
+        outputNodeId: "99",
       },
     }),
   );
@@ -537,108 +532,86 @@ it("advertises per-graph reference limits and rejects eleven before fetch", asyn
   expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
 });
 
-it("advertises configured named models with per-model reference limits", async () => {
-  const cfg = buildComfyConfig({
-    image: {
-      generate: testWorkflowConfig(),
-      edit: {
-        workflow: {
-          "16": { inputs: { text: "" } },
-          "20": { inputs: { image: "" } },
-          "21": { inputs: { image: "" } },
-          "99": { inputs: {} },
-        },
-        promptNodeId: "16",
-        inputImageNodeIds: ["20", "21"],
-        outputNodeId: "99",
-      },
-    },
-    models: {
-      "example-editor": {
-        workflow: {
-          "104": { inputs: { text: "" } },
-          "30": { inputs: { image: "" } },
-          "9": { inputs: {} },
-        },
-        promptNodeId: "104",
-        inputImageNodeIds: ["30"],
-        outputNodeId: "9",
-      },
-      "example-t2i": {
-        workflow: { "104": { inputs: { text: "" } }, "9": { inputs: {} } },
-        promptNodeId: "104",
-        outputNodeId: "9",
-      },
-    },
-  });
-  const providers = registerComfyProviders(cfg);
-  expect(providers.image.models).toEqual(["workflow", "example-editor", "example-t2i"]);
-  expect(providers.image.capabilities.edit.maxInputImages).toBe(2);
-  expect(providers.image.capabilitiesByModel?.["example-editor"]?.edit).toMatchObject({
-    enabled: true,
-    maxInputImages: 1,
-  });
-  expect(providers.image.capabilitiesByModel?.["example-t2i"]?.edit).toMatchObject({
-    enabled: false,
-  });
-  expect(providers.music.models).toEqual(["workflow"]);
-  expect(providers.video.models).toEqual(["workflow"]);
+it("keeps a bracketed reference basename on single-slot edits", async () => {
+  fetchWithSsrFGuardMock.mockResolvedValueOnce(fetchGuardJson({ name: "portrait[1].png" }));
+  mockLocalImageResponses();
 
-  const registration = providers.modelCatalogProviders.find(
-    (entry) => entry.provider === "comfy" && entry.kinds.includes("image_generation"),
+  await generateImage(
+    {
+      workflow: workflow("", { "7": { inputs: { image: "" } } }),
+      inputImageNodeId: "7",
+    },
+    "bracketed reference name",
+    {
+      inputImages: [
+        { buffer: Buffer.from("source"), mimeType: "image/png", fileName: "portrait[1].png" },
+      ],
+    },
   );
-  expect(registration).toBeDefined();
-  expect(registration?.liveCatalog).toBe(listComfyImageModelCatalog);
-  const rows = await listComfyImageModelCatalog({ config: cfg });
-  expect(rows.map((entry) => [entry.model, entry.modes])).toEqual([
-    ["workflow", ["generate", "edit"]],
-    ["example-editor", ["generate", "edit"]],
-    ["example-t2i", ["generate"]],
-  ]);
-  for (const entry of rows) {
-    expect(entry.kind).toBe("image_generation");
-    expect(entry.source).toBe("live");
-  }
-  expect(rows[0]).toMatchObject({ default: true });
-});
 
-it("selects the generation workflow for zero references without uploading", async () => {
-  mockLocalImageResponses("generation-overlay");
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "workflow",
-    prompt: "zero refs",
-    cfg: buildComfyConfig({
-      image: {
-        generate: {
-          workflow: { "6": { inputs: { text: "" } }, "9": { inputs: {} } },
-          promptNodeId: "6",
-          outputNodeId: "9",
-        },
-        edit: {
-          workflow: {
-            "16": { inputs: { text: "" } },
-            "20": { inputs: { image: "" } },
-            "99": { inputs: {} },
-          },
-          promptNodeId: "16",
-          inputImageNodeIds: ["20"],
-          outputNodeId: "99",
-        },
-      },
+  const uploadForm = fetchRequest(1).init?.body;
+  if (!(uploadForm instanceof FormData)) {
+    throw new Error("expected Comfy upload request body to be FormData");
+  }
+  expect((uploadForm.get("image") as File).name).toBe("portrait[1].png");
+  expect(parseJsonBody(2)).toEqual({
+    prompt: workflow("bracketed reference name", {
+      "7": { inputs: { image: "portrait[1].png" } },
     }),
   });
+});
 
-  expect(fetchRequest(1).url).toBe("http://127.0.0.1:8188/prompt");
+it("runs the default workflow for a non-default model suffix without a model map", async () => {
+  mockLocalImageResponses("suffix-default");
+  const result = await comfyProviders.image.generateImage({
+    provider: "comfy",
+    model: "comfy/example-suffix",
+    prompt: "suffix request",
+    cfg: buildComfyConfig(testWorkflowConfig()),
+  });
+
   expect(parseJsonBody(1)).toEqual({
     prompt: {
-      "6": { inputs: { text: "zero refs" } },
+      "6": { inputs: { text: "suffix request" } },
       "9": { inputs: {} },
     },
   });
+  expect(result.model).toBe("comfy/example-suffix");
 });
 
-it.each([1, 3, 10])("selects the edit workflow and maps %i ordered uploads", async (count) => {
+it("does not reject valid explicit bindings because of a stale legacy slot", async () => {
+  fetchWithSsrFGuardMock.mockResolvedValueOnce(fetchGuardJson({ name: "upload.png" }));
+  mockLocalImageResponses("stale-legacy");
+
+  await comfyProviders.image.generateImage({
+    provider: "comfy",
+    model: "workflow",
+    prompt: "binding wins over stale legacy slot",
+    cfg: buildComfyConfig({
+      image: {
+        workflow: {
+          "6": { inputs: { text: "", "images.image_1": ["7", 0] } },
+          "7": { inputs: { image: "" } },
+          "9": { inputs: {} },
+        },
+        promptNodeId: "6",
+        inputImageNodeId: "99",
+        inputImageBindings: [{ nodeId: "7", targetInputName: "images.image_1" }],
+        outputNodeId: "9",
+      },
+    }),
+    inputImages: [
+      { buffer: Buffer.from("fixture"), mimeType: "image/png", fileName: "upload.png" },
+    ],
+  });
+
+  const submitted = parseJsonBody(2).prompt as Record<string, { inputs: Record<string, unknown> }>;
+  expect(submitted["7"]?.inputs.image).toBe("upload.png");
+  expect(submitted["6"]?.inputs["images.image_1"]).toEqual(["7", 0]);
+  expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(4);
+});
+
+it.each([1, 3, 10])("maps %i ordered uploads into the configured slots", async (count) => {
   mockMultiEditResponses(count, `multi-edit-${count}`);
 
   const nodeIds = Array.from({ length: count }, (_, index) => String(20 + index));
@@ -651,18 +624,15 @@ it.each([1, 3, 10])("selects the edit workflow and maps %i ordered uploads", asy
     prompt: "combine references",
     cfg: buildComfyConfig({
       image: {
-        generate: testWorkflowConfig(),
-        edit: {
-          workflow: {
-            "16": { inputs: { prompt: "" } },
-            ...editNodes,
-            "99": { inputs: {} },
-          },
-          promptNodeId: "16",
-          promptInputName: "prompt",
-          inputImageNodeIds: nodeIds,
-          outputNodeId: "99",
+        workflow: {
+          "16": { inputs: { prompt: "" } },
+          ...editNodes,
+          "99": { inputs: {} },
         },
+        promptNodeId: "16",
+        promptInputName: "prompt",
+        inputImageNodeIds: nodeIds,
+        outputNodeId: "99",
       },
     }),
     inputImages: Array.from({ length: count }, (_, index) => ({
@@ -677,7 +647,6 @@ it.each([1, 3, 10])("selects the edit workflow and maps %i ordered uploads", asy
     { inputs: Record<string, unknown> }
   >;
   expect(submit["16"]?.inputs.prompt).toBe("combine references");
-  expect(submit["6"]).toBeUndefined();
   expect(nodeIds.map((nodeId) => submit[nodeId]?.inputs.image)).toEqual(
     Array.from({ length: count }, (_, index) => `server-${index + 1}.png`),
   );
@@ -685,7 +654,7 @@ it.each([1, 3, 10])("selects the edit workflow and maps %i ordered uploads", asy
 });
 
 it.each([1, 3, 10])(
-  "binds only %i supplied references into a ten-slot bindings edit graph",
+  "binds only %i supplied references into a ten-slot bindings graph",
   async (count) => {
     for (let index = 0; index < count; index += 1) {
       fetchWithSsrFGuardMock.mockResolvedValueOnce(
@@ -723,17 +692,14 @@ it.each([1, 3, 10])(
       prompt: "compose supplied refs",
       cfg: buildComfyConfig({
         image: {
-          generate: testWorkflowConfig(),
-          edit: {
-            workflow: {
-              "16": { inputs: { text: "", ...targetInputs } },
-              ...sourceNodes,
-              "99": { inputs: {} },
-            },
-            promptNodeId: "16",
-            inputImageBindings: bindings,
-            outputNodeId: "99",
+          workflow: {
+            "16": { inputs: { text: "", ...targetInputs } },
+            ...sourceNodes,
+            "99": { inputs: {} },
           },
+          promptNodeId: "16",
+          inputImageBindings: bindings,
+          outputNodeId: "99",
         },
       }),
       inputImages: Array.from({ length: count }, (_, index) => ({
@@ -807,19 +773,16 @@ it("reuses the last uploaded reference in unused LoadImage slots", async () => {
     prompt: "compose two refs into three slots",
     cfg: buildComfyConfig({
       image: {
-        generate: testWorkflowConfig(),
-        edit: {
-          workflow: {
-            "16": { inputs: { text: "" } },
-            "20": { class_type: "LoadImage", inputs: { image: "" } },
-            "21": { class_type: "LoadImage", inputs: { image: "" } },
-            "22": { class_type: "LoadImage", inputs: { image: "" } },
-            "99": { inputs: {} },
-          },
-          promptNodeId: "16",
-          inputImageNodeIds: ["20", "21", "22"],
-          outputNodeId: "99",
+        workflow: {
+          "16": { inputs: { text: "" } },
+          "20": { class_type: "LoadImage", inputs: { image: "" } },
+          "21": { class_type: "LoadImage", inputs: { image: "" } },
+          "22": { class_type: "LoadImage", inputs: { image: "" } },
+          "99": { inputs: {} },
         },
+        promptNodeId: "16",
+        inputImageNodeIds: ["20", "21", "22"],
+        outputNodeId: "99",
       },
     }),
     inputImages: [1, 2].map((index) => ({
@@ -842,17 +805,14 @@ it("rejects too-short multi-reference mappings before network work", async () =>
       prompt: "combine references",
       cfg: buildComfyConfig({
         image: {
-          generate: testWorkflowConfig(),
-          edit: {
-            workflow: {
-              "6": { inputs: { text: "" } },
-              "7": { inputs: { image: "" } },
-              "9": { inputs: {} },
-            },
-            promptNodeId: "6",
-            inputImageNodeIds: ["7"],
-            outputNodeId: "9",
+          workflow: {
+            "6": { inputs: { text: "" } },
+            "7": { inputs: { image: "" } },
+            "9": { inputs: {} },
           },
+          promptNodeId: "6",
+          inputImageNodeIds: ["7"],
+          outputNodeId: "9",
         },
       }),
       inputImages: [1, 2, 3].map((index) => ({
@@ -1057,19 +1017,16 @@ it("uploads temp references with unique opaque names and injects annotated paths
     prompt: "temp refs",
     cfg: buildComfyConfig({
       image: {
-        generate: testWorkflowConfig(),
-        edit: {
-          workflow: {
-            "6": { inputs: { text: "" } },
-            "7": { inputs: { image: "" } },
-            "8": { inputs: { image: "" } },
-            "9": { inputs: {} },
-          },
-          promptNodeId: "6",
-          inputImageNodeIds: ["7", "8"],
-          inputImageUploadType: "temp",
-          outputNodeId: "9",
+        workflow: {
+          "6": { inputs: { text: "" } },
+          "7": { inputs: { image: "" } },
+          "8": { inputs: { image: "" } },
+          "9": { inputs: {} },
         },
+        promptNodeId: "6",
+        inputImageNodeIds: ["7", "8"],
+        inputImageUploadType: "temp",
+        outputNodeId: "9",
       },
     }),
     inputImages: [1, 2].map((index) => ({
@@ -1093,246 +1050,6 @@ it("uploads temp references with unique opaque names and injects annotated paths
   });
 });
 
-it("treats an edit-only image workflow as configured", async () => {
-  expect(
-    await comfyProviders.image.isConfiguredAsync?.({
-      cfg: buildComfyConfig({
-        image: {
-          edit: {
-            workflow: {
-              "16": { inputs: { text: "" } },
-              "20": { inputs: { image: "" } },
-              "99": { inputs: {} },
-            },
-            promptNodeId: "16",
-            inputImageBindings: [{ nodeId: "20", targetInputName: "images.image_1" }],
-            outputNodeId: "99",
-          },
-        },
-      }),
-    }),
-  ).toBe(true);
-});
-
-it("keeps a base image.edit mapping from leaking into a per-model edit request", async () => {
-  fetchWithSsrFGuardMock
-    .mockResolvedValueOnce(fetchGuardJson({ name: "up1.png", type: "temp" }))
-    .mockResolvedValueOnce(fetchGuardJson({ name: "up2.png", type: "temp" }))
-    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "per-model-edit" }))
-    .mockResolvedValueOnce(
-      fetchGuardJson({
-        "per-model-edit": {
-          outputs: { "16": { images: [{ filename: "out.png", type: "output" }] } },
-        },
-      }),
-    )
-    .mockResolvedValueOnce(fetchGuardResponse(Buffer.from("png-data"), "image/png"));
-
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "comfy/example-editor",
-    prompt: "combine the refs",
-    cfg: buildComfyConfig({
-      image: {
-        generate: testWorkflowConfig(),
-        edit: {
-          workflow: {
-            "4": { inputs: { prompt: "" } },
-            "11": { inputs: { image: "" } },
-            "12": { inputs: { image: "" } },
-            "8": { inputs: {} },
-          },
-          promptNodeId: "4",
-          inputImageUploadType: "temp",
-          inputImageBindings: [
-            { nodeId: "11", targetInputName: "images.image_1" },
-            { nodeId: "12", targetInputName: "images.image_2" },
-          ],
-          outputNodeId: "8",
-        },
-      },
-      models: {
-        "example-editor": {
-          workflow: {
-            "104": { inputs: { text: "" } },
-            "107": { inputs: { seed: 1 } },
-            "9": { inputs: {} },
-          },
-          promptNodeId: "104",
-          seedNodeId: "107",
-          outputNodeId: "9",
-          edit: {
-            workflow: {
-              "8": { inputs: { image: "" } },
-              "9": { inputs: { image: "" } },
-              "10": { inputs: { prompt: "" } },
-              "14": { inputs: { seed: 1 } },
-              "16": { inputs: {} },
-            },
-            promptNodeId: "10",
-            promptInputName: "prompt",
-            seedNodeId: "14",
-            seedInputName: "seed",
-            inputImageUploadType: "temp",
-            inputImageNodeIds: ["8", "9"],
-            outputNodeId: "16",
-          },
-        },
-      },
-    }),
-    inputImages: [1, 2].map((index) => ({
-      buffer: Buffer.from(`fixture-${index}`),
-      mimeType: "image/png",
-    })),
-  });
-
-  const submitted = parseJsonBody(3).prompt as Record<string, unknown>;
-  expect(Object.keys(submitted).toSorted()).toEqual(["10", "14", "16", "8", "9"].toSorted());
-  expect(submitted).not.toHaveProperty("4");
-  expect(submitted).not.toHaveProperty("11");
-  expect(submitted).not.toHaveProperty("12");
-  const inputs10 = (submitted["10"] as { inputs: Record<string, unknown> }).inputs;
-  expect(inputs10.prompt).toBe("combine the refs");
-  expect((submitted["8"] as { inputs: Record<string, unknown> }).inputs.image).toBe(
-    "up1.png [temp]",
-  );
-  expect((submitted["9"] as { inputs: Record<string, unknown> }).inputs.image).toBe(
-    "up2.png [temp]",
-  );
-});
-
-it("fails loud when a named model has no per-model config entry", async () => {
-  await expect(
-    comfyProviders.image.generateImage({
-      provider: "comfy",
-      model: "comfy/example-missing",
-      prompt: "unknown model",
-      cfg: buildComfyConfig({ image: { generate: testWorkflowConfig() } }),
-    }),
-  ).rejects.toThrow('no per-model config for "example-missing"');
-  expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
-});
-
-it("fails loud when a named model has no edit workflow for a reference request", async () => {
-  await expect(
-    comfyProviders.image.generateImage({
-      provider: "comfy",
-      model: "comfy/example-t2i-only",
-      prompt: "refs on a t2i-only model",
-      cfg: buildComfyConfig({
-        image: { generate: testWorkflowConfig() },
-        models: {
-          "example-t2i-only": {
-            generate: {
-              workflow: {
-                "104": { inputs: { text: "" } },
-                "9": { inputs: {} },
-              },
-              promptNodeId: "104",
-              outputNodeId: "9",
-            },
-          },
-        },
-      }),
-      inputImages: [{ buffer: Buffer.from("fixture-1"), mimeType: "image/png" }],
-    }),
-  ).rejects.toThrow("no reference/edit workflow");
-  expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
-});
-
-it("fails loud when a named model's entry graph has no reference slots", async () => {
-  await expect(
-    comfyProviders.image.generateImage({
-      provider: "comfy",
-      model: "comfy/example-slotless",
-      prompt: "refs on a slotless entry graph",
-      cfg: buildComfyConfig({
-        image: { generate: testWorkflowConfig() },
-        models: {
-          "example-slotless": {
-            workflow: {
-              "104": { inputs: { text: "" } },
-              "9": { inputs: {} },
-            },
-            promptNodeId: "104",
-            outputNodeId: "9",
-          },
-        },
-      }),
-      inputImages: [{ buffer: Buffer.from("fixture-1"), mimeType: "image/png" }],
-    }),
-  ).rejects.toThrow("inputImageNodeIds must contain at least 1 node ID");
-  expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
-});
-
-it("selects the named model's t2i graph over the base generate graph", async () => {
-  mockLocalImageResponses("named-t2i");
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "comfy/example-generator",
-    prompt: "named text only",
-    cfg: buildComfyConfig({
-      image: {
-        generate: testWorkflowConfig(),
-      },
-      models: {
-        "example-generator": {
-          workflow: {
-            "104": { inputs: { text: "" } },
-            "107": { inputs: { seed: 1 } },
-            "9": { inputs: {} },
-          },
-          promptNodeId: "104",
-          promptInputName: "text",
-          seedNodeId: "107",
-          seedInputName: "seed",
-          outputNodeId: "9",
-        },
-      },
-    }),
-  });
-
-  expect(parseJsonBody(1)).toEqual({
-    prompt: {
-      "104": { inputs: { text: "named text only" } },
-      "107": { inputs: { seed: expect.any(Number) } },
-      "9": { inputs: {} },
-    },
-  });
-});
-
-it("keeps the default workflow model untouched when a models map exists", async () => {
-  mockLocalImageResponses("default-model");
-  const result = await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "workflow",
-    prompt: "default path",
-    cfg: buildComfyConfig({
-      image: {
-        generate: testWorkflowConfig(),
-      },
-      models: {
-        "example-generator": {
-          workflow: {
-            "104": { inputs: { text: "" } },
-            "9": { inputs: {} },
-          },
-          promptNodeId: "104",
-          outputNodeId: "9",
-        },
-      },
-    }),
-  });
-
-  expect(parseJsonBody(1)).toEqual({
-    prompt: {
-      "6": { inputs: { text: "default path" } },
-      "9": { inputs: {} },
-    },
-  });
-  expect(result.model).toBe("workflow");
-});
-
 it("uploads distinct same-basename references collision-free in input mode", async () => {
   fetchWithSsrFGuardMock
     .mockResolvedValueOnce(fetchGuardJson({ name: "photo.png" }))
@@ -1353,18 +1070,15 @@ it("uploads distinct same-basename references collision-free in input mode", asy
     prompt: "two same-basename references",
     cfg: buildComfyConfig({
       image: {
-        generate: testWorkflowConfig(),
-        edit: {
-          workflow: {
-            "16": { inputs: { text: "" } },
-            "20": { inputs: { image: "" } },
-            "21": { inputs: { image: "" } },
-            "99": { inputs: {} },
-          },
-          promptNodeId: "16",
-          inputImageNodeIds: ["20", "21"],
-          outputNodeId: "99",
+        workflow: {
+          "16": { inputs: { text: "" } },
+          "20": { inputs: { image: "" } },
+          "21": { inputs: { image: "" } },
+          "99": { inputs: {} },
         },
+        promptNodeId: "16",
+        inputImageNodeIds: ["20", "21"],
+        outputNodeId: "99",
       },
     }),
     inputImages: [1, 2].map((index) => ({
@@ -1392,17 +1106,14 @@ it("rejects duplicate positional slot IDs before network work", async () => {
       prompt: "duplicate slots",
       cfg: buildComfyConfig({
         image: {
-          generate: testWorkflowConfig(),
-          edit: {
-            workflow: {
-              "16": { inputs: { text: "" } },
-              "20": { inputs: { image: "" } },
-              "99": { inputs: {} },
-            },
-            promptNodeId: "16",
-            inputImageNodeIds: ["20", "20"],
-            outputNodeId: "99",
+          workflow: {
+            "16": { inputs: { text: "" } },
+            "20": { inputs: { image: "" } },
+            "99": { inputs: {} },
           },
+          promptNodeId: "16",
+          inputImageNodeIds: ["20", "20"],
+          outputNodeId: "99",
         },
       }),
       inputImages: [1, 2].map((index) => ({
@@ -1414,12 +1125,12 @@ it("rejects duplicate positional slot IDs before network work", async () => {
   expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
 });
 
-it("keeps image model routing out of video requests", async () => {
+it("runs the video workflow for a non-default model suffix", async () => {
   fetchWithSsrFGuardMock
-    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "video-named" }))
+    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "video-suffix" }))
     .mockResolvedValueOnce(
       fetchGuardJson({
-        "video-named": {
+        "video-suffix": {
           outputs: { "21": { videos: [{ filename: "clip.mp4", type: "output" }] } },
         },
       }),
@@ -1431,20 +1142,11 @@ it("keeps image model routing out of video requests", async () => {
     model: "comfy/example-video",
     prompt: "video prompt",
     cfg: buildComfyConfig({
-      image: {
-        generate: testWorkflowConfig(),
-      },
+      image: testWorkflowConfig(),
       video: {
         workflow: { "12": { inputs: { text: "" } }, "21": { inputs: {} } },
         promptNodeId: "12",
         outputNodeId: "21",
-      },
-      models: {
-        "example-video": {
-          workflow: { "104": { inputs: { text: "" } }, "9": { inputs: {} } },
-          promptNodeId: "104",
-          outputNodeId: "9",
-        },
       },
     }),
   });
@@ -1455,12 +1157,12 @@ it("keeps image model routing out of video requests", async () => {
   expect(result.videos[0]?.buffer).toEqual(Buffer.from("video-data"));
 });
 
-it("keeps image model routing out of music requests", async () => {
+it("runs the music workflow for a non-default model suffix", async () => {
   fetchWithSsrFGuardMock
-    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "music-named" }))
+    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "music-suffix" }))
     .mockResolvedValueOnce(
       fetchGuardJson({
-        "music-named": {
+        "music-suffix": {
           outputs: { "18": { audio: [{ filename: "track.flac", type: "output" }] } },
         },
       }),
@@ -1472,20 +1174,11 @@ it("keeps image model routing out of music requests", async () => {
     model: "comfy/example-music",
     prompt: "music prompt",
     cfg: buildComfyConfig({
-      image: {
-        generate: testWorkflowConfig(),
-      },
+      image: testWorkflowConfig(),
       music: {
         workflow: { "3": { inputs: { text: "" } }, "18": { inputs: {} } },
         promptNodeId: "3",
         outputNodeId: "18",
-      },
-      models: {
-        "example-music": {
-          workflow: { "104": { inputs: { text: "" } }, "9": { inputs: {} } },
-          promptNodeId: "104",
-          outputNodeId: "9",
-        },
       },
     }),
   });
@@ -1494,189 +1187,4 @@ it("keeps image model routing out of music requests", async () => {
     prompt: { "3": { inputs: { text: "music prompt" } }, "18": { inputs: {} } },
   });
   expect(result.tracks[0]?.buffer).toEqual(Buffer.from("audio-data"));
-});
-
-it("runs the documented per-model shape with operation timing overrides", async () => {
-  const cfg = buildComfyConfig({
-    image: { generate: testWorkflowConfig() },
-    models: {
-      "example-docs": {
-        workflow: {
-          "104": { inputs: { text: "" } },
-          "30": { inputs: { image: "" } },
-          "9": { inputs: {} },
-        },
-        promptNodeId: "104",
-        inputImageNodeIds: ["30"],
-        outputNodeId: "9",
-        generate: { timeoutMs: 123456 },
-        edit: { timeoutMs: 654321 },
-      },
-    },
-  });
-
-  fetchWithSsrFGuardMock
-    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "doc-shape-gen" }))
-    .mockResolvedValueOnce(fetchGuardJson(generatedHistory("doc-shape-gen")))
-    .mockResolvedValueOnce(fetchGuardResponse(Buffer.from("png-data"), "image/png"));
-
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "comfy/example-docs",
-    prompt: "doc shape generate",
-    cfg,
-  });
-  expect(fetchRequest(1).timeoutMs).toBeCloseTo(123456, 0);
-  expect(parseJsonBody(1)).toEqual({
-    prompt: {
-      "104": { inputs: { text: "doc shape generate" } },
-      "30": { inputs: { image: "" } },
-      "9": { inputs: {} },
-    },
-  });
-
-  fetchWithSsrFGuardMock
-    .mockResolvedValueOnce(fetchGuardJson({ name: "ref-one.png" }))
-    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "doc-shape-edit" }))
-    .mockResolvedValueOnce(fetchGuardJson(generatedHistory("doc-shape-edit")))
-    .mockResolvedValueOnce(fetchGuardResponse(Buffer.from("png-data"), "image/png"));
-
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "comfy/example-docs",
-    prompt: "doc shape edit",
-    cfg,
-    inputImages: [
-      { buffer: Buffer.from("fixture"), mimeType: "image/png", fileName: "ref-one.png" },
-    ],
-  });
-  expect(fetchRequest(4).timeoutMs).toBeCloseTo(654321, 0);
-  const submitted = parseJsonBody(5).prompt as Record<string, { inputs: Record<string, unknown> }>;
-  expect(submitted["104"]?.inputs.text).toBe("doc shape edit");
-  expect(submitted["30"]?.inputs.image).toBe("ref-one.png");
-  expect(submitted).not.toHaveProperty("6");
-});
-
-it("honors a named model's own graph plus operation overrides without base leakage", async () => {
-  fetchWithSsrFGuardMock
-    .mockResolvedValueOnce(fetchGuardJson({ name: "ref.png" }))
-    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "model-edit" }))
-    .mockResolvedValueOnce(
-      fetchGuardJson({
-        "model-edit": {
-          outputs: { "9": { images: [{ filename: "edited.png", type: "output" }] } },
-        },
-      }),
-    )
-    .mockResolvedValueOnce(fetchGuardResponse(Buffer.from("edited-data"), "image/png"));
-
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "comfy/example-editor",
-    prompt: "per model edit",
-    cfg: buildComfyConfig({
-      image: {
-        generate: testWorkflowConfig(),
-        edit: {
-          workflow: {
-            "4": { inputs: { text: "" } },
-            "11": { inputs: { image: "" } },
-            "8": { inputs: {} },
-          },
-          promptNodeId: "4",
-          inputImageNodeIds: ["11"],
-          outputNodeId: "8",
-        },
-      },
-      models: {
-        "example-editor": {
-          workflow: {
-            "104": { inputs: { text: "" } },
-            "30": { inputs: { image: "" } },
-            "9": { inputs: {} },
-          },
-          promptNodeId: "104",
-          inputImageNodeIds: ["30"],
-          outputNodeId: "9",
-          edit: { timeoutMs: 654321 },
-        },
-      },
-    }),
-    inputImages: [{ buffer: Buffer.from("fixture"), mimeType: "image/png", fileName: "ref.png" }],
-  });
-
-  const submitted = parseJsonBody(2).prompt as Record<string, unknown>;
-  expect(submitted).not.toHaveProperty("4");
-  expect(submitted).not.toHaveProperty("11");
-  expect(submitted).toHaveProperty("104");
-  expect(submitted).toHaveProperty("30");
-  expect((submitted["30"] as { inputs: Record<string, unknown> }).inputs.image).toBe("ref.png");
-});
-
-it("replaces the base image graph when the edit operation selects its own workflow", async () => {
-  const cfg = buildComfyConfig({
-    image: {
-      workflow: {
-        "6": { inputs: { text: "" } },
-        "7": { inputs: { image: "" } },
-        "9": { inputs: {} },
-      },
-      promptNodeId: "6",
-      inputImageNodeId: "7",
-      outputNodeId: "9",
-      edit: {
-        workflow: {
-          "16": { inputs: { text: "" } },
-          "20": { inputs: { image: "" } },
-          "99": { inputs: {} },
-        },
-        promptNodeId: "16",
-        inputImageNodeIds: ["20"],
-        outputNodeId: "99",
-      },
-    },
-  });
-
-  fetchWithSsrFGuardMock.mockResolvedValueOnce(fetchGuardJson({ name: "upload.png" }));
-  fetchWithSsrFGuardMock
-    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "atomic-edit" }))
-    .mockResolvedValueOnce(
-      fetchGuardJson({
-        "atomic-edit": {
-          outputs: { "99": { images: [{ filename: "edited.png", type: "output" }] } },
-        },
-      }),
-    )
-    .mockResolvedValueOnce(fetchGuardResponse(Buffer.from("edited-data"), "image/png"));
-
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "workflow",
-    prompt: "edit with operation graph",
-    cfg,
-    inputImages: [
-      { buffer: Buffer.from("fixture"), mimeType: "image/png", fileName: "upload.png" },
-    ],
-  });
-
-  const submitted = parseJsonBody(2).prompt as Record<string, { inputs: Record<string, unknown> }>;
-  expect(Object.keys(submitted).toSorted()).toEqual(["16", "20", "99"]);
-  expect(submitted["16"]?.inputs.text).toBe("edit with operation graph");
-  expect(submitted["20"]?.inputs.image).toBe("upload.png");
-  expect(submitted).not.toHaveProperty("6");
-
-  mockLocalImageResponses("atomic-generate");
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "workflow",
-    prompt: "generate keeps base",
-    cfg,
-  });
-  expect(parseJsonBody(5)).toEqual({
-    prompt: {
-      "6": { inputs: { text: "generate keeps base" } },
-      "7": { inputs: { image: "" } },
-      "9": { inputs: {} },
-    },
-  });
 });
