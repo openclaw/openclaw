@@ -444,7 +444,10 @@ function createAcpSegment(split: boolean) {
     push(chunk: string, messageId: string | undefined) {
       raw += chunk;
       identified ||= Boolean(messageId);
-      while (!identified) {
+      if (identified) {
+        return;
+      }
+      for (;;) {
         const from = Math.max(scanned, first ? raw.length - raw.trimStart().length : open);
         const boundary = raw.indexOf("\n\n", from);
         if (boundary < 0) {
