@@ -515,13 +515,11 @@ extension OpenClawChatComposer {
         #endif
     }
 
-    /// The model chip opens sign-in itself when authentication blocks send. This row stands in for it only
-    /// while Talk or voice-note capture hides the chip.
+    /// The model chip opens sign-in itself when authentication blocks send. On the phone's clean composer the
+    /// status strip says so with Sign in, also while Talk or voice-note capture hides the chip, so no row.
     var showsModelSignInRow: Bool {
         #if os(iOS)
-        guard self.composerChrome == .clean else { return true }
-        if self.voiceNoteControl?.recorder.isRecording == true { return true }
-        return self.isTalkLive && self.viewModel.composerModelAvailabilityMessage != nil
+        self.composerChrome != .clean
         #else
         !self.usesDesktopModelMenu
         #endif
@@ -756,5 +754,17 @@ struct SlashPanelHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
+    }
+}
+
+extension View {
+    /// The card that lists suggestions right above the composer: "/" commands and "@" people.
+    func chatComposerSuggestionSurface() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return self
+            .background(.regularMaterial, in: shape)
+            .overlay(shape.strokeBorder(Color.secondary.opacity(0.15), lineWidth: 0.5))
+            .clipShape(shape)
+            .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
     }
 }

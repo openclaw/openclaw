@@ -9,6 +9,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import {
   peekSystemEventEntries,
   peekSystemEvents,
@@ -16,6 +17,7 @@ import {
 } from "../infra/system-events.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import type { SpawnInput } from "../process/supervisor/types.js";
+import { SessionWatchdogError } from "../sessions/session-controller.watchdog-error.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -287,6 +289,55 @@ it("awaits terminal shell results past the yield window without enabling notific
   ).rejects.toThrow("cannot be detached");
 });
 
+it("hands off a quiet required exec and keeps its eventual output", async () => {
+  const tool = createTool({ notifyOnExit: false, sessionKey });
+  const controller = new AbortController();
+  const sessionId = await heldExit(async (exit) => {
+    const execution = tool.execute(
+      "required-handoff",
+      { command: shellEcho("finished"), awaitResults: true, timeoutSeconds: 0 },
+      controller.signal,
+    );
+    await Promise.race([exit.waitStarted, execution]);
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    const result = await Promise.race([execution, Promise.resolve(undefined)]);
+    expect(result?.details).toMatchObject({ status: "running", sessionId: expect.any(String) });
+    controller.abort();
+    return runningSession(expectDefined(result, "running exec result").details).sessionId;
+  });
+  const poll = await processAction({ action: "poll", sessionId });
+  expect(poll.details).toMatchObject({ status: "completed", exitCode: 0 });
+  expect(text(poll)).toContain("finished");
+  expect(peekSystemEvents(sessionKey)).toEqual([]);
+});
+
+it("keeps partial output when reply recovery cancels a foreground command", async () => {
+  const tool = createTool({ notifyOnExit: true, sessionKey });
+  const controller = new AbortController();
+  let rejected: Promise<void> | undefined;
+  await heldExit(async (exit) => {
+    const execution = tool.execute(
+      "watchdog-stop",
+      { command: shellEcho("partial output"), awaitResults: true },
+      controller.signal,
+    );
+    rejected = expect(execution).rejects.toThrow("Tool execution was aborted");
+    await Promise.race([exit.waitStarted, execution]);
+    controller.abort(new SessionWatchdogError("Reply operation stalled", "no_activity", []));
+  });
+  await rejected;
+  const list = await processAction({ action: "list" });
+  expect(list.details).toMatchObject({ sessions: [{ sessionId: expect.any(String) }] });
+  const session = list.details.sessions?.[0];
+  const log = await processAction({
+    action: "log",
+    sessionId: expectDefined(session, "exec session").sessionId,
+  });
+  expect(text(log)).toContain("partial output");
+  expect(peekSystemEvents(sessionKey)).toEqual([]);
+});
+
 it("rejects elevated requests when not allowed", async () => {
   const tool = createTool({
     elevated: { enabled: true, allowed: false, defaultLevel: "off" },
@@ -354,6 +405,40 @@ describe("background completion notifications", () => {
     clearRuntimeConfigSnapshot();
     await state.cleanup();
   });
+
+  it.each([
+    { notifyOnExit: true, lookupFailure: false },
+    { notifyOnExit: false, lookupFailure: false },
+    { notifyOnExit: true, lookupFailure: true },
+  ])(
+    "keeps a hidden dashboard child waiting without an exit wake (%o)",
+    async ({ notifyOnExit, lookupFailure }) => {
+      const child = "agent:main:dashboard:hidden-command";
+      writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env: state.env }), child, {
+        sessionId: "hidden-command",
+        lifecycleRevision: "original-revision",
+        updatedAt: Date.now(),
+        spawnedBy: sessionKey,
+        spawnDepth: 1,
+      });
+      if (lookupFailure) {
+        vi.spyOn(sessionReads, "readSessionEntriesFromStoreInWorker").mockRejectedValueOnce(
+          new Error("session worker unavailable"),
+        );
+      }
+      const tool = createTool({ sessionKey: child, config: {}, notifyOnExit });
+      let result: ReturnType<typeof execute> | undefined;
+      await heldExit(async (exit) => {
+        result = execute(tool, shellEcho("child done"), { awaitResults: true, timeoutSeconds: 0 });
+        await Promise.race([exit.waitStarted, result]);
+        await vi.advanceTimersByTimeAsync(120_001);
+      });
+      await expect(result).resolves.toMatchObject({
+        details: { status: "completed", exitCode: 0 },
+      });
+      expect(receipts).toHaveLength(0);
+    },
+  );
 
   it("delivers an assembled exec completion to the conversation's auto-thread", async () => {
     const exec = expectDefined(

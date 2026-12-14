@@ -406,6 +406,9 @@ struct ChatProTab: View {
                         actionTitle: String(localized: "Connect"),
                         action: start)
                 })
+                .environment(\.openClawChatPluginTile) { id, name in
+                    AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
+                }
                 .environment(
                     \.openClawEmbeddedBrowserUnavailableReason,
                     self.appModel.activeGatewayConnectConfig?.ingressAuthorization == nil ? nil :

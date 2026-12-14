@@ -46,6 +46,7 @@ jobs:
         with:
           cache-mode: read-write
           dependency-cache: ${{ matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND != 'boat' && 'true' || 'false' }}
+          probe-exact-store-cache: ${{ matrix.platform == 'macos' && 'true' || 'false' }}
           install-bun: "false"
           install-deps: "false"
 

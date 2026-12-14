@@ -652,8 +652,12 @@ extension OpenClawChatMessage {
         return value.hasSuffix(":user") ? ChatPayloadDecoding.trimmedNonEmptyString(String(value.dropLast(5))) : value
     }
 
+    var hasRecommendation: Bool {
+        self.role.lowercased() == "assistant" && self.content.contains { $0.pluginRecommendation != nil }
+    }
+
     private var hasWorkMedia: Bool {
-        self.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
+        self.hasRecommendation || self.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
     }
 
     var hasWorkReplyContent: Bool {
