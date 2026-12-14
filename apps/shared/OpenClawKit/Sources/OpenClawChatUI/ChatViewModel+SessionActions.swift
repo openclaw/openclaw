@@ -670,13 +670,10 @@ extension OpenClawChatViewModel {
                     branchingUnsupported: false)
                 return
             }
-            await self.finishRewindRefresh(historyRequest)
+            await self.finishRewindRefresh(historyRequest, ownsMutation: true)
         } catch {
             await self.cancelOutboxSessionMutation(initiatingSession)
             guard self.isCurrentSession(initiatingSession) else { return }
-            #if os(iOS)
-            if self.pendingRewind === rewind { self.appliedRewindRevision = nil }
-            #endif
             self.reportFailure(String(localized: "Couldn’t go back to this message."), error, while: "rewind")
             chatSessionActionsLogger.error(
                 "sessions.rewind failed \(error.localizedDescription, privacy: .public)")
@@ -706,13 +703,21 @@ extension OpenClawChatViewModel {
     }
     #endif
 
-    func finishRewindRefresh(_ request: HistoryRequest) async {
+    func finishRewindRefresh(_ request: HistoryRequest, ownsMutation: Bool = false) async {
         #if os(iOS)
-        guard request.cursorGeneration == self.historyCursorGeneration else { return }
+        guard request.cursorGeneration == self.historyCursorGeneration else {
+            if ownsMutation {
+                await self.recoverOutboxAfterSessionMutationRefreshFailure(request.session, branchingUnsupported: false)
+            }
+            return
+        }
         let rewind = self.pendingRewind
-        let revision = self.appliedRewindRevision
+        let revision = rewind?.historyRevision
         if await self.refreshSessionBranches(confirmingBranchChange: true), let revision {
             rewind?.revisions.remove(revision)
+            if self.pendingRewind === rewind, request.cursorGeneration == self.historyCursorGeneration {
+                self.appliedRewindRevision = revision
+            }
         }
         #else
         await self.refreshSessionBranches(confirmingBranchChange: true)
@@ -809,6 +814,7 @@ extension OpenClawChatViewModel {
                     #if os(iOS)
                     if !self.historyRequiresCanonicalReplacement, !response.branches.contains(where: \.active) {
                         self.sessionBranches = response.branches
+                        self.appliedRewindRevision = self.pendingRewind?.historyRevision
                     }
                     #endif
                     await self.recoverOutboxAfterSessionMutationRefreshFailure(
@@ -846,9 +852,6 @@ extension OpenClawChatViewModel {
             case .reconcile:
                 self.pauseOutboxBranchScope(session)
             case .finalizeMutation:
-                #if os(iOS)
-                self.appliedRewindRevision = nil
-                #endif
                 await self.recoverOutboxAfterSessionMutationRefreshFailure(
                     session,
                     branchingUnsupported: branchingUnsupported)

@@ -24,6 +24,7 @@ public final class OpenClawChatViewModel {
     let inlineVideos = ChatInlineVideos()
     final class PendingRewind {
         var inFlight = 0
+        var historyRevision: String?
         var revisions: Set<String> = []
     }
 

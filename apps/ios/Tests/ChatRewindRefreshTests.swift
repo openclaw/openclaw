@@ -252,6 +252,41 @@ final class ChatRewindRefreshTests: XCTestCase {
         }
     }
 
+    func testSupersededBranchListDoesNotConsumeTheRewindEcho() async throws {
+        let transport = Transport()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        let echo = try self.change("local")
+        model.sessionBranches = [.init(
+            leafEntryId: "old", headline: "Old", messageCount: 2, updatedAt: nil, active: true)]
+        transport.beforeFirstBranchResponse = { [weak model, weak transport] in
+            model?.handleTransportEvent(echo)
+            transport?.failNextListing = true
+            _ = await model?.refreshSessionBranches()
+        }
+        await model.rewindToMessage(self.target)
+        XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "local")
+    }
+
+    func testPagingResetDuringRewindSettlesTheOutboxWithoutAnEcho() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "gateway")
+        let transport = Transport()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        model.hasRestoredOutboxMessages = true
+        model.historyOlderCursor = "old-page"
+        transport.beforeNextHistory = { [weak model] in _ = await model?.loadOlderHistory() }
+        await model.rewindToMessage(self.target)
+        XCTAssertEqual(transport.pageCursors, ["old-page"])
+        let state = await store.branchState(for: .init(sessionKey: "main", agentID: nil))
+        XCTAssertNil(try XCTUnwrap(state).switchPendingSince)
+        XCTAssertTrue(state?.needsReconciliation == true || state?.lastActiveLeafEntryID == "local")
+    }
+
     func testFailedLocalOperationDoesNotConsumeRemoteChange() async throws {
         for failure in [Phase.rewind, .history, .branches] {
             let transport = Transport()
@@ -315,6 +350,8 @@ final class ChatRewindRefreshTests: XCTestCase {
         var rejectTarget: String?
         var beforeNextHistory: (() async -> Void)?
         var emptyPath = false
+        var pageCursors: [String] = []
+        var failNextListing = false
 
         func record(_ step: Phase) throws {
             self.requests.append(step)
@@ -348,12 +385,21 @@ final class ChatRewindRefreshTests: XCTestCase {
             return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(json.utf8))
         }
 
+        func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload {
+            self.pageCursors.append(cursor)
+            return .init(sessionKey: sessionKey, sessionId: "id", messages: [], thinkingLevel: nil, windowReset: true)
+        }
+
         func listSessionBranches(
             sessionKey _: String,
             agentID _: String?) async throws -> OpenClawChatSessionBranchesResponse
         {
             let leaf = self.revision
             try self.record(.branches)
+            if self.failNextListing {
+                self.failNextListing = false
+                throw URLError(.timedOut)
+            }
             if let beforeFirstBranchResponse = self.beforeFirstBranchResponse {
                 self.beforeFirstBranchResponse = nil
                 await beforeFirstBranchResponse()

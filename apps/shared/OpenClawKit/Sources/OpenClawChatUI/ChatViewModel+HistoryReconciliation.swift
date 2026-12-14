@@ -820,6 +820,7 @@ extension OpenClawChatViewModel {
         if replacingCanonicalHistory { self.historyRouteLocalUserEchoIDs = [] }
         self.historyRequiresCanonicalReplacement = self.historyRequiresCanonicalReplacement || replacingCanonicalHistory
         #if os(iOS)
+        self.pendingRewind?.historyRevision = nil
         self.appliedRewindRevision = nil
         #endif
         self.historyCursorGeneration &+= 1
@@ -961,9 +962,7 @@ extension OpenClawChatViewModel {
             self.historyDeltaCursor = payload.deltaCursor
         }
         #if os(iOS)
-        if replacingCanonicalHistory, self.pendingRewind != nil {
-            self.appliedRewindRevision = payload.sessionRow?.lifecycleRevision
-        }
+        if replacingCanonicalHistory { self.pendingRewind?.historyRevision = payload.sessionRow?.lifecycleRevision }
         #endif
         self.historyRequiresCanonicalReplacement = false
         self.historyDeltaMessageIDs = (isDelta || retainsAnsweredTurn ? self.historyDeltaMessageIDs : [])
