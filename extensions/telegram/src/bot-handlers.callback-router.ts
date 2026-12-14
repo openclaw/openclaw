@@ -639,7 +639,11 @@ export function createTelegramCallbackRouter({
         date: resolveTelegramUpdateReceivedAtSeconds(ctx.update),
       });
       const syntheticCtx = buildSyntheticContext(ctx, syntheticMessage);
-      await processMessageWithReplyChain({
+      const released = isTelegramSpooledReplayUpdate(ctx.update)
+        ? Promise.withResolvers<void>()
+        : undefined;
+      const processing = processMessageWithReplyChain({
+        onTurnDeferred: released?.resolve,
         ctx: syntheticCtx,
         msg: syntheticMessage,
         allMedia: [],
@@ -652,6 +656,7 @@ export function createTelegramCallbackRouter({
           channelIngressResolvers: [senderIngress],
         },
       });
+      await (released ? Promise.race([processing, released.promise]) : processing);
     } catch (err) {
       if (err instanceof TelegramRetryableCallbackError) {
         if (isPermanentTelegramCallbackEditError(err.cause)) {

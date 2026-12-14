@@ -1587,6 +1587,31 @@ describe("createTelegramBot", () => {
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-plugin-1");
   });
 
+  it("releases the cost button while its reply still owns the pending input", async () => {
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+    const ctx = makeCallbackRetryContext({ id: "cost", data: "tgcmd:/usage cost", messageId: 10 });
+    const update = { update_id: 7821, callback_query: ctx.callbackQuery };
+    const queued = createDeferred<void>();
+    replySpy.mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      const turn = opts?.turnAdoptionLifecycle;
+      if (turn?.releaseInputLane) {
+        turn.releaseInputLane();
+        await queued.promise;
+        await turn.onAdopted();
+      }
+      return undefined;
+    });
+    const replay = await runWithTelegramSpooledReplayUpdate(update, () =>
+      getCallbackHandler()({ ...ctx, update }),
+    );
+    try {
+      expect(replay.deferredWork?.isSettled()).toBe(false);
+    } finally {
+      queued.resolve();
+    }
+    await expect(replay.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+  });
+
   it("respects native command callback ownership", async () => {
     const pluginHandler = vi.fn(async () => ({ handled: true }));
     expect(
