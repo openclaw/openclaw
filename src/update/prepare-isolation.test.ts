@@ -7,8 +7,76 @@ import { pnpmLockfileDocuments } from "../../scripts/lib/pnpm-lockfile-documents
 import { createPnpmRunnerSpawnSpec } from "../../scripts/pnpm-runner.mts";
 import { prepareGit } from "./prepare-git.js";
 import { bin, executable, node, repository, root } from "./prepare.test-support.js";
+import { resolvePrefix } from "./store.js";
 
 const exec = promisify(execFile);
+
+it.each([undefined, " \t "])(
+  "shares the installation build cache across prepared releases with override %j",
+  async (override) => {
+    const target = await repository();
+    const commands = path.join(root, "build-environment.jsonl");
+    const pnpm = (await fs.readFile(path.join(bin, "pnpm"), "utf8")).replace(/^#![^\n]*\n/u, "");
+    await executable(
+      "pnpm",
+      `require('node:fs').appendFileSync(${JSON.stringify(commands)}, JSON.stringify({
+  command: process.argv[2], cacheRoot: process.env.BUILD_ALL_CACHE_ROOT, path: process.env.PATH
+}) + '\\n');
+${pnpm}`,
+    );
+    vi.stubEnv("BUILD_ALL_CACHE_ROOT", path.join(root, "ambient-cache"));
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: path.join(root, "selected-state"),
+      BUILD_ALL_CACHE_ROOT: override,
+      PATH: `${path.join(root, "selected-path")}${path.delimiter}${process.env.PATH}`,
+    };
+    const expectedCache = path.join(resolvePrefix(env), ".artifacts", "build-all-cache");
+    for (const generation of ["first", "second"]) {
+      const prepared = await prepareGit({
+        ...target,
+        staging: path.join(root, generation),
+        node,
+        env,
+        timeoutMs: 30_000,
+      });
+      expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true });
+    }
+    const observed: Array<{ command: string; cacheRoot: string; path: string }> = (
+      await fs.readFile(commands, "utf8")
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(observed.filter(({ command }) => command === "build")).toEqual([
+      { command: "build", cacheRoot: expectedCache, path: `${bin}${path.delimiter}${env.PATH}` },
+      { command: "build", cacheRoot: expectedCache, path: `${bin}${path.delimiter}${env.PATH}` },
+    ]);
+    expect(process.env.BUILD_ALL_CACHE_ROOT).toBe(path.join(root, "ambient-cache"));
+    expect(env.BUILD_ALL_CACHE_ROOT).toBe(override);
+  },
+);
+
+it.each(["absolute", "relative"])("preserves an explicit %s build cache override", async (kind) => {
+  const target = await repository();
+  const observed = path.join(root, "cache-root.txt");
+  const pnpm = (await fs.readFile(path.join(bin, "pnpm"), "utf8")).replace(/^#![^\n]*\n/u, "");
+  await executable(
+    "pnpm",
+    `if (process.argv[2] === 'build') require('node:fs').writeFileSync(${JSON.stringify(observed)}, process.env.BUILD_ALL_CACHE_ROOT ?? '');
+${pnpm}`,
+  );
+  const override = kind === "absolute" ? path.join(root, "custom-cache") : "  .cache/build  ";
+  const result = await prepareGit({
+    ...target,
+    staging: path.join(root, "staging"),
+    node,
+    env: { ...process.env, BUILD_ALL_CACHE_ROOT: override },
+    timeoutMs: 30_000,
+  });
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  expect(await fs.readFile(observed, "utf8")).toBe(override);
+});
 
 it("isolates release dependencies from the serving checkout's custom virtual store", async () => {
   const pnpm = createPnpmRunnerSpawnSpec({

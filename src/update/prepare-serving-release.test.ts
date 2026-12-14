@@ -165,8 +165,14 @@ it.each([
       trigger: "cli",
       before: { version: servingVersion },
     });
+    const env = { ...process.env, BUILD_ALL_CACHE_ROOT: path.join(root, "caller-cache") };
     const built = vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
-      expect(params).toMatchObject({ checkout, sha, runningRoot: await fs.realpath(serving) });
+      expect(params).toMatchObject({
+        checkout,
+        sha,
+        runningRoot: await fs.realpath(serving),
+        env,
+      });
       expect(await readUpdateLock(prefix)).toMatchObject({ runId });
       releaseRoot = path.join(params.staging, "openclaw");
       await git("worktree", "add", "--detach", releaseRoot, sha);
@@ -181,6 +187,7 @@ it.each([
       channel: "dev",
       firstDevSwitch: { reapplyLocalOverrides: true },
       node,
+      env,
     });
     expect(built).toHaveBeenCalledOnce();
     const trial = await readTrial(prefix);

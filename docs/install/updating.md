@@ -1414,7 +1414,15 @@ A Git checkout that runs from releases keeps each release at
 `<state dir>/git-install/releases/<release>/openclaw`, behind the link
 `<state dir>/git-install/openclaw` that the service's launcher starts. Each release is
 built and checked at that path, so the update proves the release loads from where it
-serves. Some dev-channel builds of `main` between 2026-11-17 and 2026-11-19 put the link and
+serves. Git updates reuse verified build artifacts through
+`<state dir>/git-install/.artifacts/build-all-cache`. This disposable cache survives
+release cleanup; rollback still uses the previous release, not the cache. Existing
+`BUILD_ALL_CACHE_ROOT` overrides are preserved, with relative paths resolved within
+each candidate. Missing or invalid cache entries rebuild normally. The installed
+updater must contain this change, and an eligible build must populate the shared
+cache before a later update can reuse it.
+
+Some dev-channel builds of `main` between 2026-11-17 and 2026-11-19 put the link and
 releases under `git-install/lib/node_modules/openclaw`. They report version 2026.11.5, but
 no published release used that layout. Node refuses to load a bundled plugin's TypeScript
 sources there. When a web search provider is configured, the affected Gateway fails at startup.

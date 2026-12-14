@@ -21,6 +21,7 @@ import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { resolvePrefix } from "./store.js";
 import { addGitCandidateWorktree } from "./target.js";
 
 export type PrepareResult =
@@ -84,17 +85,22 @@ export async function prepareGit(params: {
   replayedRoot?: string;
   node: string;
   timeoutMs: number;
+  env?: NodeJS.ProcessEnv;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
 }): Promise<PrepareResult> {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
+  const baseEnv = params.env ?? process.env;
   const env = {
-    ...resolveGitUpdateCommandEnv(process.env),
+    ...resolveGitUpdateCommandEnv(baseEnv),
+    BUILD_ALL_CACHE_ROOT: baseEnv.BUILD_ALL_CACHE_ROOT?.trim()
+      ? baseEnv.BUILD_ALL_CACHE_ROOT
+      : path.join(resolvePrefix(baseEnv), ".artifacts", "build-all-cache"),
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_RESTART_CMD: "",
     sourceRuntimePrepared: "false",
     GIT_COMMIT: params.sha,
-    PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
+    PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
   const steps: UpdateStepResult[] = [];
   let reason = "fetch-failed";

@@ -470,6 +470,7 @@ export async function prepareUpdate(params: {
               staging: staging.path,
               node,
               timeoutMs: remainingMs(),
+              env,
               onStep,
             })
           : await preparePackage({
