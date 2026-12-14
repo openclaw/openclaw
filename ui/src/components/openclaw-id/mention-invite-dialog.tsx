@@ -462,7 +462,13 @@ export function showMentionInviteDialog(params: {
             >
               {(made) => (
                 <div class="ocid-access__link">
-                  <p class="ocid-access__hint" role="status">
+                  <p
+                    class={[
+                      "ocid-access__hint",
+                      { "ocid-access__link-refresh": !canManage() && !readError() },
+                    ]}
+                    role="status"
+                  >
                     {canManage()
                       ? t("chat.mentions.inviteCreated", { email: made().invite.email })
                       : readError()
