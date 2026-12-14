@@ -14,6 +14,7 @@ import { standaloneManifestFixture } from "./standalone-manifest.test-support.js
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 import { installSystemdService, stageSystemdService } from "./systemd-install.js";
+import * as systemdScope from "./systemd-scope.js";
 import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 const native = vi.hoisted(() => ({
@@ -138,6 +139,34 @@ it("refuses a legacy profile reinstall when the canonical system service exists"
   await expect(stage()).rejects.toThrow("canonical service exists");
   expect(await fs.readFile(legacy)).toEqual(before);
   expect(native.exec).not.toHaveBeenCalled();
+});
+
+it("keeps the verified legacy unit selected throughout transaction staging", async () => {
+  const { legacy, name, profile, installArgs, programArguments } = await legacyProfile();
+  native.read.mockResolvedValue({
+    programArguments,
+    environment: { ...profile, OPENCLAW_SYSTEMD_UNIT: name },
+    sourcePath: legacy,
+  });
+  const guard = vi.spyOn(systemdScope, "assertNoSystemGatewayOwnership");
+  const check = async () => assertGatewayServiceUpdateCurrent();
+  await expect(
+    stageSystemdService({
+      ...installArgs,
+      env: profile,
+      programArguments,
+      definitionTransaction: {
+        systemdUserUnit: { unitName: name, savedUnit: name },
+        assertCurrent: assertGatewayServiceUpdateCurrent,
+        beforeWrite: check,
+        filePrepared: check,
+        fileWritten: check,
+        taskPrepared: check,
+        taskWritten: check,
+      },
+    }),
+  ).resolves.toEqual({ unitPath: legacy });
+  expect(guard.mock.calls.map(([env]) => env.OPENCLAW_SYSTEMD_UNIT)).toEqual([name, name, name]);
 });
 
 it.each(["standalone", "root options"])("refreshes a legacy profile with %s", async (kind) => {
