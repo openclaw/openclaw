@@ -41,8 +41,10 @@ omits steering it can no longer match. The child receives this history alongside
 the fork keeps the opening request and the most recent messages that fit. A
 stopped prompt and its partial reply take two slots and stay together. Older
 guidance remains in the copied session history.
-Named subagent sessions use their task title without an automatic “Subagent:”
-prefix; their parent relationship and view-only state still identify the run.
+The Control UI shows a subagent's `label` without a “Subagent:” prefix.
+If you omit the label or leave it blank, a new hidden native subagent without
+its own worktree uses a short excerpt from the start of its task as its title.
+Worktree sessions, visible sessions, and ACP runs keep their own naming rules.
 
 A subagent run ends; a session does not. In the Control UI, open **Subagents**
 from the parent conversation to see child runs, including swarm workers, under **Running** and

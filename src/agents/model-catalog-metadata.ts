@@ -103,8 +103,6 @@ export function overlayCatalogMetadata(
     catalogReasoningEfforts: baseCatalogReasoningEfforts,
     ...selectionNeutralBase
   } = routeBase;
-  // An overlay that declares effort metadata makes those fields operator-owned;
-  // only catalog-derived effort metadata stays replaceable.
   const overlayDeclaresEfforts = hasDeclaredModelReasoningEfforts(overlay);
   const replacesContextWindows = overlay.contextWindows !== undefined;
   const contextWindows = replacesContextWindows ? overlay.contextWindows : routeBase.contextWindows;
