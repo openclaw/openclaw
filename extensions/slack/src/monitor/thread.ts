@@ -86,7 +86,7 @@ function resolveSlackAttachmentFallbackText(
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-function resolveSlackMessageText(
+export function resolveSlackHistoryMessageText(
   message: {
     text?: string;
     blocks?: unknown[];
@@ -160,7 +160,7 @@ export async function resolveSlackThreadStarter(
           inclusive: true,
         });
         const message = response?.messages?.[0];
-        const text = message ? resolveSlackMessageText(message) : undefined;
+        const text = message ? resolveSlackHistoryMessageText(message) : undefined;
         const files = message?.files?.length ? message.files : undefined;
         if (!message || (!text && !files)) {
           return null;
@@ -242,7 +242,7 @@ export async function resolveSlackThreadHistory(params: {
 
       for (const msg of response.messages ?? []) {
         const timestamp = resolveSlackTimestampMs(msg.ts);
-        const text = resolveSlackMessageText(msg, readText);
+        const text = resolveSlackHistoryMessageText(msg, readText);
         if (!text && !msg.files?.length) {
           continue;
         }
@@ -332,7 +332,7 @@ export async function resolveSlackChannelHistory(params: {
         continue;
       }
       seen.add(message.ts);
-      const text = resolveSlackMessageText(message);
+      const text = resolveSlackHistoryMessageText(message);
       if (!text && !message.files?.length) {
         continue;
       }

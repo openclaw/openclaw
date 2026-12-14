@@ -15,7 +15,7 @@ import { slackInboundLog } from "../inbound-log.js";
 import { resolveSlackIngressTurnLifecycle, resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import { editSlackRoomHistory } from "../message-handler/room-history-edits.js";
-import { invalidateSlackThreadStarter } from "../thread.js";
+import { invalidateSlackThreadStarter, resolveSlackHistoryMessageText } from "../thread.js";
 import type { SlackMessageChangedEvent } from "../types.js";
 import { resolveSlackMessageSubtypeHandler } from "./message-subtype-handlers.js";
 import { authorizeAndResolveSlackSystemEventContext } from "./system-event-context.js";
@@ -200,6 +200,7 @@ export function registerSlackMessageEvents(params: {
                 const revision = asRecord(edited?.edited);
                 const editor = asString(revision?.user);
                 if (
+                  event.message &&
                   ts &&
                   senderId &&
                   (!editor || editor === senderId) &&
@@ -211,7 +212,7 @@ export function registerSlackMessageEvents(params: {
                     message.channel,
                     ts,
                     senderId,
-                    edited.text,
+                    resolveSlackHistoryMessageText(event.message) ?? "",
                     Number(asString(revision?.ts) ?? event.event_ts),
                   );
                 }

@@ -278,7 +278,13 @@ describe("Slack platform-authoritative automatic room history", () => {
     const ctx = f.createContext(app);
     ctx.cfg.messages = { ackReactionScope: "off", inbound: { debounceMs: 0 } };
     ctx.cfg.channels!.slack!.channels = { C1: { users: ["U1"], requireMention: true } };
-    const original = { ts: "19.000", user: "U2", text: "Thursday", files: [imageFile("F1")] };
+    const original = {
+      ts: "19.000",
+      user: "U2",
+      text: "Thursday",
+      blocks: [{ type: "table", rows: [[{ type: "raw_text", text: "Retained schedule" }]] }],
+      files: [imageFile("F1")],
+    };
     vi.spyOn(app.client.conversations, "history").mockResolvedValue({
       ok: true,
       messages: [original],
@@ -327,14 +333,18 @@ describe("Slack platform-authoritative automatic room history", () => {
       wasMentioned: true,
       awaitDispatch: true,
     });
-    expect(initial).toEqual({ caption: "Friday", image: original.ts });
+    expect(initial?.caption?.split("\n")[0]).toBe("Friday");
+    expect(initial?.caption).toContain("Retained schedule");
+    expect(initial?.image).toBe(original.ts);
     await edit(23, "Saturday <@U1>");
     await edit(24, "Sunday", "U3");
     await edit(22, "Thursday");
-    expect(readBody()).toBe("Saturday <@U1> (U1)");
+    const corrected = readBody();
+    expect(corrected?.split("\n")[0]).toBe("Saturday <@U1> (U1)");
+    expect(corrected).toContain("Retained schedule");
     queued.abort();
     await edit(25, "Monday");
-    expect(readBody()).toBe("Saturday <@U1> (U1)");
+    expect(readBody()).toBe(corrected);
     expect(handleSlackMessage).toHaveBeenCalledOnce();
     expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
   });
