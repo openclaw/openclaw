@@ -93,7 +93,7 @@ function createAccounts() {
       (error: unknown) => error,
     );
   };
-  const runTurn = async (records: unknown[], exitCode = 0, stderr = "") => {
+  const runTurn = async (records: unknown[], exitCode = 0, stderr = "", model = "sonnet") => {
     supervisorSpawnMock.mockResolvedValueOnce(
       createManagedRun({
         ...createSuccessfulProcessExit(),
@@ -102,7 +102,7 @@ function createAccounts() {
         stdout: toJsonl(records),
       }),
     );
-    return await runContext(buildPreparedCliRunContext({ config }));
+    return await runContext(buildPreparedCliRunContext({ config, model }));
   };
   const runNodeTurn = async (records: unknown[], exitCode: number, truncated: boolean) => {
     vi.spyOn(nodeRuntime, "invokeNodeClaudeCliRun").mockImplementationOnce(async (params) => {
@@ -127,16 +127,55 @@ it.each([{ exitCode: 0 }, { exitCode: 1 }])(
     expect(error).toMatchObject({ reason: "rate_limit", message: NOTICE });
     const store = readStore();
     const stats = store.usageStats?.[ACCOUNT_A];
-    expect(stats).toMatchObject({ cooldownReason: "rate_limit", cooldownModel: "sonnet" });
+    expect(stats).toMatchObject({ cooldownReason: "rate_limit" });
+    expect(stats?.cooldownModel).toBeUndefined();
     const lateMs = (stats?.cooldownUntil ?? 0) - RESET_SECONDS * 1000;
     expect(lateMs).toBeGreaterThanOrEqual(0);
     expect(lateMs).toBeLessThanOrEqual(elapsedMs);
-    expect(isProfileInCooldown(store, ACCOUNT_A, undefined, "opus")).toBe(false);
-    expect(resolveAuthProfileOrder({ cfg: config, store, provider: "anthropic" })).toEqual([
-      ACCOUNT_B,
-      ACCOUNT_A,
-    ]);
     expect(resolveCronRateLimitResetAt(error)).toBeUndefined();
+  },
+);
+
+const freshOrder = (store: ReturnType<typeof ensureAuthProfileStore>, forModel: string) =>
+  resolveAuthProfileOrder({ cfg: config, store, provider: "anthropic", forModel });
+
+it.each([
+  { rateLimitType: "five_hour", notice: NOTICE },
+  { rateLimitType: "seven_day", notice: "You've hit your weekly limit · resets 4pm (UTC)" },
+])("steers every model off the account after a shared $rateLimitType refusal", async (limit) => {
+  const { readStore, runTurn } = createAccounts();
+
+  await runTurn([limitEvent({ rateLimitType: limit.rateLimitType }), failed(limit.notice)]);
+
+  const store = readStore();
+  for (const model of ["sonnet", "opus"]) {
+    expect(isProfileInCooldown(store, ACCOUNT_A, undefined, model)).toBe(true);
+    expect(freshOrder(store, model)).toEqual([ACCOUNT_B, ACCOUNT_A]);
+  }
+});
+
+it.each([
+  { rateLimitType: "seven_day_opus", notice: OPUS_NOTICE, limited: "opus", other: "sonnet" },
+  {
+    rateLimitType: "seven_day_sonnet",
+    notice: "You've hit your Sonnet limit · resets 4pm (UTC)",
+    limited: "sonnet",
+    other: "opus",
+  },
+])(
+  "keeps a $rateLimitType refusal on its own model",
+  async ({ rateLimitType, notice, limited, other }) => {
+    const { readStore, runTurn } = createAccounts();
+
+    await runTurn([limitEvent({ rateLimitType }), failed(notice)], 0, "", limited);
+
+    const store = readStore();
+    expect(store.usageStats?.[ACCOUNT_A]).toMatchObject({
+      cooldownReason: "rate_limit",
+      cooldownModel: limited,
+    });
+    expect(freshOrder(store, limited)).toEqual([ACCOUNT_B, ACCOUNT_A]);
+    expect(freshOrder(store, other)).toEqual([ACCOUNT_A, ACCOUNT_B]);
   },
 );
 

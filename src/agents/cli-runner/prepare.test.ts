@@ -1111,6 +1111,53 @@ describe("prepareCliRunContext", () => {
     );
   });
 
+  it.each([
+    { model: "opus", expectedAuthProfileId: "claude-cli:b" },
+    { model: "sonnet", expectedAuthProfileId: "claude-cli:a" },
+  ])(
+    "selects a fresh $model account past only that model's cooldown",
+    async ({ model, expectedAuthProfileId }) => {
+      const { dir } = fixture.session;
+      const agentDir = path.join(dir, "agents", "main", "agent");
+      const key = (value: string) => ({
+        type: "api_key" as const,
+        provider: "claude-cli",
+        key: value,
+      });
+      fs.mkdirSync(agentDir, { recursive: true });
+      saveAuthProfileStore(
+        {
+          ...createAuthProfileStoreFixture({
+            "claude-cli:a": key("key-a"),
+            "claude-cli:b": key("key-b"),
+          }),
+          usageStats: {
+            "claude-cli:a": {
+              cooldownUntil: Date.now() + 60 * 60 * 1000,
+              cooldownReason: "rate_limit",
+              cooldownModel: "opus",
+            },
+          },
+        },
+        agentDir,
+      );
+      setCliBackendForPrepareTest({
+        prepareExecution: vi.fn(async () => ({ env: {} })),
+        authEpochMode: "profile-only",
+      });
+
+      const context = await fixture.prepare({
+        sessionKey: "agent:main:main",
+        agentDir,
+        provider: "claude-cli",
+        model,
+        config: { auth: { order: { "claude-cli": ["claude-cli:a", "claude-cli:b"] } } },
+      });
+
+      expect(context.effectiveAuthProfileId).toBe(expectedAuthProfileId);
+    },
+  );
+
   it("launches Gemini CLI with the system settings its preparation selected plus the capture header", async () => {
     const { dir } = fixture.session;
     const profileSystemSettingsPath = path.join(dir, "profile-system-settings.json");
