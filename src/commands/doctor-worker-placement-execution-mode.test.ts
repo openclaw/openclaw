@@ -1,0 +1,267 @@
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { find as findPlacement } from "../gateway/worker-environments/placement-row-codec.js";
+import {
+  buildLegacyStateMigrationPreludeSteps,
+  buildUnresolvedBlockedPreludeSteps,
+} from "../infra/state-migrations.prelude.js";
+import { runLegacyStateMigrationSteps } from "../infra/state-migrations.steps.js";
+import type { LegacyStateMigrationInvocationPurpose } from "../infra/state-migrations.types.js";
+import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
+import { hasWorkerPlacementExecutionModeWork } from "./doctor-worker-placement-execution-mode.js";
+
+const STEP_ID = "worker-placement-execution-mode";
+
+type Mode = "worker-turn" | "remote-exec" | null;
+type State =
+  | "local"
+  | "requested"
+  | "provisioning"
+  | "syncing"
+  | "starting"
+  | "active"
+  | "draining"
+  | "reconciling"
+  | "reclaimed"
+  | "failed";
+
+const STATES: readonly State[] = [
+  "local",
+  "requested",
+  "provisioning",
+  "syncing",
+  "starting",
+  "active",
+  "draining",
+  "reconciling",
+  "reclaimed",
+  "failed",
+];
+
+let state: OpenClawTestState;
+
+beforeEach(async () => {
+  state = await createOpenClawTestState({ scenario: "minimal" });
+});
+
+afterEach(async () => {
+  closeOpenClawStateDatabaseForTest();
+  await state?.cleanup();
+});
+
+function db() {
+  return openOpenClawStateDatabase({ env: state.env }).db;
+}
+
+function seed(sessionId: string, placementState: State, mode: Mode, claim?: "local" | "worker") {
+  const env = placementState === "local" || placementState === "requested" ? null : "env-1";
+  const bundle = ["local", "requested", "provisioning", "failed"].includes(placementState)
+    ? null
+    : "bundle-1";
+  const workspace = ["starting", "active", "draining", "reconciling", "reclaimed"].includes(
+    placementState,
+  );
+  const epoch = ["active", "draining", "reconciling", "reclaimed"].includes(placementState)
+    ? 3
+    : null;
+  const terminal = placementState === "reclaimed" || placementState === "failed" ? 5 : null;
+  db()
+    .prepare(
+      `INSERT INTO worker_session_placements (
+        session_id, agent_id, session_key, execution_mode, state, environment_id,
+        transition_generation, active_owner_epoch, workspace_base_manifest_ref,
+        remote_workspace_dir, worker_bundle_hash, recovery_error, turn_claim_owner,
+        turn_claim_id, turn_claim_run_id, turn_claim_generation, turn_claim_owner_epoch,
+        created_at_ms, updated_at_ms, state_changed_at_ms, terminal_at_ms
+      ) VALUES (?, 'main', ?, ?, ?, ?, 4, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 2, 3, ?)`,
+    )
+    .run(
+      sessionId,
+      `agent:main:${sessionId}`,
+      mode,
+      placementState,
+      env,
+      epoch,
+      workspace ? "manifest-1" : null,
+      workspace ? "/remote/workspace" : null,
+      bundle,
+      placementState === "failed" ? "worker lost" : null,
+      claim ?? null,
+      claim ? `claim-${sessionId}` : null,
+      claim ? `run-${sessionId}` : null,
+      claim ? 4 : null,
+      claim === "worker" ? epoch : null,
+      terminal,
+    );
+}
+
+function rows() {
+  return db().prepare("SELECT * FROM worker_session_placements ORDER BY session_id").all();
+}
+
+function row(sessionId: string) {
+  return db()
+    .prepare("SELECT * FROM worker_session_placements WHERE session_id = ?")
+    .get(sessionId);
+}
+
+function modes() {
+  return Object.fromEntries(
+    db()
+      .prepare("SELECT session_id, execution_mode FROM worker_session_placements")
+      .all()
+      .map((entry) => [entry.session_id, entry.execution_mode]),
+  );
+}
+
+function preludeSteps(invocationPurpose: LegacyStateMigrationInvocationPurpose) {
+  return buildLegacyStateMigrationPreludeSteps({
+    mode: "doctor",
+    invocationPurpose,
+    config: {},
+    configPath: path.join(state.stateDir, "openclaw.json"),
+    configIncludedPaths: [],
+    stateDir: state.stateDir,
+    env: state.env,
+    homedir: () => state.stateDir,
+    agentDatabaseTargets: [],
+    pluginSessionStoreAgentIds: [],
+    legacySessionSurfaces: EMPTY_LEGACY_SESSION_SURFACES,
+  });
+}
+
+async function runDoctorStep() {
+  const steps = preludeSteps("doctor").filter((step) => step.id === STEP_ID);
+  expect(steps).toHaveLength(1);
+  const result = await runLegacyStateMigrationSteps(steps);
+  expect(result.haltedBy).toBeUndefined();
+  expect(result.receipts.map((receipt) => receipt.id)).toEqual([STEP_ID]);
+  return result.entries[0]!.result;
+}
+
+describe("Doctor worker placement execution mode migration", () => {
+  it("runs only from Doctor, never from Gateway startup", () => {
+    expect(preludeSteps("doctor").map((step) => step.id)).toContain(STEP_ID);
+    expect(preludeSteps("startup").map((step) => step.id)).not.toContain(STEP_ID);
+    expect(buildUnresolvedBlockedPreludeSteps("doctor", "doctor").map((step) => step.id)).toContain(
+      STEP_ID,
+    );
+    expect(
+      buildUnresolvedBlockedPreludeSteps("doctor", "startup").map((step) => step.id),
+    ).not.toContain(STEP_ID);
+    expect(
+      buildUnresolvedBlockedPreludeSteps("automatic", "startup").map((step) => step.id),
+    ).not.toContain(STEP_ID);
+  });
+
+  it("is a no-op without a state database or placements", async () => {
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+    expect(await runDoctorStep()).toEqual({ changes: [], warnings: [] });
+    db();
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+    expect(await runDoctorStep()).toEqual({ changes: [], warnings: [] });
+  });
+
+  it("moves every unclaimed worker-turn and unset placement to remote-exec in every state", async () => {
+    for (const placementState of STATES) {
+      seed(`${placementState}-worker-turn`, placementState, "worker-turn");
+      seed(`${placementState}-unset`, placementState, null);
+      seed(`${placementState}-remote-exec`, placementState, "remote-exec");
+    }
+    const remoteBefore = STATES.map((placementState) => row(`${placementState}-remote-exec`));
+    const before = new Map(rows().map((entry) => [entry.session_id, entry]));
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(true);
+
+    expect(await runDoctorStep()).toEqual({
+      changes: [
+        "Moved 10 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
+        "Moved 10 unclaimed worker session placement(s) without an execution_mode to remote-exec.",
+      ],
+      warnings: [],
+    });
+
+    for (const entry of rows()) {
+      expect(entry).toEqual({ ...before.get(entry.session_id), execution_mode: "remote-exec" });
+      const decoded = findPlacement(db(), String(entry.session_id));
+      expect(decoded?.executionMode).toBe("remote-exec");
+    }
+    expect(STATES.map((placementState) => row(`${placementState}-remote-exec`))).toEqual(
+      remoteBefore,
+    );
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+  });
+
+  it("leaves claimed placements untouched until their claim is released", async () => {
+    seed("worker-claim", "active", "worker-turn", "worker");
+    seed("worker-claim-unset", "draining", null, "worker");
+    seed("local-claim", "local", "worker-turn", "local");
+    seed("failed-local-claim", "failed", null, "local");
+    seed("remote-local-claim", "active", "remote-exec", "local");
+    seed("unclaimed", "requested", "worker-turn");
+    const claimedBefore = [
+      "worker-claim",
+      "worker-claim-unset",
+      "local-claim",
+      "failed-local-claim",
+      "remote-local-claim",
+    ].map((sessionId) => ({ sessionId, entry: row(sessionId) }));
+
+    expect(await runDoctorStep()).toEqual({
+      changes: [
+        "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
+      ],
+      warnings: [],
+    });
+    for (const { sessionId, entry } of claimedBefore) {
+      expect(row(sessionId)).toEqual(entry);
+    }
+    expect(modes()).toMatchObject({ unclaimed: "remote-exec" });
+
+    db()
+      .prepare(
+        `UPDATE worker_session_placements
+          SET turn_claim_owner = NULL, turn_claim_id = NULL, turn_claim_run_id = NULL,
+            turn_claim_generation = NULL, turn_claim_owner_epoch = NULL, updated_at_ms = 9
+          WHERE session_id IN ('worker-claim', 'failed-local-claim')`,
+      )
+      .run();
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(true);
+
+    expect(await runDoctorStep()).toEqual({
+      changes: [
+        "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
+        "Moved 1 unclaimed worker session placement(s) without an execution_mode to remote-exec.",
+      ],
+      warnings: [],
+    });
+    expect(modes()).toEqual({
+      "worker-claim": "remote-exec",
+      "worker-claim-unset": null,
+      "local-claim": "worker-turn",
+      "failed-local-claim": "remote-exec",
+      "remote-local-claim": "remote-exec",
+      unclaimed: "remote-exec",
+    });
+  });
+
+  it("makes no change on a second run", async () => {
+    for (const placementState of STATES) {
+      seed(`${placementState}-worker-turn`, placementState, "worker-turn");
+      seed(`${placementState}-unset`, placementState, null);
+    }
+    seed("claimed", "active", "worker-turn", "worker");
+    await runDoctorStep();
+    const after = rows();
+
+    expect(await runDoctorStep()).toEqual({ changes: [], warnings: [] });
+    expect(rows()).toEqual(after);
+  });
+});
