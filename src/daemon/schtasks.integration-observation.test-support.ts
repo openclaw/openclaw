@@ -52,7 +52,7 @@ export type WindowsProcessDiagnostic = {
 
 type TaskDefinitionSnapshot = { exists: false; taskXml: null } | { exists: true; taskXml: string };
 
-function inspectWithPowerShell(script: string, maxBuffer?: number) {
+function inspectWithPowerShell(script: string, maxBuffer?: number, timeout = 5_000) {
   return spawnSync(
     getWindowsPowerShellExePath(),
     [
@@ -61,8 +61,34 @@ function inspectWithPowerShell(script: string, maxBuffer?: number) {
       "-EncodedCommand",
       Buffer.from(script, "utf16le").toString("base64"),
     ],
-    { encoding: "utf8", timeout: 5_000, windowsHide: true, maxBuffer },
+    { encoding: "utf8", timeout, windowsHide: true, maxBuffer },
   );
+}
+
+// Task Scheduler applies a task's <Priority> to CPU, I/O and memory priority; children inherit all three.
+const PROCESS_PRIORITY_SOURCE = `using System; using System.Runtime.InteropServices;
+public static class OpenClawProcessPriority {
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int c, ref int v, int l, out int r);
+  [DllImport("kernel32.dll")] static extern bool GetProcessInformation(IntPtr h, int c, ref int v, int l);
+  public static int Io(IntPtr h) { int v = 0, r; return NtQueryInformationProcess(h, 33, ref v, 4, out r) == 0 ? v : -1; }
+  public static int Memory(IntPtr h) { int v = 0; return GetProcessInformation(h, 0, ref v, 4) ? v : -1; }
+}`;
+
+export function readProcessPriorities(
+  pids: number[],
+): Array<{ pid: number; cpu: string; io: number; memory: number }> {
+  const source = Buffer.from(PROCESS_PRIORITY_SOURCE, "utf8").toString("base64");
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    `Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${source}')))`,
+    `$rows=foreach($id in @(${pids.map((pid) => String(Math.trunc(pid))).join(",")})){$p=Get-Process -Id $id; [pscustomobject]@{pid=$id;cpu=[string]$p.PriorityClass;io=[OpenClawProcessPriority]::Io($p.Handle);memory=[OpenClawProcessPriority]::Memory($p.Handle)}}`,
+    "[Console]::Out.Write((ConvertTo-Json -Compress -InputObject @($rows)))",
+  ].join("; ");
+  const result = inspectWithPowerShell(script, undefined, 60_000);
+  if (result.error || result.status !== 0) {
+    throw result.error ?? new Error(`Could not read process priorities: ${result.stderr.trim()}`);
+  }
+  return JSON.parse(result.stdout.trim());
 }
 
 export async function canBindLoopbackPort(port: number): Promise<boolean> {

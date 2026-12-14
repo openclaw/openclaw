@@ -9,7 +9,7 @@ import { nativeExit } from "./systemd-exec.test-support.js";
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 function expectOnlyDrift(
   result: Awaited<ReturnType<typeof auditGatewayServiceConfig>>,
-  entry?: { kind?: string; key: string },
+  entry?: { kind?: string; key: string; expected?: string },
 ) {
   expect(result.definitionDrift ?? []).toMatchObject(entry ? [entry] : []);
 }
@@ -76,16 +76,25 @@ it.each(["omitted", "disabled-task", "disabled-trigger", "native-defaults", "mis
   },
 );
 
-it.each(["explicit", "omitted by Windows"])(
-  "reports a task at the released priority 7 as outdated: %s",
-  async (kind) => {
-    const f = await fixture("win32");
-    const released = taskXml(f).replace("<Priority>4</Priority>", "<Priority>7</Priority>");
-    const result = await auditXml(f, kind === "explicit" ? released : omitDefaults(released));
-    expectOnlyDrift(result, { kind: "outdated", key: "Settings.Priority" });
-    expect(result.definitionDrift?.[0]).toMatchObject({ expected: "4" });
-  },
-);
+it.each([
+  ["Gateway", "explicit"],
+  ["Gateway", "omitted by Windows"],
+  ["Node host", "explicit"],
+  ["Node host", "omitted by Windows"],
+])("audits a %s task at the released priority 7: %s", async (service, kind) => {
+  const f = await fixture("win32");
+  const node = service === "Node host";
+  const released = taskXml(f, { interactive: node }).replace(
+    "<Priority>4</Priority>",
+    "<Priority>7</Priority>",
+  );
+  const env = node ? { ...f.env, OPENCLAW_SERVICE_KIND: "node" } : f.env;
+  const result = await auditXml(f, kind === "explicit" ? released : omitDefaults(released), env);
+  expectOnlyDrift(
+    result,
+    node ? undefined : { kind: "outdated", key: "Settings.Priority", expected: "4" },
+  );
+});
 
 it("recognizes task autostart suspended for maintenance", async () => {
   const f = await fixture("win32");
