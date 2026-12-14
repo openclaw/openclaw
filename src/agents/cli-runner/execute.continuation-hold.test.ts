@@ -94,10 +94,7 @@ it("waits past both watchdogs for a background shell after the answer", async ()
     kind: "plugin",
     async *execute() {
       yield ANSWER;
-      // The held shell leaves the live task list before its notification arrives.
       yield { type: "system", subtype: "background_tasks_changed", tasks: [] };
-      // A background agent streams its own work and Bash on the main stream without
-      // continuing the parent (Claude Code 2.1.284 live capture).
       const subagent = { parent_tool_use_id: "toolu-background-agent" };
       yield {
         type: "assistant",
@@ -139,9 +136,7 @@ it("waits past both watchdogs for a background shell after the answer", async ()
     await answered.promise;
     await vi.advanceTimersByTimeAsync(WORK_GRACE_MS + 2 * HEARTBEAT_MS);
     expect(recoverStuckSession).not.toHaveBeenCalled();
-    // Suspending the host past the original deadline must extend both watchdog owners.
     vi.setSystemTime(Date.now() + 4 * 60 * 60_000);
-    // Evaluate the controller first, before the CLI timer can publish suspension credit.
     await expect(operation.watchdog.tick()).resolves.toMatchObject({
       action: "observe",
       reason: "runtime_owned",

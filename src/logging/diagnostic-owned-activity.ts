@@ -207,7 +207,6 @@ export function beginDiagnosticBackendActivity(params: {
         holdWait = undefined;
       } else if (!holdWait) {
         holdWait = attempt?.beginWait({
-          // The CLI watchdog owns the active-time bound, including host suspension.
           kind: "runtime_owned",
           releaseStartsSemanticWindow: true,
           isCurrent: ownsAttempt,
