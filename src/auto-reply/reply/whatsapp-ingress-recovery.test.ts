@@ -21,7 +21,12 @@ const { loadWhatsAppIngressRecoveryFixture } = await loadBundledPluginFacade<{
     requeueWhatsAppQuestion: (
       stateDir: string,
       enqueue: (ctx: MsgContext, opts: GetReplyOptions, restart: boolean) => Promise<void>,
-      policy?: { initialLimit: number; limit: number; onlyBob: boolean },
+      policy?: {
+        initialLimit: number;
+        limit: number;
+        onlyBob: boolean;
+        mapping?: "unchanged" | "removed" | "changed";
+      },
     ) => Promise<void>;
   }>;
 }>({ pluginId: "whatsapp", artifactBasename: "test-api.js" });
@@ -104,28 +109,37 @@ describe("WhatsApp ingress recovery into model input", () => {
   });
 
   it.each([
-    ["tightened sender policy", 20, 20, true],
-    ["zero recovery limit", 20, 0, false],
-    ["lower recovery limit", 20, 1, false],
-    ["zero admission limit", 0, 20, false],
-  ] as const)("applies the %s to the recovered prompt", async (_, initialLimit, limit, onlyBob) => {
-    let recovered = "";
-    await requeueWhatsAppQuestion(
-      stateDir,
-      async (ctx, opts, restart) => {
-        const run = await prepareRun(ctx, opts);
-        if (restart) {
-          recovered = promptFor(run);
-        } else {
-          capturePendingGroupHistory(run);
-        }
-      },
-      { initialLimit, limit, onlyBob },
-    );
-    expect(recovered).toContain("Which day @123?");
-    expect(recovered).not.toContain("The delivery is Thursday.");
-    expect(recovered.match(/Bring the receipt\./g) ?? []).toHaveLength(
-      initialLimit && limit ? 1 : 0,
-    );
-  });
+    ["tightened sender policy", 20, 20, true, undefined],
+    ["zero recovery limit", 20, 0, false, undefined],
+    ["lower recovery limit", 20, 1, false, undefined],
+    ["zero admission limit", 0, 20, false, undefined],
+    ["unchanged LID mapping", 20, 20, false, "unchanged"],
+    ["removed LID mapping", 20, 20, false, "removed"],
+    ["changed LID mapping", 20, 20, false, "changed"],
+  ] as const)(
+    "applies the %s to the recovered prompt",
+    async (_, initialLimit, limit, onlyBob, mapping) => {
+      let recovered = "";
+      await requeueWhatsAppQuestion(
+        stateDir,
+        async (ctx, opts, restart) => {
+          const run = await prepareRun(ctx, opts);
+          if (restart) {
+            recovered = promptFor(run);
+          } else {
+            if (mapping) {
+              expect(promptFor(run)).toContain("The delivery is Thursday.");
+            }
+            capturePendingGroupHistory(run);
+          }
+        },
+        { initialLimit, limit, onlyBob, mapping },
+      );
+      expect(recovered).toContain("Which day @123?");
+      expect(recovered.includes("The delivery is Thursday.")).toBe(mapping === "unchanged");
+      expect(recovered.match(/Bring the receipt\./g) ?? []).toHaveLength(
+        !mapping && initialLimit && limit ? 1 : 0,
+      );
+    },
+  );
 });

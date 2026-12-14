@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
@@ -22,10 +24,21 @@ function createQueue(stateDir: string) {
 export async function requeueWhatsAppQuestion(
   stateDir: string,
   enqueue: (ctx: MsgContext, opts: GetReplyOptions, restart: boolean) => Promise<void>,
-  policy?: { initialLimit: number; limit: number; onlyBob: boolean },
+  policy?: {
+    initialLimit: number;
+    limit: number;
+    onlyBob: boolean;
+    mapping?: "unchanged" | "removed" | "changed";
+  },
 ) {
   const queue = createQueue(stateDir);
   const group = "123@g.us";
+  const authDir = policy?.mapping ? path.join(stateDir, "auth") : undefined;
+  const mappingPath = authDir && path.join(authDir, "lid-mapping-999_reverse.json");
+  if (mappingPath) {
+    await fs.mkdir(authDir!, { recursive: true });
+    await fs.writeFile(mappingPath, JSON.stringify("+111"));
+  }
   const inbound = (id: string, body: string, sender = "111", isEdit = false) =>
     createTestWebInboundMessage({
       event: { id, isEdit },
@@ -37,23 +50,35 @@ export async function requeueWhatsAppQuestion(
       },
       wasMentioned: id === "ask",
       group: { mentions: { jids: id === "ask" ? ["123@s.whatsapp.net"] : [] } },
-      admission: { conversation: { kind: "group", id: group }, sender: { id: `+${sender}` } },
+      admission: {
+        conversation: { kind: "group", id: group },
+        sender: { id: `+${sender}` },
+      },
     });
   for (const restart of [false, true]) {
+    if (restart && mappingPath) {
+      if (policy?.mapping === "removed") {
+        await fs.rm(mappingPath);
+      } else if (policy?.mapping === "changed") {
+        await fs.writeFile(mappingPath, JSON.stringify("+222"));
+      }
+    }
     const context = createMonitorContext();
     const handler = createWebOnMessageHandler({
       ...context,
       buildContext: buildChannelInboundEventContext,
       cfg: {
         channels: {
-          whatsapp:
-            restart && policy?.onlyBob
+          whatsapp: {
+            accounts: authDir ? { default: { authDir } } : undefined,
+            ...(restart && (policy?.onlyBob || policy?.mapping)
               ? {
                   groupPolicy: "allowlist",
-                  groupAllowFrom: ["+222"],
+                  groupAllowFrom: [policy?.mapping ? "+111" : "+222"],
                   contextVisibility: "allowlist",
                 }
-              : { groupPolicy: "open" },
+              : { groupPolicy: "open" }),
+          },
         },
       },
       groupHistoryLimit: policy ? (restart ? policy.limit : policy.initialLimit) : 20,
@@ -71,7 +96,7 @@ export async function requeueWhatsAppQuestion(
       dispatch: async ({ message: raw }, lifecycle) => {
         await handler(
           attachWhatsAppIngressLifecycle(
-            inbound(raw.key.id!, raw.message!.conversation!, "222"),
+            inbound(raw.key.id!, raw.message!.conversation!, policy?.mapping ? "111" : "222"),
             lifecycle,
           ),
         );
@@ -81,7 +106,12 @@ export async function requeueWhatsAppQuestion(
     try {
       monitor.start();
       if (!restart) {
-        await handler(inbound("note", "The delivery is Thursday."));
+        const note = inbound("note", "The delivery is Thursday.");
+        if (mappingPath) {
+          note.platform.senderJid = "999@lid";
+          note.platform.senderE164 = "+111";
+        }
+        await handler(note);
         if (policy) {
           await handler(inbound("receipt", "Bring the receipt.", "222"));
         } else {
@@ -109,6 +139,11 @@ export async function requeueWhatsAppQuestion(
       const claims = await queue.listClaims();
       expect(claims).toHaveLength(1);
       if (policy) {
+        if (!restart && mappingPath) {
+          expect(
+            Object.values(claims[0]!.metadata!.groupHistory!)[0]!.entries[0]!.senderIds,
+          ).toEqual(expect.arrayContaining(["+111", "999@lid"]));
+        }
         continue;
       }
       const saved = Object.values(claims[0]!.metadata!.groupHistory!)[0]!.entries[1]!;

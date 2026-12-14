@@ -500,7 +500,7 @@ export async function processMessage(params: {
                     ...groupHistoryScope(
                       params.groupHistories,
                       params.groupHistoryKey,
-                      historyVisibility.authDir,
+                      historyVisibility,
                       inbound.message.inboundHistory ?? [],
                       visibleRows,
                       admittedGroupHistory,

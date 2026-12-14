@@ -218,27 +218,23 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                     return false;
                   });
             const last = orderedEntries.at(-1)!;
-            const turnLifecycle: WhatsAppIngressLifecycle | undefined = admissionLifecycle
-              ? {
-                  ...admissionLifecycle,
-                  onCancelled: lifecycle?.onCancelled,
-                  groupHistory: history
-                    ? {
-                        ...history,
-                        capture: async (sessionKey, snapshot) => {
-                          await Promise.all(
-                            histories.map((member) =>
-                              member.capture(sessionKey, snapshot, ingressIds),
-                            ),
-                          );
-                        },
-                        settled: async () => {
-                          await Promise.all(histories.map((member) => member.settled()));
-                        },
-                      }
-                    : undefined,
-                }
-              : undefined;
+            const turnLifecycle: WhatsAppIngressLifecycle = {
+              ...admissionLifecycle,
+              onCancelled: lifecycle?.onCancelled,
+              groupHistory: history
+                ? {
+                    ...history,
+                    capture: async (sessionKey, snapshot) => {
+                      await Promise.all(
+                        histories.map((member) => member.capture(sessionKey, snapshot, ingressIds)),
+                      );
+                    },
+                    settled: async () => {
+                      await Promise.all(histories.map((member) => member.settled()));
+                    },
+                  }
+                : undefined,
+            };
             let message: WhatsAppQueuedInboundMessage = last;
             if (orderedEntries.length > 1) {
               const mentioned = new Set<string>();

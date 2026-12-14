@@ -41,12 +41,12 @@ const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistory
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
-  authDir: string | undefined,
+  visibility: ContextVisibilityOptions,
   entries: HistoryEntry[],
   visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
   saved?: GroupHistorySnapshot,
 ) {
-  const scope = JSON.stringify([key, authDir]);
+  const scope = JSON.stringify([key, visibility.authDir]);
   let owner = historyOwners.get(histories);
   if (!owner) {
     owner = { id: Symbol("whatsapp-group-history"), sources: new WeakMap(), windows: new Map() };
@@ -60,25 +60,21 @@ export function groupHistoryScope(
     return entry;
   }
   entries.forEach((entry, i) => bind(entry, visible[i]!.entry, visible[i]!.senderIds));
-  const restored = saved?.entries.map(({ sender, timestamp, mediaType, parts, senderIds }) => {
-    const entry = {
-      sender,
-      timestamp,
-      messageId: parts.at(-1)?.id,
-      media: mediaType ? [{ contentType: mediaType }] : undefined,
-      ...joinGroupText(parts),
-    };
-    return bind(
-      entry,
-      {
-        ...entry,
+  const restored =
+    saved &&
+    resolveVisibleWhatsAppGroupHistory({
+      ...visibility,
+      history: saved.entries.map(({ sender, timestamp, mediaType, parts, senderIds }) => ({
+        sender,
+        timestamp,
+        messageId: parts.at(-1)?.id,
+        media: mediaType ? [{ contentType: mediaType }] : undefined,
+        ...joinGroupText(parts),
         batchedMessages: parts.map((part) => ({ ...part })),
         senderJid: senderIds.find((value) => value.includes("@")),
         senderE164: senderIds.find((value) => value.startsWith("+")),
-      },
-      senderIds,
-    );
-  });
+      })),
+    }).map(({ entry, senderIds }) => bind(entry, entry, senderIds));
   return {
     owner: id,
     key: scope,
