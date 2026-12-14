@@ -1,7 +1,11 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import type { ReviewSnapshot } from "../src/domain/review.js";
-import type { SpeechMode } from "../src/domain/speech.js";
-import type { CreateAnnotationRequest, DocReviewService, ReviewStatus } from "../src/service.js";
+import type {
+  CreateAnnotationRequest,
+  DictationRequest,
+  DocReviewService,
+  ReviewStatus,
+} from "../src/service.js";
 
 type Result<K extends keyof DocReviewService> = Awaited<ReturnType<DocReviewService[K]>>;
 type Input<K extends keyof DocReviewService> = Parameters<DocReviewService[K]>[0];
@@ -40,13 +44,12 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
     },
     async review(documentId: string) {
       const params = { documentId };
-      const [snapshot, read, speech] = await Promise.all([
+      const [snapshot, read] = await Promise.all([
         host.request<ReviewSnapshot>("docreview.review.snapshot", params),
         host.request<{ text?: string }>("docreview.document.read", params),
-        host.request<{ mode: SpeechMode }>("docreview.speech.mode.get", params),
       ]);
       signal.throwIfAborted();
-      return { ...snapshot, text: read.text, speechMode: speech.mode };
+      return { ...snapshot, text: read.text };
     },
     async ingest(path: string) {
       const { document, revision } = await write<Result<"ingestFromPath">>(
@@ -57,10 +60,21 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
       return { documentId: document.id, name: document.name, revisionId: revision.id };
     },
     annotate: (input: CreateAnnotationRequest) =>
-      write("docreview.annotations.create", { ...input, origin: "human", via: "ui" }),
+      write<Result<"createAnnotation">>("docreview.annotations.create", {
+        via: "ui",
+        ...input,
+        origin: "human",
+      }),
     triage: (input: Input<"triage">) =>
       write("docreview.annotations.triage", { ...input, origin: "human" }),
-    setSpeechMode: (input: Input<"setSpeechMode">) => write("docreview.speech.mode.set", input),
+    // Captured speech is saved even when the page closed meanwhile: the plugin, not the view, owns it.
+    dictate(input: DictationRequest) {
+      host.signal.throwIfAborted();
+      if (!host.connection.canWrite) {
+        throw new Error("OpenReview is read-only.");
+      }
+      return host.request<Result<"dictate">>("docreview.annotations.dictate", input);
+    },
     writeBack: (input: Input<"prepareRevision">) =>
       write<Result<"prepareRevision">>("docreview.writeback.copy", input),
     verdict: (input: Input<"recordVerdict">) => write("docreview.verdict.record", input),

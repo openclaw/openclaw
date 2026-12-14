@@ -70,6 +70,8 @@ function describeAnchor(annotation: Annotation): string {
       return `Zitat "${anchor.quote}" (Datei ${anchor.fileSha256.slice(0, 12)})`;
     case "office-range":
       return `${anchor.part}[${anchor.start},${anchor.end}) (Datei ${anchor.fileSha256.slice(0, 12)})`;
+    case "document":
+      return "Allgemeine Notiz (ganzes Dokument)";
   }
   // Exhaustiveness guard: every union member returned above, so this is unreachable.
   const unhandled: never = anchor;

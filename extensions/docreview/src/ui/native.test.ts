@@ -50,8 +50,6 @@ function mount(
         };
       case "docreview.document.read":
         return { text: id + " line" };
-      case "docreview.speech.mode.get":
-        return { mode: "session" };
       case "docreview.document.ingest":
         return { document: doc("new"), revision: { id: "new-rev" } };
       case "docreview.writeback.copy":
@@ -138,8 +136,9 @@ it("mounts the native page, joins the review RPCs and routes links and ingest vi
   expect(ui.query(".doc-item").textContent).toContain("1 open");
   expect(ui.query('[data-id="two"]').textContent).toContain("2 remarks");
   expect(ui.query("#doc").textContent).toBe("one line");
-  expect(ui.query("#speech").value).toBe("session");
-  for (const method of ["status", "review.snapshot", "document.read", "speech.mode.get"]) {
+  expect(ui.query("#live-toggle").getAttribute("aria-pressed")).toBe("false");
+  expect(ui.query('[data-slot="live-state"]').textContent).toBe("Microphone off");
+  for (const method of ["status", "review.snapshot", "document.read"]) {
     expect(ui.request).toHaveBeenCalledWith("docreview." + method, { documentId: "one" });
   }
   const link = ui.query('[data-id="two"]');
@@ -180,7 +179,8 @@ it("disables all writes, including export and dynamic triage, on a read-only con
     "#annotate",
     "[data-tool]",
     "[data-triage]",
-    "#speech",
+    "#live-toggle",
+    "#mark-toggle",
     "#writeback",
     "[data-decision]",
     "#verdict-record",
@@ -189,7 +189,6 @@ it("disables all writes, including export and dynamic triage, on a read-only con
     expect(ui.query(selector).disabled, selector).toBe(true);
     ui.query(selector).click();
   }
-  ui.query("#speech").dispatchEvent(new ui.dom.window.Event("change"));
   expect(ui.request).not.toHaveBeenCalled();
   expect(ui.dom.window.document.querySelector("button")!.disabled).toBe(false);
   ui.connection.canWrite = true;
@@ -202,13 +201,6 @@ it("sends editor actions to their scoped RPCs and surfaces Gateway errors", asyn
     method === "docreview.export" ? Promise.reject(new Error("Export denied")) : undefined,
   );
   await ui.ready();
-  ui.query("#speech").value = "dictation";
-  ui.query("#speech").dispatchEvent(new ui.dom.window.Event("change"));
-  expect(ui.request).toHaveBeenCalledWith("docreview.speech.mode.set", {
-    documentId: "one",
-    mode: "dictation",
-  });
-  await vi.waitFor(() => expect(ui.query("#speech").disabled).toBe(false));
   const range = ui.dom.window.document.createRange();
   range.selectNodeContents(ui.query("#doc mark"));
   Object.defineProperty(ui.root, "getSelection", {
@@ -239,6 +231,7 @@ it("sends editor actions to their scoped RPCs and surfaces Gateway errors", asyn
       annotationId: "a1",
       state: "edited",
       body: "Better",
+      baseBody: "Edit this",
       origin: "human",
     }),
   );

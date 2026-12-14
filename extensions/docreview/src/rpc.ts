@@ -10,7 +10,7 @@ import {
 import type { VerdictDecision } from "./domain/verdict.js";
 import { DocReviewError, docReviewErrorMessage } from "./errors.js";
 import { asRecord } from "./json.js";
-import type { CreateAnnotationRequest, DocReviewService } from "./service.js";
+import type { CreateAnnotationRequest, DictationRequest, DocReviewService } from "./service.js";
 
 function paramsOf(params: unknown): Record<string, unknown> {
   return asRecord(params) ?? {};
@@ -150,9 +150,22 @@ export function registerDocReviewMethods(
       origin: (params.origin === "agent" ? "agent" : "human") as AnnotationOrigin,
       ...(typeof params.note === "string" ? { note: params.note } : {}),
       ...(typeof params.body === "string" ? { body: params.body } : {}),
+      ...(typeof params.baseBody === "string" ? { baseBody: params.baseBody } : {}),
       ...(typeof params.by === "string" ? { by: params.by } : {}),
     }),
   );
+  write("docreview.annotations.dictate", async (params) => {
+    if (params.via !== "dictation" && params.via !== "session-audio") {
+      throw new Error("via must be one of dictation, session-audio");
+    }
+    return service().dictate({
+      ...(params as unknown as DictationRequest),
+      documentId: stringParam(params, "documentId"),
+      segmentId: stringParam(params, "segmentId"),
+      text: stringParam(params, "text"),
+      via: params.via,
+    });
+  });
   write("docreview.annotations.reply", async (params) =>
     service().reply({
       annotationId: stringParam(params, "annotationId"),

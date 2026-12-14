@@ -31,6 +31,7 @@ const ICON_SPRITE = [
   '<symbol id="i-x" viewBox="0 0 16 16"><path d="M4.2 4.2l7.6 7.6"/><path d="M11.8 4.2l-7.6 7.6"/></symbol>',
   '<symbol id="i-pencil" viewBox="0 0 16 16"><path d="M9.9 3.5a1.7 1.7 0 0 1 2.4 0l.2.2a1.7 1.7 0 0 1 0 2.4L5.8 12.8 3.2 13.5l.7-2.6z"/></symbol>',
   '<symbol id="i-download" viewBox="0 0 16 16"><path d="M8 3v6.4"/><path d="M5.4 7 8 9.6 10.6 7"/><path d="M3.5 12.5h9"/></symbol>',
+  '<symbol id="i-mic" viewBox="0 0 16 16"><rect x="6" y="2.5" width="4" height="7" rx="2"/><path d="M4 7.8a4 4 0 0 0 8 0"/><path d="M8 11.8v1.7"/></symbol>',
   "</svg>",
 ].join("");
 
@@ -227,23 +228,6 @@ export const REVIEW_STYLES = [
   color: var(--muted);
 }
 .mono { font-family: var(--font-mono); font-size: var(--text-xs); }
-.speech {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex: none;
-  font-size: var(--text-sm);
-  color: var(--muted);
-}
-.speech select {
-  font: inherit;
-  font-size: var(--text-sm);
-  padding: 4px 6px;
-  color: var(--text-strong);
-  background: var(--field-bg);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-sm);
-}
 button {
   display: inline-flex;
   align-items: center;
@@ -448,6 +432,110 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .action-note { margin: 0; font-size: var(--text-sm); color: var(--muted-strong); }
 .action-error { color: var(--danger); }
 .action-error:empty { display: none; }
+.live-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+.live-toggle {
+  padding: 6px 12px;
+  font-weight: 500;
+  color: var(--accent-fg);
+  background: var(--accent-fill);
+  border-color: transparent;
+}
+.live-toggle:hover:not(:disabled) { background: var(--accent-fill-hover); border-color: transparent; }
+.live-toggle[aria-pressed="true"] {
+  color: var(--danger);
+  background: var(--danger-subtle);
+  border-color: color-mix(in srgb, var(--danger) 70%, transparent);
+}
+.live-toggle[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  border-color: var(--danger);
+}
+.rec-dot { flex: none; width: 8px; height: 8px; border-radius: var(--radius-full); background: currentColor; }
+.live-bar[data-phase="listening"] .live-toggle[aria-pressed="true"] .rec-dot {
+  animation: rec-pulse 1.4s ease-in-out infinite;
+}
+@keyframes rec-pulse { 50% { opacity: 0.35; } }
+.live-mark { font-size: var(--text-sm); color: var(--text); }
+.live-mark[aria-pressed="true"] {
+  color: var(--accent-text);
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+.live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--muted-strong);
+}
+.live-meter { display: inline-flex; flex: none; align-items: flex-end; gap: 2px; height: 14px; }
+.live-meter i { width: 3px; height: 3px; border-radius: 1px; background: var(--control-border); transition: height 75ms ease; }
+.live-bar[data-phase="listening"] .live-meter i { background: var(--ok); }
+.live-bar[data-phase="listening"] .live-state { color: var(--text-strong); }
+.live-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--text-sm);
+  color: var(--muted-strong);
+}
+.live-target-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-general { flex: none; padding: 2px 8px; font-size: var(--text-xs); color: var(--muted-strong); }
+.live-bar .icon-btn[data-info] { margin-left: auto; }
+.live-interim,
+.live-error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.live-interim {
+  overflow: hidden;
+  font-style: italic;
+  color: var(--muted-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--danger); }
+.live-error .error-text { flex: 1; min-width: 12ch; margin: 0; }
+.live-error button { padding: 3px 8px; font-size: var(--text-sm); }
+.mark[data-target] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mark[data-live] { position: relative; }
+.mark[data-live]::after {
+  content: attr(data-live);
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 2;
+  width: max-content;
+  max-width: min(420px, 70cqi);
+  padding: 4px 8px;
+  font-size: var(--text-sm);
+  font-style: italic;
+  line-height: 1.4;
+  white-space: normal;
+  color: var(--text-strong);
+  background: var(--elevated);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  pointer-events: none;
+}
 `,
   `
 .remark-list {
@@ -493,6 +581,23 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 .origin-agent { color: var(--info); }
 .remark-tool { font-weight: 500; color: var(--text-strong); }
+.remark-spoken {
+  padding: 0 6px;
+  font-weight: 500;
+  color: var(--accent-text);
+  background: var(--accent-subtle);
+  border-radius: var(--radius-full);
+}
+.remark[data-target="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.remark-quote {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  color: var(--muted-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remark-interim { margin: 0; font-size: var(--text-sm); font-style: italic; color: var(--muted-strong); }
 .remark-time { margin-left: auto; white-space: nowrap; }
 .remark-body { margin: 0; font-size: var(--text-md); overflow-wrap: anywhere; }
 .remark-proposal { margin: 0; font-size: var(--text-sm); color: var(--muted-strong); overflow-wrap: anywhere; }
@@ -571,7 +676,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   .composer-fields { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; }
+  * { transition: none !important; animation: none !important; }
 }
 `,
 ].join("\n");
@@ -629,15 +734,15 @@ export function renderReviewBody(): string {
               <span class="mono" data-slot="document-revision" title="Current revision"></span>
             </p>
           </div>
-          <div class="speech">
-            <label for="speech">Speech</label>
-            <select id="speech">
-              <option value="off">Off</option>
-              <option value="dictation">Per remark</option>
-              <option value="session">Whole session</option>
-            </select>
-            <button type="button" class="icon-btn" aria-label="About speech modes" data-info="speech">${icon("i-info")}</button>
-          </div>
+        </div>
+        <div class="live-bar" id="live-bar" role="group" aria-label="Speech" data-mode="manual" data-phase="idle">
+          <button type="button" id="live-toggle" class="live-toggle" data-speech aria-pressed="false"><span class="rec-dot" aria-hidden="true"></span><span data-slot="live-toggle-label">Start live review</span></button>
+          <button type="button" id="mark-toggle" class="live-mark" data-speech aria-pressed="false">${icon("i-mic")}<span>Mark &amp; speak</span></button>
+          <span class="live-status"><span class="live-meter" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="live-state" data-slot="live-state" role="status" aria-live="polite">Microphone off</span></span>
+          <span class="live-target" data-slot="live-target" hidden><span class="live-target-label" data-slot="live-target-label"></span><button type="button" id="live-general" class="live-general" data-speech hidden>General notes</button></span>
+          <button type="button" class="icon-btn" aria-label="About speech" data-info="speech">${icon("i-info")}</button>
+          <p class="live-interim" data-slot="live-interim" hidden></p>
+          <div class="live-error" data-slot="live-error" hidden><p class="error-text" role="alert"></p><button type="button" id="live-retry" data-speech hidden>Retry saving</button></div>
         </div>
         <div class="toolbar" role="toolbar" aria-label="Annotation tools">${tools}</div>
         <div class="editor">

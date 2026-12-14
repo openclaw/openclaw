@@ -17,6 +17,7 @@ import {
   type AnnotationTool,
   type AnnotationVia,
   type ResolutionState,
+  type SpeechSegmentRef,
   type TriageState,
 } from "./model.js";
 
@@ -141,6 +142,8 @@ export function validateAnchor(anchor: AnnotationAnchor): AnnotationAnchor {
     case "office-range":
       assertOfficeRangeAnchor(anchor);
       return anchor;
+    case "document":
+      return { kind: "document" };
     default:
       throw new DocReviewError("invalid-input", "unknown annotation anchor kind");
   }
@@ -218,6 +221,7 @@ export function historyEntry(entry: {
   note?: string;
   before?: unknown;
   after?: unknown;
+  segment?: SpeechSegmentRef;
 }): AnnotationHistoryEntry {
   const result: AnnotationHistoryEntry = {
     at: requireIsoTimestamp(entry.at, "history timestamp"),
@@ -233,6 +237,9 @@ export function historyEntry(entry: {
   }
   if (entry.after !== undefined) {
     result.after = entry.after;
+  }
+  if (entry.segment !== undefined) {
+    result.segment = entry.segment;
   }
   return result;
 }
@@ -320,6 +327,39 @@ export function editAnnotation(annotation: Annotation, change: EditChange): Anno
       before: { body: annotation.body, proposal: annotation.proposal ?? null },
       after: { body: next.body, proposal: next.proposal ?? null },
       ...(change.note === undefined ? {} : { note: change.note }),
+    }),
+  );
+}
+
+/**
+ * Appends one spoken segment. Speech only ever adds to the current text, so an edit made in
+ * the meantime is kept; the triage stays as it was. A highlight that gains a spoken remark
+ * becomes a comment, which is how Word write-back carries remark text.
+ */
+export function dictateIntoAnnotation(
+  annotation: Annotation,
+  change: {
+    text: string;
+    by: string;
+    origin: AnnotationOrigin;
+    at: string;
+    segment: SpeechSegmentRef;
+  },
+): Annotation {
+  const text = requireNonEmpty(change.text, "spoken text").trim();
+  const before = annotation.body.trimEnd();
+  const body = before.length === 0 ? text : `${before} ${text}`;
+  const tool: AnnotationTool = annotation.tool === "highlight" ? "comment" : annotation.tool;
+  return withHistory(
+    { ...annotation, body, tool },
+    historyEntry({
+      at: change.at,
+      by: change.by,
+      origin: change.origin,
+      action: "dictated",
+      before: { body: annotation.body, tool: annotation.tool },
+      after: { body, tool },
+      segment: change.segment,
     }),
   );
 }

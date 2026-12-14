@@ -2,6 +2,7 @@ import { DEFAULT_AUTHOR, type DocReviewConfig } from "./config.js";
 import {
   countByTriage,
   createAnnotation,
+  dictateIntoAnnotation,
   editAnnotation,
   replyToAnnotation,
   setResolution,
@@ -66,6 +67,8 @@ export type DocReviewServiceOptions = Partial<DocReviewConfig> & {
 export type CreateAnnotationRequest = {
   documentId: string;
   tool: string;
+  /** A general note: no passage, the whole document. */
+  general?: boolean;
   body?: string;
   color?: string;
   stamp?: string;
@@ -84,6 +87,18 @@ export type CreateAnnotationRequest = {
   via?: AnnotationVia;
   agentRunId?: string;
   at?: string;
+};
+
+/** One spoken segment for a remark: appended to `annotationId`, or a new remark at the anchor. */
+export type DictationRequest = Pick<
+  CreateAnnotationRequest,
+  "documentId" | "general" | "quote" | "range" | "part" | "start" | "end" | "author"
+> & {
+  annotationId?: string;
+  segmentId: string;
+  text: string;
+  via: "dictation" | "session-audio";
+  capturedAt?: string;
 };
 
 export type ReviewStatus = {
@@ -351,6 +366,9 @@ export class DocReviewService {
   }
 
   private anchorFrom(request: CreateAnnotationRequest, sha256: string): AnnotationAnchor {
+    if (request.general === true) {
+      return { kind: "document" };
+    }
     if (request.page !== undefined || request.rect !== undefined) {
       if (request.page === undefined || request.rect === undefined) {
         throw new DocReviewError(
@@ -391,45 +409,110 @@ export class DocReviewService {
   async createAnnotation(request: CreateAnnotationRequest): Promise<Annotation> {
     return this.serialize(async () => {
       const document = await this.store.getDocument(request.documentId);
-      const revision = await this.currentRevision(document);
-      const payload = await this.store.readRevisionPayload(document.id, revision);
-      const sha256 = sha256Hex(payload);
-      const at = this.timestamp(request.at);
-      await this.store.setSessionStartedAt(document.id, at);
-      const snapshot = await this.store.readSnapshot(document.id, at);
-      const offsetMs = snapshot.sessionStartedAt
-        ? offsetMsAt(
-            {
-              id: "session",
-              documentId: document.id,
-              revisionId: revision.id,
-              startedAt: snapshot.sessionStartedAt,
-              startedAtMs: Date.parse(snapshot.sessionStartedAt),
-            },
-            at,
-          )
-        : 0;
-      const annotation = createAnnotation({
-        documentId: document.id,
-        revisionId: revision.id,
-        tool: request.tool as AnnotationTool,
-        anchor: this.anchorFrom(request, sha256),
-        body: request.body ?? "",
-        author: request.author ?? this.defaultAuthor,
-        origin: request.origin ?? "human",
-        via: request.via ?? (request.origin === "agent" ? "agent" : "ui"),
-        offsetMs,
-        createdAt: at,
-        ...(request.color === undefined ? {} : { color: request.color }),
-        ...(request.stamp === undefined ? {} : { stamp: request.stamp }),
-        ...(request.severity === undefined
-          ? {}
-          : { severity: request.severity as AnnotationSeverity }),
-        ...(request.agentRunId === undefined ? {} : { agentRunId: request.agentRunId }),
-        ...(request.proposal === undefined ? {} : { proposal: request.proposal }),
-      });
+      const annotation = await this.buildAnnotation(document, request);
       await this.store.saveAnnotation(document.id, annotation);
       return annotation;
+    });
+  }
+
+  /**
+   * Speech writes only append, inside the write queue, so a spoken segment can never
+   * overwrite an edit and a retried segment is recorded once. The remark must belong to
+   * the named document: a late result never lands in another review.
+   */
+  async dictate(request: DictationRequest): Promise<Annotation> {
+    if (request.text.trim().length === 0) {
+      throw new DocReviewError("invalid-input", "a spoken segment needs its spoken text");
+    }
+    const segmentId = asNonEmptyString(request.segmentId);
+    if (!segmentId) {
+      throw new DocReviewError("invalid-input", "a spoken segment needs its segment id");
+    }
+    const segment = {
+      id: segmentId,
+      ...(request.capturedAt === undefined ? {} : { capturedAt: request.capturedAt }),
+    };
+    return this.serialize(async () => {
+      const document = await this.store.getDocument(request.documentId);
+      const { annotations } = await this.store.readSnapshot(document.id, this.timestamp());
+      const replayed = annotations.find((annotation) =>
+        annotation.history.some((entry) => entry.segment?.id === segmentId),
+      );
+      if (replayed) {
+        return replayed;
+      }
+      if (request.annotationId === undefined) {
+        const created = await this.buildAnnotation(document, {
+          ...request,
+          tool: request.general === true ? "note" : "comment",
+          body: request.text.trim(),
+          origin: "human",
+        });
+        const [first, ...rest] = created.history;
+        const annotation = { ...created, history: first ? [{ ...first, segment }, ...rest] : [] };
+        await this.store.saveAnnotation(document.id, annotation);
+        return annotation;
+      }
+      const target = annotations.find((annotation) => annotation.id === request.annotationId);
+      if (!target) {
+        throw new DocReviewError(
+          "not-found",
+          `the remark ${request.annotationId} for this speech is not in this review`,
+        );
+      }
+      const next = dictateIntoAnnotation(target, {
+        text: request.text,
+        by: request.author ?? this.defaultAuthor,
+        origin: "human",
+        at: this.timestamp(),
+        segment,
+      });
+      await this.store.saveAnnotation(document.id, next);
+      return next;
+    });
+  }
+
+  /** Builds a validated annotation; the caller saves it inside the write queue. */
+  private async buildAnnotation(
+    document: DocumentRecord,
+    request: CreateAnnotationRequest,
+  ): Promise<Annotation> {
+    const revision = await this.currentRevision(document);
+    const payload = await this.store.readRevisionPayload(document.id, revision);
+    const sha256 = sha256Hex(payload);
+    const at = this.timestamp(request.at);
+    await this.store.setSessionStartedAt(document.id, at);
+    const snapshot = await this.store.readSnapshot(document.id, at);
+    const offsetMs = snapshot.sessionStartedAt
+      ? offsetMsAt(
+          {
+            id: "session",
+            documentId: document.id,
+            revisionId: revision.id,
+            startedAt: snapshot.sessionStartedAt,
+            startedAtMs: Date.parse(snapshot.sessionStartedAt),
+          },
+          at,
+        )
+      : 0;
+    return createAnnotation({
+      documentId: document.id,
+      revisionId: revision.id,
+      tool: request.tool as AnnotationTool,
+      anchor: this.anchorFrom(request, sha256),
+      body: request.body ?? "",
+      author: request.author ?? this.defaultAuthor,
+      origin: request.origin ?? "human",
+      via: request.via ?? (request.origin === "agent" ? "agent" : "ui"),
+      offsetMs,
+      createdAt: at,
+      ...(request.color === undefined ? {} : { color: request.color }),
+      ...(request.stamp === undefined ? {} : { stamp: request.stamp }),
+      ...(request.severity === undefined
+        ? {}
+        : { severity: request.severity as AnnotationSeverity }),
+      ...(request.agentRunId === undefined ? {} : { agentRunId: request.agentRunId }),
+      ...(request.proposal === undefined ? {} : { proposal: request.proposal }),
     });
   }
 
@@ -440,15 +523,32 @@ export class DocReviewService {
     origin?: AnnotationOrigin;
     note?: string;
     body?: string;
+    /** The text the edit started from; speech appended since then is kept after the edit. */
+    baseBody?: string;
     proposal?: AnnotationProposal;
   }): Promise<Annotation> {
     return this.serialize(async () => {
       const { document, annotation } = await this.findAnnotation(input.annotationId);
       const by = input.by ?? (input.origin === "agent" ? "agent" : this.defaultAuthor);
+      let body = input.body;
+      if (
+        body !== undefined &&
+        input.baseBody !== undefined &&
+        input.baseBody !== annotation.body
+      ) {
+        if (!annotation.body.startsWith(input.baseBody)) {
+          throw new DocReviewError(
+            "invalid-input",
+            "this remark changed while it was being edited; reload it and edit again",
+          );
+        }
+        const spoken = annotation.body.slice(input.baseBody.length).trim();
+        body = spoken ? `${body.trimEnd()} ${spoken}` : body;
+      }
       const next =
-        input.state === "edited" && input.body !== undefined
+        input.state === "edited" && body !== undefined
           ? editAnnotation(annotation, {
-              body: input.body,
+              body,
               by,
               origin: input.origin ?? "human",
               at: this.timestamp(),
@@ -461,7 +561,7 @@ export class DocReviewService {
               origin: input.origin ?? "human",
               at: this.timestamp(),
               ...(input.note === undefined ? {} : { note: input.note }),
-              ...(input.body === undefined ? {} : { body: input.body }),
+              ...(body === undefined ? {} : { body }),
               ...(input.proposal === undefined ? {} : { proposal: input.proposal }),
             });
       await this.store.saveAnnotation(document.id, next);
@@ -607,12 +707,19 @@ export class DocReviewService {
         if (!contributesToRevision(annotation)) {
           continue;
         }
+        const anchor = annotation.anchor;
+        if (anchor.kind === "document") {
+          skipped.push({
+            annotationId: annotation.id,
+            reason: "a general note addresses no passage of the text",
+          });
+          continue;
+        }
         const replacement = annotation.proposal?.replacement;
         if (replacement === undefined) {
           skipped.push({ annotationId: annotation.id, reason: "no change proposal was recorded" });
           continue;
         }
-        const anchor = annotation.anchor;
         if (anchor.kind === "text-quote") {
           edits.push({
             id: annotation.id,

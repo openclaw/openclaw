@@ -2,6 +2,7 @@ import { defineControlUiPlugin, type ControlUiView } from "openclaw/plugin-sdk/c
 import { mountReviewEditor } from "../src/ui/editor.js";
 import { renderReviewBody, REVIEW_STYLES } from "../src/ui/view.js";
 import { createReviewClient } from "./client.js";
+import { createLiveSpeech } from "./live-speech.js";
 
 const id = "docreview";
 const label = "OpenReview";
@@ -22,6 +23,7 @@ const mount: ControlUiView = (container, context) => {
     href: (documentId) => host.navigation.pageHref(target(documentId)),
     navigate: (documentId) => host.navigation.openPage(target(documentId)),
     canWrite: host.connection.canWrite,
+    speech: (callbacks) => createLiveSpeech(host, container.ownerDocument, callbacks),
   });
   const syncAccess = () => {
     if (!signal.aborted) editor.setWritable(host.connection.canWrite);
