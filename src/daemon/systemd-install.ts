@@ -54,9 +54,9 @@ import {
   systemdInspectionError,
 } from "./systemd-exec.js";
 import {
-  assertLegacySystemdInstallTarget,
   assertNoSystemGatewayOwnership,
   findSystemdGatewayScope,
+  resolveLegacySystemdInstallEnvironment,
   resolveLegacySystemdInstallUnit,
 } from "./systemd-scope.js";
 import {
@@ -230,14 +230,10 @@ async function withSystemdInstall<T>(
   }
   const env = { ...args.env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
   return await withGatewayServiceOperationLock(env, async (assertCurrent) => {
-    await assertLegacySystemdInstallTarget(target, env, args.environment);
+    const environment = await resolveLegacySystemdInstallEnvironment(target, env, args.environment);
     await assertSystemdInstallAllowed(env);
     assertCurrent();
-    return await install({
-      ...args,
-      env,
-      environment: { ...args.environment, OPENCLAW_SYSTEMD_UNIT: target.unitName },
-    });
+    return await install({ ...args, env, environment });
   });
 }
 

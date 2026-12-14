@@ -161,34 +161,51 @@ it.each(["standalone", "root options"])("refreshes a legacy profile with %s", as
   }
 });
 
-it("reinstalls a legacy profile twice using the selected unit throughout", async () => {
-  const { unit, installArgs, name, legacy, profile, programArguments } = await legacyProfile();
-  native.active.mockResolvedValue({ ok: true, value: true });
-  native.exec.mockImplementation(async (_, args) =>
-    nativeExit(args[0] === "is-enabled" ? "enabled" : ""),
-  );
-  let env: Record<string, string> = profile;
-  for (let pass = 0; pass < 2; pass++) {
-    native.read.mockResolvedValue({ programArguments, environment: env, sourcePath: legacy });
-    const before = await fs.readFile(legacy, "utf8");
-    const result = await installSystemdService({
-      ...installArgs,
-      env,
-      environment: { ...profile, OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-work.service" },
-      programArguments,
-    });
-    expect(result.unitPath).toBe(legacy);
-    expect(await fs.readFile(`${legacy}.bak`, "utf8")).toBe(before);
-    const saved = parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8"));
-    expect(saved).toMatchObject({ OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: name });
-    env = { ...profile, ...saved };
-  }
-  const restarts = native.exec.mock.calls.filter(([, args]) => args[0] === "restart");
-  expect(restarts.map(([, args]) => args[1])).toEqual([name, name]);
-  await expect(
-    fs.stat(path.join(path.dirname(unit), "openclaw-gateway-work.service")),
-  ).rejects.toMatchObject({ code: "ENOENT" });
+it("refuses an unknown legacy launcher without suggesting a service override", async () => {
+  const { stage, programArguments, profile } = await legacyProfile();
+  programArguments.splice(0, 2, path.join(profile.HOME, "wrapper"));
+  await expect(stage()).rejects.toThrow("Check the service command");
 });
+
+it.each([false, true])(
+  "reinstalls a legacy profile twice without changing its saved override (saved=%s)",
+  async (hasOverride) => {
+    const { unit, installArgs, name, legacy, profile, programArguments } = await legacyProfile();
+    native.active.mockResolvedValue({ ok: true, value: true });
+    native.exec.mockImplementation(async (_, args) =>
+      nativeExit(args[0] === "is-enabled" ? "enabled" : ""),
+    );
+    const override = hasOverride ? name : undefined;
+    let savedEnv: Record<string, string> = hasOverride
+      ? { ...profile, OPENCLAW_SYSTEMD_UNIT: name }
+      : profile;
+    for (let pass = 0; pass < 2; pass++) {
+      native.read.mockResolvedValue({
+        programArguments,
+        environment: savedEnv,
+        sourcePath: legacy,
+      });
+      const before = await fs.readFile(legacy, "utf8");
+      const result = await installSystemdService({
+        ...installArgs,
+        env: profile,
+        environment: { ...profile, OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-work.service" },
+        programArguments,
+      });
+      expect(result.unitPath).toBe(legacy);
+      expect(await fs.readFile(`${legacy}.bak`, "utf8")).toBe(before);
+      const saved = parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8"));
+      expect(saved.OPENCLAW_PROFILE).toBe("work");
+      expect(saved.OPENCLAW_SYSTEMD_UNIT).toBe(override);
+      savedEnv = { ...profile, ...saved };
+    }
+    const restarts = native.exec.mock.calls.filter(([, args]) => args[0] === "restart");
+    expect(restarts.map(([, args]) => args[1])).toEqual([name, name]);
+    await expect(
+      fs.stat(path.join(path.dirname(unit), "openclaw-gateway-work.service")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
 it.each([false, true])(
   "retains generated input referenced by a concurrent unit edit (replacement=%s)",

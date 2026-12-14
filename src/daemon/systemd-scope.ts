@@ -319,17 +319,21 @@ async function readSystemdGatewayCommand(
 
 async function inspectSystemdGatewayCommandLayout(
   command: GatewayServiceCommandConfig,
+  failureMessage?: string,
 ): Promise<string> {
   const executable = command.programArguments[0] ?? "";
   const runtime = isNodeRuntime(executable) || isBunRuntime(executable);
   const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
   const layout = await summarizeGatewayServiceLayout(command);
   if (!layout?.packageRoot || (!runtime && entrypointIndex !== 0)) {
-    throw new Error("Systemd Gateway launcher identity is unknown. Set OPENCLAW_SYSTEMD_UNIT.");
+    throw new Error(
+      failureMessage ?? "Systemd Gateway launcher identity is unknown. Set OPENCLAW_SYSTEMD_UNIT.",
+    );
   }
   if (!command.sourcePath) {
     throw new Error(
-      "Systemd Gateway definition could not be inspected. Set OPENCLAW_SYSTEMD_UNIT.",
+      failureMessage ??
+        "Systemd Gateway definition could not be inspected. Set OPENCLAW_SYSTEMD_UNIT.",
     );
   }
   return command.sourcePath;
@@ -376,7 +380,7 @@ export async function resolveLegacySystemdInstallUnit(
   return target?.unitName === legacy ? target : undefined;
 }
 
-export async function assertLegacySystemdInstallTarget(
+export async function resolveLegacySystemdInstallEnvironment(
   target: SystemdServiceReadTarget,
   env: GatewayServiceEnv,
   environment?: GatewayServiceEnv,
@@ -395,7 +399,10 @@ export async function assertLegacySystemdInstallTarget(
   const executable = command.programArguments[0] ?? "";
   const standalone = entry === 0 && resolveStandaloneSidecarRoot(executable);
   if (!standalone || command.sourcePath !== target.unitPath) {
-    await inspectSystemdGatewayCommandLayout(command);
+    await inspectSystemdGatewayCommandLayout(
+      command,
+      "OpenClaw couldn’t verify how this service starts. Check the service command and try again.",
+    );
   } else {
     const runtime = await fs.stat(standalone).catch(ignoreMissingPath);
     const file = await fs.stat(executable).catch(ignoreMissingPath);
@@ -406,6 +413,14 @@ export async function assertLegacySystemdInstallTarget(
     }
     await fs.access(executable, fs.constants.X_OK);
   }
+  const saved = command.managedDefinition?.environment ?? command.environment;
+  return {
+    ...environment,
+    OPENCLAW_SYSTEMD_UNIT:
+      `${resolveSystemdServiceName(saved)}.service` === target.unitName
+        ? saved.OPENCLAW_SYSTEMD_UNIT
+        : undefined,
+  };
 }
 
 function systemdGatewayCommandPort(command: GatewayServiceCommandConfig): number | null {
