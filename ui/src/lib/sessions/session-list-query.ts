@@ -179,7 +179,7 @@ export function canApplySessionListSnapshot(
       covered = true;
       continue;
     }
-    if (countsOnly ? !existing : options.excludeCron) {
+    if (countsOnly && !existing) {
       return false;
     }
     const previous = !existing && complete ? observedRow?.(info.key, info.agentId) : undefined;

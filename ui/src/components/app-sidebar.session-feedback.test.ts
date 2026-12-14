@@ -628,34 +628,46 @@ describe("sidebar session feedback", () => {
     expect(sidebar.findSidebarMenuSessionByKey(job.key)).toBeDefined();
   });
 
-  it("requests fresh membership when toggling back during a pending prefix read", async () => {
-    const { sidebar, list, first } = await mountPagedSidebar("agent:main:project");
-    const pending = createDeferred<typeof first>();
-    const terminal = { ...first, hasMore: false, nextOffset: null };
-    list
-      .mockResolvedValueOnce(first)
-      .mockReturnValueOnce(pending.promise)
-      .mockResolvedValue(terminal);
-    await sidebar.sessionData.loadMoreSidebarSessions();
-    const refresh = sidebar.sessionData.context.sessions.refreshList({
-      ...sidebar.sessionData.sidebarContinuation!.scope,
-      force: true,
-    });
-    try {
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
-      setSessionsShowCron(sidebar.sessionOrganizer, true);
-      await vi.waitFor(() => expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(false));
-      setSessionsShowCron(sidebar.sessionOrganizer, false);
-      await vi.waitFor(() =>
-        expect(sidebar.sessionData.sidebarContinuation?.scope.excludeCron).toBe(true),
-      );
-    } finally {
-      pending.resolve(first);
-      await refresh;
-    }
-    expect(sidebar.sessionData.sessionsResult?.nextOffset).toBeNull();
-    expect(list.mock.calls.map(([q]) => q?.excludeCron)).toEqual([true, true, false, true]);
-  });
+  it.each(["active", "all"])(
+    "requests fresh membership when toggling back during a pending prefix read (%s)",
+    async (status) => {
+      const { sidebar, list, first } = await mountPagedSidebar("agent:main:project");
+      if (status === "all") {
+        list.mockResolvedValue(first);
+        await selectFilter(sidebar, "status:all");
+        await sidebar.sessionData.refreshSidebarSessions();
+      } else {
+        list.mockResolvedValueOnce(first);
+        await sidebar.sessionData.loadMoreSidebarSessions();
+      }
+      const pending = createDeferred<typeof first>();
+      list
+        .mockClear()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValue({ ...first, hasMore: false, nextOffset: null });
+      const refresh =
+        status === "all"
+          ? sidebar.sessionData.loadMoreSidebarSessions()
+          : sidebar.sessionData.context.sessions.refreshList({
+              ...sidebar.sessionData.sidebarContinuation!.scope,
+              force: true,
+            });
+      try {
+        await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+        setSessionsShowCron(sidebar.sessionOrganizer, true);
+        await vi.waitFor(() => expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(false));
+        setSessionsShowCron(sidebar.sessionOrganizer, false);
+        await vi.waitFor(() =>
+          expect(sidebar.sessionData.sidebarContinuation?.scope.excludeCron).toBe(true),
+        );
+      } finally {
+        pending.resolve(first);
+        await refresh;
+      }
+      expect(sidebar.sessionData.sessionsResult?.nextOffset).toBeNull();
+      expect(list.mock.calls.map(([q]) => q?.excludeCron)).toEqual([true, false, true]);
+    },
+  );
 
   it("paces a page of distinct missing worker parents", async () => {
     const hold = createDeferred();

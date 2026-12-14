@@ -83,13 +83,13 @@ export function createSessionPrimaryWindows(
       if (
         entry.retainSnapshot &&
         entry.scope.source === "sidebar" &&
-        entry.query.excludeSubagentKeys &&
-        isPrimarySessionListQuery({
+        entry.query.excludeSubagentKeys
+      ) {
+        entry.retainSnapshot = isPrimarySessionListQuery({
           ...entry.scope,
           excludeSubagentKeys: false,
           excludeCron: false,
-        })
-      ) {
+        });
         entry.readGeneration += 1;
         entry.readRevision = 0;
         entry.receivedKeys.clear();
