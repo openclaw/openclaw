@@ -819,6 +819,9 @@ extension OpenClawChatViewModel {
         self.historyDeltaCursor = nil
         if replacingCanonicalHistory { self.historyRouteLocalUserEchoIDs = [] }
         self.historyRequiresCanonicalReplacement = self.historyRequiresCanonicalReplacement || replacingCanonicalHistory
+        #if os(iOS)
+        self.appliedRewindRevision = nil
+        #endif
         self.historyCursorGeneration &+= 1
     }
 
@@ -827,6 +830,9 @@ extension OpenClawChatViewModel {
         self.pendingCachedSelection = nil
         self.cancelHistoryInvalidationRefresh()
         self.cancelTranscriptCacheRead()
+        #if os(iOS)
+        self.pendingRewindRevisions = nil
+        #endif
         self.sessionGeneration &+= 1
         self.invalidateHistoryCursor()
     }
@@ -954,6 +960,11 @@ extension OpenClawChatViewModel {
             }
             self.historyDeltaCursor = payload.deltaCursor
         }
+        #if os(iOS)
+        if replacingCanonicalHistory, self.pendingRewindRevisions != nil {
+            self.appliedRewindRevision = payload.sessionRow?.lifecycleRevision
+        }
+        #endif
         self.historyRequiresCanonicalReplacement = false
         self.historyDeltaMessageIDs = (isDelta || retainsAnsweredTurn ? self.historyDeltaMessageIDs : [])
             .union(canonical.map(\.id)).intersection(nextMessages.map(\.id))

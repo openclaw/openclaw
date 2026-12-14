@@ -632,11 +632,17 @@ extension OpenClawChatViewModel {
         guard self.canPerformMessageSessionAction else { return }
         let initiatingSession = self.currentSessionSnapshot()
         let textRevision = self.composerRevision(for: initiatingSession.key)
+        #if os(iOS)
+        guard self.pendingRewindRevisions == nil else { return }
+        #endif
         guard await self.beginOutboxSessionMutation(initiatingSession) else { return }
         guard self.isCurrentSession(initiatingSession) else {
             await self.cancelOutboxSessionMutation(initiatingSession)
             return
         }
+        #if os(iOS)
+        self.pendingRewindRevisions = []
+        #endif
         do {
             self.invalidateHistoryCursor(replacingCanonicalHistory: true)
             let result = try await self.transport.rewindSession(
@@ -665,7 +671,13 @@ extension OpenClawChatViewModel {
                     branchingUnsupported: false)
                 return
             }
+            #if os(iOS)
+            let confirmed = await self.refreshSessionBranches(confirmingBranchChange: true)
+            guard self.isCurrentSession(initiatingSession) else { return }
+            if !confirmed { self.appliedRewindRevision = nil }
+            #else
             await self.refreshSessionBranches(confirmingBranchChange: true)
+            #endif
         } catch {
             await self.cancelOutboxSessionMutation(initiatingSession)
             guard self.isCurrentSession(initiatingSession) else { return }
@@ -673,6 +685,13 @@ extension OpenClawChatViewModel {
             chatSessionActionsLogger.error(
                 "sessions.rewind failed \(error.localizedDescription, privacy: .public)")
         }
+        #if os(iOS)
+        guard self.isCurrentSession(initiatingSession), let revisions = self.pendingRewindRevisions else { return }
+        self.pendingRewindRevisions = nil
+        if revisions.contains(where: { $0 != self.appliedRewindRevision }) {
+            await self.refreshAfterSessionCut(branchSwitch: false).value
+        }
+        #endif
     }
 
     @discardableResult
