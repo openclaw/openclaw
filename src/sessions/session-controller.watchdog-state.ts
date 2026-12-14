@@ -41,6 +41,7 @@ export type SessionWatchdogSnapshot = Readonly<{
   cleanupDeadlineAtMs?: number;
   waits: ReadonlyArray<Pick<OwnedWait, "kind" | "deadlineAtMs" | "admission">>;
   requests?: ReadonlyArray<{ requestTimeoutMs?: number; deadlineAtMs?: number }>;
+  hasRunningExecWithoutDeadline?: boolean;
   tools: ReadonlyArray<{
     toolName: string;
     toolCallId: string;
@@ -95,6 +96,9 @@ export function decideSessionWatchdog(
   const wait = snapshot.waits.find((w) => w.deadlineAtMs === undefined || now < w.deadlineAtMs);
   if (wait) {
     return { action: "observe", reason: wait.kind, deadlineAtMs: wait.deadlineAtMs };
+  }
+  if (snapshot.hasRunningExecWithoutDeadline) {
+    return { action: "observe", reason: "exec_running" };
   }
   const deadlineAtMs = Math.max(
     snapshot.semanticDeadlineAtMs,

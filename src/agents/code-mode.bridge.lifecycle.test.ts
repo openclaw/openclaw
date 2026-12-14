@@ -329,7 +329,7 @@ describe("Code Mode subscribed bridge lifecycle", () => {
       stopPhase: "preparing",
     },
     {
-      name: "disabled timeout after spawn",
+      name: "disabled process timeout with an independent run deadline",
       args: { timeoutSeconds: 0 },
       deadlineSource: "none",
       stopPhase: "running",
@@ -381,7 +381,8 @@ describe("Code Mode subscribed bridge lifecycle", () => {
       const watchdogAttempt = operation.watchdog.attachAttempt({ assertCurrent() {} });
       const target = createExecTool({
         host: "sandbox",
-        allowBackground: true,
+
+        allowBackground: "background" in args,
         notifyOnExit: false,
         preparedStoreEnvironment: { env: {} },
         preparedSubagentExecution: false,
@@ -463,6 +464,10 @@ describe("Code Mode subscribed bridge lifecycle", () => {
           );
           if (stopPhase === "running") {
             await vi.advanceTimersByTimeAsync(900_001);
+            await operation.watchdog.tick(Date.now());
+            expect(kill).not.toHaveBeenCalled();
+
+            watchdogAttempt.setExecutionDeadline(Date.now());
             await operation.watchdog.tick(Date.now());
             await vi.waitFor(() => expect(operation.abortSignal.aborted).toBe(true));
           } else {

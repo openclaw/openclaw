@@ -45,7 +45,7 @@ export const execSchema = Type.Object({
   awaitResults: Type.Optional(
     Type.Boolean({
       description:
-        "Result required to finish the task; wait for terminal collection. Not for detached servers.",
+        "Wait for a bounded command to finish. If it is still running after two minutes and process continuation is available, use the returned process handle. Not for detached servers.",
     }),
   ),
   background: Type.Optional(
