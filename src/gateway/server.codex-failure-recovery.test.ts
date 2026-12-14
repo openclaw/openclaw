@@ -126,7 +126,7 @@ const cases: Array<{
   { name: "cancels during physical exit without reacquisition", shutdown: "cancelled" },
   { name: "isolates native reset cleanup from other sessions", shutdown: "reset" },
   {
-    name: "preserves its binding when physical exit is unconfirmed",
+    name: "recovers after an unconfirmed native shutdown",
     shutdown: "unconfirmed",
   },
 ];
@@ -355,6 +355,7 @@ module.exports = {
     };
     const readyThreads = new Map<string, ReadyThread>();
     const lifecycleErrors = new Map<string, string[]>();
+    const chatFailures = new Map<string, string>();
     const abortedRuns = new Set<string>();
     const gateway = await startNativeGatewayWithClient({
       cfg,
@@ -373,6 +374,13 @@ module.exports = {
         }
         if (event === "chat" && payload.state === "aborted") {
           abortedRuns.add(runId);
+        }
+        if (
+          event === "chat" &&
+          payload.state === "error" &&
+          typeof payload.errorMessage === "string"
+        ) {
+          chatFailures.set(runId, payload.errorMessage);
         }
         if (event !== "agent" || !isRecord(data)) {
           return;
@@ -652,8 +660,13 @@ module.exports = {
       }
     }
     const beforeRecoveryProcesses = nativeProcesses.size;
+    const failedReplyStartedAt = performance.now();
+    const outcomeTimings: Array<{ stage: string; elapsedMs: number }> = [];
     const continued = await start("Continue with changed instructions.", "second");
-    const source = shutdown === "cancelled" ? getRpcSource(continued.runId) : undefined;
+    const source =
+      shutdown === "cancelled" || shutdown === "unconfirmed"
+        ? getRpcSource(continued.runId)
+        : undefined;
     let sourceSettled = false;
     const sourceSettlement = source
       ? captureSessionControllerSourceSettlement(source.input).then(() => {
@@ -661,6 +674,48 @@ module.exports = {
         })
       : undefined;
     void sourceSettlement?.catch(() => {});
+    const assertHealthyProgress = async (
+      expectedClientId: string,
+      targetSession = siblingSessionKey,
+    ) => {
+      const siblingStartedAt = performance.now();
+      const sibling = await start("RECOVERY_SIBLING_CONTROL", "healthy-control", targetSession);
+      expect(await wait(sibling.runId)).toMatchObject({ status: "ok" });
+      expect((await ready(sibling.runId)).clientId).toBe(expectedClientId);
+      await vi.waitFor(() => expect(finalRuns.has(sibling.runId)).toBe(true));
+      await assertHistoryAnswer(targetSession, "RECOVERY_SIBLING_CONTROL_OK");
+      outcomeTimings.push({
+        stage: "sibling-delivered-and-stored",
+        elapsedMs: performance.now() - siblingStartedAt,
+      });
+      const mainSeed = await start("RECOVERY_MAIN_SEED", "main-seed", "agent:main:main");
+      expect(await wait(mainSeed.runId)).toMatchObject({ status: "ok" });
+      expect((await ready(mainSeed.runId)).clientId).toBe(expectedClientId);
+      await vi.waitFor(() => expect(finalRuns.has(mainSeed.runId)).toBe(true));
+      mainWakeArmed = true;
+      const wakeStartedAt = performance.now();
+      const wake = await gateway.client.request("wake", {
+        mode: "now",
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        text: "RECOVERY_WAKE_CONTROL",
+      });
+      expect(wake, JSON.stringify(wake)).toMatchObject({ ok: true });
+      const wakeRunId = await withinTest(wakeCompleted.promise, signal);
+      expect((await ready(wakeRunId)).clientId).toBe(expectedClientId);
+      await assertHistoryAnswer("agent:main:main", "RECOVERY_WAKE_CONTROL_OK");
+      outcomeTimings.push({
+        stage: "main-wake-delivered-and-stored",
+        elapsedMs: performance.now() - wakeStartedAt,
+      });
+      expect(recoveryControls).toEqual([
+        "RECOVERY_SIBLING_CONTROL",
+        "RECOVERY_MAIN_SEED",
+        "RECOVERY_WAKE_CONTROL",
+      ]);
+    };
+    let heldPeer: { runId: string; thread: ReadyThread; startedAt: number } | undefined;
+    let expectedProcessesBeforeRelease = beforeRecoveryProcesses;
     let abortRequest: ReturnType<typeof gateway.client.request> | undefined;
     if (exitGate) {
       await withTestTimeout(
@@ -672,6 +727,17 @@ module.exports = {
       expect(nativeProcesses.size).toBe(beforeRecoveryProcesses);
       expect(primaryRequests).toHaveLength(1);
       await assertOriginalBinding();
+      if (shutdown === "unconfirmed") {
+        const peerStartedAt = performance.now();
+        const peer = await start("SIBLING_HELD", "during-unconfirmed", siblingSessionKey);
+        await withinTest(siblingReceived.promise, signal);
+        const thread = await ready(peer.runId);
+        expect(thread.clientId).not.toBe(previous.clientId);
+        expect(chatFailures.has(continued.runId)).toBe(false);
+        heldPeer = { runId: peer.runId, thread, startedAt: peerStartedAt };
+        expectedProcessesBeforeRelease = nativeProcesses.size;
+        expect(expectedProcessesBeforeRelease).toBe(beforeRecoveryProcesses + 1);
+      }
       if (shutdown === "cancelled") {
         abortRequest = gateway.client.request("chat.abort", { sessionKey, runId: continued.runId });
         void abortRequest.catch(() => {});
@@ -685,9 +751,50 @@ module.exports = {
           status: "error",
           error: RECOVERY_FAILURE_TEXT,
         });
+        outcomeTimings.push({
+          stage: "failed-reply",
+          elapsedMs: performance.now() - failedReplyStartedAt,
+        });
+        await vi.waitFor(() =>
+          expect(chatFailures.get(continued.runId)).toBe(SHUTDOWN_FAILURE_DETAIL),
+        );
         expect(lifecycleErrors.get(continued.runId)).toEqual(
           expect.arrayContaining([expect.stringContaining(SHUTDOWN_FAILURE_DETAIL)]),
         );
+        const failedHistory = await gateway.client.request<{ messages: unknown[] }>(
+          "chat.history",
+          {
+            sessionKey,
+            limit: 100,
+          },
+        );
+        const failureNotices = failedHistory.messages.filter(
+          (message) =>
+            isRecord(message) &&
+            isRecord(message.openclawRunError) &&
+            message.openclawRunError.runId === continued.runId,
+        );
+        expect(failureNotices).toHaveLength(1);
+        assert(heldPeer, "healthy peer must be active before the failed handoff settles");
+        expect(finalRuns.has(heldPeer.runId)).toBe(false);
+        expect(nodeProcess.kill(exitGate.pid, 0)).toBe(true);
+        await assertHealthyProgress(
+          heldPeer.thread.clientId,
+          `agent:main:recovery-independent-${runPrefix}`,
+        );
+        expect(finalRuns.has(heldPeer.runId)).toBe(false);
+        const peerRunId = heldPeer.runId;
+        releaseSibling.resolve();
+        expect(await wait(peerRunId)).toMatchObject({ status: "ok" });
+        await vi.waitFor(() => expect(finalRuns.has(peerRunId)).toBe(true));
+        await assertHistoryAnswer(siblingSessionKey, "SIBLING_COMPLETE");
+        outcomeTimings.push({
+          stage: "active-peer-delivered-and-stored-before-old-exit",
+          elapsedMs: performance.now() - heldPeer.startedAt,
+        });
+        expect(nodeProcess.kill(exitGate.pid, 0)).toBe(true);
+        expect(primaryRequests).toHaveLength(1);
+        expect(readyThreads.has(continued.runId)).toBe(false);
       }
       exitGate.release();
       await withTestTimeout(exitGate.exited, 10_000, "old native process did not exit");
@@ -700,53 +807,55 @@ module.exports = {
       }
       if (shutdown !== "delayed") {
         await wait(continued.runId);
-        expect(nativeProcesses.size).toBe(beforeRecoveryProcesses);
+        expect(nativeProcesses.size).toBe(expectedProcessesBeforeRelease);
         expect(readyThreads.has(continued.runId)).toBe(false);
         expect(primaryRequests).toHaveLength(1);
         await assertOriginalBinding();
-        if (shutdown === "cancelled") {
-          assert(source && sourceSettlement, "canceled startup source must be observable");
+        if (shutdown === "cancelled" || shutdown === "unconfirmed") {
+          assert(source && sourceSettlement, "failed startup source must be observable");
           await withinTest(sourceSettlement, signal);
           expect(source.input.phase).toBe("consumed");
           expect(source.input.mailbox.entries).not.toContain(source.input);
-          const successor = await start("Continue after the cancelled startup.", "after-cancel");
+          const successorStartedAt = performance.now();
+          const successor = await start("Continue after the failed startup.", "after-shutdown");
           expect(await wait(successor.runId)).toMatchObject({ status: "ok" });
           await vi.waitFor(() => expect(finalRuns.has(successor.runId)).toBe(true));
           const resumed = await ready(successor.runId);
           expect(resumed).toMatchObject({ threadId: previous.threadId, action: "resumed" });
           expect(resumed.clientId).not.toBe(previous.clientId);
+          if (heldPeer) {
+            expect(resumed.clientId).toBe(heldPeer.thread.clientId);
+          }
           expect(primaryRequests).toHaveLength(2);
           expect(primaryRequests[1]?.body).toContain("HISTORY_ALPHA");
           expect(primaryRequests[1]?.body).toContain("NEW_POLICY_BETA");
           await assertHistoryAnswer(sessionKey, "HISTORY_ALPHA NEW_POLICY_BETA");
-          const sibling = await start(
-            "RECOVERY_SIBLING_CONTROL",
-            "after-cancel-sibling",
-            siblingSessionKey,
-          );
-          expect(await wait(sibling.runId)).toMatchObject({ status: "ok" });
-          await vi.waitFor(() => expect(finalRuns.has(sibling.runId)).toBe(true));
-          await assertHistoryAnswer(siblingSessionKey, "RECOVERY_SIBLING_CONTROL_OK");
-          const mainSeed = await start("RECOVERY_MAIN_SEED", "main-seed", "agent:main:main");
-          expect(await wait(mainSeed.runId)).toMatchObject({ status: "ok" });
-          await vi.waitFor(() => expect(finalRuns.has(mainSeed.runId)).toBe(true));
-          mainWakeArmed = true;
-          const wake = await gateway.client.request("wake", {
-            mode: "now",
-            agentId: "main",
-            sessionKey: "agent:main:main",
-            text: "RECOVERY_WAKE_CONTROL",
+          outcomeTimings.push({
+            stage: "successor-delivered-and-stored",
+            elapsedMs: performance.now() - successorStartedAt,
           });
-          expect(wake, JSON.stringify(wake)).toMatchObject({ ok: true });
-          await withinTest(wakeCompleted.promise, signal);
-          await assertHistoryAnswer("agent:main:main", "RECOVERY_WAKE_CONTROL_OK");
-          expect(recoveryControls).toEqual([
-            "RECOVERY_SIBLING_CONTROL",
-            "RECOVERY_MAIN_SEED",
-            "RECOVERY_WAKE_CONTROL",
-          ]);
+          if (shutdown === "cancelled") {
+            await assertHealthyProgress(resumed.clientId);
+          }
           expect(finalRuns.has(continued.runId)).toBe(false);
           expect(exitGate.child.exitCode !== null || exitGate.child.signalCode !== null).toBe(true);
+          if (shutdown === "unconfirmed") {
+            const providerRequestsAfterRecovery = requests.length;
+            const nativeProcessesAfterRecovery = nativeProcesses.size;
+            for (let replay = 0; replay < 2; replay += 1) {
+              const repeated = await start("Continue after the failed startup.", "after-shutdown");
+              expect(repeated.runId).toBe(successor.runId);
+              expect(await wait(repeated.runId)).toMatchObject({ status: "ok" });
+              await assertHistoryAnswer(sessionKey, "HISTORY_ALPHA NEW_POLICY_BETA");
+              expect(requests).toHaveLength(providerRequestsAfterRecovery);
+              expect(nativeProcesses.size).toBe(nativeProcessesAfterRecovery);
+              expect(source.input.mailbox.entries).not.toContain(source.input);
+            }
+          }
+          console.info(
+            "[native-handoff gateway recovery]",
+            JSON.stringify({ shutdown, outcomeTimings }),
+          );
         }
         return;
       }

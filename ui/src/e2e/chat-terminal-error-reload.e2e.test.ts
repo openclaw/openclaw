@@ -18,7 +18,11 @@ suite.define(() => {
   it.each([
     { name: "visible internal-result notice", suppressed: false, reloadActive: false },
     { name: "suppressed internal-result notice", suppressed: true, reloadActive: false },
-    { name: "durable failure after active-run reload", suppressed: undefined, reloadActive: true },
+    {
+      name: "native shutdown failure after active-run reload",
+      suppressed: undefined,
+      reloadActive: true,
+    },
   ])("preserves $name", async ({ suppressed, reloadActive }) => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       const runId = reloadActive ? "reloaded-run" : "followup-run";
@@ -74,7 +78,7 @@ suite.define(() => {
         await draft.fill("Keep this unsent draft");
       }
       const summary = reloadActive
-        ? "The AI service is temporarily unavailable."
+        ? "The previous conversation process did not confirm shutdown; the conversation was preserved."
         : "No answer was returned. Ask again if you still need one.";
       const noticePolicy = suppressed === undefined ? {} : { suppressErrorNotice: suppressed };
       const failed = {
@@ -136,11 +140,24 @@ suite.define(() => {
       };
       await expectNotice();
       if (reloadActive) {
-        await page.getByRole("button", { name: "Try again", exact: true }).waitFor();
+        const retry = page.getByRole("button", { name: "Try again", exact: true });
+        await retry.waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         expect({
           errors: await page.locator(".chat-error").count(),
           draft: await draft.inputValue(),
         }).toEqual({ errors: 0, draft: "Keep this unsent draft" });
+        await retry.click();
+        const request = await gateway.waitForRequest("chat.send");
+        expect(request.params).toMatchObject({
+          sessionKey,
+          message:
+            "Continue from where you stopped. Check which actions already completed before retrying anything.",
+        });
+        expect(request.params).not.toMatchObject({ idempotencyKey: runId });
+        expect(await draft.inputValue()).toBe("Keep this unsent draft");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        expect(await gateway.getRequests("sessions.reset")).toHaveLength(0);
       } else {
         await page.reload();
         await page.getByText(answer, { exact: true }).waitFor();
