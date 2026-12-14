@@ -358,7 +358,12 @@ async function scanJsonlRange(params: {
   checkProgress?: () => void;
   onRecord: (record: ParsedTranscriptEntry) => void | Promise<void>;
 }): Promise<number> {
-  if (!params.archive && params.endOffset <= params.startOffset) {
+  if (params.endOffset <= params.startOffset) {
+    if (params.archive) {
+      throw Object.assign(new Error("Session archive has no compressed frame"), {
+        code: "Z_BUF_ERROR",
+      });
+    }
     return params.startOffset;
   }
   const stream = params.archive

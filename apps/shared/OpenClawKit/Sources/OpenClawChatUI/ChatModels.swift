@@ -152,13 +152,30 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         case wire(AnyCodable)
         #if os(iOS)
         case localImage(Data)
+        case localFile(Data)
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case let (.localImage(a), .localImage(b)), let (.localFile(a), .localFile(b)): a == b
+            case (.localImage, _), (_, .localImage): false
+            default: lhs.wireValue == rhs.wireValue
+            }
+        }
+
+        func hash(into hasher: inout Hasher) {
+            if case let .localImage(bytes) = self {
+                hasher.combine(bytes)
+            } else {
+                hasher.combine(self.wireValue)
+            }
+        }
         #endif
 
         var wireValue: AnyCodable {
             switch self {
             case let .wire(value): value
             #if os(iOS)
-            case let .localImage(bytes): AnyCodable(bytes.base64EncodedString())
+            case let .localImage(bytes), let .localFile(bytes): AnyCodable(bytes.base64EncodedString())
             #endif
             }
         }
@@ -179,6 +196,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     var hasInlineImagePayload: Bool {
         switch self.payload {
         case .localImage: true
+        case .localFile: false
         case let .wire(value): value.stringValue?.isEmpty == false
         case nil: false
         }
@@ -216,8 +234,8 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
             sizeBytes: data.count,
             durationSeconds: durationSeconds)
         #if os(iOS)
-        if block.mediaKind == .image, !data.isEmpty {
-            block.payload = .localImage(data)
+        if !data.isEmpty {
+            block.payload = block.mediaKind == .image ? .localImage(data) : .localFile(data)
             return block
         }
         #endif
