@@ -31,6 +31,7 @@ import {
 } from "./session-transcript-projection-rebuild.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import {
+  TRANSCRIPT_INSERT_BATCH_SIZE,
   createTranscriptEventInserter,
   transcriptSerializedBytes,
   transcriptEventDependencyNavigationSql,
@@ -71,8 +72,8 @@ it("preserves exact 64-bit identities, duplicates and cold rows through deletion
       ...row,
       messageId: message_id,
     }));
-    insert(entries.slice(0, 1));
-    insert(entries.slice(1));
+    insert(entries.slice(0, 2));
+    insert(entries.slice(2));
   });
   expect(
     rows(
@@ -302,19 +303,53 @@ function appendIndexedEvent(
   append.flush();
 }
 
-it("indexes a single appended message without temporary search tables or sorts", () => {
+it("reuses the single-message search plan across sessions without sorting or materializing", () => {
   const db = projectionFixture(false);
-  const prepare = vi.spyOn(db, "prepare");
-  const event = messageEvent("first", null, { role: "user", content: "needle" });
-  runSqliteImmediateTransactionSync(db, () => appendIndexedEvent(db, "target", 0, event));
-  const writes = prepare.mock.calls.filter(([query]) =>
-    query.includes('insert into "session_transcript_fts"'),
+  using compile = vi.spyOn(getNodeSqliteKysely(db).getExecutor(), "compileQuery");
+  for (const [sessionId, seq, id, parentId] of [
+    ["target", 0, "first", null],
+    ["sibling", 0, "other", null],
+    ["target", 1, "next", "first"],
+  ] as const) {
+    const event = messageEvent(id, parentId, { role: "user", content: `needle ${id}` });
+    runSqliteImmediateTransactionSync(db, () => appendIndexedEvent(db, sessionId, seq, event));
+  }
+  expect(hits(db)).toEqual([
+    { session_id: "sibling", message_id: "other", text: "needle other" },
+    { session_id: "target", message_id: "first", text: "needle first" },
+    { session_id: "target", message_id: "next", text: "needle next" },
+  ]);
+  const writes = compile.mock.results.flatMap((result) =>
+    result.type === "return" && result.value.sql.includes('insert into "session_transcript_fts"')
+      ? [result.value.sql]
+      : [],
   );
-  prepare.mockRestore();
-  expect(hits(db)).toEqual([{ session_id: "target", message_id: "first", text: "needle" }]);
   expect(writes).toHaveLength(1);
-  const plan = rows(db, `EXPLAIN QUERY PLAN ${writes[0]![0]}`).map((row) => row.detail);
+  const plan = rows(db, `EXPLAIN QUERY PLAN ${writes[0]}`).map((row) => row.detail);
   expect(plan.join("\n")).not.toMatch(/MATERIALIZE|USE TEMP B-TREE/);
+});
+
+it("keeps full search batches bound to the current session and rebuild condition", () => {
+  const db = projectionFixture(false);
+  const entries = Array.from({ length: TRANSCRIPT_INSERT_BATCH_SIZE }, (_, i) => ({
+    messageId: `message-${i}`,
+    text: `needle ${i}`,
+    role: "user",
+    timestamp: i,
+  }));
+  runSqliteImmediateTransactionSync(db, () => {
+    createFtsInserter(db, "target")(entries);
+    createFtsInserter(db, "sibling", sql`0`)(entries);
+    createFtsInserter(db, "sibling")(entries.toReversed());
+  });
+  expectMapped(db, entries.length * 2);
+  for (const [sessionId, expected] of [
+    ["target", entries],
+    ["sibling", entries.toReversed()],
+  ] as const) {
+    const found = executeSqliteQuerySync(db, selectFtsRows(db, sessionId)).rows;
+    expect(found.map((row) => row.message_id)).toEqual(expected.map((entry) => entry.messageId));
+  }
 });
 
 it("leaves unprojectable legacy placement facts unknown on append and rebuild", () => {
@@ -425,6 +460,7 @@ it("preserves the replacement projection when an older rebuild resumes", () => {
     deleteProjectionChunk(db, { ...claim, maxRowsPerTable: 2 });
     expect(hits(db)).toEqual(before);
     appendProjectionChunk(db, { ...claim, activeRows: plan.activeRows });
+    appendProjectionChunk(db, { ...claim, ftsRows: plan.ftsRows.slice(0, 1) });
     appendProjectionChunk(db, { ...claim, ftsRows: plan.ftsRows });
     expect(finalizeProjection(db, plan, claim.claimId)).toBe(false);
   });
