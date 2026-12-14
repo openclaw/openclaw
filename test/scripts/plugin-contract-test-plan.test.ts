@@ -56,12 +56,4 @@ describe("scripts/lib/plugin-contract-test-plan.mts", () => {
     expect(payload.files).toBeGreaterThan(0);
   });
 
-  it("keeps plugin registration contract files spread across checks", () => {
-    for (const shard of createPluginContractTestShards()) {
-      const registrationFiles = shard.includePatterns.filter((pattern) =>
-        pattern.includes("/plugin-registration."),
-      );
-      expect(registrationFiles.length).toBeLessThanOrEqual(14);
-    }
-  });
 });

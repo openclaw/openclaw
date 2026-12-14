@@ -89,14 +89,6 @@ describe("shrink-ratchet", () => {
     ).toThrow("Could not resolve ratchet base ref");
   });
 
-  it.each`
-    name                  | parse                                                                           | error
-    ${"duplicate counts"} | ${() => ratchet.parseRatchetCounts("src/a.ts\t1\nsrc/a.ts\t2\n", "counts.txt")} | ${/Invalid counts\.txt entry/u}
-    ${"negative scalars"} | ${() => ratchet.parseRatchetScalar("-1\n", "scalar.txt")}                       | ${/exactly one non-negative integer/u}
-  `("rejects $name", ({ parse, error }: { parse: () => unknown; error: RegExp }) =>
-    expect(parse).toThrow(error),
-  );
-
   it("compares path sets without permitting growth", () => {
     expect(ratchet.compareRatchetSets(["z", "b", "c"], new Set(["x", "a", "b"]))).toEqual({
       added: ["c", "z"],

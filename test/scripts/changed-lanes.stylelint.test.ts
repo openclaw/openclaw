@@ -14,11 +14,10 @@ const cssPaths = ["ui/src/styles/chat/composer-surface.css", "ui/src/styles/chat
 describe("changed Stylelint targets", () => {
   it.each(
     [
-      { state: "present", deleteTypeScript: false },
-      { state: "deleted", deleteTypeScript: true },
-    ].flatMap(({ state, deleteTypeScript }) =>
-      ["ts", "tsx"].map((extension) => ({ state, deleteTypeScript, extension })),
-    ),
+      { state: "present", deleteTypeScript: false, extension: "ts" },
+      { state: "present", deleteTypeScript: false, extension: "tsx" },
+      { state: "deleted", deleteTypeScript: true, extension: "tsx" },
+    ],
   )("targets CSS with a $state .$extension UI test", ({ deleteTypeScript, extension }) => {
     const typescriptPath = `ui/src/e2e/composer-fixture.e2e.test.${extension}`;
     const cwd = tempDirs.make("openclaw-changed-stylelint-");

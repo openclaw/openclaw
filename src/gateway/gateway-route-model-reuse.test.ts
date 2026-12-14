@@ -18,6 +18,7 @@ import {
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
 const PROVIDERS = ["route-proof-stable", "route-proof-dynamic"] as const;
 const PLUGIN_ID = "route-model-proof";
@@ -171,16 +172,9 @@ it(
         signal.throwIfAborted();
         const capacityModels = Array.from({ length: 65 }, (_, index) => capacityModelId(index));
         const modelIds = ["warmup", "stable", "dynamic", ...capacityModels];
-        const definitions = modelIds.map((id) => ({
-          id,
-          name: id,
-          api: "openai-responses" as const,
-          reasoning: false,
-          input: ["text" as const],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 128_000,
-          maxTokens: 1024,
-        }));
+        const definitions = modelIds.map((id) =>
+          buildOpenAiResponsesTestModel(id, 128_000, 1024),
+        );
         const cfg = {
           gateway: {
             port: gateway.port,

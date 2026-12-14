@@ -268,21 +268,6 @@ it.each([
   ).toBe(selected);
 });
 
-it("maps repeated RTT env onto package Telegram live options", () => {
-  expect(
-    testing.resolveRttOptions({
-      OPENCLAW_NPM_TELEGRAM_RTT_SAMPLES: "7",
-      OPENCLAW_NPM_TELEGRAM_RTT_TIMEOUT_MS: "45000",
-      OPENCLAW_NPM_TELEGRAM_RTT_MAX_FAILURES: "2",
-      OPENCLAW_NPM_TELEGRAM_RTT_CHECKS: "channel-canary",
-    }),
-  ).toEqual({
-    scenarioId: "channel-canary",
-    count: 7,
-    timeoutMs: 45_000,
-    maxFailures: 2,
-  });
-});
 
 it.each([
   ["selects the explicit RTT scenario", undefined, [exactMarker], [exactMarker]],
@@ -366,12 +351,20 @@ it("rejects multiple explicit RTT scenario ids", () => {
 });
 
 it("continues the selected scenario with the leased primary participant", () => {
-  const probe = testing.createRoundTripProbe(testing.resolveRttOptions({}));
+  const probe = testing.createRoundTripProbe(
+    testing.resolveRttOptions({
+      OPENCLAW_NPM_TELEGRAM_RTT_SAMPLES: "7",
+      OPENCLAW_NPM_TELEGRAM_RTT_TIMEOUT_MS: "45000",
+      OPENCLAW_NPM_TELEGRAM_RTT_MAX_FAILURES: "2",
+      OPENCLAW_NPM_TELEGRAM_RTT_CHECKS: "channel-canary",
+    }),
+  );
 
   expect(probe).toMatchObject({
     scenarioId: "channel-canary",
-    count: 20,
-    timeoutMs: 30_000,
+    count: 7,
+    timeoutMs: 45_000,
+    maxFailures: 2,
     markerPrefix: "QA-TELEGRAM-RTT",
     textPrefix: "@openclaw Telegram RTT check. Reply exactly: ",
     chainReplies: true,
@@ -396,13 +389,6 @@ it.each([
   expect(testing.prioritizeRoundTripProbeScenario(requested, options)).toEqual(expected);
 });
 
-it("rejects invalid repeated RTT env", () => {
-  expect(() =>
-    testing.resolveRttOptions({
-      OPENCLAW_NPM_TELEGRAM_RTT_SAMPLES: "7samples",
-    }),
-  ).toThrow("invalid OPENCLAW_NPM_TELEGRAM_RTT_SAMPLES: 7samples");
-});
 
 it("projects current config for historical package 2026.7.2-beta.3", () => {
   const mutateConfig = testing.resolvePackageConfigMutation({

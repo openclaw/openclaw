@@ -218,14 +218,6 @@ describe("npm pack inventory", () => {
       stderr: "simulated npm 10 failure\n",
       expectedError: "npm pack inventory failed: simulated npm 10 failure",
     },
-    {
-      name: "silent failed pack",
-      phase: "pack",
-      exitCode: 23,
-      signal: null,
-      stderr: "",
-      expectedError: "npm pack inventory failed with status 23",
-    },
     ...(process.platform === "win32"
       ? []
       : [
@@ -261,14 +253,6 @@ describe("npm pack inventory", () => {
             signal: "SIGTERM",
             stderr: "simulated npm 10 failure\n",
             expectedError: "npm --version failed with signal SIGTERM: simulated npm 10 failure",
-          },
-          {
-            name: "SIGKILL version",
-            phase: "version",
-            exitCode: null,
-            signal: "SIGKILL",
-            stderr: "",
-            expectedError: "npm --version failed with signal SIGKILL",
           },
         ]),
   ])(

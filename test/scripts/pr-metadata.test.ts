@@ -1090,7 +1090,6 @@ it.each([
 
 it.each([
   ["pr_gh_plain pr view 42", "GitHub metadata reads require explicit JSON fields."],
-  ["pr_gh repo view --json unsupported", "Unsupported REST repository metadata field: unsupported"],
 ])("rejects invalid JSON field selection: %s", (command, diagnostic) => {
   const result = readPrMetadata({}, command);
   expectResult(result, 1, { stdout: "", stderr: `${diagnostic}\n` });

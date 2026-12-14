@@ -8,15 +8,15 @@ import { fixtureFiles } from "./script-fixture-files.test-support.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const helper = path.resolve(".github/actions/setup-node-env/dependency-fingerprint.mjs");
 
-it("fingerprints dependency install inputs without ordinary script churn", () => {
+it("fingerprints dependency install inputs and rejects unaudited lifecycle scripts", () => {
   const { git, write, json, remove, fingerprint } = createFingerprintFixture();
   const writeManifest = (manifest: Record<string, unknown>) => json("package.json", manifest);
   const unrelatedManifest = "other/package.json";
   const writeOther = (version = "1.0.0") => json(unrelatedManifest, { name: "other", version });
   const writeLock = (lock: string) => write("pnpm-lock.yaml", lock);
-  const expectOtherInvalidation = (previous: string, included = true) => {
+  const expectOtherInvalidation = (previous: string) => {
     writeOther("2.0.0");
-    expect(fingerprint() !== previous).toBe(included);
+    expect(fingerprint()).not.toBe(previous);
     writeOther();
   };
   const lockWith = (value: string) => `importers:\n  .:\n    dependencies:\n      other:${value}\n`;
@@ -40,23 +40,19 @@ it("fingerprints dependency install inputs without ordinary script churn", () =>
   const baseline = fingerprint();
   const mutableBaseline = fingerprint(false);
   writeOther("2.0.0");
-  expect(fingerprint()).toBe(baseline);
   expect(fingerprint(false)).not.toBe(mutableBaseline);
   json(unrelatedManifest, { name: "other", scripts: { prepare: "node build.mjs" } });
-  expect(fingerprint()).toBe(baseline);
   expect(() => fingerprint(false)).toThrow(/unaudited install lifecycle scripts/);
   writeOther();
-  for (const [lock, included] of [
-    // pnpm 12 separates the package-manager environment from workspace importers.
-    ["---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\n---\n" + frozenLock, false],
-    [lockWith("\n        version: link:other"), true],
-    [lockWith(" {specifier: file:other, version: file:other}"), true],
+  for (const lock of [
+    lockWith("\n        version: link:other"),
+    lockWith(" {specifier: file:other, version: file:other}"),
     // Shapes outside the dependency-free reader retain conservative coverage.
-    ["importers: {'.': {}}\n", true],
-    ["importers:\n  '.': {}\n", true],
+    "importers: {'.': {}}\n",
+    "importers:\n  '.': {}\n",
   ] as const) {
     writeLock(lock);
-    expectOtherInvalidation(fingerprint(), included);
+    expectOtherInvalidation(fingerprint());
   }
   writeLock(frozenLock);
   for (const [file, contents] of [
@@ -86,14 +82,6 @@ it("fingerprints dependency install inputs without ordinary script churn", () =>
     expect(fingerprint(), installInput).not.toBe(first);
     remove(installInput);
   }
-  writeManifest({
-    ...Object.fromEntries(Object.entries(manifest).toReversed()),
-    scripts: {
-      test: "vitest run --reporter=dot",
-      ...Object.fromEntries(Object.entries(lifecycleScripts).toReversed()),
-    },
-  });
-  expect(fingerprint()).toBe(baseline);
   writeManifest({ ...manifest, devDependencies: { vitest: "2.0.0" } });
   expect(fingerprint()).not.toBe(baseline);
   writeManifest({

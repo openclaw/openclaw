@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { validateBundledPackageDependencyAlignment } from "../../scripts/package-source-dependencies.mjs";
@@ -117,11 +117,6 @@ function runLiveArtifactTupleValidation(packageEnv: Record<string, string>) {
   const step = workflowStep(workflow, "validate_selected_ref", "Validate selected ref");
   const f = workflowFixture("openclaw-live-artifact-tuple-");
   const selectedSha = "a".repeat(40);
-  mkdirSync(f.file(".release-harness", "scripts"), { recursive: true });
-  copyFileSync(
-    path.resolve("scripts/resolve-fs-safe-native-contract.mjs"),
-    f.file(".release-harness", "scripts/resolve-fs-safe-native-contract.mjs"),
-  );
   f.executable(
     "git",
     `if [[ "$1" == "rev-parse" && "$2" == "--verify" ]]; then

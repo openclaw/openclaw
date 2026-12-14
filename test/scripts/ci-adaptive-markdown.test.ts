@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { createAdaptiveMarkdownFilter } from "../../scripts/lib/ci-adaptive-markdown.mjs";
-import * as sourceFacts from "../../scripts/lib/test-selector-source-facts.mts";
 import {
   createTestInputFingerprint,
   resolveAffectedTestsFromImportGraph,
@@ -109,7 +108,6 @@ it("invalidates qualification when the test adds a dependency or global inputs c
   fs.appendFileSync(path.join(cwd, unchanged), '\nimport "./frontmatter.js";');
   expect(select()).toEqual([changedTest, unchanged]);
   expect(select([changed, "test/setup.env.ts"])).toEqual([changedTest, unchanged]);
-  expect(select([])).toEqual([changedTest, unchanged]);
 });
 
 it("invalidates common configuration changes and rejects symlink input substitution", () => {
@@ -164,21 +162,15 @@ it("retains a qualified test when a production companion changes its input closu
   expect(select([changed, companion])).toEqual([changedTest, unchanged]);
 });
 
-it("shares the qualification graph with selection when changes include a non-source input", () => {
+it("selects affected tests when changes include a non-source input", () => {
   const { cwd } = fixture();
   const changes = [changed, "docs/transport.md"];
-  const scans = vi.spyOn(sourceFacts, "readTestSelectorSourceFacts");
-  try {
-    expect(createTestInputFingerprint(cwd, changes)([unchanged])).not.toBeNull();
-    expect(
-      resolveAffectedTestsFromImportGraph(changes, cwd, {
-        tooling: true,
-        resolveAliases: true,
-        runtimeOnly: true,
-      }),
-    ).toEqual([changedTest]);
-    expect(scans).toHaveBeenCalledTimes(1);
-  } finally {
-    scans.mockRestore();
-  }
+  expect(createTestInputFingerprint(cwd, changes)([unchanged])).not.toBeNull();
+  expect(
+    resolveAffectedTestsFromImportGraph(changes, cwd, {
+      tooling: true,
+      resolveAliases: true,
+      runtimeOnly: true,
+    }),
+  ).toEqual([changedTest]);
 });

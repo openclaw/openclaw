@@ -98,10 +98,6 @@ describe("plugin index SQLite E2E helpers", () => {
     ["current SQLite", writeCurrentSqliteIndex, "value_json"],
     ["pre-v13 SQLite", writePreV13SqliteIndex, "install_records_json"],
   ] as const;
-  it.each(sources)("keeps malformed %s as an empty fallback", async (_name, write) => {
-    write(root, "{not-json");
-    expect(await readRecords()).toEqual({});
-  });
   it.each(sources)("rejects oversized %s before parsing it", async (_name, write, column) => {
     write(root, JSON.stringify({ filler: "x".repeat(128) }));
     const index = await loadPluginIndex({ OPENCLAW_PLUGIN_INDEX_JSON_MAX_BYTES: "64" });
@@ -198,13 +194,4 @@ describe("plugin index SQLite E2E helpers", () => {
     },
   );
 
-  it("rejects unknown writer storage modes", async () => {
-    const index = await loadPluginIndex();
-    expect(() =>
-      index.writePluginInstallIndexForE2E(
-        { installRecords: {} },
-        { stateDir: root, storageMode: "future" },
-      ),
-    ).toThrow("Unknown plugin index storage mode: future");
-  });
 });

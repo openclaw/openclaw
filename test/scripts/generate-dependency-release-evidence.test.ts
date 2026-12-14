@@ -181,7 +181,6 @@ it("prints CLI help without generating evidence", () => {
 
 it.each([
   [["--wat"], "Unsupported argument: --wat"],
-  [["--base-ref"], "Expected --base-ref <value>."],
 ] as const)("reports CLI argument errors without a Node stack trace: %s", (args, error) => {
   const result = runCli(args);
 

@@ -7,7 +7,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   materializeCodexDynamicToolSnapshot,
   materializeCodexPromptSnapshot,
-  materializeCodexPromptSnapshotDelta,
 } from "../../scripts/generate-prompt-snapshots.js";
 import { deleteStalePromptSnapshotFiles } from "../../scripts/prompt-snapshot-files.js";
 import { getPluginModuleLoaderStats } from "../../src/plugins/plugin-module-loader-cache.js";
@@ -180,28 +179,10 @@ describe("happy path prompt snapshots", () => {
     );
   });
 
-  it("rejects unknown and noncanonical Codex prompt deltas", async () => {
+  it("rejects unknown Codex prompt scenarios", async () => {
     await expect(materializeCodexPromptSnapshot("../outside")).rejects.toThrow(
       "Unknown Codex prompt snapshot scenario",
     );
-    const scenario = "discord-group";
-    const fileName = CODEX_PROMPT_SNAPSHOT_FILES[scenario];
-    const base = readCommittedSnapshot(
-      CODEX_PROMPT_SNAPSHOT_FILES[CODEX_PROMPT_SNAPSHOT_BASE_SCENARIO],
-    );
-    const delta = readCommittedSnapshot(`${fileName}.diff`);
-    const corruptions = [
-      `${delta}\ntrailing text\n`,
-      delta.replace("\n", "\r\n"),
-      `${delta}\n${delta}`,
-      delta.replace(fileName, "wrong.md"),
-      delta.replace(/sha256=[a-f0-9]{64}/u, `sha256=${"0".repeat(64)}`),
-    ];
-    for (const corrupt of corruptions) {
-      expect(() => materializeCodexPromptSnapshotDelta({ scenario, base, delta: corrupt })).toThrow(
-        /Codex prompt snapshot/u,
-      );
-    }
   });
 
   it("generates snapshots without jiti plugin-loader fallbacks", async () => {

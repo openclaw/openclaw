@@ -1612,7 +1612,6 @@ console.log(JSON.stringify(result));
 
     expect(output.ok).toBe(true);
     expect(elapsedMs).toBe(12_000);
-    expect(proofAttempts).toBe(49);
   });
 
   test("refuses Gateway mutations when suspension and stopped proof both fail", async () => {

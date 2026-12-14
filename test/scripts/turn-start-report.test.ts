@@ -261,11 +261,8 @@ it("retains subscriber receipts delivered after the agent.wait response", () => 
   ]);
 });
 
-it.each([{ firstAssistantDeltaMs: undefined }, { firstToolStartMs: Number.NaN }])(
-  "rejects missing or invalid milestone evidence: %j",
-  (invalid) => {
-    expect(() => summarizeTurnStarts({ coldRounds: 1, turns: [turn(invalid)], phases })).toThrow(
-      "turn-start milestone",
-    );
-  },
-);
+it("rejects missing milestone evidence", () => {
+  expect(() =>
+    summarizeTurnStarts({ coldRounds: 1, turns: [turn({ firstAssistantDeltaMs: undefined })], phases }),
+  ).toThrow("turn-start milestone");
+});

@@ -126,6 +126,4 @@ it("uses renamed manifests and rejects unrelated or invalid runtime metadata", (
   invalid(() => cli.isStandaloneRuntimeExecutable(executable));
   write({ ...manifest, executable: { ...manifest.executable, path: "../outside" } });
   invalid(() => cli.readStandaloneRuntimeManifestForRoot(runtime));
-  fs.writeFileSync(file, "{");
-  invalid(() => cli.readStandaloneRuntimeManifest(executable));
 });

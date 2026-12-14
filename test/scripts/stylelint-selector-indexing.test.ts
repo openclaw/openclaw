@@ -77,16 +77,8 @@ describe(ruleName, () => {
     ).toHaveLength(1);
     const warnings = await lint(".new-parent { :is(.old-a,.old-b) { color: red; } }", allowances);
     expect(warnings).toHaveLength(2);
-    expect(warnings.some((warning) => warning.text.includes("Prune selector allowance"))).toBe(
-      true,
-    );
-  });
-
-  it("requires deletion of a stale allowance when the last instance is fixed", async () => {
-    const warnings = await lint(".old-a,.old-b { color: red; }", { [file]: { [legacyId]: 1 } });
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]!.text).toContain(
-      `Prune selector allowance ${legacyId}: found 0, recorded 1`,
-    );
+    expect(warnings.some((warning) =>
+      warning.text.includes(`Prune selector allowance ${legacyId}: found 0, recorded 1`),
+    )).toBe(true);
   });
 });

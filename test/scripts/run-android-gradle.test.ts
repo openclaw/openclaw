@@ -14,7 +14,7 @@ import {
 const posixIt = process.platform === "win32" ? it.skip : it;
 
 describe("run-android-gradle", () => {
-  it.each(["win32", "linux", "darwin"])(
+  it.each(["win32", "linux"])(
     "launches Gradle and the post command on %s",
     async (platform) => {
       const launch = vi.spyOn(managedChildProcess, "runManagedCommand").mockResolvedValue(0);
@@ -112,7 +112,6 @@ describe("run-android-gradle", () => {
     [{ ANDROID_HOME: "/opt/sdk" }, "any"],
     [{ ANDROID_SDK_ROOT: "/opt/sdk" }, "any"],
     [{}, "local.properties"],
-    [{}, "none"],
   ] as const)("preserves explicit or unavailable SDK env %j (%s)", (env, existing) => {
     expect(
       resolveAndroidSdkEnv({

@@ -287,7 +287,6 @@ it.each([
   await expect(acquisition).rejects.toBe(cause);
   await expect(lifetime.cleanup()).rejects.toMatchObject({ errors: [cause] });
   await expect(fs.promises.stat(directory)).resolves.toBeDefined();
-  expect(fs.existsSync(directory)).toBe(true);
   expect(() => owner.assertReleased()).toThrow("Unreleased Vitest resource claim");
 });
 

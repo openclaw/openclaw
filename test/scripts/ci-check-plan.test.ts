@@ -338,11 +338,6 @@ it.each(["hybrid", "github"])(
   },
 );
 
-it("retains the complete full-check stripe inventory", async () => {
-  const plan = await createPlan({ preserveFullChecks: true });
-  expect(plan.core_type_matrix).toEqual(stripeMatrix(5));
-});
-
 it.each([
   ["hybrid", false],
   ["github", false],

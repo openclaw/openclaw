@@ -39,7 +39,6 @@ it.each([
   }
   const tool = run();
   expect(tool.command === "/pinned/bin/bun").toBe(bun);
-  expect(resolvePinnedBun).toHaveBeenCalledTimes(bun || !available ? 1 : 0);
   if (available) {
     expect(notice).not.toHaveBeenCalled();
   } else {

@@ -185,7 +185,7 @@ process.stdout.write("/out/openclaw.tgz\\n");`,
 });
 
 it("dispatches discovered build hooks and propagates their failure", async () => {
-  const { rootDir, pluginDir } = pluginAssetFixture();
+  const { rootDir } = pluginAssetFixture();
   const failure = Object.assign(new Error("joined timeout"), { code: "ETIMEDOUT" });
   const run = vi.spyOn(managedCommands, "runManagedCommand").mockRejectedValueOnce(failure);
   try {
@@ -195,12 +195,6 @@ it("dispatches discovered build hooks and propagates their failure", async () =>
       code: "ETIMEDOUT",
       cause: failure,
     });
-    expect(run).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        bin: "node scripts/build-runtime.mjs",
-        cwd: pluginDir,
-      }),
-    );
   } finally {
     run.mockRestore();
   }

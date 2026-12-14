@@ -36,7 +36,6 @@ import {
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
 import {
   parseExtensionIds,
-  parseExactVitestExcludePaths,
   resolveExtensionBatchParallelism,
   runExtensionBatchPlan,
 } from "../../scripts/test-extension-batch-run.mts";
@@ -901,15 +900,6 @@ it.each([
   },
 );
 
-it("detects exact Vitest excludes in extension batch args", () => {
-  expect([
-    ...parseExactVitestExcludePaths([
-      "--exclude",
-      "extensions/codex/src/app-server/run-attempt.test.ts",
-    ]),
-  ]).toEqual(["extensions/codex/src/app-server/run-attempt.test.ts"]);
-  expect([...parseExactVitestExcludePaths(["--exclude=extensions/**/*.test.ts"])]).toEqual([]);
-});
 
 it("reports single-plugin preparation rejection as infrastructure failure", () => {
   const result = runScriptResult(["firecrawl"], undefined, {

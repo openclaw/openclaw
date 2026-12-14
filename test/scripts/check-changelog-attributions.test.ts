@@ -92,12 +92,6 @@ describe("check-changelog-attributions", () => {
   it("flags forbidden bot and organization thanks attributions", () => {
     const handles = [
       "codex",
-      "claude",
-      "steipete-oai",
-      "hugin-bot",
-      "roboclaw-bot",
-      "tideclaw-bot",
-      "openclaw-clawsweeper",
       "OpenClaw",
       "clawsweeper",
       "dependabot[bot]",

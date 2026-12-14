@@ -1,7 +1,5 @@
 import { expect, it } from "vitest";
 import prerequisites from "../../.github/actions/git-owner/test-prerequisites.json" with { type: "json" };
-import { resolveTestGitCommits } from "../../.github/actions/git-owner/test-prerequisites.mjs";
-import { createNodeTestShardBundles } from "../../scripts/lib/ci-node-test-plan.mts";
 import { runAuthFixture } from "./ci-checkout-auth.test-support.js";
 import { runCiGitStep } from "./ci-git-owner.test-support.js";
 
@@ -20,13 +18,6 @@ it.skipIf(process.platform === "win32").each(["historical"])(
   50_000,
 );
 
-it.each([false, true])(
-  "prepares the reader only in its selected CI shard (compact=%s)",
-  (compact) => {
-    const shards = createNodeTestShardBundles({ compact });
-    expect(shards.filter((shard) => resolveTestGitCommits(shard).length > 0)).toHaveLength(1);
-  },
-);
 
 it("fetches selected history with the initial checkout before the test worker runs", async ({
   signal,

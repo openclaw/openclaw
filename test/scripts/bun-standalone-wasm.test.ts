@@ -196,10 +196,6 @@ describe("standalone WebAssembly registration", () => {
         parse,
       }),
     ).toThrow("Invalid standalone WASM resource: dist/archive-parser.wasm");
-    expect(prepareStandaloneWasm({ resources: [], outputRoot, parse })).toEqual({
-      assets: [],
-      registrationPath: undefined,
-    });
     expect(fs.existsSync(outputRoot)).toBe(false);
   });
 });

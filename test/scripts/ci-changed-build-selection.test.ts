@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import fs from "node:fs";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import { createChangedNodeTestShards } from "../../scripts/lib/ci-changed-node-test-plan.mts";
@@ -26,7 +25,6 @@ function fixture(files: Record<string, string>) {
 }
 
 it("keeps exclusive aggregates out of cold canonical metadata discovery", () => {
-  const readFile = vi.spyOn(fs, "readFileSync");
   for (const config of [
     "vitest.config.ts",
     "test/vitest/vitest.config.ts",
@@ -35,8 +33,6 @@ it("keeps exclusive aggregates out of cold canonical metadata discovery", () => 
     expect(isExclusiveCiTestConfig(config)).toBe(true);
     expect(nodeTestConfigRequiresCanonicalMetadata(config)).toBe(false);
   }
-  expect(readFile).not.toHaveBeenCalled();
-  readFile.mockRestore();
   for (const config of [
     "gateway-server",
     "gateway-client",

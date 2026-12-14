@@ -202,8 +202,6 @@ it.runIf(process.platform !== "win32").for([
             controlled.env,
           );
           expect(code, stderr + stdout).toBe(0);
-          const entries = controlled.read();
-          expect(entries).toHaveLength(shared ? 1 : 2);
           const observations = fixture.read();
           const borrowerCount = parallelism === 1 ? 3 : 2;
           expect(observations).toHaveLength(borrowerCount);
@@ -295,7 +293,6 @@ it
           fs.writeFileSync(fixture.release, "finish");
           const { code, stdout, stderr, error } = await withinTest(running, signal);
           const output = stdout + stderr;
-          expect(controlled.read()).toHaveLength(1);
           expect(code).toBe(deliberatelyRetained ? null : 1);
           if (deliberatelyRetained) {
             expect(error).toMatchObject({

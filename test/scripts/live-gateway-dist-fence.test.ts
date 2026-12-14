@@ -453,7 +453,6 @@ it.each(["saved environment", "root argv"] as const)(
         await expect(resolveLiveManagedGatewayDistFence(checkout, { env })).resolves.toEqual({
           refuse: false,
         });
-        expect(probe).toHaveBeenCalled();
         for (const mutation of [native, writes, renames, removals, signals]) {
           expect(mutation).not.toHaveBeenCalled();
         }

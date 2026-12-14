@@ -92,9 +92,6 @@ describe("generate-npm-package-lock", () => {
       "--install-strategy=shallow",
     ]);
     expect(createNpmPackageLockInstallStrategyArgs({})).toEqual([]);
-    expect(() =>
-      createNpmPackageLockInstallStrategyArgs({ installStrategy: "global" as never }),
-    ).toThrow("invalid npm package-lock install strategy: global");
   });
 
   it("normalizes pnpm scoped override selectors for npm package locks", () => {

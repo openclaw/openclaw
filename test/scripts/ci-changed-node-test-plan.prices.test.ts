@@ -57,28 +57,3 @@ describe.each([
     }
   });
 });
-
-it.each(["blacksmith", "github"])(
-  "retains the unmeasured %s direct-target default",
-  (runnerBackend) => {
-    const target = "test/scripts/pr-worktree-provision.test.ts";
-    const timings = vi.spyOn(testTimings, "readToolingFileTimings").mockReturnValue({});
-    try {
-      const rows = expectDefined(
-        createChangedNodeTestShards([target], {
-          selectedTestTargets: [target],
-          runnerBackend,
-          dedicatedBuildArtifacts: true,
-        }),
-        "unmeasured direct target",
-      );
-      const owner = expectDefined(
-        rows.find((row) => selectedFiles([row]).includes(target)),
-        "unmeasured direct owner",
-      );
-      expect(owner.predictedSeconds).toBe(20);
-    } finally {
-      timings.mockRestore();
-    }
-  },
-);

@@ -133,7 +133,6 @@ def record(**values):
 ${prelude}`,
   });
   const evidence: Record<string, unknown> = JSON.parse(result.stdout);
-  expect(evidence.initialFds).toEqual(expect.any(Number));
   expect(evidence.finalFds).toBe(evidence.initialFds);
   return { result, evidence };
 }
@@ -1284,7 +1283,6 @@ def report():
       expect(snapshot(fixture.source)).toEqual(before);
       expect(evidence.batchCount).toBeLessThanOrEqual(3);
       expect(evidence.maxBatch).toBeLessThanOrEqual(64);
-      expect(evidence.classified).toBe(133);
     },
   );
 

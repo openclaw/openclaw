@@ -124,30 +124,6 @@ describePosix("artifact-build failure with successful primary CI", () => {
         expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
         expect(f.captures()).toEqual([]);
       }
-      console.info(
-        "[artifact-authority-proof]",
-        JSON.stringify({
-          authority,
-          exit: result.status,
-          membershipReads: final.priorCi.membershipReads,
-          rulesetReads: final.priorCi.rulesetReads,
-          membershipHttp404: result.output.includes("HTTP 404"),
-          order: {
-            initialWriter: membership[2],
-            finalSecurity,
-            finalPolicy,
-            finalWriter: membership[3],
-            dispatch,
-          },
-          puts: dispatches.length,
-          headPinned: final.restMergePayload?.sha === f.head,
-          method: final.restMergePayload?.merge_method ?? null,
-          mutations: final.mutations,
-          posts: final.posts,
-          outcome: authority === "qualified" ? f.record().phase : "absent",
-          deniedCaptures: authority === "qualified" ? null : f.captures().length,
-        }),
-      );
     },
   );
 

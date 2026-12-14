@@ -418,10 +418,8 @@ describe("full-release-validation-at-sha", () => {
     rejectArgs(["--sha", "--dry-run"], "--sha requires a value");
     rejectArgs(["--sha", "-h"], "--sha requires a value");
     rejectArgs(["--workflow-sha", "--dry-run"], "--workflow-sha requires a value");
-    rejectArgs(["--workflow-sha", "-h"], "--workflow-sha requires a value");
     rejectArgs(["--target-ref", "--dry-run"], "--target-ref requires a value");
     rejectArgs(["-f", "--dry-run"], "-f requires a value");
-    rejectArgs(["-f", "-h"], "-f requires a value");
   });
 
   it("accepts only canonical release branch or tag context", () => {

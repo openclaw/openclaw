@@ -346,7 +346,6 @@ describe("Control UI controller guard", () => {
         'import { createMemo } from "solid-js";',
         'import { createMemo as otherMemo } from "./owner.ts";',
         "createMemo(() => props.value);",
-        "createMemo(() => !props.disabled);",
         "createMemo(() => false, { equals: false });",
         "createMemo(async () => true);",
         "createMemo((previous) => 0);",

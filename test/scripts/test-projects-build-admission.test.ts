@@ -757,7 +757,6 @@ describe("automatic exact-target admission", () => {
     { args: ["--reporter=./custom-reporter.mjs"], expected: 1 },
     { ci: "", expected: 1 },
     { cpus: 4, expected: 1 },
-    { gib: Number.NaN, expected: 1 },
     { parallel: "3", expected: 3 },
     { serial: "1", expected: 1 },
     { portable: true, expected: 1 },

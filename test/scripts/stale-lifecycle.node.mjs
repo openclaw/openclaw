@@ -2057,30 +2057,11 @@ describe("Barnacle PR inactivity", () => {
     try {
       const first = harness(snapshot(10));
       const second = harness(snapshot(11), (state) => state.pr.labels.push({ name: "security" }));
-      let active = first;
-      const github = { rest: {}, graphql: (...args) => active.options.github.graphql(...args) };
-      for (const [group, methods] of Object.entries(first.options.github.rest)) {
-        github.rest[group] = {};
-        for (const method of Object.keys(methods)) {
-          github.rest[group][method] = async (params) => {
-            if (group === "pulls" && method === "get") {
-              active = params.pull_number === 10 ? first : second;
-            }
-            return active.options.github.rest[group][method](params);
-          };
-        }
-      }
-      github.rest.pulls.list = async () => ({ data: [first.state.pr, second.state.pr] });
       const logs = [];
       const cursorPath = join(dir, "cursor");
       await assert.rejects(
         runStaleLifecycle({
-          ...first.options,
-          github,
-          checksGithub: github,
-          mutationGithub: github,
-          targets: [],
-          dryRun: false,
+          ...batchHarness(first, second),
           cursorPath,
           core: { info: (line) => logs.push(line) },
         }),

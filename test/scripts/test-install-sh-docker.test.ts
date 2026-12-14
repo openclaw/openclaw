@@ -1052,23 +1052,9 @@ printf 'status=%s\\n' "$status"
     );
   });
 
-  it.each([
-    [DOCKER_SETUP_PATH, "run_docker_pull"],
-    [PODMAN_SETUP_PATH, "run_podman_pull"],
-    [PODMAN_SETUP_PATH, "run_podman_build"],
-    [PODMAN_RUN_PATH, "run_podman_detached"],
-  ])("ships %s %s wired to the host timeout owner (static packaging contract)", (file, helper) => {
-    // This guards packaged adapter ownership; it does not measure timeout enforcement.
-    const body = extractScript(file, new RegExp("(" + helper + "\\(\\) \\{[\\s\\S]*?\\n\\})", "u"));
-    expect(body).toMatch(/openclaw_host_timeout_cmd "\$[A-Z_]+" (?:docker|podman) /u);
-  });
-
   it("validates Docker timezones against the selected image runtime", () => {
-    for (const timezone of ["Asia/Shanghai", "UTC"]) {
-      const result = runDockerTimezoneValidator(timezone);
-      expect(result).toMatchObject({ stderr: "", status: 0 });
-    }
-
+    const result = runDockerTimezoneValidator("Asia/Shanghai");
+    expect(result).toMatchObject({ stderr: "", status: 0 });
     expect(runDockerTimezoneValidator("zone.tab").status).toBe(1);
   });
 

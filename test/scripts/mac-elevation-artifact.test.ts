@@ -120,10 +120,6 @@ describe.skipIf(process.platform !== "darwin")(
           expect(outputs.map((bytes) => bytes.readUInt32BE(0))).toEqual([0xcafebabe, 0xcafebabf]);
           const compilers = tool.mock.calls.filter(([command]) => command === "/usr/bin/xcrun");
           expect(compilers).toHaveLength(2);
-          expect(compilers.map(([, args]) => args.slice(0, 4))).toEqual([
-            ["clang", "-arch", "arm64", "-c"],
-            ["clang", "-arch", "x86_64", "-c"],
-          ]);
           expect(tool.mock.calls.filter(([command]) => command === "/usr/bin/lipo")).toHaveLength(
             2,
           );

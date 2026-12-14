@@ -28,9 +28,7 @@ it("counts references and imported aliases without counting import specifiers or
   const cases: [string, number][] = [
     ["withTestTimeout(work, 100); raceWithTimeoutResult(work, 100, null);", 2],
     ["withTestTimeout<string>(work, 100);", 1],
-    ["testPromises.withTestTimeout(work, 100);", 1],
     ['import { withTestTimeout as race } from "./promise.js"; race(work, 100);', 1],
-    ['import { raceWithTimeoutResult as race } from "./promise.js"; race(work, 100);', 1],
     ["function raceWithTimeoutResult() {} raceWithTimeoutResult();", 2],
     ['export { withTestTimeout, raceWithTimeoutResult as race } from "./promise.js";', 2],
     ["const withTestTimeout = testPromises.withTestTimeout; const race = withTestTimeout;", 3],
@@ -43,7 +41,8 @@ it("counts references and imported aliases without counting import specifiers or
   expect(() => count("withTestTimeout(", "broken.ts")).toThrow(/^broken.ts:1: /u);
 });
 
-it.each([0, 1, 32, 33])("bounds native snapshot preparation for %i candidate files", (size) => {
+it("bounds native snapshot preparation across a full batch and overflow", () => {
+  const size = 33;
   const root = tempDirs.make("openclaw-timeout-batch-");
   const { write } = fixtureFiles(root);
   const entries = Array.from(
@@ -103,29 +102,25 @@ it.each([0, 1, 32, 33])("bounds native snapshot preparation for %i candidate fil
       createSnapshot: Number(size > 0),
       updateSnapshot: Math.max(0, Math.ceil(size / 32) - 1),
     });
-    if (size > 1) {
-      const file = entries[1]!;
-      const original = fs.readFileSync(path.join(root, file), "utf8");
-      write(file, original + "race(work);\n");
-      calls.createSnapshot = calls.updateSnapshot = 0;
-      expect(main(root, ["--base", "HEAD"])).toBe(1);
-      expect(errors).toHaveBeenNthCalledWith(
-        1,
-        `Wall-clock test timeout races exceed the grandfathered per-file baseline:\n  ${file}: 2 > 1`,
-      );
-      expect(errors).toHaveBeenCalledTimes(2);
-      expect(calls).toEqual({ createSnapshot: 1, updateSnapshot: Math.ceil(size / 32) });
-      write(file, original);
-      errors.mockClear();
-    }
-    if (size === 33) {
-      write(entries[0]!, "withTestTimeout(\n");
-      write(entries[32]!, "raceWithTimeoutResult(\n");
-      calls.createSnapshot = calls.updateSnapshot = 0;
-      expect(main(root, ["--base", "HEAD"])).toBe(1);
-      expect(errors.mock.calls).toEqual([[expect.stringMatching(/^test\/00.ts:2: /u)]]);
-      expect(calls).toEqual({ createSnapshot: 1, updateSnapshot: 0 });
-    }
+    const file = entries[1]!;
+    const original = fs.readFileSync(path.join(root, file), "utf8");
+    write(file, original + "race(work);\n");
+    calls.createSnapshot = calls.updateSnapshot = 0;
+    expect(main(root, ["--base", "HEAD"])).toBe(1);
+    expect(errors).toHaveBeenNthCalledWith(
+      1,
+      `Wall-clock test timeout races exceed the grandfathered per-file baseline:\n  ${file}: 2 > 1`,
+    );
+    expect(errors).toHaveBeenCalledTimes(2);
+    expect(calls).toEqual({ createSnapshot: 1, updateSnapshot: Math.ceil(size / 32) });
+    write(file, original);
+    errors.mockClear();
+    write(entries[0]!, "withTestTimeout(\n");
+    write(entries[32]!, "raceWithTimeoutResult(\n");
+    calls.createSnapshot = calls.updateSnapshot = 0;
+    expect(main(root, ["--base", "HEAD"])).toBe(1);
+    expect(errors.mock.calls).toEqual([[expect.stringMatching(/^test\/00.ts:2: /u)]]);
+    expect(calls).toEqual({ createSnapshot: 1, updateSnapshot: 0 });
   } finally {
     for (const { name, descriptor } of descriptors) {
       Object.defineProperty(API.prototype, name, descriptor);

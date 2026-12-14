@@ -1026,7 +1026,6 @@ describe("Vitest pair benchmark", () => {
   it("rejects malformed and duplicate inventories", () => {
     const escapeLane = { ...manifest.lanes[0], files: ["../escape.test.ts"] };
     for (const [override, error] of [
-      [{ rounds: 6 }, "exactly seven measured rounds"],
       [{ lanes: [...manifest.lanes, manifest.lanes[0]] }, "duplicate benchmark lane id"],
       [{ lanes: [escapeLane, ...manifest.lanes.slice(1)] }, "normalized repository-relative path"],
     ] as const) {

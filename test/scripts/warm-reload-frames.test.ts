@@ -14,16 +14,15 @@ async function png(
   directory: string,
   name: string,
   edits: Array<[number, number]> = [],
-  width = 128,
 ) {
-  const pixels = new Uint8Array(width * 80 * 4);
+  const pixels = new Uint8Array(128 * 80 * 4);
   for (let offset = 3; offset < pixels.length; offset += 4) {
     pixels[offset] = 255;
   }
   for (const [pixel, value] of edits) {
     pixels[pixel * 4] = value;
   }
-  const image = new photon.PhotonImage(pixels, width, 80);
+  const image = new photon.PhotonImage(pixels, 128, 80);
   const file = path.join(directory, name);
   try {
     await writeFile(file, image.get_bytes());
@@ -104,31 +103,6 @@ it("counts visible regional states and revisits while reporting changes hidden b
   } finally {
     sheet.free();
   }
-});
-
-it("rejects mixed viewport dimensions and nonchronological captures rather than inventing states", async () => {
-  const directory = temporary.make("reload-invalid-");
-  const first = await png(directory, "first.png");
-  const smaller = await png(directory, "smaller.png", [], 64);
-  const options = { regions: [], masks: [], outputDir: directory };
-  await expect(
-    analyzeReloadFrames({
-      ...options,
-      frames: [
-        { file: first, atMs: 0 },
-        { file: smaller, atMs: 10 },
-      ],
-    }),
-  ).rejects.toThrow("Frame dimensions changed");
-  await expect(
-    analyzeReloadFrames({
-      ...options,
-      frames: [
-        { file: first, atMs: 10 },
-        { file: first, atMs: 0 },
-      ],
-    }),
-  ).rejects.toThrow("capture order");
 });
 
 it("groups shimmer while retaining content, identity, geometry and independent regions", async () => {

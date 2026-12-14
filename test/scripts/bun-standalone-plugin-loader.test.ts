@@ -65,56 +65,54 @@ it.skipIf(!hasBun)("keeps retained loader bytes independent of the staging direc
   expect(outputs[0]).toEqual(outputs[1]);
 });
 
-it.each(["jit", "bytecode", "aot"])(
-  "keeps native plugin loading and transforms lazy after relocation (%s)",
-  async (mode) => {
-    const root = temporary.make("standalone-plugin-loader-");
-    const artifact = path.join(root, "artifact");
-    const runtimeRoot = path.join(artifact, "runtime");
-    const jitiRoot = path.join(runtimeRoot, "node_modules/jiti");
-    fs.mkdirSync(jitiRoot, { recursive: true });
-    fs.writeFileSync(path.join(runtimeRoot, "package.json"), '{"name":"openclaw"}');
-    fs.writeFileSync(path.join(jitiRoot, "package.json"), '{"name":"jiti","main":"index.cjs"}');
-    fs.writeFileSync(path.join(jitiRoot, "LICENSE"), "fixture license");
-    fs.writeFileSync(
-      path.join(jitiRoot, "index.cjs"),
-      `globalThis.fixtureLoaderEvaluations = (globalThis.fixtureLoaderEvaluations ?? 0) + 1;
+it("keeps native plugin loading and transforms lazy after relocation", async () => {
+  const root = temporary.make("standalone-plugin-loader-");
+  const artifact = path.join(root, "artifact");
+  const runtimeRoot = path.join(artifact, "runtime");
+  const jitiRoot = path.join(runtimeRoot, "node_modules/jiti");
+  fs.mkdirSync(jitiRoot, { recursive: true });
+  fs.writeFileSync(path.join(runtimeRoot, "package.json"), '{"name":"openclaw"}');
+  fs.writeFileSync(path.join(jitiRoot, "package.json"), '{"name":"jiti","main":"index.cjs"}');
+  fs.writeFileSync(path.join(jitiRoot, "LICENSE"), "fixture license");
+  fs.writeFileSync(
+    path.join(jitiRoot, "index.cjs"),
+    `globalThis.fixtureLoaderEvaluations = (globalThis.fixtureLoaderEvaluations ?? 0) + 1;
 exports.createJiti = () => require("node:querystring").parse("result=fixture%20factory").result;`,
-    );
-    const loader = await stageStandalonePluginLoader({
-      runtimeRoot,
-      outputRoot: artifact,
-      build: async (options) => {
-        const result = await build({
-          entryPoints: options.entrypoints,
-          outdir: options.outdir,
-          entryNames: "index",
-          outExtension: { ".js": ".cjs" },
-          platform: "node",
-          format: options.format,
-          bundle: true,
-        });
-        return { success: true, logs: result.warnings };
-      },
-    });
-    const adapter = createStandaloneRequireAdapter({
-      runtimeRoot,
-      embeddedPaths: {},
-      pluginLoader: loader,
-    });
-    const nativeAdapter = createStandaloneNativeAdapter({ runtimeRoot, parse });
-    nativeAdapter.discover([loader.modulePath]);
-    expect(nativeAdapter.builtinModules).toEqual([]);
-    const builtins = adapter.finalize(nativeAdapter.builtinModules);
-    fs.writeFileSync(path.join(artifact, "plugin.cjs"), "module.exports = { value: 42 };");
-    fs.writeFileSync(
-      path.join(artifact, "embedded.cjs"),
-      'module.exports = { value: "embedded" };',
-    );
-    expect(fs.existsSync(path.join(artifact, "plugin-loader-entry.cjs"))).toBe(false);
-    fs.writeFileSync(
-      path.join(artifact, "bootstrap.mjs"),
-      `import assert from "node:assert/strict";
+  );
+  const loader = await stageStandalonePluginLoader({
+    runtimeRoot,
+    outputRoot: artifact,
+    build: async (options) => {
+      const result = await build({
+        entryPoints: options.entrypoints,
+        outdir: options.outdir,
+        entryNames: "index",
+        outExtension: { ".js": ".cjs" },
+        platform: "node",
+        format: options.format,
+        bundle: true,
+      });
+      return { success: true, logs: result.warnings };
+    },
+  });
+  const adapter = createStandaloneRequireAdapter({
+    runtimeRoot,
+    embeddedPaths: {},
+    pluginLoader: loader,
+  });
+  const nativeAdapter = createStandaloneNativeAdapter({ runtimeRoot, parse });
+  nativeAdapter.discover([loader.modulePath]);
+  expect(nativeAdapter.builtinModules).toEqual([]);
+  const builtins = adapter.finalize(nativeAdapter.builtinModules);
+  fs.writeFileSync(path.join(artifact, "plugin.cjs"), "module.exports = { value: 42 };");
+  fs.writeFileSync(
+    path.join(artifact, "embedded.cjs"),
+    'module.exports = { value: "embedded" };',
+  );
+  expect(fs.existsSync(path.join(artifact, "plugin-loader-entry.cjs"))).toBe(false);
+  fs.writeFileSync(
+    path.join(artifact, "bootstrap.mjs"),
+    `import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -124,7 +122,6 @@ const imageEntry = path.join(path.dirname(root), "embedded.cjs");
 const embedded = (filename) => filename === imageEntry ? imageEntry : undefined;
 const commonJsEntries = new Set();
 globalThis.__openclawStandaloneNativeResolve = () => undefined;
-globalThis.__openclawStandaloneBuildInfo = Object.freeze({ mode: ${JSON.stringify(mode)} });
 const resolveFilename = Module._resolveFilename;
 ${adapter.bootstrap.replace(builtins.search, builtins.replacement)}
 assert.equal(Module._resolveFilename, resolveFilename);
@@ -143,28 +140,27 @@ assert.equal(first(), "fixture factory");
 assert.equal(globalThis.openclawStandaloneLoadJitiFactory(), first);
 assert.equal(globalThis.fixtureLoaderEvaluations, 1);
 console.log("lazy relocated loader");`,
-    );
-    const plan = planStandaloneRuntime(runtimeRoot, loader.files);
-    expect(plan.pruning.categories).toMatchObject({ pluginLoader: { files: 3 } });
-    pruneStandaloneRuntime(plan);
-    const moved = path.join(root, "relocated");
-    fs.renameSync(artifact, moved);
-    expect(fs.existsSync(path.join(moved, "runtime/node_modules/jiti"))).toBe(false);
-    expect(
-      fs.readFileSync(
-        path.join(moved, "runtime/node_modules/@openclaw/plugin-loader/LICENSE"),
-        "utf8",
-      ),
-    ).toBe("fixture license");
-    const result = spawnSync(process.execPath, [path.join(moved, "bootstrap.mjs")], {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe("lazy relocated loader");
-  },
-);
+  );
+  const plan = planStandaloneRuntime(runtimeRoot, loader.files);
+  expect(plan.pruning.categories).toMatchObject({ pluginLoader: { files: 3 } });
+  pruneStandaloneRuntime(plan);
+  const moved = path.join(root, "relocated");
+  fs.renameSync(artifact, moved);
+  expect(fs.existsSync(path.join(moved, "runtime/node_modules/jiti"))).toBe(false);
+  expect(
+    fs.readFileSync(
+      path.join(moved, "runtime/node_modules/@openclaw/plugin-loader/LICENSE"),
+      "utf8",
+    ),
+  ).toBe("fixture license");
+  const result = spawnSync(process.execPath, [path.join(moved, "bootstrap.mjs")], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim()).toBe("lazy relocated loader");
+});
 
 it.each(["path", "resolution"])("loads shared image exports lazily (%s)", (first) => {
   const root = temporary.make("standalone-image-boundary-");

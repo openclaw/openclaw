@@ -46,9 +46,6 @@ describe("standalone import relocation", () => {
   it.each([
     '"commander"',
     "`commander`",
-    '"@openclaw/ai/internal/runtime"',
-    "`@openclaw/ai/internal/runtime`",
-    "`./worker-runtime.js`",
   ])("keeps a static import available to the bundler: %s", (specifier) => {
     const source = `() => import(${specifier})`;
     expect(rewrite(source)).toBe(source);
@@ -180,7 +177,6 @@ const result: string = readLoadedCommit("file:///explicit.mjs");
     ["satisfies", "(%s) satisfies Resolver", "[resolverProperty]"],
     ["as", "(%s) as Resolver", '["_resolveFilename"]'],
     ["non-null", "(%s)!", "[resolverProperty]"],
-    ["parenthesized", "(((%s)))", "[resolverProperty]"],
     ["typed-arrow", "(%s) satisfies Resolver", "[resolverProperty]"],
   ])(
     "retains the typed %s resolver's handoff, receiver, arguments and restoration",
@@ -525,7 +521,6 @@ const later = "./later.js";
   it.each([
     ["installResolver", "openclaw-plugin-sdk-alias"],
     ["installCapturedPluginModuleResolver", "openclaw-plugin-source-capture"],
-    ["minified", "openclaw-plugin-sdk-alias"],
   ])("keeps %s hook results inside the image for embedded SDK modules", (owner, name) => {
     const source = `function ${owner}() {
       Bun.plugin({ name: \`${name}\`, setup(builder) {

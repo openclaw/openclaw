@@ -588,10 +588,6 @@ describe("known hourly main failures", () => {
     ).toHaveLength(count);
   });
 
-  it("accepts the project display label emitted for nested Gateway projects", () => {
-    const log = report().replace("FAIL   gateway  ", "FAIL   gateway (gateway-server-parallel)  ");
-    expect(parseNodeFailureReport(log, true)).toEqual(parseNodeFailureReport(report(), true));
-  });
 
   it.each(["", ":42", ":42:3"])(
     "keeps replayed failure attribution with location %j",

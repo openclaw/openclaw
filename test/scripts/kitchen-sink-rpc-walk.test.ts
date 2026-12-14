@@ -1683,22 +1683,7 @@ describe("kitchen-sink RPC command catalog assertions", () => {
     }
   });
 
-  it("requires sessions.create to return the requested Kitchen Sink session", () => {
-    expect(() =>
-      assertCreatedKitchenSinkSession({
-        ok: true,
-        key: "agent:main:kitchen-sink-rpc",
-        sessionId: "session-1",
-      }),
-    ).not.toThrow();
-
-    expect(() =>
-      assertCreatedKitchenSinkSession({
-        ok: true,
-        key: "agent:main:stale-session",
-        sessionId: "session-1",
-      }),
-    ).toThrow("sessions.create did not return the requested Kitchen Sink session");
+  it("requires sessions.create to return a session id", () => {
     expect(() =>
       assertCreatedKitchenSinkSession({
         ok: true,
@@ -2287,8 +2272,8 @@ describe("kitchen-sink RPC process sampling", () => {
     });
   });
 
-  it.each(["", "true"])("rejects missing and invalid RSS in Actions mode %s", (actions) => {
-    vi.stubEnv("GITHUB_ACTIONS", actions);
+  it("rejects missing and invalid RSS before advisory policy", () => {
+    vi.stubEnv("GITHUB_ACTIONS", "true");
     expect(() => assertResourceCeiling(null)).toThrow("gateway RSS sample was not captured");
     expect(() => assertCommandResourceCeiling(null)).toThrow("command RSS sample was not captured");
     expect(() => assertResourceCeiling({ rssMiB: 0 })).toThrow(

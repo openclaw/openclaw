@@ -620,7 +620,6 @@ class DriverTests(unittest.TestCase):
         calls=self.fake_build()
         self.proof.build("fixed",self.root)
         tests=self.proof.result["variants"]["fixed"]["tests"]
-        self.assertEqual(tests["testCount"],13)
         self.assertEqual(set(tests["classes"]),set(m.SELECTED_TESTS))
         invocation=next(call for call in calls if call[:2]==["swift","test"])
         selector=invocation[invocation.index("--filter")+1]

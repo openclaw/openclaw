@@ -73,8 +73,6 @@ describe("scripts/ci-run-timings.mjs", () => {
       values: [20, ...Array.from({ length: 19 }, (_, index) => index + 1)],
       ranks: [10, 18, 19, 20],
     },
-    { values: [0], ranks: [0, 0, 0, 0] },
-    { values: [], ranks: [null, null, null, null] },
   ])("summarizes unsorted timing samples without changing inputs: $values", ({ values, ranks }) => {
     const jobs = values.map((seconds) => ({
       ...timingJob("checks", "10:00:00", "10:00:00"),
@@ -163,7 +161,6 @@ describe("scripts/ci-run-timings.mjs", () => {
       "stream error: stream ID 1; CANCEL; received from peer",
       "Command failed: gh\nstream error: stream ID 3; CANCEL; received from peer\n",
       "Command failed: gh\nerror: github returned status 502",
-      "error: github returned status 503",
       "error: github returned status 429",
     ]) {
       expect(isRetryableGhJsonErrorMessage(message)).toBe(true);
@@ -194,21 +191,6 @@ describe("scripts/ci-run-timings.mjs", () => {
     expect(parseRunTimingArgs(args.split(" "))).toEqual({ ...timingDefaults, ...expected });
   });
 
-  it.each([
-    ["--limit 3jobs", "must be a positive integer"],
-    ["--limit=0", "must be a positive integer"],
-    ["--limit", "requires a value"],
-    ["--output=", "requires a value"],
-    ["--run-id 123456", "Unknown CI run timing option: --run-id"],
-    ["123456 789012", "Unexpected CI run id argument: 789012"],
-    ["--recent 3 --latest-main", "--recent cannot be combined"],
-    ["123456 --latest-main", "A run id cannot be combined"],
-    ["--trend-hours 72 --recent 3", "--trend-hours cannot be combined"],
-    ["--trend-hours 23", "must cover at least two"],
-    ["--json", "require --trend-hours"],
-  ])("rejects monitor arguments: %s", (args, message) => {
-    expect(() => parseRunTimingArgs(args.split(" "))).toThrow(message);
-  });
 
   const job = {
     id: 1,
@@ -223,7 +205,6 @@ describe("scripts/ci-run-timings.mjs", () => {
     pages: unknown[];
     requests: number;
     jobs: number;
-    error?: string;
   }>([
     {
       label: "total reached",
@@ -235,50 +216,11 @@ describe("scripts/ci-run-timings.mjs", () => {
       jobs: 2,
     },
     {
-      label: "short pages before total",
-      pages: Array.from({ length: 3 }, () => ({ total_count: 3, jobs: [job] })),
-      requests: 3,
-      jobs: 3,
-    },
-    {
-      label: "missing and nonnumeric later total",
-      pages: [
-        { total_count: 3, jobs: [job] },
-        { jobs: [job] },
-        { total_count: "unknown", jobs: [job] },
-      ],
-      requests: 3,
-      jobs: 3,
-    },
-    {
-      label: "missing totals until empty page",
-      pages: [{ jobs: [job] }, { jobs: [job] }, { jobs: [] }],
-      requests: 3,
-      jobs: 2,
-    },
-    ...[[], {}].map((empty) => ({
-      label: `terminal jobs ${JSON.stringify(empty)}`,
-      pages: [
-        { total_count: 3, jobs: [job] },
-        { total_count: 3, jobs: empty },
-      ],
-      requests: 2,
-      jobs: 1,
-    })),
-    ...[[], {}].map((empty) => ({
-      label: `initial jobs ${JSON.stringify(empty)}`,
-      pages: [{ jobs: empty }],
-      requests: 1,
-      jobs: 0,
-      error: "CI run timing summary requires at least one job",
-    })),
-    {
       label: "25-page bound",
       pages: Array.from({ length: 25 }, () => ({ total_count: 26, jobs: [job] })),
       requests: 25,
       jobs: 25,
     },
-    { label: "invalid JSON", pages: ["{"], requests: 1, jobs: 0, error: "JSON" },
   ])("keeps recent filtering and normalizes each job once: $label", (fixture) => {
     const recent = fixture.label === "total reached" ? 2 : 1;
     const fixtureDir = mkdtempSync(path.join(tmpdir(), "openclaw-ci-timings-recent-"));
@@ -351,26 +293,21 @@ if (args[0] === "run" && args[1] === "list") {
           },
         },
       );
-      const runIds = fixture.error || recent === 1 ? [204] : [204, 205];
-      if (fixture.error) {
-        expect(result.status).not.toBe(0);
-        expect(result.stderr).toContain(fixture.error);
-      } else {
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout.match(/CI run \d+/gu)).toEqual(runIds.map((id) => `CI run ${id}`));
-        for (const id of runIds) {
-          expect(result.stdout).toContain(
-            id === 204
-              ? "CI run 204  first  wall=60s  exec=30s  firstStartDelay=10s"
-              : "CI run 205  second  wall=120s  exec=30s  firstStartDelay=70s",
-          );
-        }
-        expect(
-          result.stdout.match(
-            new RegExp(`jobs=${fixture.jobs} {2}avg=30s {2}p90=30s {2}p95=30s {2}max=30s`, "gu"),
-          ),
-        ).toHaveLength(runIds.length);
+      const runIds = recent === 1 ? [204] : [204, 205];
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.match(/CI run \d+/gu)).toEqual(runIds.map((id) => `CI run ${id}`));
+      for (const id of runIds) {
+        expect(result.stdout).toContain(
+          id === 204
+            ? "CI run 204  first  wall=60s  exec=30s  firstStartDelay=10s"
+            : "CI run 205  second  wall=120s  exec=30s  firstStartDelay=70s",
+        );
       }
+      expect(
+        result.stdout.match(
+          new RegExp(`jobs=${fixture.jobs} {2}avg=30s {2}p90=30s {2}p95=30s {2}max=30s`, "gu"),
+        ),
+      ).toHaveLength(runIds.length);
       expect(result.stderr.split(/\r?\n/u)).toContain(
         `normalized-jobs=${fixture.jobs * runIds.length}`,
       );

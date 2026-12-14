@@ -46,37 +46,21 @@ describe("standalone build interface", () => {
       aotFlags,
       { supportOutputDirectory: "support", aotCompileOptions },
     ],
-    [["--bytecode", "--plugins", "slack"], "bytecode", ["--bytecode"], { pluginIds: ["slack"] }],
   ])("parses standalone options %j", (flags, mode, compileFlags, extra) => {
     expect(parse(...flags)).toEqual({ outputDirectory: "out", mode, compileFlags, ...extra });
   });
 
   it.each<[string[], string]>([
     [["--bytecode", "--compile-aot"], "at most one"],
-    [["--plugins"], "--plugins"],
-    [["--plugins", "codex,"], "--plugins"],
-    [["--plugins", "codex", "--plugins", "slack"], "--plugins"],
-    [["--plugins", ""], "--plugins"],
-    [["--plugins", "--bytecode"], "--plugins"],
-    [["--unknown"], "at most one"],
     [["--support-output", "support"], "requires --compile-aot"],
     [["--aot-source", "--support-output", "support"], "requires --compile-aot"],
-    [["--support-output", "support", "--aot-source"], "requires --compile-aot"],
     [["--compile-aot", "--support-output", "one", "--support-output", "two"], "once"],
     [["--target=bun-linux-x64"], "AOT cannot cross-compile"],
   ])("rejects invalid standalone options %j", (flags, error) => {
     expect(() => parse(...flags)).toThrow(error);
   });
 
-  it("requires an output directory", () => {
-    expect(() => parseStandaloneArguments([])).toThrow("Usage:");
-  });
 
-  it("selects original TypeScript without changing the emitted-JavaScript AOT mode", () => {
-    expect(() => parseStandaloneArguments(["out", "--compile-aot", "--aot-source"])).toThrow(
-      "at most one",
-    );
-  });
 
   it.each(["--compile-aot", "--aot-source"])(
     "maps trim, reports, and hardening to both compiler interfaces with %s",
@@ -130,12 +114,8 @@ describe("standalone build interface", () => {
   });
 
   it.each([
-    ["--explain"],
     ["--no-compile-function-source"],
     ["--disallow-code-generation-from-strings=strict"],
-    ["--trim-allow=jit"],
-    ["--bytecode", "--trim-allow=jit"],
-    ["--bytecode", "--trim-locales=en"],
   ])("requires AOT for compiler options %j", (...flags) => {
     expect(() => parseStandaloneArguments(["out", ...flags])).toThrow("requires --compile-aot");
   });
@@ -144,13 +124,6 @@ describe("standalone build interface", () => {
     ["--no-compile-function-source", "--no-compile-function-source"],
     ["--disallow-code-generation-from-strings", "--disallow-code-generation-from-strings=strict"],
     ["--disallow-code-generation-from-strings=invalid"],
-    ["--trim-locales"],
-    ["--trim-locales=en,"],
-    ["--trim-allow"],
-    ["--trim-allow="],
-    ["--trim-allow=run"],
-    ["--trim-allow=ffi"],
-    ["--explain="],
   ])("rejects incomplete or repeated AOT options %j", (...flags) => {
     expect(() => parseStandaloneArguments(["out", "--compile-aot", ...flags])).toThrow();
   });

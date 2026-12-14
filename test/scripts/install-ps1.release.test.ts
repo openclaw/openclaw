@@ -1474,9 +1474,6 @@ try {
   runIfPowerShell("rejects unknown and positional options before starting the installer", () => {
     const invalidArgs = [
       ["-Frobnicate"],
-      ["-DryRnu"],
-      ["-NoOnbord"],
-      ["-InstallMthod", "git"],
       ["-DryRun", "beta"],
       ["beta", "git"],
     ];

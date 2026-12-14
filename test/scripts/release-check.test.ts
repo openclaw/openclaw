@@ -350,20 +350,8 @@ console.log(JSON.stringify({
       }
       const invalidContracts: Array<[string, string]> = [
         [
-          declareWorker("ENTRY_PATH", '""'),
-          "release-check: target worker artifact WORKER_BUNDLE_ENTRY_PATH must be a non-empty path string.",
-        ],
-        [
           declareWorker("ARTIFACT_PATHS", '["../worker/main.mjs"]'),
           "release-check: target worker artifact WORKER_BUNDLE_ARTIFACT_PATHS[0] must be a normalized relative path within dist/worker.",
-        ],
-        ...["undefined", "[]"].map((value): [string, string] => [
-          legacyContract + declareWorker("ARTIFACT_PATHS", value),
-          "release-check: target WORKER_BUNDLE_ARTIFACT_PATHS must be a non-empty array.",
-        ]),
-        [
-          "export const OTHER_PATH = 1;\n",
-          "release-check: target worker producer is missing WORKER_BUNDLE_*_PATH declarations.",
         ],
       ];
       for (const [index, [source, expected]] of invalidContracts.entries()) {

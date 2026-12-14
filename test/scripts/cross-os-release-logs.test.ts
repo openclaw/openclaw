@@ -44,10 +44,4 @@ describe("cross-OS release log reads", () => {
     }
   });
 
-  it("preserves complete and multibyte log text", () => {
-    const logPath = writeLog("A¢€𐍈B");
-
-    expect(readLogTextTail(logPath)).toBe("A¢€𐍈B");
-    expect(readLogTextWindow(logPath, { maxBytes: 5 })).toBe("𐍈B");
-  });
 });

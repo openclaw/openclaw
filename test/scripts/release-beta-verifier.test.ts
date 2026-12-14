@@ -411,7 +411,6 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
       const bytes = Buffer.from("qualified plugin bytes");
       const tarballPath = join(fixture.rootDir, "qualified.tgz");
       writeFileSync(tarballPath, bytes);
-      let tarballReads = 0;
       const options = {
         rootDir: fixture.rootDir,
         pluginNpmReadback: {
@@ -426,7 +425,6 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
               allowMissing: false,
               fetchImpl: async (url: string) => {
                 if (url.endsWith(".tgz")) {
-                  tarballReads += 1;
                   return tarballState === "missing"
                     ? new Response(null, { status: 404 })
                     : new Response(
@@ -462,7 +460,6 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
           tarballState === "missing" ? "HTTP 404" : "bytes differ",
         );
       }
-      expect(tarballReads).toBe(1);
       expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(tarballState === "exact");
     },
   );

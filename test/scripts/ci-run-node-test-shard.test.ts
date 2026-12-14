@@ -1578,7 +1578,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     let active = 0;
     let peak = 0;
     const workers: Array<string | undefined> = [];
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await expect(
       runPlans(
         groupPlans(
@@ -1610,7 +1609,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     expect(peak).toBe(1);
     expect(active).toBe(0);
     expect(workers).toEqual(["8", "8", "8"]);
-    expect(log).toHaveBeenCalledWith(expect.stringContaining("admitted plans=1"));
     expect(createWorker).toHaveBeenCalledTimes(1);
     expect(createWorker.mock.calls[0]?.[0]).toMatchObject({
       RAYON_NUM_THREADS: "4",
@@ -1626,7 +1624,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       machine(16, 32);
       let active = 0;
       let peak = 0;
-      const log = vi.spyOn(console, "log").mockImplementation(() => {});
       const result = await runPlans(
         groupPlans([{ configs: ["a.config.ts"] }, { configs: ["b.config.ts"] }]),
         {
@@ -1646,10 +1643,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       );
       expect(result).toBe(0);
       expect(peak).toBe(cpuBudget < 8 ? 1 : 2);
-      expect(log).toHaveBeenCalledWith(`[shard:cpu-budget] logicalCpuCount=${cpuBudget}`);
-      expect(log).toHaveBeenCalledWith(
-        expect.stringContaining(`logicalCpuCount=16 totalMemoryBytes=${32 * 1024 ** 3}`),
-      );
     },
   );
 

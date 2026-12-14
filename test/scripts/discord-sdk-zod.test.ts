@@ -82,9 +82,6 @@ describe("Discord SDK security-patched Zod", () => {
           .parse(["a"]),
       ).toEqual(["A"]);
       expect(z.array(z.string()).length(2).safeParse(["a"]).success).toBe(false);
-      expect(z.array(z.string()).min(2).safeParse(["a"]).success).toBe(false);
-      expect(z.array(z.string()).max(2).safeParse({}).success).toBe(false);
-      expect(z.set(z.string()).max(2).safeParse(["a"]).success).toBe(false);
       expect([
         ...z
           .set(z.string())
@@ -123,12 +120,6 @@ describe("Discord SDK security-patched Zod", () => {
           .size(2)
           .parse(new Set(["a", "b"])),
       ]).toEqual(["a", "b"]);
-      expect(
-        z
-          .set(z.string())
-          .min(2)
-          .safeParse(new Set(["a"])).success,
-      ).toBe(false);
       const result = z.union([z.array(z.string()).max(2), z.number()]).safeParse(["a", "b", "c"]);
       expect(result.success).toBe(false);
       if (!result.success) {

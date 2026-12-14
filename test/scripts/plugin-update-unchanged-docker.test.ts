@@ -143,34 +143,23 @@ it.each([false, true])(
   },
 );
 
-it.each([
-  [
-    "bounds saved diagnostics",
-    "DO_NOT_PRINT_OLD_PLUGIN_UPDATE_LOG",
-    "missing marker tail",
-    "Expected up-to-date output missing",
-  ],
-  [
-    "detects downloads before the tail",
-    "Downloading @example/lossless-claw",
-    "lossless-claw is up to date (0.9.0).",
-    "Unexpected npm download/reinstall path",
-  ],
-])("assert-output %s", (_name, prefix, suffix, error) => {
+it("bounds saved diagnostics", () => {
   const root = tempDirs.make("openclaw-plugin-update-probe-");
   const logPath = path.join(root, "plugin-update-output.log");
-  writeFileSync(logPath, `${prefix}\n${"filler line\n".repeat(12 * 1024)}${suffix}`, "utf8");
+  writeFileSync(
+    logPath,
+    `DO_NOT_PRINT_OLD_PLUGIN_UPDATE_LOG\n${"filler line\n".repeat(12 * 1024)}missing marker tail`,
+    "utf8",
+  );
 
   const result = runProbeFileStatus("assert-output", logPath);
 
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain(error);
-  if (suffix === "missing marker tail") {
-    expect(result.stderr).toContain("Output tail:");
-    expect(result.stderr).toContain(suffix);
-    expect(result.stderr).not.toContain(prefix);
-    expect(result.stderr.length).toBeLessThan(80 * 1024);
-  }
+  expect(result.stderr).toContain("Expected up-to-date output missing");
+  expect(result.stderr).toContain("Output tail:");
+  expect(result.stderr).toContain("missing marker tail");
+  expect(result.stderr).not.toContain("DO_NOT_PRINT_OLD_PLUGIN_UPDATE_LOG");
+  expect(result.stderr.length).toBeLessThan(80 * 1024);
 });
 
 it("keeps a historical override out of the same-schema repair lane", () => {

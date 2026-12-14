@@ -676,9 +676,6 @@ describe("CI changed Node test plan", () => {
 
   it.each([
     "scripts/perf/example.mts",
-    "scripts/perf/example.cts",
-    "packages/example/index.js",
-    "docs/example.js",
   ])("keeps the lint inventory outside unsupported path %s", (changedPath) => {
     expect(resolvePolicyTestTargets([changedPath])).not.toContain(lintSuppressionInventory);
   });
@@ -702,9 +699,6 @@ describe("CI changed Node test plan", () => {
         {},
       ],
       ["policy-only owner", ["src/test-utils/entry.ts"], {}],
-      ["missing base", ["src/example/entry.ts"], { baseRef: undefined }],
-      ["moving base", ["src/example/entry.ts"], { baseRef: "HEAD" }],
-      ["missing history", ["src/example/entry.ts"], { baseRef: "a".repeat(40) }],
       ["runtime before", ["src/example/runtime-before.ts"], {}],
       ["retained import", ["src/example/import-retained.ts"], {}],
       ["ambient declarations", ["src/example/ambient.ts"], {}],

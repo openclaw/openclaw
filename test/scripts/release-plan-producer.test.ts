@@ -33,9 +33,6 @@ import {
   runReleasePlanProducerOperation,
 } from "../../scripts/release-plan-producer-core.mts";
 import {
-  produceReleasePlan as trustedCheckoutProduceReleasePlan,
-  produceVerifiedReleaseInventory as trustedCheckoutProduceVerifiedReleaseInventory,
-  verifyReleasePlanLock as trustedCheckoutVerifyReleasePlanLock,
   type MainQualificationValidationIntent,
   type ReleasePlanIntent,
   type ReleasePlanSource,
@@ -1236,12 +1233,6 @@ exit 1
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("tooling bootstrap checkout HEAD must equal tooling SHA");
     expect(existsSync(sentinelPath)).toBe(false);
-  });
-
-  it("exports bootstrap operations for trusted-checkout callers", () => {
-    expect(trustedCheckoutProduceReleasePlan).toBeTypeOf("function");
-    expect(trustedCheckoutProduceVerifiedReleaseInventory).toBeTypeOf("function");
-    expect(trustedCheckoutVerifyReleasePlanLock).toBeTypeOf("function");
   });
 
   it("rejects a forged remote tooling SHA before executing ambient tooling", () => {

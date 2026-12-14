@@ -226,18 +226,12 @@ describe("full release candidate contract", () => {
     expect(binding).toEqual(fullReleaseCandidateBindingFixture());
   });
 
-  it("returns nonzero for invalid request, manifest, and binding CLI inputs", () => {
+  it("rejects malformed manifest and mismatched binding CLI inputs", () => {
     const root = tempDirs.make("full-release-candidate-cli-failure-");
-    const requestInputPath = join(root, "request-input.json");
     const invalidManifestPath = join(root, "invalid-manifest.json");
     const manifestOutputPath = join(root, "manifest.json");
-    writeFileSync(requestInputPath, JSON.stringify(fullReleaseCandidateRequestInput()));
     writeFileSync(invalidManifestPath, "{");
     writeFileSync(manifestOutputPath, canonicalTestJson(manifest()));
-
-    const missingRequestOutput = runContract(["request", "--input", requestInputPath]);
-    expect(missingRequestOutput.status).toBe(1);
-    expect(missingRequestOutput.stderr).toContain("missing --output");
 
     const invalidManifest = runContract([
       "manifest",

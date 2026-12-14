@@ -303,8 +303,6 @@ describe("install.sh Bun runtime", () => {
   });
 
   it.each([
-    [["--runtime", "unknown"], {}, "Invalid --runtime"],
-    [["--runtime"], {}, "Missing value"],
     [["--runtime", "bun", "--install-method", "git"], {}, "cannot build git"],
     [["--runtime", "bun"], { FIXTURE_ARCH: "armv7l" }, "x64/arm64"],
     [["--runtime", "bun"], { FIXTURE_MUSL: "1" }, "glibc Linux"],

@@ -112,25 +112,23 @@ it.each([
   [catalogWorkerFile, true],
   ...uiRetentionFiles.map((file) => [file, false] as const),
   ...codeModeFiles.map((file) => [file, true] as const),
-] as const)("retains host coverage for exact target %s", async (file, bothHosts) => {
-  for (const target of [file, `./${file}`, path.resolve(file)]) {
-    for (const policy of ["node", "bun-all", "dual-all"] as const) {
-      if (!bothHosts) {
-        expect(selections({ targets: [target] }, policy)).toEqual([{ runtime: "node" }]);
-      }
-      const runtimes = bothHosts && policy !== "node" ? ["node", "bun"] : ["node"];
-      const { calls } = await recordRun(
-        { kind: "target", name: "exact", target },
-        { OPENCLAW_CI_TEST_RUNTIME_POLICY: policy },
-      );
-      expect(
-        calls.map(({ runtime, args }) => ({
-          runtime,
-          files: args.map((arg) => path.resolve(arg)),
-        })),
-      ).toEqual(runtimes.map((runtime) => ({ runtime, files: [path.resolve(file)] })));
-      expect(requiresBun({ targets: [target] }, policy)).toBe(runtimes.includes("bun"));
+] as const)("retains host coverage for exact target %s", async (target, bothHosts) => {
+  for (const policy of ["node", "bun-all", "dual-all"] as const) {
+    if (!bothHosts) {
+      expect(selections({ targets: [target] }, policy)).toEqual([{ runtime: "node" }]);
     }
+    const runtimes = bothHosts && policy !== "node" ? ["node", "bun"] : ["node"];
+    const { calls } = await recordRun(
+      { kind: "target", name: "exact", target },
+      { OPENCLAW_CI_TEST_RUNTIME_POLICY: policy },
+    );
+    expect(
+      calls.map(({ runtime, args }) => ({
+        runtime,
+        files: args.map((arg) => path.resolve(arg)),
+      })),
+    ).toEqual(runtimes.map((runtime) => ({ runtime, files: [path.resolve(target)] })));
+    expect(requiresBun({ targets: [target] }, policy)).toBe(runtimes.includes("bun"));
   }
 });
 

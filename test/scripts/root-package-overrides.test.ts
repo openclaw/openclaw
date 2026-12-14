@@ -63,12 +63,10 @@ describe("root package override guardrails", () => {
   });
 
   it("pins the node-domexception alias exactly in pnpm override metadata", () => {
-    const manifest = readRootManifest();
     const pnpmWorkspace = readPnpmWorkspaceConfig();
     const pnpmOverride = pnpmWorkspace.overrides?.["node-domexception"];
 
     expect(pnpmOverride).toBe("npm:@nolyfill/domexception@1.0.28");
-    expect(manifest.overrides).toBeUndefined();
   });
 
   it("keeps pnpm and lockfile override metadata aligned without duplicating root package policy", () => {

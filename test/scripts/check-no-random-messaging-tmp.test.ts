@@ -2,11 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  findMessagingTmpdirCallLines,
-  main,
-  messagingTmpdirGuardSourceRoots,
-} from "../../scripts/check-no-random-messaging-tmp.mts";
+import { findMessagingTmpdirCallLines, main } from "../../scripts/check-no-random-messaging-tmp.mts";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
 import * as repoRoot from "../../scripts/lib/repo-root.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -42,13 +38,14 @@ describe("check-no-random-messaging-tmp", () => {
 
     const runtimePaths = [
       "src/channels/runtime.ts",
+      "src/media/runtime.ts",
       "extensions/browser/runtime-api.ts",
       "extensions/browser/src/browser/runtime.ts",
     ];
     runtimePaths.forEach(writeSource);
     await main();
     expect(process.exitCode).toBe(1);
-    expect(errorLog).toHaveBeenCalledTimes(5);
+    expect(errorLog).toHaveBeenCalledTimes(6);
     expect(errorLog).toHaveBeenNthCalledWith(
       1,
       "Found os.tmpdir()/tmpdir() usage in messaging/channel runtime sources:",
@@ -89,9 +86,5 @@ describe("check-no-random-messaging-tmp", () => {
     expect(
       findMessagingTmpdirCallLines(source, "file.ts", parser.parseSourceFile("file.ts", source)),
     ).toStrictEqual([]);
-  });
-
-  it("guards src/media against host tmpdir usage", () => {
-    expect(messagingTmpdirGuardSourceRoots).toContain("src/media");
   });
 });

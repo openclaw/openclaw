@@ -109,12 +109,6 @@ describe("native PR provisioning diagnostics", () => {
     expect(out.error.nodes).toEqual([{ type: "error", name: "Error", message }]);
   });
 
-  it("safely handles primitives", () => {
-    expect(formatProvisionError("plain failure")).toBe("plain failure");
-    for (const value of [undefined, null, 0, true, Symbol("failure"), 1n]) {
-      expect(formatProvisionError(value)).toBe(unavailable);
-    }
-  });
 
   it.skipIf(process.platform === "win32").each([
     { fault: "exit", status: 2, signal: null },

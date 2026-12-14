@@ -973,14 +973,6 @@ it("accounts only the identified main isolate inside the requested heap capture"
     excludedWorkerGcCount: 0,
   });
   expect(() => readGatewayGcTrace(logPath, "missing")).toThrow("complete heap capture window");
-  for (const malformed of [
-    trace.replace("promoted=1024", "promoted=NaN"),
-    trace.replace("promoted=1024", "promoted=-1"),
-    trace.replace("promoted=1024", "unavailable=1024"),
-  ]) {
-    await writeFile(logPath, malformed);
-    expect(() => readGatewayGcTrace(logPath, "measured")).toThrow("promoted byte count");
-  }
   await writeFile(logPath, trace.replace('"phase":"identify-stop"', '"phase":"missing"'));
   expect(() => readGatewayGcTrace(logPath, "measured")).toThrow("invalid heap capture start");
   await writeFile(

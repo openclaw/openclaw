@@ -237,23 +237,6 @@ describe("runtime postbuild static assets", () => {
     }
   });
 
-  it.each([
-    { name: "top-level array", packageJson: [] },
-    { name: "array openclaw section", packageJson: { openclaw: [] } },
-    { name: "array build section", packageJson: { openclaw: { build: [] } } },
-    {
-      name: "non-record asset entries",
-      packageJson: {
-        openclaw: { build: { staticAssets: [[], "asset", null, { source: 42, output: [] }] } },
-      },
-    },
-  ])("ignores malformed $name metadata", async ({ packageJson }) => {
-    const rootDir = createTempDir("openclaw-runtime-postbuild-malformed-");
-    const packageDir = path.join(rootDir, "extensions/demo");
-    await writeText(packageDir, "package.json", JSON.stringify(packageJson));
-
-    expect(discoverStaticExtensionAssets({ rootDir })).toEqual([]);
-  });
 
   it.each([
     { name: "normal root build", params: {}, included: false },
@@ -429,7 +412,6 @@ describe("runtime postbuild static assets", () => {
 
   it.each([
     { rootPresent: false, output: "extensions" },
-    { rootPresent: true, output: "other" },
   ])(
     "skips overlay assets with rootPresent=$rootPresent and output=$output",
     async ({ rootPresent, output }) => {

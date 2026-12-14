@@ -114,7 +114,6 @@ function assertArtifact(
 async function gateway(
   tls: ReturnType<typeof createTlsFixture>,
   deviceTokens: string[],
-  prefix = "session",
 ) {
   const requests: Array<Record<string, any>> = [];
   const pollTokens: string[] = [];
@@ -137,7 +136,7 @@ async function gateway(
         response.end(
           JSON.stringify({
             ok: true,
-            sessionToken: `${prefix}-${requests.length}`,
+            sessionToken: `session-${requests.length}`,
             deviceToken: deviceTokens[Math.min(requests.length - 1, deviceTokens.length - 1)],
             nodeId: body.device.id,
             protocol: 4,

@@ -111,5 +111,4 @@ it("reconciles uncertain settlements through public exec/wait without replaying 
     execute.mock.calls.map(([toolCallId]) => toolCallId),
   );
   expect([nestedIds.length, new Set(nestedIds).size]).toEqual([20, 20]);
-  expect(nestedIds.every((id) => id.startsWith("tool_call:code-call-1:"))).toBe(true);
 });

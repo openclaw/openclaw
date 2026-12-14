@@ -42,16 +42,6 @@ function scenario() {
 }
 
 describe("adaptive CI cost model", () => {
-  it("charges setup, audits, overhead, billing rounding and model input", () => {
-    const report = estimateAdaptiveCosts(scenario());
-    expect(report.runnerSeconds.candidate).toBeCloseTo(51.2);
-    expect(report.runnerSeconds.saved).toBeCloseTo(48.8);
-    expect(report.runnerListUsd.candidate).toBeCloseTo(0.0132);
-    expect(report.modelListUsd.candidate).toBeCloseTo(0.00042);
-    expect(report.netListUsdSaved).toBeCloseTo(0.01038);
-    expect(report.modelTokens.inputSaved).toBe(-10_000);
-    expect(report.criticalPathSecondsSaved).toBeNull();
-  });
 
   it("shadow collection adds overhead and realizes no test savings", () => {
     const input = scenario();
@@ -103,7 +93,14 @@ describe("adaptive CI cost model", () => {
         { encoding: "utf8" },
       );
       expect(result.status, result.stderr).toBe(0);
-      expect(JSON.parse(readFileSync(output, "utf8")).runnerSeconds.saved).toBeCloseTo(48.8);
+      const report = JSON.parse(readFileSync(output, "utf8"));
+      expect(report.runnerSeconds.candidate).toBeCloseTo(51.2);
+      expect(report.runnerSeconds.saved).toBeCloseTo(48.8);
+      expect(report.runnerListUsd.candidate).toBeCloseTo(0.0132);
+      expect(report.modelListUsd.candidate).toBeCloseTo(0.00042);
+      expect(report.netListUsdSaved).toBeCloseTo(0.01038);
+      expect(report.modelTokens.inputSaved).toBe(-10_000);
+      expect(report.criticalPathSecondsSaved).toBeNull();
       expect(readFileSync(markdown, "utf8")).toContain("Critical-path latency saved: unknown");
     } finally {
       rmSync(root, { recursive: true, force: true });
