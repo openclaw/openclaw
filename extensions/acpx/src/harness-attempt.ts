@@ -1431,6 +1431,7 @@ export async function runAcpHarnessAttempt(params: {
     let backendError = takeBackendError(true);
     if (
       backendError?.retry &&
+      !approvalFailure &&
       outcome.terminalStatus !== "cancelled" &&
       !promptStop.signal.aborted
     ) {
@@ -1449,7 +1450,7 @@ export async function runAcpHarnessAttempt(params: {
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
     if (backendError) {
       backendFailed = true;
-      throw backendError.error;
+      throw approvalFailure ?? backendError.error;
     }
     if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;

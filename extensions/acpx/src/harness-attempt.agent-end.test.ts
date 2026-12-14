@@ -2551,6 +2551,52 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     10_000,
   );
 
+  it("reports a failed approval instead of retrying a later backend error", async () => {
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      requestApproval: vi.fn(async () => {
+        throw new Error("approval service down");
+      }),
+    };
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: (started: { authoritative: boolean }) => Promise<void> | void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.turn.onPermissionRequest(
+          {
+            sessionId: "native-session-1",
+            inferredKind: "edit",
+            raw: {
+              sessionId: "native-session-1",
+              toolCall: { toolCallId: "tool-1", title: "Write notes.md" },
+              options: [
+                { optionId: "allow", kind: "allow_once", name: "Allow" },
+                { optionId: "reject", kind: "reject_once", name: "Reject" },
+              ],
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: "Checking.\n⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(input, runtime, ["fixture"], "antigravity");
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    expect(result.terminal).toMatchObject({ kind: "failed" });
+    expect((result.terminal as { error: Error }).error.message).toContain("approval service down");
+  });
+
   it("stops during the retry backoff without sending the continue prompt", async () => {
     const abort = new AbortController();
     streamMock.consume.mockImplementation(
