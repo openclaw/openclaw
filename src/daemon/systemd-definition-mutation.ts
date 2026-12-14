@@ -132,7 +132,7 @@ async function readStableFile(
   }
 }
 
-async function readWaitingUnitDropIns(unit: string): Promise<string[]> {
+export async function readWaitingUnitDropIns(unit: string): Promise<string[]> {
   const directory = `${unit}.d`;
   const names = await fs.readdir(directory).catch((error: unknown) => {
     if (isMissingPathError(error)) {

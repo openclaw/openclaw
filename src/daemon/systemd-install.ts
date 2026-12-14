@@ -55,6 +55,7 @@ import {
   systemdInspectionError,
 } from "./systemd-exec.js";
 import {
+  assertSystemdUnitHasNoInstallCompanions,
   assertSystemdUserUnitRuntimeQuiescent,
   uninstallLegacySystemdUnits,
 } from "./systemd-lifecycle.js";
@@ -657,8 +658,13 @@ export async function uninstallSystemdService({
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
   const cleanupLegacy = shouldCleanupLegacySystemdGateway(env);
+  const preservedLegacyUnits: string[] = [];
   if (cleanupLegacy) {
-    await uninstallLegacySystemdUnits({ env, stdout });
+    await uninstallLegacySystemdUnits({
+      env,
+      stdout,
+      onPreservedUnit: (unitName) => preservedLegacyUnits.push(unitName),
+    });
   }
   const installed = await findSystemdGatewayScope(env, "user");
   const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
@@ -686,6 +692,13 @@ export async function uninstallSystemdService({
     await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
     stdout.write(`Systemd service not found at ${unitPath}\n`);
     return;
+  }
+  if (preservedLegacyUnits.length > 0) {
+    await assertSystemdUnitHasNoInstallCompanions(
+      env,
+      { scope: "user", unitName, unitPath },
+      preservedLegacyUnits,
+    );
   }
   await disableSystemdUserUnitForRemoval(env, unitName);
 
