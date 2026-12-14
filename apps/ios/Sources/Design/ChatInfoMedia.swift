@@ -247,7 +247,7 @@ struct ChatInfoMediaButton: View {
         Button(action: self.open) {
             ChatInfoMediaTile(
                 symbol: ChatInfoMedia.symbol(for: self.item),
-                name: self.item.title,
+                name: self.item.type == "image" ? nil : self.item.title,
                 isImage: supported && self.item.type == "image",
                 stripVisible: self.stripVisible,
                 cached: ChatInfoThumbnails.image(for: key))
@@ -335,7 +335,7 @@ enum ChatInfoThumbnails {
 
 private struct ChatInfoMediaTile: View {
     let symbol: String
-    let name: String
+    let name: String?
     let isImage: Bool
     let stripVisible: Bool
     let cached: UIImage?
@@ -350,14 +350,14 @@ private struct ChatInfoMediaTile: View {
             .overlay {
                 if let image = shown {
                     Image(uiImage: image).resizable().scaledToFill().accessibilityHidden(true)
-                } else if self.isImage {
-                    Image(systemName: self.symbol).font(.title3).foregroundStyle(OpenClawBrand.textSecondary)
-                } else {
+                } else if let name = self.name {
                     VStack(spacing: 5) {
                         Image(systemName: self.symbol).font(.title3)
-                        Text(verbatim: self.name).font(OpenClawType.caption2).lineLimit(1).truncationMode(.middle)
+                        Text(verbatim: name).font(OpenClawType.caption2).lineLimit(1).truncationMode(.middle)
                     }
                     .foregroundStyle(OpenClawBrand.textSecondary).padding(.horizontal, 7).accessibilityHidden(true)
+                } else {
+                    Image(systemName: self.symbol).font(.title3).foregroundStyle(OpenClawBrand.textSecondary)
                 }
             }
             .clipped()
