@@ -644,7 +644,15 @@ describe("image tool implicit imageModel config", () => {
   it("uses the default model when the catalog lists image input", async () => {
     vi.stubEnv("OPENAI_API_KEY", "openai-test");
     await withTempAgentDir(async (agentDir) => {
-      const execute = (input: Array<"text" | "image">, failures = 0) =>
+      const catalogWith = (input: Array<"text" | "image">) => ({
+        entries: [{ provider: "openai", id: "gpt-5.4", name: "gpt-5.4", input }],
+        routeVariants: [],
+      });
+      const execute = (
+        input: Array<"text" | "image">,
+        failures = 0,
+        admitted?: Array<"text" | "image">,
+      ) =>
         executeImplicitImageTool(
           {
             config: openAiPrimaryCfg,
@@ -656,10 +664,15 @@ describe("image tool implicit imageModel config", () => {
                 metadataSnapshot: createEmptyPluginMetadataSnapshot(),
                 createStores: () => expect.fail("Image model selection must not acquire stores"),
               }),
-              modelCatalog: {
-                entries: [{ provider: "openai", id: "gpt-5.4", name: "gpt-5.4", input }],
-                routeVariants: [],
-              },
+              modelCatalog: catalogWith(input),
+              ...(admitted
+                ? {
+                    capturedModelCatalog: {
+                      admitted: catalogWith(admitted),
+                      published: catalogWith(input),
+                    },
+                  }
+                : {}),
             },
           },
           failures,
@@ -671,6 +684,9 @@ describe("image tool implicit imageModel config", () => {
         "openai/gpt-5.4-mini",
       ]);
       expect((await execute(["text"])).requests).toEqual(["openai/gpt-5.4-mini"]);
+      expect((await execute(["text", "image"], 0, ["text"])).requests).toEqual([
+        "openai/gpt-5.4-mini",
+      ]);
     });
   });
 

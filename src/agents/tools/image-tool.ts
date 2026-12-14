@@ -23,6 +23,7 @@ import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
 import { findModelInCatalog, modelSupportsVision } from "../model-catalog-lookup.js";
+import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
@@ -164,8 +165,9 @@ function resolveImageModelConfigForTool(params: {
   };
 
   const catalog =
-    params.preparedModelRuntime?.readFullModelCatalog?.() ??
-    params.preparedModelRuntime?.modelCatalog;
+    params.preparedModelRuntime &&
+    (readCapturedPreparedModelRuntimeCatalog(params.preparedModelRuntime) ??
+      params.preparedModelRuntime.modelCatalog);
   const primaryVisionModelId =
     primary &&
     !isMinimaxVlmProvider(primary.provider) &&
@@ -189,7 +191,7 @@ function resolveImageModelConfigForTool(params: {
           capability: "image",
           includeConfiguredImageModels: !isMinimaxVlmProvider(primary.provider),
         });
-  const resolvePrimaryCandidate = (modelId: string, configuredRef?: string) =>
+  const resolvePrimaryCandidate = (modelId: string, configuredRef?: string | null) =>
     primary?.provider === "openai"
       ? resolveImplicitOpenAiImageCandidate(modelId)
       : (configuredRef ?? `${primary?.provider}/${modelId}`);
