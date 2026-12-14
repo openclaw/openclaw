@@ -8,7 +8,6 @@ type SqliteWorkerFault = { match: RegExp } & (
   | { exitOnMatch: number }
 );
 
-/** Register before fixture setup so retained workers inherit the disabled fault controls. */
 export function useSqliteWorkerFault(rules: readonly SqliteWorkerFault[]) {
   const enabled = new Int32Array(
     new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * rules.length),

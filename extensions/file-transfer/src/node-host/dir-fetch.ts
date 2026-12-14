@@ -48,7 +48,6 @@ async function listTreeEntries(
       code: "CANONICAL_PATH_CHANGED",
     });
   }
-  // Root.walk is core-only; plugins enumerate through the rooted list contract.
   async function visit(relativeDir: string): Promise<boolean> {
     const entries = await rootHandle.list(relativeDir, { withFileTypes: true });
     for (const entry of entries.toSorted(
@@ -118,7 +117,6 @@ export async function handleDirFetch(params: DirFetchParams) {
     preflightEntries = entries;
   }
 
-  // Preflight must build the capped archive so approval cannot accept an oversized tree.
   const tarBuffer = await createTarArchive(
     canonical,
     canonical,
@@ -143,8 +141,6 @@ export async function handleDirFetch(params: DirFetchParams) {
     return failure("CANONICAL_PATH_CHANGED", "resolved path differs from the authorized target");
   }
   if (tarBuffer === "ERROR") {
-    // Preflight preserves filesystem error classification after a tar race;
-    // actual fetch reports the archive failure without another path lookup.
     if (preflightOnly) {
       const currentDirectory = await statRequiredDirectory(canonical, classifyFsError);
       if (!currentDirectory.ok) {

@@ -1,6 +1,3 @@
-/**
- * Contract suite for bundled web search provider registration and runtime behavior.
- */
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   getPluginRegistrationContracts,
@@ -23,8 +20,6 @@ export function describeWebSearchProviderContracts(pluginId: string) {
 
   describe(`${pluginId} web search provider contract registry load`, () => {
     beforeAll(() => {
-      // Public-artifact loading is suite setup shared by every provider
-      // assertion; keep its cold module cost out of an arbitrary first test.
       resolveProviders();
     });
 

@@ -20,7 +20,6 @@ type PluginReceiptFile = {
   content?: PluginSourceContent;
 };
 
-/** Reuse the initial raw-byte receipt only when its complete ordered inputs still match. */
 export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt) {
   const events: Array<string | PluginReceiptFile> = [];
   let finished: PluginGenerationReceipt | undefined;
@@ -135,13 +134,10 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
             if (typeof event === "string") {
               receipt?.update(event);
             } else if (receipt || !event.content || !event.native) {
-              // Copied facts supply bytes, not pathname admission. Recheck ordinary
-              // destinations even on a receipt hit; misses also replay native raw bytes.
               readContent(event, receipt, event.content, openFile);
             }
           }
         }
-        // Release pinned roots before the asynchronous host yields to foreground work.
         yield;
       }
       finished = {

@@ -12,10 +12,10 @@ import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatFollowUpMode, ChatSendShortcut } from "../../../app/settings.ts";
 import type { SessionProgressCardRefreshAction } from "../../../components/session-progress-card.ts";
 import type {
-  ChatGoalAction,
+  ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalDraftMode,
-  ChatGoalRecovery,
+  ChatGoalPending,
   ChatQueueItem,
   ChatQueueDisplayItem,
   ChatReplyTarget,
@@ -35,7 +35,7 @@ import type { ChatRunStartupStatus } from "../chat-run-startup.ts";
 import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
-import type { ChatInputHistoryKeyInput, ChatInputHistoryKeyResult } from "../input-history.ts";
+import type { ChatInputHistoryKeyInput } from "../input-history.ts";
 import type { ChatRunError, ChatRunUiStatus } from "../run-lifecycle.ts";
 import type { CompactionStatus, FallbackStatus } from "../tool-stream-contract.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
@@ -47,7 +47,7 @@ import type {
   HumanMentionMenu,
 } from "./chat-composer-mention-menu-state.ts";
 import type { ChatComposerCapabilityMenuSource } from "./chat-composer-plus-menu.types.ts";
-import type { SkillMenu } from "./chat-composer-skill-menu-state.ts";
+import type { SkillMenu, SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 import type { SlashMenu } from "./chat-composer-slash-menu-state.ts";
 import type { ChatPermissionPickerProps } from "./chat-permission-picker.tsx";
 import type { createReplyPreviewResolver } from "./chat-reply-preview.ts";
@@ -63,13 +63,11 @@ type ChatQueuedEditProps = {
   onCancel: () => void;
 };
 
-/** Destinations and owner facts not already carried by ChatProps. */
 type ChatMobileActivities = {
   onOpenSubagents?: NonNullable<ChatActivityPillsProps["subagents"]>["onOpen"];
   goal?: Pick<NonNullable<ChatActivityPillsProps["goal"]>, "executionConfirmed" | "onOpen">;
   onOpenProgress?: NonNullable<ChatActivityPillsProps["progress"]>["onOpen"];
   onOpenPullRequest?: NonNullable<ChatActivityPillsProps["pullRequests"]>["onOpen"];
-  /** Eligibility is decided by the publication owner, including retained outcomes. */
   publication?: {
     eligible: boolean;
     onOpen: NonNullable<ChatActivityPillsProps["publication"]>["onOpen"];
@@ -87,9 +85,7 @@ export type ChatComposerDisabledBanner = {
   busy?: boolean;
   busyLabel?: string;
   disabledReason?: string;
-  /** Cached presentation retains its appearance until live mutation authority arrives. */
   actionPending?: boolean;
-  /** Existing pane run action, relocated into the desktop subagent notice. */
   stop?: { onAbort: () => void };
 } & ({ actionLabel: string; onAction: () => void } | { actionLabel?: never; onAction?: never });
 
@@ -119,17 +115,12 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onComposerShellRef?: (element: HTMLElement) => void | (() => void);
   onComposerFloatRef?: (element: HTMLElement) => void | (() => void);
   onActivityPillsLayout?: ChatActivityPillsProps["onLayout"];
-  /** Native merged chrome, supplied by the pane owner; never inferred from pane width. */
   mobileComposer?: boolean;
-  /** Observed keyboard visibility from the shell viewport owner, when available. */
   mobileKeyboardVisible?: boolean;
-  /** Presentation fact only. The host owns dock suspension and viewport recovery. */
   onComposerEditingChange?: (editing: boolean) => void;
   mobileActivities?: ChatMobileActivities;
-  /** Prepared by ChatComposerView from native facts and real destinations. */
   mobileActivityPills?: ChatActivityPillsProps;
   mobileApprovalContent?: JSX.Element;
-  /** Provisional/deleted previews must not mount session-scoped extension controllers. */
   sessionAdmitted?: boolean;
   connected: boolean;
   offline?: boolean;
@@ -140,9 +131,9 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   submitPending?: boolean;
   disabledReason: string | null;
   disabledReasonTone?: "info" | "danger";
-  /** Optional route that resolves the disabled reason, shown beside it. */
   disabledReasonAction?: { label: string; href: string; onNavigate: () => void };
   disabledReasonBusy?: boolean;
+  disabledReasonExpandable?: boolean;
   disabledBanner?: ChatComposerDisabledBanner;
   runError?: ChatRunError | null;
   sending: boolean;
@@ -155,9 +146,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   readingHistory?: boolean;
   onProgressManipulate?: () => void;
   runId?: string | null;
-  /** The pane scopes Gateway questions to this conversation and its direct child sessions. */
   gatewayQuestionPrompts?: readonly QuestionPrompt[];
-  /** Asking child session display names, keyed by question id. */
   gatewayQuestionSources?: ReadonlyMap<string, string>;
   stream: string | null;
   queue: ChatQueueItem[];
@@ -171,15 +160,12 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   mentions?: readonly HumanMention[];
   getMentions?: () => readonly HumanMention[];
   mentionDirectory?: HumanMentionDirectory;
-  /** Register the mounted native composer operation; return its parent-owned release. */
   registerHumanMentionAccess?: (access: HumanMentionAccess) => () => void;
   mentionsUnsupported?: boolean;
   modelCatalog: readonly ModelCatalogEntry[];
   modelSwitching: boolean;
   sessions: SessionsListResult | null;
-  /** The pane resolves aliases and agent ownership; absence must not reuse an unowned row. */
   selectedSession?: GatewaySessionRow;
-  /** Owners pass the same Incognito decision as the header; the edge turns dashed. */
   incognito?: boolean;
   contextUsage?: ChatSessionStateSnapshot["contextUsage"];
   toolOverrides?: SessionToolOverrides;
@@ -187,7 +173,6 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   providerUsage?: ProviderUsageDisplayProps;
   contextGateway?: ApplicationGateway;
   onOpenContext?: () => void;
-  /** Present only when this viewer may compact the session; the context popover offers it. */
   onCompact?: () => void | Promise<unknown>;
   compactionStatus?: CompactionStatus | null;
   runActive?: boolean;
@@ -198,7 +183,6 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   attachmentReadRevision?: number;
   getPendingAttachmentReads?: () => number;
   replyTarget?: ChatReplyTarget | null;
-  /** Thread facts that name a reply target's author, as its transcript line does. */
   userId?: ReplyAuthorProps["userId"];
   userName?: ReplyAuthorProps["userName"];
   assistantAvatar?: ReplyAuthorProps["assistantAvatar"];
@@ -207,11 +191,10 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   senderAgentAvatars?: ReplyAuthorProps["senderAgentAvatars"];
   mediaReadAllowed?: boolean;
   gatewayClient?: GatewayBrowserClient | null;
+  dictationRecovery?: import("../composer-dictation-recovery.ts").ComposerDictationRecoveryTarget;
   chatMessageMaxWidth?: string | null;
   onComposerWidthChange?: (value: string | undefined) => void;
-  composerHoldToRecord?: boolean;
   realtimeTalkInputDeviceId?: string;
-  onComposerHoldToRecordChange?: (enabled: boolean) => void;
   onOpenTalkSettings?: () => void;
   onOpenDictationSettings?: () => void;
   onTypingChange?: (typing: boolean, preview?: string, cursor?: number) => void;
@@ -219,8 +202,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
     component: typeof ChatPaneModelControl;
   };
   footerContent?: JSX.Element;
-  /** False while the pane is retained but hidden; plugin composer actions retire then. */
-  pluginActionsPresented?: boolean;
+  composerPresented?: boolean;
   composerRecovery?:
     | (Parameters<typeof PaneOutboxRecovery>[0] & {
         component: typeof PaneOutboxRecovery;
@@ -229,8 +211,9 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   notices?: JSX.Element;
   permissionPicker?: ChatPermissionPickerProps;
   onDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
-  onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => ChatInputHistoryKeyResult;
+  onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
   onSlashIntent?: () => void | Promise<void>;
+  getSkillCommands?: SkillMenuHost["getSkillCommands"];
   onSlashCommand?: (command: string) => void;
   onSend: (
     followUpModeOverride?: ChatFollowUpMode,
@@ -243,21 +226,21 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onDismissRealtimeTalkInputNotice?: () => void;
   onUseSystemDefaultMicrophone?: () => Promise<void>;
   onAbort?: () => void;
+  onCancelScheduledRetry?: () => void;
   onQueueRemove: (id: string) => void;
   onQueueCopy?: (id: string) => void;
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
   onQueueMove?: (id: string, targetId: string) => void;
-  /** Stop parked the queue; automatic sends wait for Resume. */
   queuePaused?: boolean;
   onQueueResume?: () => void;
   onQueueClear?: () => void;
   displayQueue?: ChatQueueDisplayItem[];
   queuedEdit?: ChatQueuedEditProps;
   onClearReply?: () => void;
-  goalRecovery?: ChatGoalRecovery;
+  goalPending?: ChatGoalPending;
   goalResumeBusy?: boolean;
-  onGoalAction?: (goalId: string, action: ChatGoalAction) => void;
+  onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;
   goalDraftMode?: ChatGoalDraftMode | null;
   onGoalDraftModeChange?: (mode: ChatGoalDraftMode | null) => void;
@@ -280,6 +263,7 @@ export type ChatComposerState = {
   goalPending: Signal<ChatGoalDraftMode | null>;
   composerComposing: boolean;
   editRevision: number;
+  pendingRecallRevision: number | null;
   mentionMenu: HumanMentionMenu;
   emojiMenu: ComposerEmojiMenu;
   mentionInput?: HumanMentionInput;
@@ -297,19 +281,14 @@ export type ChatComposerState = {
   composerTextarea: HTMLTextAreaElement | null;
   composerContext: HTMLElement | null;
   microphonePicker: ComposerMicrophoneOwner | null;
-  // Stable refs keep layout observers attached across frame updates.
   composerInputRef: ((element?: Element) => void) | null;
   textareaRef: ((element?: Element) => void) | null;
-  // The mounted composer's Escape stop policy, for Escape pressed outside the composer.
   stopRunFromEscape: (() => boolean) | null;
-  // The mounted composer's send, as Enter; false when it cannot send now.
   sendDraft: (() => boolean) | null;
   dictation: ComposerDictationOwner | null;
   composerDraftScope: { key: string } | null;
   dictationSelection: { start: number; end: number; value: string } | null;
-  /** Plugin composer tasks and proposals; null until the first plugin composer action loads it. */
   tasks: Accessor<ComposerTasks | null>;
   loadTasks: () => Promise<ComposerTasks>;
-  /** Mounted built-in composers; a replacement composer mounts none and so cannot run tasks. */
   taskPresenters: number;
 };

@@ -1,8 +1,3 @@
-/**
- * Local-model lean tool filtering.
- * Removes high-latency or channel-dependent tools for local models while
- * preserving explicitly required delivery tools.
- */
 import { messageToolOwnsVisibleReply } from "../auto-reply/source-reply-delivery-mode.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
@@ -34,7 +29,6 @@ function resolvePreservedLocalModelLeanToolNames(names?: Iterable<string>) {
   });
 }
 
-/** Resolves tool names that must survive local-model lean filtering. */
 export function resolveLocalModelLeanPreserveToolNames(params?: {
   toolNames?: Iterable<string>;
   forceMessageTool?: boolean;
@@ -47,8 +41,6 @@ export function resolveLocalModelLeanPreserveToolNames(params?: {
   return [...new Set(names)];
 }
 
-// Agent id may arrive explicitly, through the session key, or via config default.
-// Resolve once so default/agent experimental flags use the same scope.
 function resolveLocalModelLeanAgentId(params: {
   config?: OpenClawConfig;
   agentId?: string;
@@ -68,7 +60,6 @@ function resolveLocalModelLeanAgentId(params: {
   );
 }
 
-/** Returns true when local-model lean mode is enabled for the selected agent. */
 export function isLocalModelLeanEnabled(params: {
   config?: OpenClawConfig;
   agentId?: string;
@@ -83,7 +74,6 @@ export function isLocalModelLeanEnabled(params: {
   return resolvedExperimental?.localModelLean ?? false;
 }
 
-/** Filters tools for local-model lean mode while preserving required delivery tools. */
 export function filterLocalModelLeanTools(params: {
   tools: AnyAgentTool[];
   config?: OpenClawConfig;

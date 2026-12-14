@@ -467,13 +467,24 @@ runs:
       shell: bash
       env:
         PRESET: ${{ inputs.vitest-worker-preset }}
-        PREFIX: ${{ github.repository }}-vitest-workers-v2-protected-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.setup-node.outputs.resolved-version }}
+        PREFIX: ${{ github.repository }}-vitest-workers-v3-protected-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.setup-node.outputs.resolved-version }}
       run: |
+        set -euo pipefail
+        # Different generator inputs cannot pass the worker owner's validation.
+        generation="$(node -e '
+          const { createHash } = require("node:crypto");
+          const { readFileSync } = require("node:fs");
+          const hash = createHash("sha256");
+          for (const file of ["package.json", "pnpm-lock.yaml"]) {
+            hash.update(createHash("sha256").update(readFileSync(file)).digest());
+          }
+          process.stdout.write(hash.digest("hex"));
+        ')"
         case "$PRESET" in
           runtime|tooling) slot="run-cache-$PRESET-0" ;;
           *) PRESET=full; slot=run-cache-0 ;;
         esac
-        echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
+        echo "prefix=$PREFIX-$generation" >> "$GITHUB_OUTPUT"
         echo "preset=$PRESET" >> "$GITHUB_OUTPUT"
         echo "path=.artifacts/vitest-worker-cache/$slot" >> "$GITHUB_OUTPUT"
 

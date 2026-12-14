@@ -13,7 +13,6 @@ import type { CodexAppServerStartOptions } from "./app-server/config.js";
 import { isJsonObject, type JsonValue } from "./app-server/protocol.js";
 import * as shared from "./app-server/shared-client.js";
 import { createCodexWebSearchProvider } from "./web-search-provider.js";
-// Loads the provider's lazy runtime at collection, outside the first test's deadline.
 import "./web-search-provider.runtime.js";
 
 afterEach(() => vi.restoreAllMocks());

@@ -219,7 +219,6 @@ describe("Template Add CLI state ownership", () => {
       { packageName: "@acme/demo", latestVersion: "1.2.3" },
     ];
     await fixture.startOwner();
-    // The exact scoped name wins over another publisher's unscoped package.
     await runTemplatesAddCommand("@acme/demo", { json: true });
 
     entries = [{ packageName: "demo", ownerHandle: "acme", latestVersion: "1.2.3" }];

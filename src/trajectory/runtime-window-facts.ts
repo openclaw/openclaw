@@ -5,7 +5,6 @@ import {
 import type { AgentDatabaseExecutionFileIdentity } from "../state/openclaw-agent-execution-contract.js";
 import type { TrajectoryRuntimeWindowFacts } from "./runtime-store.contract.js";
 
-// Bound idle facts per physical owner without evicting concurrent sessions on every append.
 const MAX_RETAINED_WINDOWS = 64;
 let windows = new WeakMap<
   AgentDatabaseExecutionFileIdentity,
@@ -17,8 +16,6 @@ sessionChanges.subscribeFacts((change) => {
     return;
   }
   if ("sessionKey" in change && !change.factsInvalidated) {
-    // Transcript and metadata receipts do not remove trajectory rows. Reclamation
-    // publishes removal or unknown row facts before releasing the writer FIFO.
     if (!change.facts || change.scope === "transcript") {
       return;
     }
@@ -35,7 +32,6 @@ sessionChanges.subscribeFacts((change) => {
   windows = new WeakMap();
 });
 
-/** Consume before awaiting a write; an unknown append outcome must leave the next read cold. */
 export function takeTrajectoryRuntimeWindowFacts(
   identity: AgentDatabaseExecutionFileIdentity,
   sessionId: string,

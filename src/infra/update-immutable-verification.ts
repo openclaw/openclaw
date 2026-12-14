@@ -62,7 +62,6 @@ export type ImmutableGatewayObservation = {
   verification?: ImmutableGatewayVerification;
 };
 
-/** Read-only settlement: the caller owns publication, rollback, and the durable receipt. */
 export async function waitForImmutableGateway(params: {
   descriptor: ImmutableInstallDescriptor;
   generation: Pick<ImmutablePreparedGeneration, "path" | "sha">;
@@ -271,7 +270,6 @@ export async function waitForImmutableGateway(params: {
       };
     });
   } catch (error) {
-    // The process scope settles aborted native reads before a caller may consider rollback.
     await deadline.cleanup;
     params.assertCurrent();
     if (hasCommandProcessCleanupError(error) || deadline.cleanupStatus === "unknown") {

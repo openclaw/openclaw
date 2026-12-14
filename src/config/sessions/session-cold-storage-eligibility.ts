@@ -9,20 +9,16 @@ import { readLegacyCompactionHistory } from "./legacy-compaction-history.js";
 import { parseCanonicalSqliteSessionEntry } from "./session-entry-json.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/**
- * Cold storage preserves logical owners; only activity and explicit cross-generation references
- * (previous session, compaction checkpoints) protect bytes.
- */
-export function readSessionColdStorageProtection(
+export function readSessionColdNodeProtection(
   database: { db: EngineConnection },
   beforeMs: number,
   liveSessionKeys: ReadonlySet<string>,
   sessionIds?: readonly string[],
-): Set<string> {
+  assertCurrent?: () => void,
+) {
   const db = getNodeSqliteKysely<DB>(database.db);
   const protectedIds = new Set<string>();
   const busyKeys = new Set(liveSessionKeys);
-  // Keep only protection facts, not a second store-wide array of serialized metadata.
   for (const row of iterateSqliteQuerySync(
     database.db,
     db
@@ -52,6 +48,7 @@ export function readSessionColdStorageProtection(
         ),
       ),
   )) {
+    assertCurrent?.();
     const entry: InternalSessionEntry | undefined =
       parseCanonicalSqliteSessionEntry(row) ?? undefined;
     if (!entry || entry.resumeAfterRestart) {
@@ -68,10 +65,7 @@ export function readSessionColdStorageProtection(
     if (entry.previousSessionId) {
       protectedIds.add(entry.previousSessionId);
     }
-    // Usage-family IDs are accounting lineage, not navigation: usage reads cold transcripts, and
-    // protecting the family pins every past run of a rotating (cron) session in SQLite forever.
     for (const checkpoint of readLegacyCompactionHistory(entry)) {
-      // A self-reference is not cross-generation; the current window stays governed by activity.
       for (const id of [
         checkpoint.sessionId,
         checkpoint.preCompaction.sessionId,
@@ -83,6 +77,24 @@ export function readSessionColdStorageProtection(
       }
     }
   }
+  return { protectedIds, busyKeys };
+}
+
+export function readSessionColdStorageProtection(
+  database: { db: EngineConnection },
+  beforeMs: number,
+  liveSessionKeys: ReadonlySet<string>,
+  sessionIds?: readonly string[],
+  assertCurrent?: () => void,
+): Set<string> {
+  const db = getNodeSqliteKysely<DB>(database.db);
+  const { protectedIds, busyKeys } = readSessionColdNodeProtection(
+    database,
+    beforeMs,
+    liveSessionKeys,
+    sessionIds,
+    assertCurrent,
+  );
   for (const row of iterateSqliteQuerySync(
     database.db,
     db
@@ -91,7 +103,6 @@ export function readSessionColdStorageProtection(
       .$if(sessionIds !== undefined, (query) =>
         query.where("session_id", "in", sqliteStringSet(sessionIds!)),
       )
-      // Live work, a graceful resume marker, and unreadable nodes protect the exact key.
       .where((eb) =>
         eb.or([
           ...(busyKeys.size > 0 ? [eb("session_key", "in", sqliteStringSet([...busyKeys]))] : []),
@@ -100,6 +111,7 @@ export function readSessionColdStorageProtection(
         ]),
       ),
   )) {
+    assertCurrent?.();
     protectedIds.add(row.session_id);
   }
 

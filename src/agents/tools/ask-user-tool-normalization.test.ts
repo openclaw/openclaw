@@ -9,6 +9,23 @@ const withQuestion = (overrides: Partial<typeof question>) => ({
   questions: [{ ...question, ...overrides }],
 });
 
+it("accepts question and manual-step text longer than 140 characters without truncation", () => {
+  const text = `Which of these documented deployment approaches should we use? ${"Additional decision context. ".repeat(8)}[Details](https://example.test/docs)`;
+  expect(normalizeAskUserParams(withQuestion({ question: text })).questions[0]?.question).toBe(
+    text,
+  );
+  const action = {
+    reason: "The external browser still requires a manual sign-in. ".repeat(4).trim(),
+    instructions: "Complete the supported sign-in step in the existing browser. ".repeat(8).trim(),
+    url: "https://example.test/sign-in",
+  };
+  const result = normalizeAskUserParams({ requiredAction: action });
+  expect(result.requiredAction).toBe(true);
+  expect(result.questions[0]?.question).toBe(
+    `${action.reason}\n\n${action.instructions}\n\n${action.url}`,
+  );
+});
+
 it("normalizes headers, forces free text, and clamps timeout", () => {
   const normalized = normalizeAskUserParams({ ...validArgs, timeoutSeconds: 5 });
 
@@ -30,13 +47,16 @@ it("normalizes headers, forces free text, and clamps timeout", () => {
   expect(normalized.questions[0]).not.toHaveProperty("isSecret");
 });
 
-it("repeats the structured-choice contract in the model-visible schema", () => {
-  const schema = JSON.stringify(AskUserToolSchema);
-
-  expect(schema).toContain("Put all selectable choices in options");
-  expect(schema).toContain("Every selectable choice");
-  expect(schema).toContain("True only when the user may choose several options at once");
-  expect(schema).toContain("Never Goal Resume, an idle-session control");
+it("explains selectable choices and automatic free text in the model-visible schema", () => {
+  const { questions, requiredAction } = AskUserToolSchema.properties;
+  expect(questions).toHaveProperty("description", expect.stringContaining("one question"));
+  expect(requiredAction).toHaveProperty(
+    "description",
+    expect.stringContaining("Verify the result"),
+  );
+  const options = questions.items.properties.options;
+  expect(options).toHaveProperty("description", expect.stringContaining("(Recommended)"));
+  expect(options).toHaveProperty("description", expect.stringContaining("Free-text answers"));
 });
 
 it.each([

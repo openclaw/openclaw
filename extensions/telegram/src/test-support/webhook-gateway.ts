@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createEmptyPluginRegistry,
   setActivePluginRegistry,
@@ -10,7 +11,9 @@ import { vi } from "vitest";
 import * as ingressFactory from "../telegram-ingress-drain-factory.js";
 
 type StartWebhook = typeof import("../webhook.js").startTelegramWebhook;
-type StartWebhookOptions = Omit<Parameters<StartWebhook>[0], "token" | "abortSignal">;
+type StartWebhookParams = Omit<Parameters<StartWebhook>[0], "buildContext"> &
+  Partial<Pick<Parameters<StartWebhook>[0], "buildContext">>;
+type StartWebhookOptions = Omit<StartWebhookParams, "token" | "abortSignal">;
 type Ingress = ReturnType<typeof ingressFactory.createTelegramTransportIngressMonitor>;
 type WebhookContext = { server: Server; port: number; ingress: Ingress; stop: () => Promise<void> };
 
@@ -45,8 +48,9 @@ export function createTelegramWebhookTestGateway(options: {
       res.writeHead(404).end();
     }
   });
-  const startWebhook = async (params: Parameters<StartWebhook>[0]) => ({
+  const startWebhook = async (params: StartWebhookParams) => ({
     ...(await production({
+      buildContext: buildChannelInboundEventContext,
       ...params,
       publicUrl:
         params.publicUrl ?? webhookUrl(getServerPort(server), params.path ?? "/telegram-webhook"),

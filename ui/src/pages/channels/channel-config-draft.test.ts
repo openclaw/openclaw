@@ -147,7 +147,6 @@ describe("channel edits over references", () => {
     ).toEqual(edits);
     for (const [saved, editPath] of [
       [snapshot("${TELEGRAM_TOKEN}"), token],
-      // A template is redacted like plaintext; the Gateway withholds the file's text.
       [snapshot(REDACTED, null), token],
       [snapshot({ $include: "./token.json5" }), token],
       [snapshot(REDACTED), secretRefId],
@@ -182,7 +181,6 @@ describe("channel edits of whole lists containing secrets", () => {
   });
   const state = { configSnapshot: snapshot("{}") };
   it("keeps a secret emptied inside a list row the form sends whole", () => {
-    // Typing over row b's token and clearing it sends the list without that token.
     const emptied = [{ name: "a", token: REDACTED }, { name: "b" }];
     const unguarded = buildChannelConfigPatch({
       base,
@@ -205,7 +203,6 @@ describe("channel edits of whole lists containing secrets", () => {
     expect(keptChannelEdits(state, "telegram", root, [{ path: listPath, value: renamed }])).toEqual(
       [{ path: listPath, value: preserved }],
     );
-    // Removing a row still removes it.
     const removed = { path: listPath, value: [{ name: "a", token: REDACTED }] };
     expect(keptChannelEdits(state, "telegram", root, [removed])).toEqual([removed]);
   });
@@ -217,7 +214,6 @@ describe("channel edits of whole lists containing secrets", () => {
     ];
     const edit = { path: listPath, value: typed };
     expect(keptChannelEdits(state, "telegram", root, [edit])).toEqual([edit]);
-    // A template is redacted like plaintext; the Gateway then withholds the file's text.
     expect(keptChannelEdits({ configSnapshot: snapshot(null) }, "telegram", root, [edit])).toEqual(
       [],
     );
@@ -226,19 +222,16 @@ describe("channel edits of whole lists containing secrets", () => {
 
 describe("channel config draft against a file that changed elsewhere", () => {
   const saved = (telegram: Record<string, unknown>) => ({ channels: { telegram } });
-  // What the draft was made against.
   const before = saved({
     allowFrom: ["111", "222"],
     dmPolicy: "allowlist",
     groups: { "-1001": { requireMention: true } },
   });
-  // Another client, while the draft waited: adds "333", disables DMs, adds group -1003.
   const elsewhere = saved({
     allowFrom: ["111", "222", "333"],
     dmPolicy: "disabled",
     groups: { "-1001": { requireMention: true }, "-1003": { requireMention: true } },
   });
-  // The draft: removes "222", sets pairing, adds group -1002.
   const draft: ChannelConfigEdit[] = [
     { path: path("allowFrom"), value: ["111"] },
     { path: path("dmPolicy"), value: "pairing" },

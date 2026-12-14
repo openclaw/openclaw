@@ -7,6 +7,7 @@ import type { ProgressCardStore } from "../../session-cards/progress-card-store.
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { progressCardStore } from "../progress-card-store.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { progressCardHandlers } from "./progress-card.js";
 import { expectRpcResult } from "./rpc-response.test-support.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
@@ -25,14 +26,15 @@ function createHarness() {
   const broadcast = vi.fn();
   const invoke = async (
     operation: "get" | "put",
-    params: Record<string, unknown> = {},
+    params: Record<string, unknown>,
     respond = vi.fn<RespondFn>(),
   ) => {
     const getSpy = vi.spyOn(progressCardStore, "get").mockImplementation(get);
     const putSpy = vi.spyOn(progressCardStore, "put").mockImplementation(put);
     return withRestoredMocks([getSpy, putSpy], async () => {
-      await progressCardHandlers[`progressCard.${operation}`]!({
-        params: { sessionKey: defaultSessionKey, ...params },
+      const method = `progressCard.${operation}`;
+      await progressCardHandlers[method]!({
+        ...gatewayHandlerRequest(method, { sessionKey: defaultSessionKey, ...params }),
         respond,
         context: {
           broadcast,

@@ -13,6 +13,7 @@ type BlockingField = {
   inputId: string;
 };
 const CRON_FIELD_LABEL_KEYS: Record<CronFieldKey, string> = {
+  recentChatSource: "cron.form.recentChatSource",
   name: "cron.form.fieldName",
   eventServer: "cron.events.server",
   eventName: "cron.events.name",
@@ -72,7 +73,6 @@ export function focusFormField(props: string) {
   if (!(el instanceof HTMLElement)) {
     return;
   }
-  // Advanced fields cannot be scrolled to or focused while their disclosure is closed.
   const details = el.closest("details");
   if (details) {
     details.open = true;
@@ -80,7 +80,6 @@ export function focusFormField(props: string) {
   el.scrollIntoView?.({ block: "center", behavior: resolveScrollBehavior() });
   el.focus();
 }
-// A real label keeps the required marker in the control's accessible name.
 export function FieldRow(props: {
   label: string;
   controlId: string;
@@ -92,7 +91,6 @@ export function FieldRow(props: {
   stacked?: boolean;
   wide?: boolean;
   inline?: boolean;
-  /** Keep the help for assistive technology only; the row shows just its label. */
   quietHelp?: boolean;
 }) {
   return (
@@ -194,10 +192,6 @@ export function CronInput(props: FormProps & CronInputOptions) {
     />
   );
 }
-/**
- * A labelless input for the prompt tray: the label and help become its accessible name and
- * description, and its validation message is listed under the tray's controls.
- */
 export function TrayInput(
   props: FormProps &
     Omit<CronInputOptions, "inline" | "describeError"> & { size?: "narrow" | "wide" },

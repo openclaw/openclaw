@@ -1,4 +1,3 @@
-// Covers JSONL artifact batch serialization.
 import { describe, expect, it } from "vitest";
 import { serializeJsonlLines } from "./transcript-jsonl.js";
 

@@ -27,7 +27,6 @@ export type RealtimeTalkTranscript = {
   role: "user" | "assistant";
   text: string;
   final: boolean;
-  /** Literal fragments append; complete snapshots replace without inferred turn boundaries. */
   textMode?: "verbatim" | "snapshot";
   itemId?: string;
   transcriptId?: string;
@@ -45,6 +44,7 @@ export type RealtimeTalkTranscriptItem =
 
 export type RealtimeTalkCallbacks = {
   onStatus?: (status: RealtimeTalkStatus, detail?: string) => void;
+  onConsultRun?: (run: { runId: string; sessionKey: string }) => void;
   onInputNotice?: (detail: string) => void;
   onVideoCapability?: (capable: boolean) => void;
   onInputLevel?: (level: number) => void;
@@ -158,13 +158,13 @@ function getTerminalAgentWaitError(result: AgentWaitResult | undefined): Error |
     : undefined;
 }
 
-// Settlement releases this wait's Gateway subscription, abort listener, and timers together.
 export function waitForChatResult(params: {
   client: GatewayBrowserClient;
   runId: string;
   timeoutMs: number;
   timeoutMessage?: string;
   signal?: AbortSignal;
+  onDelta?: (text: string) => void;
 }): Promise<string> {
   return new Promise((resolve, reject) => {
     if (params.signal?.aborted) {
@@ -237,7 +237,9 @@ export function waitForChatResult(params: {
       if (!payload || payload.runId !== params.runId) {
         return;
       }
-      if (payload.state === "final") {
+      if (payload.state === "delta") {
+        params.onDelta?.(extractTextFromMessage(payload.message));
+      } else if (payload.state === "final") {
         const finalText = extractTextFromMessage(payload.message);
         if (finalText) {
           settle(finalText);
@@ -303,9 +305,7 @@ export async function steerRealtimeTalkActiveConsult(params: {
         params.speakControlResult(buildRealtimeVoiceAgentControlSpeechMessage(message));
       }
     }
-  } catch {
-    // Steering failure must not reject the transport's fire-and-forget callback.
-  }
+  } catch {}
 }
 
 export async function submitRealtimeTalkAgentControl(params: {
@@ -336,7 +336,6 @@ export async function submitRealtimeTalkAgentControl(params: {
   await params.submit(params.callId, result);
 }
 
-// Owns the consult's abort listener until its acknowledged run and result settle.
 export async function submitRealtimeTalkConsult(params: {
   ctx: RealtimeTalkTransportContext;
   args: unknown;
@@ -345,6 +344,7 @@ export async function submitRealtimeTalkConsult(params: {
   relaySessionId?: string;
   submitAbortResult?: boolean;
   signal?: AbortSignal;
+  detachSignal?: AbortSignal;
 }): Promise<void> {
   const { ctx, callId, submit } = params;
   ctx.callbacks.onStatus?.("thinking");
@@ -367,7 +367,6 @@ export async function submitRealtimeTalkConsult(params: {
   };
   const abortRun = () => {
     aborted = true;
-    // Relay lifetimes belong to the Gateway; aborting this browser wait must not cancel them.
     if (run && !params.relaySessionId) {
       void ctx.client
         .request("chat.abort", {
@@ -382,6 +381,9 @@ export async function submitRealtimeTalkConsult(params: {
     await submitAbortResult();
     return;
   }
+  if (params.detachSignal?.aborted) {
+    return;
+  }
   const disposeAbort = params.signal && listen(params.signal, "abort", abortRun, { once: true });
   try {
     const args =
@@ -391,8 +393,9 @@ export async function submitRealtimeTalkConsult(params: {
       await submitAbortResult();
       return;
     }
-    // Cancellation must not hide the acknowledgement that owns the Gateway run.
-    // Once the run id arrives, direct transports can cancel the exact started consult.
+    if (params.detachSignal?.aborted) {
+      return;
+    }
     run = await ctx.client.request<TalkClientToolCallResult>("talk.client.toolCall", {
       sessionKey: ctx.sessionKey,
       ...(ctx.voiceSessionId ? { voiceSessionId: ctx.voiceSessionId } : {}),
@@ -401,21 +404,32 @@ export async function submitRealtimeTalkConsult(params: {
       args,
       ...(params.relaySessionId ? { relaySessionId: params.relaySessionId } : {}),
     });
+    ctx.callbacks.onConsultRun?.({ runId: run.runId, sessionKey: ctx.sessionKey });
     if (params.signal?.aborted) {
       abortRun();
       await submitAbortResult();
       return;
     }
+    if (params.detachSignal?.aborted) {
+      return;
+    }
+    const signals = [params.signal, params.detachSignal].filter((signal) => signal !== undefined);
     const result = await waitForChatResult({
       client: ctx.client,
       runId: run.runId,
       timeoutMs: 120_000,
-      signal: params.signal,
+      signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
     });
+    if (params.detachSignal?.aborted) {
+      return;
+    }
     await submitOnce({ result });
   } catch (error) {
     if (submitted) {
       throw error;
+    }
+    if (params.detachSignal?.aborted) {
+      return;
     }
     if (aborted || params.signal?.aborted || isAbortError(error)) {
       await submitAbortResult();
@@ -426,7 +440,12 @@ export async function submitRealtimeTalkConsult(params: {
     });
   } finally {
     disposeAbort?.();
-    if (submissionCompleted && !aborted && !params.signal?.aborted) {
+    if (
+      submissionCompleted &&
+      !aborted &&
+      !params.signal?.aborted &&
+      !params.detachSignal?.aborted
+    ) {
       ctx.callbacks.onStatus?.("listening");
     }
   }

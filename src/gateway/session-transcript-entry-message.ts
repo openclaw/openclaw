@@ -4,7 +4,6 @@ import type { TranscriptDisplayPosition } from "../chat/transcript-display-posit
 import type { SessionTranscriptMessageEvent } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import { isVisibleTranscriptRecord } from "../sessions/transcript-record-visibility.js";
 
-/** Attach OpenClaw metadata to a transcript message without dropping existing metadata. */
 export function attachOpenClawTranscriptMeta(
   message: unknown,
   meta: Record<string, unknown>,
@@ -33,7 +32,6 @@ export function sqliteMessageEventWithSeq(
   return projectTranscriptEntryMessage(entry.event, entry.seq, entry.displayPosition);
 }
 
-/** Project one stored transcript entry onto the client-visible chat history shape. */
 export function projectTranscriptEntryMessage(
   entry: unknown,
   seq: number,

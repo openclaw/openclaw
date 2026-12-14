@@ -17,6 +17,11 @@ const mocks = vi.hoisted(() => ({
   matches: vi.fn(),
   reconcile: vi.fn(),
   pin: { pin: undefined },
+  task: vi.fn<() => boolean | null>(() => true),
+}));
+vi.mock("../daemon/schtasks-state-probe.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/schtasks-state-probe.js")>()),
+  probeScheduledTaskExists: mocks.task,
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof Service>()),
@@ -93,6 +98,32 @@ it("stages the launcher through the backup owner without restarting, preserving 
   );
 });
 
+it("replaces an older per-build Bun with the given service runtime and pins it", async () => {
+  mocks.readCommand.mockResolvedValue({
+    ...command,
+    programArguments: [
+      "/state/runtime/old-build/bin/bun",
+      "/global/openclaw/dist/index.js",
+      "gateway",
+    ],
+  });
+  await stageReleaseService({ ...params, runtime: "/state/runtime/service/bun" });
+  expect(mocks.stage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      programArguments: [
+        "/state/runtime/service/bun",
+        "/private/state/git-install/openclaw-launcher.mjs",
+        "gateway",
+      ],
+      runtimePinUpdate: {
+        expected: mocks.pin,
+        pin: { runtime: "bun", path: "/state/runtime/service/bun" },
+        requireDefinitionMatch: true,
+      },
+    }),
+  );
+});
+
 it("leaves system-owned and foreign definitions on their forwarding entries", async () => {
   mocks.readCommand.mockResolvedValue({
     ...command,
@@ -104,6 +135,16 @@ it("leaves system-owned and foreign definitions on their forwarding entries", as
   await stageReleaseService(params);
   expect(mocks.reconcile).not.toHaveBeenCalled();
   expect(mocks.stage).not.toHaveBeenCalled();
+});
+
+it("leaves a Windows login item without a Scheduled Task on its forwarding entry", async () => {
+  mockProcessPlatform("win32");
+  mocks.task.mockReturnValueOnce(false);
+  await stageReleaseService(params);
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  mocks.task.mockReturnValueOnce(true);
+  await stageReleaseService(params);
+  expect(mocks.reconcile).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])(

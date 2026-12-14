@@ -21,7 +21,6 @@ function registerGuidedTools(order: readonly string[]) {
       .registerTool(() => null, { name: `${id}_tool`, promptGuidance: `## ${id} guidance` });
   }
   setActivePluginRegistry(builder.registry);
-  return builder.registry;
 }
 
 afterEach(() => {
@@ -35,7 +34,6 @@ describe("tool-gated prompt guidance", () => {
       buildAgentSystemPrompt({ workspaceDir: "/isolated/workspace", ...params });
 
     expect(prompt({ toolNames: ["read", "alpha_tool"] })).toContain("## alpha guidance");
-    // Tool Search keeps a deferred tool callable without listing it.
     expect(prompt({ toolNames: ["read"], capabilityToolNames: ["alpha_tool"] })).toContain(
       "## alpha guidance",
     );

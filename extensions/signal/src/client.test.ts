@@ -255,7 +255,6 @@ describe("streamSignalEvents", () => {
     [25, "Error", "Signal SSE connection timed out after 25ms"],
     [0, "AbortError", "Signal SSE aborted"],
   ] as const)("bounds a headerless stream with timeout %s", async (timeoutMs, name, message) => {
-    // signal-cli can leave the request open before its first keepalive flush.
     const baseUrl = await withSignalServer(() => {});
     const controller = new AbortController();
     const timer = timeoutMs === 0 ? setTimeout(() => controller.abort(), 25) : undefined;

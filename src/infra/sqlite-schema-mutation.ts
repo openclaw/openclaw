@@ -7,7 +7,7 @@ import {
 } from "./sqlite-schema-sql.js";
 
 function schemaStatement(sql: string): boolean {
-  if (/^(?:CREATE|ALTER|DROP|REINDEX|VACUUM)\b/iu.test(sql)) {
+  if (/^(?:CREATE|ALTER|DROP|REINDEX|VACUUM|ANALYZE)\b/iu.test(sql)) {
     return true;
   }
   const catalogWrite =
@@ -23,22 +23,30 @@ function schemaStatement(sql: string): boolean {
   const argumentsAt = [findSqlCharacter(sql, "="), findSqlCharacter(sql, "(")].filter(
     (position) => position >= 0,
   );
-  if (argumentsAt.length === 0) {
-    return false;
-  }
-  const qualified = sql.slice("PRAGMA".length, Math.min(...argumentsAt)).trim();
+  const end = Math.min(sql.length, ...argumentsAt);
+  const qualified = sql.slice("PRAGMA".length, end).trim();
   const name = qualified.slice(findSqlCharacter(qualified, ".") + 1).trim();
   const pragma =
     name.startsWith("'") && name.endsWith("'")
       ? name.slice(1, -1).toLowerCase()
       : normalizeSqlIdentifier(name);
-  // writable_schema changes connection parsing; only catalog writes change physical facts.
-  return ["user_version", "schema_version"].includes(pragma);
+  if (pragma === "optimize") {
+    const mask = /^[=(]\s*['"]?([+-]?(?:0x[\da-f]+|\d+))['"]?\s*\)?$/iu.exec(sql.slice(end))?.[1];
+    if (mask === undefined) {
+      return true;
+    }
+    const flags = /0x/iu.test(mask) ? Number.parseInt(mask, 16) : Number(mask);
+    return (flags & 0x03) === 0x02;
+  }
+  return argumentsAt.length > 0 && ["user_version", "schema_version"].includes(pragma);
 }
 
-// Statement kinds are mutation hints; quoted payloads and comments are not statements.
 function changesSchema(sql: string): boolean {
-  if (!/\b(?:CREATE|ALTER|DROP|REINDEX|VACUUM|PRAGMA|INSERT|UPDATE|DELETE|REPLACE)\b/iu.test(sql)) {
+  if (
+    !/\b(?:CREATE|ALTER|DROP|REINDEX|VACUUM|ANALYZE|PRAGMA|INSERT|UPDATE|DELETE|REPLACE)\b/iu.test(
+      sql,
+    )
+  ) {
     return false;
   }
   let remaining = normalizeSqlWhitespace(sql);
@@ -65,7 +73,6 @@ function createsOnlyTemporaryObject(sql: string): boolean {
   if (kind === "TABLE") {
     return end < 0 || remaining.slice(end + 1).trim() === "";
   }
-  // Trigger steps end with semicolons; CASE END stays within its statement.
   while (end >= 0) {
     remaining = remaining.slice(end + 1).trim();
     end = findSqlCharacter(remaining, ";");
@@ -83,16 +90,18 @@ function changesOnlyTemporaryTable(sql: string): boolean {
   if (end >= 0 && normalized.slice(end + 1).trim() !== "") {
     return false;
   }
-  // An unqualified DROP may resolve to MAIN; only the explicit TEMP namespace is local.
   return (
     /^CREATE\s+(?:TEMP|TEMPORARY)\s+TABLE\b/iu.test(normalized) ||
     /^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:temp|"temp"|`temp`|\[temp\])\s*\./iu.test(normalized)
   );
 }
 
-// A write to another table can change policy through a trigger.
 function changesData(sql: string): boolean {
-  return hasUnquotedSqlKeyword(sql, /\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/giu);
+  return (
+    hasUnquotedSqlKeyword(sql, /\b(?:INSERT|UPDATE|DELETE)\b/giu) ||
+    (/\bINTO\b/iu.test(sql) &&
+      hasUnquotedSqlKeyword(normalizeSqlWhitespace(sql), /\bREPLACE INTO\b/giu))
+  );
 }
 
 function temporaryWriteTables(sql: string): string[] | undefined {
@@ -124,7 +133,6 @@ const transactionControlPrefix = /^(BEGIN|SAVEPOINT|COMMIT|END|RELEASE|ROLLBACK)
 export type SqliteTransactionControl = {
   kind: string;
   single: boolean;
-  /** One outer rollback with no other writes or transaction controls in the batch. */
   outerRollback: boolean;
 };
 
@@ -143,7 +151,6 @@ function readTransactionControl(
       break;
     }
     statements += 1;
-    // Exec accepts batches; quoted semicolons and comments do not start statements.
     const end = remaining.includes(";") ? findSqlCharacter(remaining, ";") : -1;
     const statement = end < 0 ? remaining : remaining.slice(0, end);
     const next = transactionControlPrefix.exec(statement)?.[1]?.toUpperCase();
@@ -191,6 +198,7 @@ export function classifySqliteMutation(sql: string, mode: "batch" | "statement")
     temporaryTableSchemaChange,
     dataChange,
     temporaryWriteTables: dataChange ? temporaryWriteTables(sql) : undefined,
+    mayReplaceRows: dataChange && hasUnquotedSqlKeyword(sql, /\bREPLACE\b/giu),
     control: readTransactionControl(sql, mode),
   };
 }

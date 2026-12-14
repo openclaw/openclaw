@@ -10,7 +10,6 @@ const RETENTION_MS = 70 * 24 * 60 * 60_000;
 
 export type XSpendStatus = Awaited<ReturnType<XSpend["status"]>>;
 
-// Shared owners can outlive a module copy; their errors must retain instanceof identity.
 export const XBudgetExceededError = resolveGlobalSingleton(
   Symbol.for("openclaw.x.budget-exceeded-error"),
   () =>
@@ -34,7 +33,6 @@ type Period = { day: string; cycle: string; dayEnd: number; cycleEnd: number };
 type Pending = { key: string; amount: number; day: string; cycle: string };
 type SpendOwner = ReturnType<typeof createSpendOwner>;
 
-// Runtime/client replacement must retain the same reservation and recovery lock.
 const owners = resolveGlobalMap<string, SpendOwner>(
   Symbol.for("openclaw.x.spend"),
   async (active) => {
@@ -121,8 +119,6 @@ function createSpendOwner(runtime: SpendRuntime, accountId: string, getLimits: (
   };
   const finish = async (reservation: Pending, actual: number) => {
     const current = periodAt(Date.now(), limits().cycleStartDay);
-    // Keep the durable reservation until every charge commits. Interrupted settlement
-    // may overcount, but cannot release capacity after an uncertain write or restart.
     for (const day of new Set([reservation.day, current.day])) {
       await add("day", day, actual);
     }
@@ -130,7 +126,6 @@ function createSpendOwner(runtime: SpendRuntime, accountId: string, getLimits: (
       await add("cycle", cycle, actual);
     }
     if (reservation.day !== current.day && actual) {
-      // Credit the duplicated daily charge only after all positive charges commit.
       const key = `${prefix}overlap:${reservation.day}:${current.day}`;
       await store.register(
         key,
@@ -187,7 +182,6 @@ function createSpendOwner(runtime: SpendRuntime, accountId: string, getLimits: (
         }
       }
       const cycleFromDays = checkedAmount(dayTotal - overlaps);
-      // Moving the configured cycle boundary must not forget already charged days.
       if (cycleFromDays > (await read("cycle", period.cycle))) {
         await store.register(bucketKey("cycle", period.cycle), cycleFromDays);
       }
@@ -348,8 +342,6 @@ function createSpendOwner(runtime: SpendRuntime, accountId: string, getLimits: (
 export function openXSpend(runtime: SpendRuntime, accountId: string, getLimits: () => XCostLimits) {
   const key = JSON.stringify([runtime.state.resolveStateDir(), accountId]);
   let owner = owners.get(key);
-  // A failed owner keeps refusing its handles. Reopening recovers from the durable
-  // reservations, as a restart would, so one transient write error cannot pause spend forever.
   if (!owner || owner.failed()) {
     owner = createSpendOwner(runtime, accountId, getLimits);
     owners.set(key, owner);

@@ -1,4 +1,3 @@
-// Imported by a dispatch-from-config entrypoint to keep its mocked suite in one Vitest module graph.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
@@ -482,7 +481,7 @@ describe("dispatchReplyFromConfig", () => {
       cfg: emptyConfig,
       dispatcher,
       replyResolver,
-      formatAbortReplyTextResolver: (_stopped, rejectionReason) =>
+      formatAbortReplyTextResolver: ({ rejectionReason }) =>
         rejectionReason === "finalizing" ? "already finalizing" : "aborted",
     });
 
@@ -1310,8 +1309,6 @@ describe("dispatchReplyFromConfig", () => {
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
     expect(first.processedOutcome).toEqual({ outcome: "completed" });
-    // The duplicate skip queues nothing; the sink must name the branch so the
-    // kernel's zero-count warning is attributable to a benign dedupe hit.
     expect(duplicate.processedOutcome).toEqual({ outcome: "skipped", reason: "duplicate" });
   });
 
@@ -1614,4 +1611,3 @@ describe("dispatchReplyFromConfig", () => {
     expect(internalHookMocks.triggerInternalHook).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

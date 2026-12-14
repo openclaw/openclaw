@@ -21,6 +21,9 @@ const PortalSummaryMetadataFields = {
   path: Type.Optional(Type.String({ pattern: "^/" })),
   description: Type.Optional(Type.String()),
   origin: Type.Optional(Type.String()),
+  permanent: Type.Optional(
+    closedObject({ name: NonEmptyString, icon: Type.Optional(NonEmptyString) }),
+  ),
   createdAtMs: Type.Integer({ minimum: 0 }),
 };
 
@@ -34,8 +37,17 @@ export const PortalSummarySchema = closedObject({
 const PortalEnvironmentFields = { environmentId: Type.Optional(NonEmptyString) };
 
 export const PortalListParamsSchema = closedObject({ ...PortalEnvironmentFields });
+export const ClosedPermanentPortalSchema = closedObject({
+  name: NonEmptyString,
+  title: NonEmptyString,
+  port: Type.Integer({ minimum: 1, maximum: 65_535 }),
+  description: Type.Optional(Type.String()),
+  icon: Type.Optional(NonEmptyString),
+});
+
 export const PortalListResultSchema = closedObject({
   portals: Type.Array(PortalSummarySchema),
+  closedPermanent: Type.Optional(Type.Array(ClosedPermanentPortalSchema)),
 });
 
 export const PortalOpenParamsSchema = closedObject({
@@ -81,6 +93,7 @@ export const PortalChangedEventSchema = closedObject({
 export type PortalSummary = Static<typeof PortalSummarySchema>;
 export type PortalListParams = Static<typeof PortalListParamsSchema>;
 export type PortalListResult = Static<typeof PortalListResultSchema>;
+export type ClosedPermanentPortal = Static<typeof ClosedPermanentPortalSchema>;
 export type PortalOpenParams = Static<typeof PortalOpenParamsSchema>;
 export type PortalOpenResult = Static<typeof PortalOpenResultSchema>;
 export type PortalCloseParams = Static<typeof PortalCloseParamsSchema>;

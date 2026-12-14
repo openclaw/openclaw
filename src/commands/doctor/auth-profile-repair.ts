@@ -8,7 +8,6 @@ import {
 } from "../doctor-auth-flat-profiles.js";
 import type { DoctorPrompter } from "../doctor-prompter.js";
 
-/** Complete only verified imports or explicitly requested auth repairs through the same owners. */
 export async function repairAuthProfileMigration(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -93,8 +92,6 @@ export async function refreshGatewayAuthStateAfterAuthProfileRepair(): Promise<v
   ]) {
     try {
       await callGateway({ ...request, timeoutMs: 3000, sharedStateMode: "read-only" });
-    } catch {
-      // Doctor repair remains best effort when the Gateway is stopped or cannot reload.
-    }
+    } catch {}
   }
 }

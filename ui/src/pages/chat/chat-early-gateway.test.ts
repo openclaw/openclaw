@@ -86,7 +86,6 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     "models.authStatus": { ts: 1, providers: [] },
     "sessions.branches.list": { branches: [] },
     "question.list": { questions: [] },
-    "taskSuggestions.list": { suggestions: [] },
     "session.suggestions.list": { suggestions: [] },
     "sessions.companion.state": { exchanges: [] },
   });
@@ -94,7 +93,7 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     sessionKey: _key,
     agentId: _agent,
     ...initialHistory
-  } = chatHistoryRequestParams("chat.startup", key, undefined);
+  } = chatHistoryRequestParams("chat.startup", key, undefined, undefined, [], undefined, true);
   const options = { url: "ws://127.0.0.1:18789", token: "synthetic-token" };
   const early = new EarlyGateway(options, key, initialHistory, window.location.href);
   const socket = getLatestWebSocket();
@@ -147,7 +146,6 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
   const { pane, emitGatewayEvent } = createTestChatPane({ client: early.client });
   onTestFinished(() => early.client.stop());
   pane.sessionKey = key;
-  // The shared fixture starts connected; a newly mounted production pane has no claimed client.
   pane.connectedClient = null;
   expect(
     early.adopt({
@@ -155,7 +153,6 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
       onEvent: (event) => emitGatewayEvent(event.event, event.payload),
     }),
   ).toBe(early.client);
-  // Run the production pane lifecycle, including its Gateway event listeners and history owner.
   getPaneTestRuntime(pane).start();
   await vi.advanceTimersByTimeAsync(0);
   await vi.dynamicImportSettled();

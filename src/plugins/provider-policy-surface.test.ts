@@ -30,6 +30,8 @@ it("loads the provider-id artifact without evaluating the manifest registry", as
   const policy = {
     deprecatedProfileIds: ["demo:legacy"],
     resolveModelRoutes: vi.fn(),
+    resolveModelProfileClasses: vi.fn(),
+    prepareModelProfileExtraParams: vi.fn(),
     resolveServiceTiers: vi.fn(() => ["default"]),
     isResponseModelEquivalent: vi.fn(),
     projectRealtimeVoicePublicProjection: vi.fn(),
