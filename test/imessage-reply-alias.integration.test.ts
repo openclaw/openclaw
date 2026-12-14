@@ -26,7 +26,6 @@ it("matches a cold SQLite current-message binding through the registered iMessag
       chatIdentifier: "person@example.test",
       timestamp: Date.now(),
     };
-    // Seed the persisted upgrade contract before loading the plugin's memory cache.
     const entryKey = createHash("sha256").update(entry.messageId).digest("hex").slice(0, 32);
     seedStore("imessage.reply-cache", 2000).register(entryKey, entry, {
       ttlMs: 6 * 60 * 60 * 1000,
