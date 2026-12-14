@@ -18,6 +18,8 @@ export type LivePayloadOptions = {
   dropIfSlow?: boolean;
   liveText?: GatewayBroadcastOpts["liveText"];
   notificationRun?: GatewayBroadcastOpts["notificationRun"];
+  targetConnIds?: ReadonlySet<string>;
+  excludeConnIds?: ReadonlySet<string>;
 };
 
 export function createAgentTextDelivery({

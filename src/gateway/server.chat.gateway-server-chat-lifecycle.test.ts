@@ -460,7 +460,19 @@ describe("gateway server chat lifecycle", () => {
             terminals.push(frame.payload);
           }
         };
+        const observedTerminals: unknown[] = [];
+        const collectObserved = (data: RawData) => {
+          const frame = JSON.parse(rawDataToString(data));
+          if (
+            frame.event === "chat" &&
+            frame.payload?.runId === runId &&
+            frame.payload.state === "error"
+          ) {
+            observedTerminals.push(frame.payload);
+          }
+        };
         ws.on("message", collect);
+        reader.on("message", collectObserved);
         const readNotices = async () => {
           const history = await rpcReq<{ messages: Array<Record<string, unknown>> }>(
             reader,
@@ -481,6 +493,7 @@ describe("gateway server chat lifecycle", () => {
         );
         mockGetReplyFromConfigOnce((...args) => getReplyFromConfig(...args));
         const shown = terminalEvent(ws, runId);
+        const observed = terminalEvent(reader, runId);
         try {
           await sendChatAndExpectStarted(runId, "Synthetic failing request");
           await writing.promise;
@@ -490,9 +503,20 @@ describe("gateway server chat lifecycle", () => {
             ...(replayConflict ? { errorMessage: copy } : {}),
           });
           expect(terminals).toHaveLength(1);
+          if (replayConflict) {
+            await observed;
+          } else {
+            expect(await readNotices()).toEqual([]);
+            expect(observedTerminals).toHaveLength(0);
+          }
           release.resolve();
-          await settleGatewayFixture();
-          expect(await readNotices()).toMatchObject([
+          expect((await observed).payload).toMatchObject({ state: "error" });
+          if (replayConflict) {
+            await settleGatewayFixture();
+          }
+          const notices = await readNotices();
+          expect(notices).toHaveLength(1);
+          expect(notices).toMatchObject([
             {
               openclawRunError: {
                 runId,
@@ -500,10 +524,13 @@ describe("gateway server chat lifecycle", () => {
               },
             },
           ]);
+          await settleGatewayFixture();
           expect(terminals).toHaveLength(1);
+          expect(observedTerminals).toHaveLength(1);
         } finally {
           release.resolve();
           ws.off("message", collect);
+          reader.off("message", collectObserved);
           reader.close();
         }
       });

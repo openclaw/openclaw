@@ -445,6 +445,25 @@ export function createAgentEventHandler({
           const terminalIsCurrent = () =>
             shouldProcessOwnedEvent(evt.runId, evt.contextClaimId, evt.lifecycleGeneration);
 
+          const earlySenderConnId =
+            terminalState === "error" &&
+            terminalPersistence &&
+            isControlUiVisible &&
+            chatLink?.chatSend &&
+            evt.data.executionSettled === true &&
+            !evt.replayAdmissionConflict &&
+            !opts.failureNotice &&
+            !terminalSuppressErrorNotice
+              ? chatLink.senderConnId
+              : undefined;
+          const publishAfterPersistence = (publish: () => void) => {
+            void terminalPersistence?.then(publish, publish).catch((publicationError: unknown) => {
+              logError(
+                `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,
+              );
+            });
+          };
+
           const readBuffer = chatRunState.captureFinalBuffer(terminalRunId);
           const run = chatRunState.runs.get(terminalRunId);
           const canvasBlocks = run?.canvasBlocks ?? [];
@@ -530,7 +549,23 @@ export function createAgentEventHandler({
             };
             const failureNotice = opts.failureNotice;
             if (!failureNotice) {
-              sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
+              if (earlySenderConnId) {
+                const sender = new Set([earlySenderConnId]);
+                sendLivePayload("chat", terminalSessionKey, payload, {
+                  ...terminalDelivery,
+                  targetConnIds: sender,
+                });
+                publishAfterPersistence(() => {
+                  if (terminalIsCurrent()) {
+                    sendLivePayload("chat", terminalSessionKey, payload, {
+                      ...terminalDelivery,
+                      excludeConnIds: sender,
+                    });
+                  }
+                });
+              } else {
+                sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
+              }
               return;
             }
             void failureNotice.then((notice) => {
@@ -552,17 +587,13 @@ export function createAgentEventHandler({
               publishTerminal();
             }
           };
-          const publishSettledChatErrorEarly =
-            chatLink?.chatSend === true &&
-            evt.data.executionSettled === true &&
-            !opts.failureNotice &&
-            !terminalSuppressErrorNotice;
-          if (terminalState === "error" && terminalPersistence && !publishSettledChatErrorEarly) {
-            void terminalPersistence.then(publish, publish).catch((publicationError: unknown) => {
-              logError(
-                `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,
-              );
-            });
+          if (
+            terminalState === "error" &&
+            terminalPersistence &&
+            !evt.replayAdmissionConflict &&
+            !earlySenderConnId
+          ) {
+            publishAfterPersistence(publish);
           } else {
             publish();
           }
@@ -755,9 +786,14 @@ export function createAgentEventHandler({
           ? GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT
           : undefined,
       sessionKeys: deliverySessionKeys,
+      ...(opts?.excludeConnIds ? { excludeConnIds: opts.excludeConnIds } : {}),
       ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
       liveText: liveText && settle ? { ...liveText, settle: true } : liveText,
     };
+    if (opts?.targetConnIds) {
+      broadcastToConnIds(event, payload, opts.targetConnIds, broadcastOpts);
+      return;
+    }
     if (visible) {
       broadcast(event, payload, broadcastOpts);
       if (deliverySessionKeys?.[0]) {
