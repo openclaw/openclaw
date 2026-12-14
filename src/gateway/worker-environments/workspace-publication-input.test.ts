@@ -59,7 +59,7 @@ type InvalidPublicationCase = {
   duplicate?: boolean;
 };
 
-async function fixture(kind: "metadata-only" | "mixed" = "mixed") {
+async function fixture(kind: "metadata-only" | "mixed") {
   const stagingRoot = temporary.make("workspace-publication-source-");
   const blobs = new Map<string, Buffer>();
   const entries: PublicationEntry[] = [];

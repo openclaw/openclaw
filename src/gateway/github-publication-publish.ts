@@ -19,6 +19,7 @@ import {
   readGitHubPublicationBaseSha,
   runPublicationCommand,
 } from "./github-publication-git-transport.js";
+import { gitHubPublicationUpdateTargetMatches } from "./github-publication-receipt.js";
 import {
   hasGitHubPublicationWorkflowChanges,
   prepareGitHubPublicationWorkflowGuard,
@@ -90,6 +91,7 @@ export async function publishGitHubWorktree(params: {
   readCurrentEntry: () => InternalSessionEntry | undefined;
   identity: PreparedGitHubPublicationIdentity;
   target: GitHubPublicationTarget;
+  updateTargetDigest?: string;
   lastPublishedHead?: string | null;
   requesterProfileId?: string;
   participantDisplayName?: string;
@@ -162,6 +164,28 @@ export async function publishGitHubWorktree(params: {
         { env: transportEnv },
       )
     ).stdout.split(/\s/u, 1)[0] ?? "";
+
+  const findOpenPullRequest = async () => {
+    const head = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
+    const found = await api(`repos/${target.repository}/pulls?head=${head}&state=open&per_page=1`);
+    const first = Array.isArray(found) ? (found[0] as unknown) : undefined;
+    return isRecord(first) && typeof first.html_url === "string" ? first.html_url : undefined;
+  };
+  let existing = target.pullRequestUrl;
+  if (params.updateTargetDigest !== undefined) {
+    if (!existing) {
+      existing = await findOpenPullRequest();
+      if (existing) {
+        await params.assertPullRequestReuse?.(existing);
+      }
+    }
+    if (!gitHubPublicationUpdateTargetMatches(params.updateTargetDigest, existing)) {
+      throw new GitHubPublicationKnownFailure(
+        "The requested PR is not open on this publishing branch. No replacement PR was created.",
+        { code: "github_rejected" },
+      );
+    }
+  }
 
   const snapshot =
     params.materialized ?? (await captureGitHubPublicationWorkspaceSnapshot({ cwd }));
@@ -263,7 +287,7 @@ export async function publishGitHubWorktree(params: {
     defaultDescription: "Published from an OpenClaw session.",
     emptyMarkerSignoff: treeChanged ? undefined : signoff,
     history: { cwd, base: baseCommit, head: headCommit, run: runPublicationCommand },
-    existingPullRequest: target.pullRequestUrl,
+    existingPullRequest: existing,
   });
   const canReuseHead = async () => {
     const raw = await git(["cat-file", "commit", headCommit]);
@@ -349,13 +373,7 @@ export async function publishGitHubWorktree(params: {
     await git(["reset", "-q", "--no-refresh"]);
     headCommit = commit;
   }
-  const findOpenPullRequest = async () => {
-    const head = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
-    const found = await api(`repos/${target.repository}/pulls?head=${head}&state=open&per_page=1`);
-    const first = Array.isArray(found) ? (found[0] as unknown) : undefined;
-    return isRecord(first) && typeof first.html_url === "string" ? first.html_url : undefined;
-  };
-  let existing = target.pullRequestUrl;
+
   if (!existing) {
     existing = await findOpenPullRequest();
     if (existing) {

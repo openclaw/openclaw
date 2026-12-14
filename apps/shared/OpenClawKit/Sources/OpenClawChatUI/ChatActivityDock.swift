@@ -96,9 +96,20 @@ struct ChatActivityDock: View {
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
                 : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap)
             .chatColumn(self.column)
+            .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
+            .modifier(ChatModelSignInStrip(viewModel: self.viewModel))
+            .modifier(ChatPlacementStrip(viewModel: self.viewModel))
             .onChange(of: self.viewModel.sessionKey) { _, _ in
                 self.viewModel.statusStrip.chatDidChange()
                 self.knownPullRequestStates = [:]
+            }
+            // Your turn waiting for the session creator is the chat's state, so it shows in the strip.
+            .onChange(of: self.viewModel.currentParticipantApproval?.approvalId, initial: true) { _, approval in
+                if approval != nil {
+                    self.viewModel.statusStrip.post(OpenClawChatViewModel.participantApprovalStatus())
+                } else {
+                    self.viewModel.statusStrip.clear(OpenClawChatViewModel.participantApprovalStripID)
+                }
             }
             .onChange(of: Self.pullRequestStates(allPills), initial: true) { _, states in
                 self.knownPullRequestStates.merge(states) { _, new in new }
@@ -132,7 +143,6 @@ struct ChatActivityDock: View {
                         if let url, ChatPullRequestOpener.openOutside(url) { break }
                         self.sheet = .pullRequest(id, showsList: self.viewModel.linkedPullRequests.count > 1)
                     case let .suggestion(id): self.sheet = .suggestion(id)
-                    case .approvalWaiting: break
                     }
                 })
                 .chatColumn(margin: self.column.composerMargin)

@@ -133,7 +133,6 @@ describe("isolated Vitest admission", () => {
     });
     if (process.env.container === "podman") {
       expect(process.execPath).toBe("/opt/openclaw-vitest/" + runtime);
-      // sysfs also contains control files such as bonding_masters, not interfaces.
       const interfaces = fs
         .readdirSync("/sys/class/net", { withFileTypes: true })
         .filter((entry) => entry.isSymbolicLink())

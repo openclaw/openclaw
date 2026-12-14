@@ -49,7 +49,10 @@ import {
   shouldIncludePrimarySessionToolForOpenClawTools,
   shouldIncludeProgressCardToolForOpenClawTools,
 } from "./openclaw-tools.registration.js";
-import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
+import {
+  createRequesterAcknowledgmentGate,
+  createRequesterYieldCallback,
+} from "./openclaw-tools.requester-yield.js";
 import { createOpenClawSwarmToolGroups } from "./openclaw-tools.swarm.js";
 import { resolveTranscriptsTool } from "./openclaw-tools.transcripts.js";
 import { withLegacySessionCapabilityRead } from "./subagents/spawn/subagent-session-store-legacy.js";
@@ -700,6 +703,11 @@ function* createOpenClawToolsSteps(
         ...options,
         requesterSessionKey,
         requesterAgentId: sessionAgentId,
+        requesterTurnRunId: options?.runId,
+      }),
+      claimAcknowledgmentGate: createRequesterAcknowledgmentGate({
+        ...options,
+        requesterSessionKey,
         requesterTurnRunId: options?.runId,
       }),
     }),

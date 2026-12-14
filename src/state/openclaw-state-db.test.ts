@@ -1384,6 +1384,7 @@ describe("openclaw state database", () => {
       controller_store_path: controllerStorePath,
       requester_session_key: runPayload.requesterSessionKey,
       requester_store_path: requesterStorePath,
+      maintenance_protected: null,
       created_at: 200,
       payload_json: JSON.stringify(runPayload),
     });

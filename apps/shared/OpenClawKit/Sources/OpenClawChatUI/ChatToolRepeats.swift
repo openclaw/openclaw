@@ -22,6 +22,10 @@ struct ChatToolRepeats: Equatable {
     /// what its row names. Nil for anything that is not a visible, finished failure.
     static func key(for item: ChatToolActivityItem) -> Key? {
         guard item.isVisible, item.isError else { return nil }
+        #if os(iOS)
+        // Each refusal names its own Mac and permission, so its notice never joins another attempt.
+        guard item.permissionRequest == nil else { return nil }
+        #endif
         let call = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
         let tool = call.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let target = item.addressedSessionKey ??
@@ -167,6 +171,7 @@ struct ChatTranscriptPresentation {
         private var last: (inputs: Inputs, prepared: PreparedHistory, presentation: ChatTranscriptPresentation)?
 
         func project(_ inputs: Inputs) -> ChatTranscriptPresentation {
+            var appended = false
             let prepared: PreparedHistory
             var replyLines: [UUID: ChatReplyLine]?
             if let last, last.inputs.history == inputs.history {
@@ -174,6 +179,7 @@ struct ChatTranscriptPresentation {
                 prepared = last.prepared
                 replyLines = last.presentation.replyLines
             } else if let last, let suffix = inputs.history.plainAppend(after: last.inputs.history) {
+                appended = true
                 prepared = PreparedHistory(
                     rows: last.prepared.rows + suffix.compactMap(ChatTranscriptRow.init),
                     repeats: last.prepared.repeats,
@@ -181,7 +187,7 @@ struct ChatTranscriptPresentation {
             } else {
                 prepared = self.prepare(inputs.history)
             }
-            var presentation = self.projectTail(inputs, prepared: prepared)
+            var presentation = self.projectTail(inputs, prepared: prepared, appended: appended)
             presentation.replyLines = replyLines ?? ChatReplyAttribution.lines(in: prepared.rows)
             self.last = (inputs, prepared, presentation)
             return presentation
@@ -210,7 +216,11 @@ struct ChatTranscriptPresentation {
             return full
         }
 
-        private func projectTail(_ inputs: Inputs, prepared: PreparedHistory) -> ChatTranscriptPresentation {
+        private func projectTail(
+            _ inputs: Inputs,
+            prepared: PreparedHistory,
+            appended: Bool) -> ChatTranscriptPresentation
+        {
             // Bound the split at the most recent explicit user input. Consecutive user rows can
             // share a footer, and a steer or overlapping run can reclassify an earlier turn.
             guard let cut = prepared.rows.lastIndex(where: { $0.startsTurn }), cut > 0,
@@ -254,7 +264,15 @@ struct ChatTranscriptPresentation {
                     runWorking: false,
                     activeRunIDs: [],
                     narratedRunID: nil)
-                let projected = inputs.project(.init(rows: Array(prior), repeats: .none), state: settled)
+                let projected = if appended, let last, last.prepared.rows.count == cut, last.inputs.state == settled,
+                                   !prior.dropFirst(self.prefix?.sourceCount ?? 0).contains(where: {
+                                       $0.workMessage?.isNestedToolActivity == true
+                                   })
+                {
+                    last.presentation
+                } else {
+                    inputs.project(.init(rows: Array(prior), repeats: .none), state: settled)
+                }
                 prefix = SettledPrefix(sourceCount: cut, runs: runs, rows: projected.rows, metadata: projected.metadata)
                 self.prefix = prefix
             }
@@ -388,11 +406,12 @@ extension ChatTranscriptPresentation.HistorySource {
     func prepare(messages subset: [OpenClawChatMessage]? = nil) -> ChatTranscriptPresentation.PreparedHistory {
         let messages = subset ?? self.messages
         #if os(iOS)
+        let refusals = self.liveRefusals
         let messagesWithTools = self.calls.isEmpty ? messages : ChatAssistantRunGroup.orderedParts(
             messages.map(ChatTranscriptRow.message),
             tools: self.calls).compactMap { part -> OpenClawChatMessage? in
             switch part {
-            case let .row(.message(message)): return message
+            case let .row(.message(message)): return Self.attaching(refusals, to: message)
             case let .tool(call):
                 var block = OpenClawChatMessageContent(
                     type: "toolCall",
@@ -400,6 +419,8 @@ extension ChatTranscriptPresentation.HistorySource {
                     name: call.name,
                     arguments: call.args)
                 block.parentToolCallId = call.parentToolCallID
+                // A live refusal keeps its own place before history records the result.
+                block.details = refusals["\(call.runID ?? ""):\(call.id)"]
                 return OpenClawChatMessage(
                     id: call.presentationID,
                     role: "assistant",
@@ -416,6 +437,34 @@ extension ChatTranscriptPresentation.HistorySource {
         let (merged, repeats) = ChatToolRepeats.present(messagesWithTools, searchActive: self.searchActive)
         return .init(rows: ChatTranscriptRow.build(from: merged), repeats: repeats)
     }
+
+    #if os(iOS)
+    /// Live results that a paired device refused for a missing permission, by run and call.
+    private var liveRefusals: [String: AnyCodable] {
+        var refusals: [String: AnyCodable] = [:]
+        for call in self.calls {
+            guard let details = call.result?.dictionaryValue?["details"],
+                  ChatToolActivity.permissionRequest(in: details) != nil else { continue }
+            refusals["\(call.runID ?? ""):\(call.id)"] = details
+        }
+        return refusals
+    }
+
+    /// History can hold a call before its result. The live refusal then decides its place, as a saved one would.
+    private static func attaching(
+        _ refusals: [String: AnyCodable],
+        to message: OpenClawChatMessage) -> OpenClawChatMessage
+    {
+        guard !refusals.isEmpty, let runID = message.workRunID else { return message }
+        var message = message
+        for index in message.content.indices where message.content[index].isToolCall {
+            guard message.content[index].details == nil, let id = message.content[index].id,
+                  let details = refusals["\(runID):\(id)"] else { continue }
+            message.content[index].details = details
+        }
+        return message
+    }
+    #endif
 }
 
 extension ChatTranscriptPresentation.Inputs {
@@ -444,6 +493,10 @@ extension ChatTranscriptPresentation.Inputs {
             runDurations: runDurations,
             isMessageVisible: isMessageVisible)
         let inspectionRows = rows
+        #if os(iOS)
+        // Before folding: a line that says what picked the turn up bounds the work on each side of it.
+        rows = ChatDelegatedActivity.inserting(in: rows, isVisible: isMessageVisible)
+        #endif
         var narratedStretch: (run: String, messages: Set<UUID>)?
         if state.collapsesWork {
             var liveToolRunIDs = state.activeRunIDs

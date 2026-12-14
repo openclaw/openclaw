@@ -20,6 +20,7 @@ import {
 import type { SessionsListResult } from "./session-utils.types.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { acquireGatewayE2ePortBlock } from "./test-helpers.listener.js";
+import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
 type ProviderRequest = {
   input: Array<{ type?: string; role?: string; call_id?: string; output?: string }>;
@@ -117,18 +118,7 @@ describe("visible sessions_spawn start failure through the Gateway", () => {
                 apiKey: "synthetic-key",
                 api: "openai-responses",
                 request: { allowPrivateNetwork: true },
-                models: [
-                  {
-                    id: "primary",
-                    name: "primary",
-                    api: "openai-responses",
-                    reasoning: false,
-                    input: ["text"],
-                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                    contextWindow: 128_000,
-                    maxTokens: 4096,
-                  },
-                ],
+                models: [buildOpenAiResponsesTestModel("primary")],
               },
             },
           },
