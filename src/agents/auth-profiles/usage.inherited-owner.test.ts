@@ -278,38 +278,48 @@ describe("inherited auth-profile usage persistence", () => {
     }
   });
 
-  it("respects a sibling shared reset during selected account recovery after reload", async () => {
-    const profileId = "anthropic:limited";
-    writeMainStore({
-      version: 1,
-      profiles: { [profileId]: { type: "token", provider: "anthropic", token: "fixture-token" } },
-    });
-    const target = {
-      store: ensureAuthProfileStore(childAgentDir),
-      profileId,
-      agentDir: childAgentDir,
-    };
-    const record = (modelId: string, message: string, retryAfterMs: number) =>
-      markAuthProfileFailure({ ...target, modelId, reason: "rate_limit", message, retryAfterMs });
-    const check = () => {
-      const store = loadPersistedAuthProfileStore(mainAgentDir)!;
-      expect(isProfileInCooldown(store, profileId, undefined, "healthy")).toBe(false);
-      expect(isProfileInCooldown(store, profileId, undefined, "checked")).toBe(true);
-      return prepareAuthProfileModelProbe({ ...target, store, modelId: "checked" });
-    };
-    await record("limited", "429 Workspace request limit exceeded", 60_000);
-    const sharedUntil =
-      loadPersistedAuthProfileStore(mainAgentDir)!.usageStats![profileId]!.cooldownUntil!;
-    await record("checked", "429 Too many requests", 10_000);
-    expect(isProfileInCooldown(check().authStore, profileId, undefined, "checked")).toBe(true);
-    await record("checked", "429 Too many requests", 120_000);
-    const blocked = check();
-    expect("settle" in blocked).toBe(false);
-    vi.spyOn(Date, "now").mockReturnValue(sharedUntil);
-    const allowed = check();
-    expect("settle" in allowed).toBe(true);
-    expect(isProfileInCooldown(allowed.authStore, profileId, undefined, "checked")).toBe(false);
-  });
+  it.each(["rate_limit", "timeout", "model_not_found"] as const)(
+    "respects a sibling shared reset after %s and an owner reload",
+    async (reason) => {
+      const profileId = "anthropic:limited";
+      writeMainStore({
+        version: 1,
+        profiles: { [profileId]: { type: "token", provider: "anthropic", token: "fixture-token" } },
+      });
+      const target = {
+        store: ensureAuthProfileStore(childAgentDir),
+        profileId,
+        agentDir: childAgentDir,
+      };
+      const record = (modelId: string, message: string, retryAfterMs: number) =>
+        markAuthProfileFailure({ ...target, modelId, reason: "rate_limit", message, retryAfterMs });
+      const check = () => {
+        const store = loadPersistedAuthProfileStore(mainAgentDir)!;
+        expect(isProfileInCooldown(store, profileId, undefined, "healthy")).toBe(false);
+        expect(isProfileInCooldown(store, profileId, undefined, "checked")).toBe(true);
+        return prepareAuthProfileModelProbe({ ...target, store, modelId: "checked" });
+      };
+      await record("limited", "429 Workspace request limit exceeded", 60_000);
+      const sharedUntil =
+        loadPersistedAuthProfileStore(mainAgentDir)!.usageStats![profileId]!.cooldownUntil!;
+      if (reason !== "rate_limit") {
+        await markAuthProfileFailure({ ...target, modelId: "limited", reason });
+        expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[profileId]).toMatchObject({
+          cooldownReason: reason,
+          rateLimitReset: { at: sharedUntil },
+        });
+      }
+      await record("checked", "429 Too many requests", 10_000);
+      expect(isProfileInCooldown(check().authStore, profileId, undefined, "checked")).toBe(true);
+      await record("checked", "429 Too many requests", 120_000);
+      const blocked = check();
+      expect("settle" in blocked).toBe(false);
+      vi.spyOn(Date, "now").mockReturnValue(sharedUntil);
+      const allowed = check();
+      expect("settle" in allowed).toBe(true);
+      expect(isProfileInCooldown(allowed.authStore, profileId, undefined, "checked")).toBe(false);
+    },
+  );
 
   it("keeps selected personal health in its owner without publishing credentials or selection", async () => {
     writeMainStore();

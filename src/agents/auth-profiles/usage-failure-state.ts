@@ -102,7 +102,7 @@ function combineModelCooldowns(existing: ProfileUsageStats, now: number, incomin
   if (previous && incoming.reason !== "rate_limit") {
     next.push(previous);
   } else if (previous && incoming.reason === "rate_limit") {
-    const prior = previous.reason === "rate_limit" ? previous.reset : undefined;
+    const prior = previous.reset;
     const reset = prior && prior.at > (incoming.reset?.at ?? 0) ? prior : incoming.reset;
     const shared = (prior && !prior.model && prior.at > now) || !incoming.reset?.model;
     next.push({

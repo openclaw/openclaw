@@ -52,10 +52,7 @@ export function readModelCooldowns(stats: ProfileUsageStats): ModelCooldown[] {
     return [];
   }
   const others = stats.otherModelCooldowns ?? [];
-  if (reason === "timeout" || reason === "model_not_found") {
-    return [{ model, at, reason }, ...others];
-  }
-  if (reason !== "rate_limit") {
+  if (reason !== "rate_limit" && reason !== "timeout" && reason !== "model_not_found") {
     return [];
   }
   return [{ model, at, reason, reset: rateLimitReset }, ...others];
@@ -69,7 +66,7 @@ export function modelCooldownFields([first, ...rest]: ModelCooldown[]): Partial<
     cooldownReason: first.reason,
     cooldownUntil: first.at,
     cooldownModel: first.model,
-    rateLimitReset: first.reason === "rate_limit" ? first.reset : undefined,
+    rateLimitReset: first.reset,
     otherModelCooldowns: rest.length ? rest : undefined,
   };
 }
@@ -213,11 +210,7 @@ export function projectVerifiedModelCooldownRecovery(
     (stats.rateLimitReset && stats.rateLimitReset.model !== modelId) ||
     (original?.otherModelCooldowns &&
       readModelCooldowns(original).some(
-        (entry) =>
-          entry.reason === "rate_limit" &&
-          entry.reset &&
-          !entry.reset.model &&
-          isActiveUnusableWindow(entry.reset.at, now),
+        (entry) => entry.reset && !entry.reset.model && isActiveUnusableWindow(entry.reset.at, now),
       )) ||
     !isActiveUnusableWindow(stats.cooldownUntil, now) ||
     isBlockedWindowActiveForModel(stats, now, modelId) ||

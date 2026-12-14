@@ -91,10 +91,12 @@ export type AuthProfileBlockedSource = "codex_rate_limits" | "wham";
 
 export type ProviderRateLimitReset = { at: number; model?: string };
 
-export type ModelCooldown = { model: string; at: number } & (
-  | { reason: "rate_limit"; reset?: ProviderRateLimitReset }
-  | { reason: "timeout" | "model_not_found" }
-);
+export type ModelCooldown = {
+  model: string;
+  at: number;
+  reason: "rate_limit" | "timeout" | "model_not_found";
+  reset?: ProviderRateLimitReset;
+};
 
 export type ProfileUsageStats = {
   lastUsed?: number;

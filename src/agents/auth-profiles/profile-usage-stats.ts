@@ -105,11 +105,12 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       }
       if (reason === "rate_limit" || reason === "timeout" || reason === "model_not_found") {
         seen.add(model);
-        (stats.otherModelCooldowns ??= []).push(
-          reason === "rate_limit"
-            ? { model, at, reason, reset: readProviderReset(item.reset) }
-            : { model, at, reason },
-        );
+        (stats.otherModelCooldowns ??= []).push({
+          model,
+          at,
+          reason,
+          reset: readProviderReset(item.reset),
+        });
       }
     }
     if (stats.otherModelCooldowns) {
