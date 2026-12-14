@@ -66,11 +66,11 @@ import { buildOwnerIdentityLine, type OwnerIdDisplay } from "./system-prompt-own
 import {
   buildCareSection,
   buildExecutionBiasSection,
-  buildInteractionStyleSection,
   buildMediaGenerationToolLines,
   buildProcessInputLine,
   buildRuntimeContextSection,
   buildToolCallStyleSection,
+  COMMUNICATION_GUIDANCE,
   normalizeProviderPromptBlock,
 } from "./system-prompt-policy-sections.js";
 import { blindRuntime, blindWorkspace, buildRuntimeLine } from "./system-prompt-runtime.js";
@@ -430,8 +430,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   );
   const sectionRenderers: Record<SystemPromptSectionId, () => PromptLine> = {
     identity: () => "You are a personal assistant running inside OpenClaw.",
-    interaction_style: () =>
-      buildInteractionStyleSection(isMinimal, providerSectionOverrides.interaction_style),
+    communication_guidance: () => !isMinimal && COMMUNICATION_GUIDANCE,
+    interaction_style: () => providerSectionOverrides.interaction_style,
     execution_bias: () =>
       providerSectionOverrides.execution_bias || (!isMinimal && buildExecutionBiasSection()),
     promised_work: () => buildPromisedWorkPromptSection(),

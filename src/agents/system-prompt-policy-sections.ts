@@ -1,24 +1,15 @@
 import { normalizeStructuredPromptSection } from "@openclaw/ai/internal/shared";
 import { buildCredentialSafetyPrompt } from "./credential-safety-prompt.js";
 
+export const COMMUNICATION_GUIDANCE =
+  "Match the user’s technical level. Prefer plain language and direct links or on-screen actions. Share terminal commands when requested or necessary.";
+
 export function normalizeProviderPromptBlock(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
   }
   const normalized = normalizeStructuredPromptSection(value);
   return normalized || undefined;
-}
-
-export function buildInteractionStyleSection(
-  isMinimal: boolean,
-  providerOverride: string | undefined,
-): string | undefined {
-  if (isMinimal) {
-    return providerOverride;
-  }
-  const guidance =
-    "Match the user’s technical level. Prefer plain language and direct links or on-screen actions. Share terminal commands when requested or necessary.";
-  return providerOverride ? `${guidance}\n\n${providerOverride}` : guidance;
 }
 
 export function buildExecutionBiasSection(): string[] {

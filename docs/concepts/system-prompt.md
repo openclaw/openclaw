@@ -30,7 +30,7 @@ are accepted and before its placement claim is released.
 
 Provider plugins can contribute cache-aware guidance without replacing the OpenClaw-owned prompt. A provider runtime can:
 
-- supply model-specific `interaction_style` guidance or replace the `tool_call_style` and `execution_bias` sections
+- replace one of three named core sections: `interaction_style`, `tool_call_style`, `execution_bias`
 - inject a **stable prefix** above the prompt cache boundary
 - inject a **dynamic suffix** below the prompt cache boundary
 
@@ -42,7 +42,7 @@ The built-in GPT-5-family prompt contribution (`resolveGpt5SystemPromptContribut
 
 The prompt is compact, with fixed sections:
 
-- **Interaction style**: full OpenClaw and harness prompts prefer language suited to the user, direct links or on-screen actions, and terminal commands when requested or needed. Provider style guidance remains in place; minimal prompts keep only the provider's style guidance, if any.
+- **Communication guidance**: full OpenClaw and harness prompts prefer language suited to the user, direct links or on-screen actions, and terminal commands when requested or needed. This is separate from provider `interaction_style` guidance.
 - **Tooling**: structured-tool source-of-truth reminder plus runtime tool-use guidance. When `progress_card` is enabled (`tools.updatePlan`, on by default), its own description explains how to maintain one durable plan and status note, keep at most one step `in_progress`, and skip routine updates that do not change the picture.
 - **Execution Bias**: do exactly what was asked without pre-refusing, since policy and approvals gate risk, and reuse prior authorization within its scope. No invented requirements or restrictions: extra hardening is suggested rather than applied. Reads and reviews stay read-only, and unrequested external or destructive steps are left out. Before finishing, the agent checks each deliverable against the request (paths, names, formats, ports), stops editing once checks pass, never alters tests or verifiers to make them pass unless asked, and separates what it tested from what it inferred. This is the default for every model in full prompts; minimal prompts omit it, and a provider `execution_bias` override replaces the whole section. User instructions, skill gates, safety rules, and tool policy still win.
 - **Care**: inspect and merge before editing existing config or scheduler files, reuse existing repo checkouts, use or store credentials the user shares as asked, deliver short-lived login codes privately in groups, and a terminal setup route when no control tools are available. For a permission block, the agent says what was blocked and why, gives the smallest verified fix with the exact UI path or configuration key and who can apply it, and continues with work that is not blocked. It does not invent settings or bypass the restriction. This shared guidance stays outside provider section overrides and is also used by native Codex, Copilot, and Agents API prompts. It does not change permissions or guarantee model behavior.
