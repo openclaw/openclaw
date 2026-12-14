@@ -10,7 +10,7 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
 import type { OpenClawIdAuthority, RedemptionSender } from "./authority.js";
-import type { MailboxAck, MailboxReceipt } from "./claw-store.js";
+import type { MailboxAck, MailboxReceipt, MailboxReceipts } from "./claw-store.js";
 import type { DiscoveryClient } from "./discovery-client.js";
 
 const MAILBOX_PAGE_SIZE = 100;
@@ -134,23 +134,60 @@ function mailboxReceipt(message: MailboxMessage, cursor: string, clawId: string)
 }
 
 function receiptCount(ack: MailboxAck) {
-  return ack.incorrectEmail.length + (ack.processed?.length ?? 0);
+  return refusalCount(ack) + (ack.processed?.length ?? 0) + (ack.covered?.processed?.length ?? 0);
 }
 
-function mailboxAck(
-  cursor: string | null,
-  incorrectEmail: MailboxReceipt[],
-  processed?: MailboxReceipt[],
-): MailboxAck {
-  return { cursor, incorrectEmail, ...(processed?.length ? { processed } : {}) };
+function refusalCount(ack: MailboxAck) {
+  return ack.incorrectEmail.length + (ack.covered?.incorrectEmail.length ?? 0);
 }
 
-function filterReceipts(ack: MailboxAck, keep: (receipt: MailboxReceipt) => boolean): MailboxAck {
-  return mailboxAck(ack.cursor, ack.incorrectEmail.filter(keep), ack.processed?.filter(keep));
+function liveReceipts(group: MailboxReceipts, now: number): MailboxReceipts {
+  const keep = ({ expiresAt }: MailboxReceipt) => expiresAt > now;
+  const processed = group.processed?.filter(keep);
+  return {
+    incorrectEmail: group.incorrectEmail.filter(keep),
+    ...(processed?.length ? { processed } : {}),
+  };
 }
 
-function matches(message: MailboxMessage, receipt: MailboxReceipt) {
+function openPage(ack?: MailboxAck): MailboxAck {
+  if (!ack) {
+    return { cursor: null, incorrectEmail: [] };
+  }
+  if (ack.cursor === null || ack.covered) {
+    return ack;
+  }
+  const { cursor, ...covered } = ack;
+  return { cursor, incorrectEmail: [], covered };
+}
+
+function finishPage(page: MailboxAck, cursor: string): MailboxAck {
+  if (!page.covered) {
+    return { ...page, cursor };
+  }
+  const processed = [...(page.covered.processed ?? []), ...(page.processed ?? [])];
+  return {
+    cursor,
+    incorrectEmail: [...page.covered.incorrectEmail, ...page.incorrectEmail],
+    ...(processed.length ? { processed } : {}),
+  };
+}
+
+function matchesReceipt(message: MailboxMessage, receipt: MailboxReceipt) {
   return receipt.id === message.message_id && receipt.expiresAt === receiptExpiry(message);
+}
+
+function hasReceipt(page: MailboxAck, kind: keyof MailboxReceipts, message: MailboxMessage) {
+  const matches = (receipt: MailboxReceipt) => matchesReceipt(message, receipt);
+  return page[kind]?.some(matches) || page.covered?.[kind]?.some(matches);
+}
+
+function withReceipt(
+  page: MailboxAck,
+  kind: keyof MailboxReceipts,
+  receipt: MailboxReceipt,
+): MailboxAck {
+  return { ...page, [kind]: [...(page[kind] ?? []), receipt] };
 }
 
 export function startMailboxReader(params: {
@@ -187,12 +224,38 @@ export function startMailboxReader(params: {
     let pendingAck = params.sink.pendingAck;
     let needsSave = false;
     let retry = false;
-    let complete = false;
     while (!controller.signal.aborted) {
       try {
         if (pendingAck) {
           const now = Date.now() / 1000;
-          const next = filterReceipts(pendingAck, ({ expiresAt }) => expiresAt > now);
+          const next: MailboxAck = {
+            cursor: pendingAck.cursor,
+            ...liveReceipts(pendingAck, now),
+            ...(pendingAck.covered ? { covered: liveReceipts(pendingAck.covered, now) } : {}),
+          };
+          if (
+            !pendingAck.covered &&
+            !pendingAck.processed &&
+            pendingAck.cursor !== null &&
+            pendingAck.incorrectEmail.length > MAILBOX_PAGE_SIZE &&
+            receiptCount(next)
+          ) {
+            const forward = await read(pendingAck.cursor, 0);
+            if (controller.signal.aborted) {
+              return;
+            }
+            const unfinished = (receipt: MailboxReceipt) =>
+              forward.messages.some((message) => matchesReceipt(message, receipt));
+            pendingAck = {
+              cursor: pendingAck.cursor,
+              incorrectEmail: next.incorrectEmail.filter(unfinished),
+              covered: {
+                incorrectEmail: next.incorrectEmail.filter((receipt) => !unfinished(receipt)),
+              },
+            };
+            needsSave = true;
+            continue;
+          }
           if (needsSave || receiptCount(next) !== receiptCount(pendingAck)) {
             await params.sink.saveCursor(cursor, receiptCount(next) ? next : undefined);
             pendingAck = next;
@@ -215,36 +278,23 @@ export function startMailboxReader(params: {
           batch = next;
         } else if (pendingAck && pendingAck.cursor !== null) {
           retry = true;
+          const { covered, ...current } = pendingAck;
           await params.client.ackMail(
             params.clawId,
             pendingAck.cursor,
-            pendingAck.incorrectEmail.slice(0, MAILBOX_PAGE_SIZE).map(({ id }) => id),
+            (covered ?? current).incorrectEmail.slice(0, MAILBOX_PAGE_SIZE).map(({ id }) => id),
           );
           retry = false;
           if (controller.signal.aborted) {
             return;
           }
-          let remaining: MailboxAck | undefined;
-          if (!complete && receiptCount(pendingAck)) {
-            const next = await read(pendingAck.cursor, 0);
-            if (controller.signal.aborted) {
-              return;
-            }
-            batch = next;
-            const live = filterReceipts(pendingAck, (receipt) =>
-              next.messages.some((message) => matches(message, receipt)),
-            );
-            if (receiptCount(live)) {
-              remaining = { ...live, cursor: null };
-            }
-          }
+          const remaining =
+            covered && receiptCount(current) ? { ...current, cursor: null } : undefined;
           await params.sink.saveCursor(pendingAck.cursor, remaining);
           cursor = pendingAck.cursor;
           pendingAck = remaining;
           backoff = BACKOFF_INITIAL_MS;
-          if (!batch?.messages.length) {
-            continue;
-          }
+          continue;
         }
         batch ??= await read(cursor, MAILBOX_MAX_WAIT_SECONDS);
         if (controller.signal.aborted) {
@@ -254,34 +304,30 @@ export function startMailboxReader(params: {
           connected = true;
           params.onConnected?.();
         }
-        let page: MailboxAck = pendingAck ?? { cursor: null, incorrectEmail: [] };
-        let deferred = page.incorrectEmail.length > MAILBOX_PAGE_SIZE;
+        let page = openPage(pendingAck);
+        let deferred = refusalCount(page) > MAILBOX_PAGE_SIZE;
         for (const message of batch.messages) {
           if (controller.signal.aborted) {
             return;
           }
           const invite = message.payload.kind === "invite_redemption";
-          const request =
+          const browser =
             message.payload.kind === "member_browser_request" &&
-            message.payload.action === "request" &&
+            (message.payload.action === "request" || message.payload.action === "cancel") &&
             params.sink.memberBrowserRequest !== undefined;
           if (
-            (invite && page.incorrectEmail.some((receipt) => matches(message, receipt))) ||
-            (request && page.processed?.some((receipt) => matches(message, receipt)))
+            (invite && hasReceipt(page, "incorrectEmail", message)) ||
+            (browser && hasReceipt(page, "processed", message))
           ) {
             continue;
           }
-          if ((deferred && !invite && !request) || receiptCount(page) >= 2 * MAILBOX_PAGE_SIZE) {
+          if ((deferred && !invite && !browser) || receiptCount(page) >= 2 * MAILBOX_PAGE_SIZE) {
             deferred = true;
             break;
           }
-          const noticeAck =
-            request && receiptCount(page)
-              ? mailboxAck(page.cursor, page.incorrectEmail, [
-                  ...(page.processed ?? []),
-                  mailboxReceipt(message, batch.cursor, params.clawId),
-                ])
-              : undefined;
+          const noticeAck = browser
+            ? withReceipt(page, "processed", mailboxReceipt(message, batch.cursor, params.clawId))
+            : undefined;
           await applyMailboxMessage(
             message,
             params.sink,
@@ -291,18 +337,13 @@ export function startMailboxReader(params: {
                   message.payload.kind === "invite_redemption" &&
                   result.code === "incorrect_email"
                 ) {
-                  const incorrectEmail = [
-                    ...page.incorrectEmail,
-                    mailboxReceipt(message, batch.cursor, params.clawId),
-                  ];
-                  deferred = incorrectEmail.length > MAILBOX_PAGE_SIZE;
-                  complete = !deferred && message === batch.messages.at(-1);
-                  page = mailboxAck(
-                    complete ? batch.cursor : page.cursor,
-                    incorrectEmail,
-                    page.processed,
-                  );
-                  pendingAck = page;
+                  const receipt = mailboxReceipt(message, batch.cursor, params.clawId);
+                  page = withReceipt(page, "incorrectEmail", receipt);
+                  deferred = refusalCount(page) > MAILBOX_PAGE_SIZE;
+                  pendingAck =
+                    !deferred && message === batch.messages.at(-1)
+                      ? finishPage(page, batch.cursor)
+                      : page;
                   needsSave = true;
                   await params.sink.saveCursor(cursor, pendingAck);
                   needsSave = false;
@@ -325,7 +366,6 @@ export function startMailboxReader(params: {
                   );
               }
               if (result.ok && noticeAck) {
-                complete = false;
                 page = noticeAck;
                 pendingAck = page;
               }
@@ -341,9 +381,8 @@ export function startMailboxReader(params: {
           continue;
         }
         if (batch.messages.length > 0) {
-          complete = true;
-          needsSave = receiptCount(page) > 0 && page.cursor !== batch.cursor;
-          pendingAck = { ...page, cursor: batch.cursor };
+          needsSave = receiptCount(page) > 0 && pendingAck?.cursor !== batch.cursor;
+          pendingAck = finishPage(page, batch.cursor);
         } else {
           cursor = batch.cursor;
           backoff = BACKOFF_INITIAL_MS;
@@ -357,7 +396,12 @@ export function startMailboxReader(params: {
           `openclaw-id: mailbox read failed: ${error instanceof Error ? error.message : String(error)}`,
         );
         const now = Date.now();
-        const expiries = [...(pendingAck?.incorrectEmail ?? []), ...(pendingAck?.processed ?? [])]
+        const expiries = [
+          ...(pendingAck?.incorrectEmail ?? []),
+          ...(pendingAck?.processed ?? []),
+          ...(pendingAck?.covered?.incorrectEmail ?? []),
+          ...(pendingAck?.covered?.processed ?? []),
+        ]
           .map(({ expiresAt }) => expiresAt * 1000 - now)
           .filter((remaining) => remaining > 0);
         await new Promise<void>((resolve) => {

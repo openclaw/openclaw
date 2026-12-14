@@ -103,6 +103,7 @@ describe("mailbox reader callbacks", () => {
     const signer = await generateEd25519Signer();
     let ack = Promise.withResolvers<Request>();
     let available = false;
+    let accepted = 0;
     const saved = Promise.withResolvers<void>();
     let deliveries = 0;
     const options = {
@@ -117,14 +118,17 @@ describe("mailbox reader callbacks", () => {
           const url = new URL(request.url);
           if (url.pathname.endsWith("/ack")) {
             ack.resolve(request);
+            if (available) {
+              accepted++;
+            }
             return new Response(null, { status: available ? 204 : 503 });
           }
           if (url.searchParams.has("after")) {
-            if (url.searchParams.get("wait") === "0") {
+            if (!available) {
               return Response.json({ messages: [], cursor: "2" });
             }
             saved.resolve();
-            return new Promise<Response>(() => {});
+            return new Response(null, { status: 502 });
           }
           deliveries++;
           return Response.json({
@@ -172,6 +176,8 @@ describe("mailbox reader callbacks", () => {
       ),
     ).toEqual({ ok: true, keyid: formatEd25519PublicKey(signer.publicKey) });
     await saved.promise;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(accepted).toBe(1);
     expect(deliveries).toBe(1);
     expect(record.discovery).toEqual({
       ...before,
@@ -188,9 +194,12 @@ describe("mailbox reader callbacks", () => {
     "wrong email",
     "missing email",
     "restart near capacity",
+    "restart after overflow",
     "last receipt",
     "overflow",
     "member rejoined",
+    "first browser request",
+    "browser cancellation",
     "unknown",
   ];
   it.each(deliveries)(
@@ -199,8 +208,12 @@ describe("mailbox reader callbacks", () => {
       const { claw, sink, register, mail } = await mailboxFixture();
       const invite = await register(10);
       const unknown = scenario === "unknown";
-      const rejoin = scenario === "member rejoined";
-      const overflow = scenario === "overflow" || rejoin;
+      const first = scenario === "first browser request";
+      const cancel = scenario === "browser cancellation";
+      const rejoin = scenario === "member rejoined" || first;
+      const savedOverflow = scenario === "restart after overflow";
+      const overflow =
+        scenario === "overflow" || scenario === "member rejoined" || cancel || savedOverflow;
       const other = await mail(
         unknown ? await ownerInvite(claw, { email: "other@example.test" }) : invite,
         "other",
@@ -211,7 +224,8 @@ describe("mailbox reader callbacks", () => {
       }
       const intended = await mail(invite, "invited");
       const full = unknown || overflow;
-      const ids = other.from.email && !full ? [other.message_id] : [];
+      const ids = other.from.email && !full && !first ? [other.message_id] : [];
+      let initial = other;
       const later: MailboxMessage[] = [intended];
       const member = {
         op: "add" as const,
@@ -226,30 +240,45 @@ describe("mailbox reader callbacks", () => {
         });
       };
       const checkpoints: unknown[] = [];
-      if (rejoin) {
+      if (rejoin || cancel) {
         await change(member);
-        claw.authority.onPeopleChanged(() => {
-          const state = claw.authority.current()!;
-          if (
-            state.member_browser_requests?.member?.notice &&
-            !state.authority?.invites[invite.inviteId]?.pending
-          ) {
-            checkpoints.push(state.discovery.pending_mailbox_ack?.processed);
-          }
-        });
-        later.unshift({
+        const request = {
           ...other,
-          received_at: other.received_at + 5,
           message_id: "f".repeat(32),
           from: { ...other.from, account_id: member.account_id },
           payload: {
             kind: "member_browser_request",
-            action: "request",
+            action: cancel ? "cancel" : "request",
             request_id: "d".repeat(32),
             member_account_id: member.account_id,
             label: "New browser",
             expires_at: other.received_at + 60,
           },
+        } satisfies MailboxMessage;
+        if (cancel) {
+          expect(
+            await claw.authority.memberBrowserRequest({
+              ...request,
+              message_id: "e".repeat(32),
+              payload: { ...request.payload, action: "request" },
+            }),
+          ).toMatchObject({ ok: true });
+          request.from.account_id = "owner";
+        }
+        if (first) {
+          initial = request;
+        } else {
+          request.received_at += 5;
+          later.unshift(request);
+        }
+        claw.authority.onPeopleChanged(() => {
+          const state = claw.authority.current()!;
+          if (!state.authority?.invites[invite.inviteId]?.pending) {
+            checkpoints.push([
+              Boolean(state.member_browser_requests?.member?.notice),
+              state.discovery.pending_mailbox_ack?.processed,
+            ]);
+          }
         });
       }
       if (restart) {
@@ -263,9 +292,10 @@ describe("mailbox reader callbacks", () => {
             i.toString(16).padStart(32, "0"),
           ),
         );
+        const savedIds = savedOverflow ? [...ids, other.message_id] : ids.slice(0, count);
         await sink.saveCursor(null, {
           cursor: "1",
-          incorrectEmail: ids.slice(0, count).map((id) => ({ id, expiresAt: other.expires_at })),
+          incorrectEmail: savedIds.map((id) => ({ id, expiresAt: other.expires_at })),
         });
       }
       let failed = Promise.withResolvers<void>();
@@ -286,14 +316,14 @@ describe("mailbox reader callbacks", () => {
             }),
             receiveMail: async (_, after, wait) => {
               if (!after) {
-                return { messages: [other], cursor: "1" };
+                return { messages: [initial], cursor: "1" };
+              }
+              if (after === "1") {
+                return { messages: later, cursor: "2" };
               }
               if (wait !== 0) {
                 saved.resolve();
                 return new Promise<never>(() => {});
-              }
-              if (after === "1") {
-                return { messages: later, cursor: "2" };
               }
               throw new Error("read failed");
             },
@@ -321,11 +351,14 @@ describe("mailbox reader callbacks", () => {
       expect(reservation?.pending?.account_id).toBe("invited");
       expect(claw.authority.current()?.discovery.mailbox_cursor).toBeNull();
       expect(ackMail).toHaveBeenLastCalledWith(claw.clawId, overflow ? "1" : "2", ids);
-      if (!ids.length) {
+      if (rejoin || cancel) {
+        expect(checkpoints).toEqual([
+          [!cancel, [{ id: "f".repeat(32), expiresAt: other.received_at + 60 }]],
+        ]);
+      } else if (!ids.length) {
         expect(sink.pendingAck).toBeUndefined();
       }
       if (rejoin) {
-        expect(checkpoints).toEqual([[{ id: "f".repeat(32), expiresAt: other.received_at + 60 }]]);
         reader.stop();
         await change({ op: "remove", account_id: member.account_id });
         await change(member);
@@ -339,7 +372,9 @@ describe("mailbox reader callbacks", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       await saved.promise;
       expect(owner.current()?.discovery.mailbox_cursor).toBe("2");
-      expect(owner.current()?.member_browser_requests?.member?.notice).toBeUndefined();
+      expect(owner.current()?.member_browser_requests?.member?.notice).toBe(
+        cancel ? null : undefined,
+      );
       expect(ackMail).toHaveBeenLastCalledWith(
         claw.clawId,
         "2",
@@ -347,8 +382,10 @@ describe("mailbox reader callbacks", () => {
       );
       expect(owner.current()?.discovery.pending_mailbox_ack).toBeUndefined();
       expect(owner.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
-      if (restart) {
+      if (restart || first) {
         expect(onRefused).not.toHaveBeenCalled();
+      } else if (savedOverflow) {
+        expect(onRefused).not.toHaveBeenCalledWith(other, expect.anything());
       } else if (!overflow) {
         const code = other.from.email ? "incorrect_email" : "audience_mismatch";
         expect(onRefused).toHaveBeenCalledExactlyOnceWith(
@@ -356,7 +393,7 @@ describe("mailbox reader callbacks", () => {
           expect.objectContaining({ code: unknown ? "invite_unknown" : code }),
         );
       }
-      expect(onEffects).toHaveBeenCalledTimes(restart ? 2 : 1);
+      expect(onEffects).toHaveBeenCalledTimes(restart || first ? 2 : 1);
       expect(onEffects).toHaveBeenCalledWith([
         { type: "notify_owners", event: "redemption_pending", ref: invite.inviteId },
       ]);
@@ -443,12 +480,13 @@ describe("mailbox reader callbacks", () => {
     const { message_id: id, expires_at: expiresAt } = messages[0]!;
     expect((await restored.load())!.discovery.pending_mailbox_ack).toEqual({
       cursor: finalRefusal ? "2" : extended ? "1" : null,
-      incorrectEmail: [...(extended ? [prior] : []), { id, expiresAt }],
+      ...(extended ? { covered: { incorrectEmail: [prior] } } : {}),
+      incorrectEmail: [{ id, expiresAt }],
     });
     reader = run(restored);
     expect(await ack.promise).toEqual([id]);
     if (extended) {
-      expect(recovered).toEqual([prior.id, id]);
+      expect(recovered).toEqual([prior.id]);
     }
     expect(refusals).toEqual(
       finalRefusal ? ["incorrect_email"] : ["incorrect_email", "invite_used"],

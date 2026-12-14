@@ -261,12 +261,13 @@ preserving its rate/replay receipts. Removed accounts lose their notice and rece
 are never projected. Name and email come from the Gateway's canonical member profile, not
 mailbox sender claims. Label and bounded location are untrusted display hints.
 
-If the Gateway processes a browser notice while a mailbox acknowledgment is pending,
-it saves the mailbox message ID and expiry with the notice in the same write. This
-delivery marker is separate from the member's request history. Removing and rejoining
-cannot make a previously delivered notice appear again after a restart. The Gateway
-clears the marker when an acknowledgment covers that message or its deadline passes,
-whichever comes first. The marker is not a wrong-email result.
+The Gateway saves each accepted browser request or cancellation and its delivery
+marker in the same write, including the first message on a page. The marker contains
+only the mailbox message ID and expiry, separate from the member's request history.
+Removing and rejoining cannot make a delivered notice reappear after a restart.
+An acknowledgment clears only the markers it covers, without waiting for another
+read. Otherwise each marker expires at its deadline. The Gateway never sends these
+IDs as wrong-email results.
 
 Only the existing owner-authorized People view exposes the notice. It changes neither the
 membership sequence nor any key or role, and creates no profile. Approval and denial still

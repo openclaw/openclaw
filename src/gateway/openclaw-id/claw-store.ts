@@ -18,10 +18,14 @@ export type OpenClawIdAccount = {
 
 export type MailboxReceipt = { id: string; expiresAt: number };
 
-export type MailboxAck = {
-  cursor: string | null;
+export type MailboxReceipts = {
   incorrectEmail: MailboxReceipt[];
   processed?: MailboxReceipt[];
+};
+
+export type MailboxAck = MailboxReceipts & {
+  cursor: string | null;
+  covered?: MailboxReceipts;
 };
 
 export type StoredClaw = {
