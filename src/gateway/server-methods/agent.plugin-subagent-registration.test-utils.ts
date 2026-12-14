@@ -34,6 +34,7 @@ export function registerPluginSubagentRequesterLineageCase() {
         workspaceDir: state.workspaceDir,
         task: "background plugin subagent task",
         requester,
+        capturedRequesterIdentity: null,
         pluginId: "memory-core",
       });
 
@@ -90,6 +91,7 @@ export function registerPluginSubagentFollowupAdoptionCase() {
             sessionKey: "agent:main:telegram:direct:555",
             origin: { channel: "telegram", to: "telegram:555", accountId: "work" },
           },
+          capturedRequesterIdentity: null,
           pluginId: "memory-core",
         });
 
@@ -101,6 +103,7 @@ export function registerPluginSubagentFollowupAdoptionCase() {
           task: "the remote job finished",
           agentDir: state.agentDir("work"),
           workspaceDir: state.workspaceDir,
+          capturedRequesterIdentity: null,
           pluginId: "memory-core",
         });
 

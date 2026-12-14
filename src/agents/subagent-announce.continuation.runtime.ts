@@ -64,6 +64,7 @@ import { deriveContinuationDelegateChildSessionKeyFromParent } from "./subagent-
 import { loadSessionEntryByKey } from "./subagents/announce/subagent-announce-delivery.js";
 import { resolveContinuationRuntimeConfig } from "./subagents/announce/subagent-announce.runtime.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
+import { prepareSubagentRunsSnapshotForRunIds } from "./subagents/registry/subagent-registry-state.js";
 import { getSubagentDepthFromSessionStore } from "./subagents/spawn/subagent-depth.js";
 import { spawnSubagentDirect } from "./subagents/spawn/subagent-spawn.js";
 
@@ -291,7 +292,18 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
         queuedOriginRunIds: [params.childRunId],
       }
     : {};
-  const originRun = subagentRuns.get(params.childRunId);
+  let originRun = subagentRuns.get(params.childRunId);
+  if (!originRun) {
+    try {
+      const preparedRun = await prepareSubagentRunsSnapshotForRunIds(subagentRuns, [
+        params.childRunId,
+      ]);
+      const readResult = preparedRun.consume((runs) => runs.get(params.childRunId));
+      originRun = readResult.ready ? readResult.value : undefined;
+    } catch {
+      originRun = undefined;
+    }
+  }
   const originHasFullRequesterBinding = Boolean(
     originRun?.completionRequesterSessionId &&
     originRun.completionRequesterLifecycleRevision &&

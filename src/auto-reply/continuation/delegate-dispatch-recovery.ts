@@ -3,6 +3,7 @@
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, updateSessionEntry } from "../../config/sessions/session-accessor.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { enqueueSystemEventRaw as enqueueSystemEvent } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -67,20 +68,35 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
     const updated = await updateSessionEntry(
       { sessionKey, storePath },
       (sessionEntry) => {
-        // Fail closed when sessionId mismatches, when nextState.chainId is missing, when a
-        // previously named chain changed/disappeared, or when an unnamed first-hop requester
-        // was concurrently assigned a different chain before recovery finished write-back.
+        // Fail closed when sessionId mismatches, when an accepted run's historical requester
+        // occurrence (sessionId + lifecycleRevision) is missing or differs from the live row,
+        // when nextState.chainId is missing, when a previously named chain changed/disappeared,
+        // or when an unnamed first-hop requester was concurrently assigned a different chain.
+        const historicalMismatch =
+          nextState.expectedRequesterOccurrence !== undefined &&
+          (!nextState.expectedRequesterOccurrence.sessionId ||
+            !nextState.expectedRequesterOccurrence.lifecycleRevision ||
+            !isSameSessionOccurrence(sessionEntry, {
+              sessionId: nextState.expectedRequesterOccurrence.sessionId,
+              lifecycleRevision: nextState.expectedRequesterOccurrence.lifecycleRevision,
+            }));
         const chainMismatch =
           !nextState.chainId ||
           (expectedChainId
             ? !sessionEntry.continuationChainId ||
               sessionEntry.continuationChainId !== expectedChainId ||
               nextState.chainId !== expectedChainId
-            : Boolean(
+            : !nextState.expectedRequesterOccurrence ||
+              Boolean(
                 sessionEntry.continuationChainId &&
                 sessionEntry.continuationChainId !== nextState.chainId,
               ));
-        if (!expectedSessionId || sessionEntry.sessionId !== expectedSessionId || chainMismatch) {
+        if (
+          !expectedSessionId ||
+          sessionEntry.sessionId !== expectedSessionId ||
+          historicalMismatch ||
+          chainMismatch
+        ) {
           targetMismatch = true;
           return null;
         }

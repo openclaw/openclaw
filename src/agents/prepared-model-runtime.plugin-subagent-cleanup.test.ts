@@ -78,6 +78,7 @@ it.each(["admitted", "inherited", "managed"] as const)(
       childSessionKey: "agent:work:subagent:plugin-run",
       childAgentId: "work",
       task: "background plugin task",
+      capturedRequesterIdentity: null,
       pluginId: "fixture",
       assertCurrent: () => sessionEntry,
     });

@@ -5,6 +5,7 @@
 
 import { deriveContinuationDelegateChildSessionKeyFromParent } from "../../agents/subagent-continuation-ids.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
+import { prepareSubagentRunsSnapshotForRunIds } from "../../agents/subagents/registry/subagent-registry-state.js";
 import { isSpawnSubagentAdmissionCancelledError } from "../../agents/subagents/spawn/subagent-spawn-contract.js";
 import { spawnSubagentDirect } from "../../agents/subagents/spawn/subagent-spawn.js";
 import {
@@ -380,15 +381,25 @@ export async function dispatchToolDelegates(
         ? delegate.persistedChainState.currentChainCount
         : currentChainCount + 1;
     const tokens = delegate.persistedChainState?.accumulatedChainTokens ?? currentAccumulatedTokens;
-    const acceptedRunForDelegate = delegate.spawnAttempt?.childRunId
-      ? subagentRuns.get(delegate.spawnAttempt.childRunId)
-      : undefined;
+    const acceptedRunId = admitted?.runId ?? delegate.spawnAttempt?.childRunId;
+    let acceptedRunForDelegate = acceptedRunId ? subagentRuns.get(acceptedRunId) : undefined;
+    if (!acceptedRunForDelegate && acceptedRunId) {
+      try {
+        const preparedRun = await prepareSubagentRunsSnapshotForRunIds(subagentRuns, [
+          acceptedRunId,
+        ]);
+        const readResult = preparedRun.consume((runs) => runs.get(acceptedRunId));
+        acceptedRunForDelegate = readResult.ready ? readResult.value : undefined;
+      } catch {
+        acceptedRunForDelegate = undefined;
+      }
+    }
     const acceptedRunChainId =
       acceptedRunForDelegate?.completionRequesterContinuationChainId ??
       acceptedRunForDelegate?.childSessionIdentity?.continuationChainId;
     const dispatchChainId =
-      delegate.persistedChainState?.chainId ??
       acceptedRunChainId ??
+      delegate.persistedChainState?.chainId ??
       currentChainId ??
       generateChainId();
     const plannedTerminalChainState: ChainState = {
@@ -396,6 +407,18 @@ export async function dispatchToolDelegates(
       chainStartedAt: delegate.persistedChainState?.chainStartedAt ?? chainState.chainStartedAt,
       accumulatedChainTokens: tokens,
       ...(dispatchChainId ? { chainId: dispatchChainId } : {}),
+      ...(acceptedChildAlreadyKnown
+        ? {
+            expectedRequesterOccurrence: {
+              ...(acceptedRunForDelegate?.completionRequesterSessionId
+                ? { sessionId: acceptedRunForDelegate.completionRequesterSessionId }
+                : {}),
+              ...(acceptedRunForDelegate?.completionRequesterLifecycleRevision
+                ? { lifecycleRevision: acceptedRunForDelegate.completionRequesterLifecycleRevision }
+                : {}),
+            },
+          }
+        : {}),
     };
     const commitPlannedChainState = (chainId: string | undefined): void => {
       dispatched++;

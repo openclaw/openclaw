@@ -145,6 +145,7 @@ it.each(["live", "replaced child", "replaced Gateway"] as const)(
               sessionKey: "agent:main:main",
               origin: { channel: "webchat", to: "requester" },
             },
+            capturedRequesterIdentity: null,
             gatewayContextResolver: context.resolveGatewayContext,
             assertCurrent: () => {
               return sessionEntry;
@@ -766,6 +767,7 @@ it("keeps a requester-less plugin wake out of main's Stop while its own Stop cas
     agentDir: path.join(fixture.stateDir, "agents", "main", "agent"),
     workspaceDir: fixture.stateDir,
     task: "wake",
+    capturedRequesterIdentity: null,
     pluginId: "wake-proof",
     assertCurrent: () => entries.get(woken),
   });
@@ -824,6 +826,7 @@ it("keeps a requester-less plugin wake out of main's Stop while its own Stop cas
     agentDir: path.join(fixture.stateDir, "agents", "work", "agent"),
     workspaceDir: fixture.stateDir,
     task: "global wake",
+    capturedRequesterIdentity: null,
     pluginId: "wake-proof",
     assertCurrent: () => expectDefined(readSession(globalStore, globalKey), globalKey).entry,
   });

@@ -262,6 +262,11 @@ export type ChainState = {
   chainStartedAt: number;
   accumulatedChainTokens: number;
   chainId?: string;
+  /** Historical requester occurrence bound to an already-accepted child run during recovery write-back. */
+  expectedRequesterOccurrence?: {
+    sessionId?: string;
+    lifecycleRevision?: string;
+  };
 };
 
 export type ContinuationWorkReplacementFailure =

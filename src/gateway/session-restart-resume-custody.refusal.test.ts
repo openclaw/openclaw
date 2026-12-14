@@ -1496,3 +1496,258 @@ it("closes A6 mis-bindings: eager plugin capture, unhydrated ordinary hold, foll
       },
     });
   }));
+
+it("closes A7 findings: first-hop recovery recovers admitted chain and refuses replacement write across all 4 kill-point x requester cases, cache-miss reads durable run fields, and plugin registration never falls back on null capture", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { DatabaseSync } from "node:sqlite"; import { pathToFileURL } from "node:url";
+         const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
+         setRuntimeConfigSnapshot({ gateway: { mode: "local" }, agents: { defaults: { continuation: { enabled: true } } } });
+         const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+         const { replaceSessionEntrySync, loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const { createSubagentRunRecord } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagent-test-fixtures.test-helpers.ts")).href);
+         const { subagentRuns } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagents/registry/subagent-registry-memory.ts")).href);
+         const { saveSubagentRegistryChangesToSqlite } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagents/registry/subagent-registry-state.fixture.test-support.js")).href);
+         const { clearSubagentRunsReadCacheForTest } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagents/registry/subagent-registry-state.ts")).href);
+         const { coordinateSubagentContinuation } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagent-announce.continuation.runtime.ts")).href);
+         const { loadSessionEntryByKey } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagents/announce/subagent-announce-delivery.ts")).href);
+         const { hydrateContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.ts")).href);
+         const { continuationFoldRequesterCohortId, UNNAMED_ROOT_REQUESTER_CHAIN_ID } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
+         const { registerPluginSubagentRunFromGateway } = await import(pathToFileURL(path.join(process.cwd(), "src/gateway/server-methods/agent-subagent-registration.ts")).href);
+         const { recoverPendingContinuationDelegates } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-dispatch-recovery.ts")).href);
+         const { enqueuePendingDelegate, consumePendingDelegates, markPendingDelegateChainStatePersistPlanned } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-store.ts")).href);
+         const { deriveContinuationDelegateChildSessionKeyFromParent } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagent-continuation-ids.ts")).href);
+
+         await hydrateContinuationCustody();
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         // (3a) Cold-first cache miss with durable predecessor native run (ID + revision, NO chain) ->
+         //      MUST read durable row from subagent_runs and preserve original ID + revision on the hold.
+         const nativeReqKey = "agent:main:dashboard:a7-cold-native";
+         const nativeChildKey = "agent:main:subagent:a7-cold-native-child";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: nativeReqKey }, {
+           sessionId: "orig-native-sess", lifecycleRevision: "orig-native-rev", updatedAt: 1,
+           continuationChainTokens: 1000,
+         });
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: nativeChildKey }, {
+           sessionId: "native-child-sess", lifecycleRevision: "native-child-rev", updatedAt: 1,
+           continuationChainId: "native-child-chain", continuationChainCount: 1, continuationChainTokens: 0,
+         });
+         const nativeRun = createSubagentRunRecord({
+           runId: "a7-cold-native-run",
+           childSessionKey: nativeChildKey,
+           requesterSessionKey: nativeReqKey,
+           requesterAgentId: "main",
+           requesterStorePath: storePath,
+           completionRequesterSessionId: "orig-native-sess",
+           completionRequesterLifecycleRevision: "orig-native-rev",
+           task: "[continuation:chain-hop:1] cold-native-task",
+           createdAt: Date.now() - 2000,
+           endedAt: Date.now() - 1000,
+           delivery: { status: "pending" },
+           completion: { required: true, usage: { inputTokens: 400, outputTokens: 100 } },
+         });
+         nativeRun.childSessionIdentity = { sessionId: "native-child-sess", lifecycleRevision: "native-child-rev", continuationChainId: "native-child-chain" };
+         subagentRuns.set(nativeRun.runId, nativeRun);
+         saveSubagentRegistryChangesToSqlite(subagentRuns, [nativeRun.runId]);
+         subagentRuns.clear();
+         clearSubagentRunsReadCacheForTest();
+
+         await coordinateSubagentContinuation({
+           cfg: { agents: { defaults: { continuation: { enabled: true } } } },
+           childSessionKey: nativeChildKey,
+           childAgentId: "main",
+           childRunId: nativeRun.runId,
+           childSessionIdentity: nativeRun.childSessionIdentity,
+           childUsageTokens: 500,
+           childRunEndedAt: Date.now() - 1000,
+           followUpActive: false,
+           targetRequesterSessionKey: nativeReqKey,
+           targetRequesterAgentId: "main",
+           task: nativeRun.task,
+           findings: "done",
+           skipAnnounceDelivery: false,
+           loadEntry: (k) => loadSessionEntryByKey(k, "main"),
+           invalidateSessionEntry: () => {},
+         });
+
+         // (3b) Cold-first cache miss with durable proved unnamed-root run (ID + revision + sentinel, 500 tokens) ->
+         //      MUST read durable row from subagent_runs and pay 1000 -> 1500 once!
+         const posReqKey = "agent:main:dashboard:a7-cold-pos";
+         const posChildKey = "agent:main:subagent:a7-cold-pos-child";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: posReqKey }, {
+           sessionId: "orig-pos-sess", lifecycleRevision: "orig-pos-rev", updatedAt: 1,
+           continuationChainTokens: 1000,
+         });
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: posChildKey }, {
+           sessionId: "pos-child-sess", lifecycleRevision: "pos-child-rev", updatedAt: 1,
+           continuationChainId: "pos-child-chain", continuationChainCount: 1, continuationChainTokens: 0,
+           inputTokens: 400, outputTokens: 100, totalTokens: 500,
+         });
+         const posRun = createSubagentRunRecord({
+           runId: "a7-cold-pos-run",
+           childSessionKey: posChildKey,
+           requesterSessionKey: posReqKey,
+           requesterAgentId: "main",
+           requesterStorePath: storePath,
+           completionRequesterSessionId: "orig-pos-sess",
+           completionRequesterLifecycleRevision: "orig-pos-rev",
+           completionRequesterContinuationChainId: UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+           task: "[continuation:chain-hop:1] cold-pos-task",
+           createdAt: Date.now() - 2000,
+           endedAt: Date.now() - 1000,
+           delivery: { status: "pending" },
+           completion: { required: true, usage: { inputTokens: 400, outputTokens: 100 } },
+         });
+         posRun.childSessionIdentity = { sessionId: "pos-child-sess", lifecycleRevision: "pos-child-rev", continuationChainId: "pos-child-chain" };
+         subagentRuns.set(posRun.runId, posRun);
+         saveSubagentRegistryChangesToSqlite(subagentRuns, [posRun.runId]);
+         subagentRuns.clear();
+         clearSubagentRunsReadCacheForTest();
+
+         await coordinateSubagentContinuation({
+           cfg: { agents: { defaults: { continuation: { enabled: true } } } },
+           childSessionKey: posChildKey,
+           childAgentId: "main",
+           childRunId: posRun.runId,
+           childSessionIdentity: posRun.childSessionIdentity,
+           childUsageTokens: 500,
+           childRunEndedAt: Date.now() - 1000,
+           followUpActive: false,
+           targetRequesterSessionKey: posReqKey,
+           targetRequesterAgentId: "main",
+           task: posRun.task,
+           findings: "done",
+           skipAnnounceDelivery: false,
+           loadEntry: (k) => loadSessionEntryByKey(k, "main"),
+           invalidateSessionEntry: () => {},
+         });
+         const posAfter = loadSessionEntry({ sessionKey: posReqKey, storePath, readConsistency: "latest", hydrateSkillPromptRefs: false });
+
+         // (4) registerPluginSubagentRunFromGateway with capturedRequesterIdentity: null does ZERO late lookup.
+         const nullCapReqKey = "agent:main:dashboard:a7-null-cap";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: nullCapReqKey }, {
+           sessionId: "late-replacement-sess", lifecycleRevision: "late-replacement-rev", updatedAt: 2,
+           continuationChainId: "late-replacement-chain",
+         });
+         await registerPluginSubagentRunFromGateway({
+           runId: "a7-null-cap-run",
+           childSessionKey: "agent:main:subagent:a7-null-cap-child",
+           childAgentId: "main",
+           agentDir: path.join(process.env.OPENCLAW_STATE_DIR, "agents", "main", "agent"),
+           workspaceDir: process.env.OPENCLAW_STATE_DIR,
+           task: "null-cap-task",
+           requester: { sessionKey: nullCapReqKey, origin: {} } as never,
+           capturedRequesterIdentity: null,
+           assertCurrent: () => ({ sessionId: "null-cap-child-sess", updatedAt: 1 }),
+         });
+         const nullCapRun = subagentRuns.get("a7-null-cap-run");
+
+         const db = new DatabaseSync(path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite"), { readOnly: true });
+         const nativeHold = db.prepare(\`
+           SELECT c.state, c.target_session_id, c.target_chain_id, t.target_lifecycle_revision
+             FROM continuation_fold_cohorts c
+             LEFT JOIN continuation_fold_cohort_targets t ON t.cohort_id = c.cohort_id
+            WHERE c.cohort_id = ?
+         \`).get(continuationFoldRequesterCohortId(nativeChildKey, nativeRun.runId));
+         db.close();
+
+         // (1) & (2) All 4 first-hop recovery kill-point x requester cases through recoverPendingContinuationDelegates:
+         //     before/after plan marker x original/replacement requester.
+         const fourCases = {};
+         for (const [label, withPlanMarker, replaceRequester] of [
+           ["before_orig", false, false],
+           ["before_repl", false, true],
+           ["after_orig", true, false],
+           ["after_repl", true, true],
+         ]) {
+           const rKey = \`agent:main:dashboard:a7-4c-\${label}\`;
+           const origId = \`orig-\${label}\`;
+           const origRev = \`orig-rev-\${label}\`;
+           const acceptedChain = \`accepted-chain-\${label}\`;
+           replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+             sessionId: origId, lifecycleRevision: origRev, updatedAt: 1,
+           });
+           const flowId = \`flow-a7-\${label}\`;
+           await enqueuePendingDelegate(rKey, {
+             task: \`first-hop-\${label}\`,
+             flowId,
+           });
+           const [claimed] = await consumePendingDelegates(rKey);
+           if (withPlanMarker && claimed) {
+             await markPendingDelegateChainStatePersistPlanned(
+               claimed,
+               {
+                 currentChainCount: 1,
+                 chainStartedAt: Date.now() - 5000,
+                 accumulatedChainTokens: 0,
+                 chainId: acceptedChain,
+               },
+               "advanced",
+             );
+           }
+           const childKey = deriveContinuationDelegateChildSessionKeyFromParent(rKey, flowId);
+           const childRunId = claimed?.spawnAttempt?.childRunId ?? \`accepted-run-\${label}\`;
+           const acceptedRun = createSubagentRunRecord({
+             runId: childRunId,
+             childSessionKey: childKey,
+             requesterSessionKey: rKey,
+             requesterAgentId: "main",
+             requesterStorePath: storePath,
+             completionRequesterSessionId: origId,
+             completionRequesterLifecycleRevision: origRev,
+             completionRequesterContinuationChainId: acceptedChain,
+             task: \`[continuation:chain-hop:1] first-hop-\${label}\`,
+             createdAt: Date.now() - 4000,
+           });
+           acceptedRun.childSessionIdentity = { sessionId: \`child-sess-\${label}\`, lifecycleRevision: "c-rev", continuationChainId: acceptedChain };
+           subagentRuns.set(childRunId, acceptedRun);
+           saveSubagentRegistryChangesToSqlite(subagentRuns, [childRunId]);
+           if (replaceRequester) {
+             replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+               sessionId: \`repl-\${label}\`, lifecycleRevision: \`repl-rev-\${label}\`, updatedAt: 2,
+             });
+           }
+           await recoverPendingContinuationDelegates({ storePath, includeRunningUpdatedAtOrBefore: Date.now() + 1000, queuedCreatedAtOrBefore: Date.now() + 1000 });
+           const after = loadSessionEntry({ sessionKey: rKey, storePath, readConsistency: "latest", hydrateSkillPromptRefs: false });
+           fourCases[label] = after?.continuationChainId ?? null;
+         }
+
+         console.log("A7_RESULT=" + JSON.stringify({
+           nativeHold,
+           posTokens: posAfter?.continuationChainTokens,
+           posReceipts: posAfter?.continuationChainFoldReceipts?.length ?? 0,
+           nullCapRecordedSessionId: nullCapRun?.completionRequesterSessionId ?? null,
+           nullCapRecordedChainId: nullCapRun?.completionRequesterContinuationChainId ?? null,
+           fourCases,
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("A7_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("A7_RESULT=".length))).toEqual({
+      nativeHold: {
+        state: "held",
+        target_session_id: "orig-native-sess",
+        target_chain_id: null,
+        target_lifecycle_revision: "orig-native-rev",
+      },
+      posTokens: 1500,
+      posReceipts: 1,
+      nullCapRecordedSessionId: null,
+      nullCapRecordedChainId: null,
+      fourCases: {
+        before_orig: "accepted-chain-before_orig",
+        before_repl: null,
+        after_orig: "accepted-chain-after_orig",
+        after_repl: null,
+      },
+    });
+  }));

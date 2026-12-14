@@ -250,8 +250,8 @@ export async function registerPluginSubagentRunFromGateway(params: {
   workspaceDir: string;
   task: string;
   requester?: PluginSubagentRequesterContext;
-  /** Eagerly captured original requester identity (prevents deferred admission from binding a replacement). */
-  capturedRequesterIdentity?: CapturedPluginSubagentRequesterIdentity | null;
+  /** Eagerly captured original requester identity (required; null means absent/unprovable — no late fallback lookup). */
+  capturedRequesterIdentity: CapturedPluginSubagentRequesterIdentity | null;
   pluginId?: string;
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent: () => SessionEntry | undefined;
@@ -302,10 +302,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
   ) {
     return;
   }
-  const capturedRequester =
-    params.capturedRequesterIdentity !== undefined
-      ? (params.capturedRequesterIdentity ?? undefined)
-      : capturePluginSubagentRequesterIdentity(params.requester);
+  const capturedRequester = params.capturedRequesterIdentity ?? undefined;
   await registerSubagentRun(
     {
       runId: params.runId,
