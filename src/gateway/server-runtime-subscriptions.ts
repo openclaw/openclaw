@@ -134,27 +134,27 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     }
   };
   reconcileAuditPolicy(getRuntimeConfig());
+  const publishActivity = (target: Parameters<typeof broadcastSessionActivitySummary>[0]) => {
+    if (auditPolicyClosed || params.signal.aborted || params.scheduler.signal.aborted) {
+      return;
+    }
+    const publication = runWithRetainedGatewayRootWork(() =>
+      runOutsideAsyncWorkScope(() =>
+        broadcastSessionActivitySummary(target, sessionEventPublication),
+      ),
+    ).catch((error: unknown) => params.log.warn("Activity publication failed", { error }));
+    agentEventDispatches.add(publication);
+    void publication.then(() => agentEventDispatches.delete(publication));
+  };
   const sessionActivitySummaries = createSessionActivitySummaries({
     scheduler: params.scheduler,
     getConfig: getRuntimeConfig,
     resolveGatewayContext: params.resolveGatewayContext,
     getSessionRowProjection: params.getSessionRowProjection,
-    onChanged: (target) => {
-      if (auditPolicyClosed || params.signal.aborted || params.scheduler.signal.aborted) {
-        return;
-      }
-      const publication = runWithRetainedGatewayRootWork(() =>
-        runOutsideAsyncWorkScope(() =>
-          broadcastSessionActivitySummary(target, sessionEventPublication),
-        ),
-      ).catch((error: unknown) =>
-        params.log.warn("Activity summary publication failed", { error }),
-      );
-      agentEventDispatches.add(publication);
-      void publication.then(() => agentEventDispatches.delete(publication));
-    },
+    onChanged: publishActivity,
   });
   const sessionObserver = createSessionObserver({
+    onChanged: publishActivity,
     getConfig: getRuntimeConfig,
     getSessionRowProjection: params.getSessionRowProjection,
     subscribers: params.sessionMessageSubscribers,

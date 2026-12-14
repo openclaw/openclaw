@@ -21,6 +21,7 @@ import { buildAgentRuntimeDeliveryPlan } from "../../agents/runtime-plan/build.j
 import { logVerbose } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
 import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
@@ -329,6 +330,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       hasCommittedSourceReplyDeliveryEvidence(result) ||
       hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
       result.didSendDeterministicApprovalPrompt === true,
+    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
   };
   const waitingStatusPayload = terminalRunFailed
     ? undefined
@@ -520,6 +522,10 @@ export async function deliverFollowupDecision(params: {
           prepareProviderFailurePayload(payload, { cfg: turn.config, channel }),
         )
       : payload;
+  const progressCompletion =
+    kind === "tool"
+      ? { kind: "progress" as const, toolResult: true as const }
+      : { kind: "progress" as const };
   if (
     turn.queued.run.internalEventExecution ||
     deliverQueuedBatch?.ownsCompletion?.(originatingChannel)
@@ -534,7 +540,7 @@ export async function deliverFollowupDecision(params: {
         runId,
         originatingChannel,
         payloads,
-        completion: { kind: "progress" },
+        completion: progressCompletion,
       });
     }
     return { kind: "completed" as const, payloads };
@@ -735,7 +741,7 @@ export async function deliverFollowupDecision(params: {
       runId,
       originatingChannel,
       payloads: queuedPayloads,
-      completion: { kind: "progress" },
+      completion: progressCompletion,
     });
   }
   return {

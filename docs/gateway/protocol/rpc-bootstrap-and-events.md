@@ -360,7 +360,8 @@ or protocol-version change.
   persisted ancestor audience; events never mutate transcripts or wake agents.
 - `session.observer`: safe live session headline and status digest. A model-authored
   preamble can update the headline immediately; utility-model assessments replace
-  it later when available. Web, iOS, and Android use the same run-scoped digest.
+  it later when available. Session lists save the completed preamble, not its
+  streaming fragments. Web, iOS, and Android use the same run-scoped digest.
   Utility-model replies may wrap the JSON digest in one plain or `json` Markdown
   fence; surrounding prose and invalid digest fields are rejected. If repeated
   invalid replies disable the observer for a run, the warning includes a redacted,
