@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
 set -Eeuo pipefail
-# Phase markers and signal diagnostics must not corrupt redirected command artifacts.
+
 exec 3>&1
 
 source scripts/lib/openclaw-e2e-instance.sh
@@ -25,7 +25,7 @@ if [ "$SCENARIO" = "pnpm-first-hop" ]; then
 fi
 resident_install=0
 WORKER_CELL=0
-if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
+if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ]; then
   WORKER_CELL=1
 fi
 
@@ -65,7 +65,7 @@ else
   export TELEGRAM_BOT_TOKEN="123456:upgrade-survivor-telegram-token"
 fi
 if [ "$SCENARIO" = "legacy-operator-state" ]; then
-  # The local mock needs a key without enabling public provider discovery.
+
   unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY
   export OPENCLAW_UPGRADE_SURVIVOR_API_KEY="sk-openclaw-upgrade-survivor"
 fi
@@ -141,9 +141,9 @@ baseline_version_expected="0"
 candidate_version=""
 candidate_contract=""
 candidate_tarball=""
+serving_candidate_identity=""
 restart_fixture_version=""
 restart_plugin_fixture_dir=""
-restart_fixture_evidence=""
 installed_version=""
 candidate_install_mode="updater"
 HISTORICAL_MOBILE_PAIRING_CANDIDATE_SHA="ea806575e6450e4d1efdfc72c19f04be982a1b9b"
@@ -307,7 +307,6 @@ write_summary() {
     SUMMARY_WATCH_RESTART_CONNECT="$WATCH_RESTART_CONNECT_JSON" \
     SUMMARY_WATCH_RESTART_STATE="$WATCH_RESTART_STATE_JSON" \
     SUMMARY_HISTORICAL_PACKAGE_REPLACEMENT="$HISTORICAL_PACKAGE_REPLACEMENT_EVIDENCE" \
-    SUMMARY_RESTART_FIXTURE="$restart_fixture_evidence" \
     SUMMARY_RESTART_RUNTIME_FIXTURE="$restart_runtime_evidence" \
     SUMMARY_RESTART_INFERENCE="$restart_inference" \
     SUMMARY_BACKUP_ROLLBACK="$ARTIFACT_ROOT/backup-rollback.json" \
@@ -369,7 +368,6 @@ const summary = {
   updateRestartSource: process.env.SUMMARY_UPDATE_RESTART_SOURCE || null,
   firstHopPostCore,
   workshopDoctorRecovery: readArtifact("workshop-doctor-recovery.json", "workshop-doctor-recovery"),
-  restartFixture: readJsonOrNull(process.env.SUMMARY_RESTART_FIXTURE),
   restartRuntimeFixture: readJsonOrNull(process.env.SUMMARY_RESTART_RUNTIME_FIXTURE),
   restartInference: process.env.SUMMARY_RESTART_INFERENCE || null,
   backupRollback: process.env.SUMMARY_SCENARIO === "legacy-operator-state"
@@ -522,7 +520,7 @@ watchos_reconnect_restarted_candidate() {
 
 cleanup() {
   if [ -n "$formerly_bundled_doctor_pid" ]; then
-    # Signal the responsive managed owner, then join before removing its dependencies.
+
     kill -TERM "$formerly_bundled_doctor_pid" 2>/dev/null || true
     wait "$formerly_bundled_doctor_pid" || true
     formerly_bundled_doctor_pid=""
@@ -534,6 +532,7 @@ cleanup() {
   openclaw_e2e_stop_process "${mock_openai_pid:-}"
   openclaw_e2e_stop_process "${native_assignment_pid:-}"
   openclaw_e2e_stop_process "${restart_mock_pid:-}"
+  openclaw_e2e_stop_process "${cron_requester_pid:-}"
   openclaw_e2e_stop_process "${restart_registry_pid:-}"
 }
 
@@ -571,7 +570,7 @@ on_exit() {
       FAILURE_MESSAGE="sibling refusal cleanup incomplete; inspect retained process identities"
     fi
   fi
-  # Capture before stop/cleanup can replace the first failing service evidence.
+
   if [ "$status" -ne 0 ]; then
     node scripts/e2e/lib/upgrade-survivor/diagnostics.mjs capture \
       "$ARTIFACT_ROOT" "${FAILURE_PHASE:-${CURRENT_PHASE:-unknown}}" "$status" "$FAILURE_SIGNAL" "$last_update_observation_root" ||
@@ -604,7 +603,7 @@ phase() {
   "$@"
   phase_status=$?
   [ "$phase_status" -eq 0 ] || return "$phase_status"
-  # Timed-out containers lose phases.jsonl; the streamed log keeps the budget breakdown.
+
   echo "==> upgrade-survivor:$name passed $((SECONDS - phase_started))s (total ${SECONDS}s)" >&3
   json_event "$name" passed
   CURRENT_PHASE="$previous_phase"
@@ -719,7 +718,7 @@ configure_clawhub_fixture() {
   port_file="$fixture_root/port"
   log_file="$fixture_root/$stage-server.log"
   if [ -n "$clawhub_fixture_pid" ]; then
-    # Recorded ClawHub sources retain this URL across the baseline/candidate handoff.
+
     port="$(cat "$port_file")"
     node --input-type=module - "http://127.0.0.1:$port" "$fixture_root/requests-baseline.json" <<'NODE'
 import fs from "node:fs";
@@ -790,8 +789,8 @@ assert_prepublish_plugin_install() {
       published_companion_tarball="${published_plugin_registry_args[index + 2]}"
     fi
   done
-  # Verify the selected archive, including a retained published companion. An empty
-  # ClawHub ledger alone cannot prove that the npm primary installed successfully.
+
+
   node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
     assert-npm-plugin-install "$plugin_id" "@openclaw/$plugin_id" "$expected_version" \
     "$prepublish_capability_consent_supported" "${pending_args[@]}" "$published_companion_tarball" \
@@ -811,9 +810,9 @@ configure_plugin_registry() {
   if [ "$SCENARIO" = "legacy-operator-state" ]; then
     if [ "$stage" = "baseline" ]; then
       mkdir -p "$fixture_root/baseline"
-      # A moving selector preserves ordinary plugin updates; an exact spec is a pin.
-      # Numeric core corrections retain the base release's plugin cohort, as
-      # declared by release-version.ts and the shipped correction manifests.
+
+
+
       baseline_plugin_version="$(node --input-type=module - "$baseline_version" <<'NODE'
 import { parseReleaseVersion } from "./scripts/lib/release-version.mjs";
 const release = parseReleaseVersion(process.argv[2]);
@@ -850,8 +849,8 @@ NODE
         baseline_plugin_tarball="$fixture_root/baseline/$baseline_tarball"
       fi
       if [ "$native_assignment_enabled" = "1" ]; then
-        # Keep the real released Codex writer under a moving selector, so its distinct
-        # candidate cohort is installed by the updater through the existing registry.
+
+
         native_assignment_tarball="$fixture_root/baseline/$(npm pack "@openclaw/codex@$baseline_plugin_version" \
           --registry=https://registry.npmjs.org --pack-destination "$fixture_root/baseline" --ignore-scripts --silent)"
       fi
@@ -859,7 +858,7 @@ NODE
     else
       registry_dist_tags="latest=$candidate_version,beta=$candidate_version,alpha=$candidate_version"
     fi
-    # Published name/version pairs keep their archive across registry phases.
+
     if [ -n "$baseline_plugin_tarball" ]; then
       registry_args+=("@openclaw/$baseline_plugin" "$baseline_plugin_version" "$baseline_plugin_tarball")
     fi
@@ -902,7 +901,7 @@ NODE
     fi
   fi
 
-  # Extended-stable updaters resolve the candidate through their own selector.
+
   local selector_registry=0
   if [ "$stage" = "candidate" ] && is_extended_stable_release_version "$candidate_version" &&
     { [ "$SCENARIO" = "legacy-operator-state" ] || extended_stable_selector_update "$candidate_version"; }; then
@@ -1099,7 +1098,7 @@ apply_baseline_config_recipe() {
     node scripts/e2e/lib/upgrade-survivor/assertions.mjs seed-legacy-operator
     return
   fi
-  # Source recipes need the runner's native tsx, not a host dependency mount.
+
   openclaw_e2e_run_script_entrypoint \
     scripts/e2e/lib/upgrade-survivor/config-recipe apply \
     --summary "$CONFIG_COVERAGE_JSON" \
@@ -1182,7 +1181,7 @@ observe_deferred_schema_doctor() (
   observed="$(node scripts/e2e/lib/upgrade-survivor/schema-expectation.mjs doctor-before \
     "$ARTIFACT_ROOT/schema-before.json" "$ARTIFACT_ROOT/deferred-schema-private.json")" || return "$?"
   if [ "$observed" = "observed" ]; then
-    # Informational findings intentionally exit 1; the complete JSON owns acceptance.
+
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw doctor --lint \
       --only core/doctor/database-engine --severity-min info --json \
       >"$ARTIFACT_ROOT/deferred-schema-doctor-private.json" \
@@ -1213,15 +1212,15 @@ join_formerly_bundled_doctor() {
 }
 
 assert_legacy_operator_update_noop() {
-  # An explicit tarball requests a refresh; the registry's exact candidate
-  # version exercises the operator's already-current path without a reinstall.
+
+
   local update_args=(update --yes --no-restart --json)
   local update_env=(env)
   if is_extended_stable_release_version "$candidate_version"; then
-    # Retain the inferred monthly channel and opt into its loopback selector.
+
     update_env+=(OPENCLAW_UPDATE_PACKAGE_SPEC=openclaw)
   else
-    # Keep the exact-version resolver, but use the registry serving this candidate.
+
     update_env+=(
       "OPENCLAW_UPGRADE_SURVIVOR_NPM_REGISTRY=${NPM_CONFIG_REGISTRY:?candidate registry required}"
       OPENCLAW_UPGRADE_SURVIVOR_NPM_REGISTRY_CORE=1
@@ -1506,7 +1505,7 @@ write_update_restart_service_env() {
   else
     : >"$tmp_path"
   fi
-  # Managed restarts resolve auth and fixture routing from service-owned durable env.
+
   printf 'GATEWAY_AUTH_TOKEN_REF=%s\n' "$GATEWAY_AUTH_TOKEN_REF" >>"$tmp_path"
   if [ "$SCENARIO" = "legacy-operator-state" ]; then
     printf 'OPENCLAW_UPGRADE_SURVIVOR_API_KEY=%s\n' "$OPENCLAW_UPGRADE_SURVIVOR_API_KEY" >>"$tmp_path"
@@ -1527,8 +1526,8 @@ prepare_update_restart_probe() {
   local probe_status=0 restore_status=0
   local authored_config="$RUNTIME_ROOT/baseline-authored-openclaw.json"
   local parking_helper="${OPENCLAW_UPGRADE_SURVIVOR_CONFIG_PARKING_HELPER:-scripts/e2e/lib/upgrade-survivor/config-parking.mjs}"
-  # Bootstrap only service auth; authored plugins must reach the actual updater unchanged.
-  # The canonical path stays installed in the unit, with reload off until update owns restart.
+
+
   node "$parking_helper" \
     park-restart-probe "$OPENCLAW_CONFIG_PATH" "$authored_config" 18789 || probe_status=$?
   if [ "$probe_status" -eq 0 ]; then
@@ -1546,7 +1545,7 @@ prepare_update_restart_probe() {
       assert_prepublish_fixture_idle || probe_status=$?
     fi
   fi
-  # The installed baseline must be offline before restoring authored config or seeding state.
+
   stop_update_restart_probe_gateway "$COMMAND_TIMEOUT" || return "$?"
   if [ -e "$authored_config" ]; then
     node "$parking_helper" restore "$OPENCLAW_CONFIG_PATH" "$authored_config" || restore_status=$?
@@ -1660,8 +1659,8 @@ candidate_requires_stable_channel() {
     ! is_extended_stable_release_version "$1"
 }
 
-# Shipped extended-stable updaters refuse explicit targets, so an update between
-# extended-stable releases resolves the candidate through the real selector.
+
+
 extended_stable_selector_update() {
   is_extended_stable_release_version "$baseline_version" &&
     is_extended_stable_release_version "$1"
@@ -1690,9 +1689,9 @@ NODE
 }
 
 activate_pending_update() {
-  local receipt="$1" expected_version="$2" before="$3"
+  local receipt="$1" expected_version="$2" before="$3" candidate_identity="$4"
   local status_json="${1}.status" settled_json="${1}.settled" probe_json="${1}.probe"
-  local GATEWAY_LOG="$ARTIFACT_ROOT/pending-activation-launcher.log"
+  local GATEWAY_LOG="$ARTIFACT_ROOT/pending-activation-launcher.log" serving_candidate_identity=""
   local fixture=scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs
   if [ -n "$before" ]; then
     node "$fixture" prepared "$before" "$receipt" "$expected_version" "$OPENCLAW_STATE_DIR" "${receipt}.trial" || return "$?"
@@ -1703,34 +1702,29 @@ activate_pending_update() {
   local cli=(node "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs")
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" update status --json \
     >"$status_json" || return "$?"
-  node --input-type=module - "$receipt" "$status_json" "$settled_json" <<'NODE' || return "$?"
-import assert from "node:assert/strict";
-import fs from "node:fs";
-import { assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
-const original = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const { lastRun } = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-assert.equal(lastRun?.runId, original.runId, "activation settled a different update");
-assertTerminalUpdateReceipt(lastRun, "succeeded");
-fs.writeFileSync(process.argv[4], `${JSON.stringify(lastRun, null, 2)}\n`);
-NODE
-  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" gateway probe \
-    --url ws://127.0.0.1:18789 --token "$GATEWAY_AUTH_TOKEN_REF" --json \
-    >"$probe_json" 2>"${probe_json}.err" || return "$?"
-  node "$fixture" activated "$receipt" "$settled_json" "$probe_json" "$expected_version" \
-    "$ARTIFACT_ROOT/pending-activation.json" || return "$?"
-  if [ -f "$OPENCLAW_STATE_DIR/git-install/releases/.trial" ]; then
-    cp "$OPENCLAW_STATE_DIR/git-install/releases/.trial" "${receipt}.trial.after" || return "$?"
+  if [ "$SCENARIO" = "cron-requester-admission" ]; then
+    openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" node \
+      scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs probe \
+      "$OPENCLAW_STATE_DIR/git-install/openclaw" \
+      >"$probe_json" 2>"${probe_json}.err" || return "$?"
+  else
+    openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" gateway probe \
+      --url ws://127.0.0.1:18789 --token "$GATEWAY_AUTH_TOKEN_REF" --json \
+      >"$probe_json" 2>"${probe_json}.err" || return "$?"
   fi
+  cp "$OPENCLAW_STATE_DIR/git-install/releases/.trial" "${receipt}.trial.after" || return "$?"
+  node "$fixture" activated "$receipt" "$status_json" "$probe_json" "$candidate_identity" \
+    "${receipt}.trial.after" "$ARTIFACT_ROOT/pending-activation.json" "$settled_json" || return "$?"
   last_update_restart_route=resident
-  # Core readiness does not join the post-ready plugin install that later
-  # prepublish assertions check, so wait for it in every scenario. Only the base
-  # fixture requires success; other scenarios assert their own plugin outcome.
+
+
+
   if [ -n "${OPENCLAW_CLAWHUB_URL:-}" ]; then
     local maintenance_status=0
     await_resident_plugin_maintenance first-hop "$receipt" "${cli[@]}" || maintenance_status=$?
     [ "$SCENARIO" != base ] || [ "$maintenance_status" -eq 0 ] || return "$maintenance_status"
   fi
-  # Retain offline checks before the lane's normal serving probes.
+
   stop_gateway
 }
 
@@ -1740,8 +1734,8 @@ update_candidate() {
   local expected_version="${3:-$candidate_version}"
   local update_json="$UPDATE_JSON" update_err="$UPDATE_ERR"
   local observation_root
-  # The old parent need not join its child. A fresh directory keeps a late exit
-  # or the recovery update from substituting another invocation's observation.
+
+
   observation_root="$(mktemp -d "$ARTIFACT_ROOT/update-observation.XXXXXX")"
   last_update_observation_root="$observation_root"
   if [ "$after_repair" != "1" ]; then
@@ -1756,6 +1750,15 @@ update_candidate() {
   if [ -z "$update_spec" ]; then
     update_spec="$(candidate_update_spec)"
   fi
+  local selected_tarball
+  if [ -n "${2:-}" ]; then
+    selected_tarball="${update_spec#file:}"
+  else
+    prepare_candidate_tarball || return "$?"
+    selected_tarball="$candidate_tarball"
+  fi
+  local candidate_identity="$observation_root/candidate-build.json"
+  tar -xOf "$selected_tarball" package/dist/build-info.json >"$candidate_identity" || return "$?"
   local selector_update=0
   if [ "$after_repair" != "1" ] && [ -z "${2:-}" ] && extended_stable_selector_update "$expected_version"; then
     selector_update=1
@@ -1777,7 +1780,7 @@ update_candidate() {
   fi
   local update_args=(update --tag "$update_spec" --yes --json)
   local switch_to_stable=0
-  # Shipped extended-stable updaters reject --tag until the operator switches channels.
+
   if candidate_requires_stable_channel "$expected_version"; then
     update_args+=(--channel stable)
     switch_to_stable=1
@@ -1790,13 +1793,15 @@ update_candidate() {
   )
   if [ "$selector_update" = "1" ]; then
     ensure_candidate_selector_registry || return "$?"
-    # Keep the inferred extended-stable channel; the bare package name admits
-    # the loopback registry to the old updater's selector lookup.
+
+
     update_args=(update --yes --json)
     update_env+=(OPENCLAW_UPDATE_PACKAGE_SPEC=openclaw)
+  elif [[ "$update_spec" == file:* ]]; then
+    update_env+=("OPENCLAW_UPDATE_PACKAGE_SPEC=$update_spec")
   fi
-  # Historical updaters can restart before reporting denied capabilities.
-  # Prove migrations first; only the current updater performs the auth restart.
+
+
   if [ "$verify_restart" != "1" ]; then
     update_args+=(--no-restart)
   else
@@ -1848,13 +1853,13 @@ update_candidate() {
   fi
   local update_status=0
   local update_phase="${CURRENT_PHASE:-}"
-  # Keep outer phase events unchanged; failed recovery exposes only fixed coordinates.
+
   if [ "$after_repair" = "1" ]; then
     CURRENT_PHASE="recovery-update-command"
   fi
   update_outcome="failed"
   if [ "$SCENARIO" = "recovery-cleanup" ]; then
-    # Keep sampler output outside the old updater's JSON and join its process group.
+
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" node scripts/e2e/lib/plugin-lifecycle-matrix/measure.mjs \
       "$ARTIFACT_ROOT/recovery-resources.tsv" update -- bash -c \
       'out="$1"; err="$2"; shift 2; exec "$@" >"$out" 2>"$err"' recovery-update \
@@ -1866,19 +1871,19 @@ update_candidate() {
   else
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${update_env[@]}" openclaw "${update_args[@]}" >"$update_json" 2>"$update_err" || update_status=$?
   fi
-  # The package swap can precede a failed Doctor. Observe installed bytes before
-  # classifying the result; an unreadable package must not retain the baseline.
+
+
   installed_version="$(read_installed_version)" || installed_version=""
   update_exit_code="$update_status"
   if [ "$verify_restart" != 1 ] && [ "$update_status" -eq 0 ] && [ -s "$update_json" ] && has_pending_update_activation "$update_json"; then
-    activate_pending_update "$update_json" "$expected_version" "$serving_before" || return "$?"
+    activate_pending_update "$update_json" "$expected_version" "$serving_before" "$candidate_identity" || return "$?"
     update_json="${update_json}.settled"
     installed_version="$(read_installed_version)" || return "$?"
   fi
   node -e 'const steps = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).steps ?? [];
     console.log(`update steps: ${steps.map((s) => `${s.name}=${Math.round(s.durationMs / 1000)}s`).join(", ")}`);' \
     "$update_json" >&3 2>/dev/null || true
-  # A nonzero command never runs the JSON assertion and must not be labeled as one.
+
   if [ "$after_repair" = "1" ] && [ "$update_status" -eq 0 ]; then
     CURRENT_PHASE="recovery-update-result-assertion"
   fi
@@ -1909,13 +1914,13 @@ update_candidate() {
   if [ "$verify_restart" = "1" ]; then
     update_end="$(node -e "process.stdout.write(String(Date.now()))")"
     update_restart_seconds=$(((update_end - update_start + 999) / 1000))
-    # Accepted plugin warnings do not waive this invocation's restart proof.
+
     if [ "$after_repair" = "1" ]; then
       CURRENT_PHASE="recovery-update-service-replacement"
     fi
     if [ "$restart_route" = "resident" ]; then
-      # The launcher stays resident; the authenticated serving proof below
-      # still exercises the new Gateway, not the npm frontend it replaced.
+
+
       systemctl --user is-active --quiet openclaw-gateway.service || return 1
       resident_install=1
       installed_version="$(read_installed_version)" || return "$?"
@@ -1938,6 +1943,10 @@ update_candidate() {
   if [ "$installed_version" != "$expected_version" ]; then
     echo "update did not leave the selected target installed: $installed_version (expected $expected_version)" >&2
     return 1
+  fi
+  serving_candidate_identity="$candidate_identity"
+  if [ "$verify_restart" = "1" ]; then
+    check_gateway_status "$observation_root/serving-status" || return "$?"
   fi
   if [ "$switch_to_stable" = "1" ]; then
     node --input-type=module - "$OPENCLAW_CONFIG_PATH" <<'NODE' || return "$?"
@@ -2135,8 +2144,8 @@ prepare_restart_inference() {
   openclaw_e2e_wait_mock_openai 44213 || return "$?"
   node scripts/e2e/lib/release-scenarios/assertions.mjs configure-mock-openai 44213 || return "$?"
   if [ "$SCENARIO" = "base" ] && [ "$LIVE_ENABLED" = "0" ]; then
-    # The first hop already proved the Anthropic config survives. This OpenAI-only
-    # restart must not send the fake Anthropic credential to its public catalog.
+
+
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw config set \
       plugins.entries.anthropic.enabled false --strict-json || return "$?"
   fi
@@ -2168,9 +2177,9 @@ NODE
   )" || return "$?"
   while IFS= read -r package_name; do
     [ -n "$package_name" ] || continue
-    # The first candidate update can persist a generated exact cohort target. Restore
-    # its release-line intent before the synthetic future hop so this restart lane
-    # tests managed cohort convergence instead of the operator-pin retention policy.
+
+
+
     openclaw_e2e_fixture_plugin_command openclaw -- \
       plugins update "$package_name@$selector" || return "$?"
   done <<<"$package_rows"
@@ -2187,8 +2196,8 @@ prepare_restart_fixture() {
     "$candidate_tarball" "$fixture_package" >"$fixture_dir/receipt.json" || return "$?"
   restart_fixture_version="$(node -p 'require(process.argv[1]).targetVersion' "$fixture_dir/receipt.json")" || return "$?"
   restart_plugin_fixture_dir="$fixture_dir"
+
   mv "$fixture_dir/receipt.json" "$ARTIFACT_ROOT/restart-fixture.json" || return "$?"
-  restart_fixture_evidence="$ARTIFACT_ROOT/restart-fixture.json"
   restart_fixture_package="$fixture_package"
   plugin_rows="$(node --input-type=module - "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:?managed restart requires the candidate plugin registry}" "$candidate_version" <<'NODE'
 import fs from "node:fs";
@@ -2227,8 +2236,8 @@ NODE
       restart_runtime_evidence="$ARTIFACT_ROOT/restart-runtime-fixture.json"
     fi
   done <<<"$plugin_rows"
-  # Installed official plugins, not just the runtime, follow the synthetic host
-  # cohort. Keep the sealed candidate bytes and deliberately absent packages intact.
+
+
   OPENCLAW_NPM_REGISTRY_UPSTREAM="$NPM_CONFIG_REGISTRY" \
     OPENCLAW_NPM_REGISTRY_DIST_TAGS="beta=$restart_fixture_version,latest=$restart_fixture_version" \
     openclaw_prepublish_plugin_registry_start \
@@ -2237,9 +2246,9 @@ NODE
       "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256:-}" \
       "$fixture_dir/registry" restart_registry_pid \
       "${registry_args[@]}" || return "$?"
-  # Product diagnostics deliberately resolve official packages from public npm.
-  # Project those reads onto this survivor-only synthetic future cohort without
-  # weakening the production registry trust boundary.
+
+
+
   export OPENCLAW_UPGRADE_SURVIVOR_NPM_REGISTRY="$NPM_CONFIG_REGISTRY"
 }
 
@@ -2251,18 +2260,18 @@ repair_update_restart_auth() {
       native | absent) ;;
       *) echo "invalid selected service membership mode: $membership_mode" >&2; return 2 ;;
     esac
-    # Standalone Doctor may have started the service after the first update.
+
     phase stop-recovery-service stop_update_restart_probe_gateway "$COMMAND_TIMEOUT" || return "$?"
-    # Historical preservation has already passed. This separate current-runtime
-    # update needs a configured inference route for its real serving receipt.
+
+
     phase prepare-restart-inference prepare_restart_inference || return "$?"
     phase prepare-restart-plugin-selectors prepare_restart_plugin_release_selectors || return "$?"
     phase prepare-restart-fixture prepare_restart_fixture || return "$?"
-    # New targets exercise absent containment and its warning. Frozen cuts
-    # without that contract retain their original native-contained recovery.
+
+
     phase prepare-restart-manager install_update_restart_systemctl_shim "$membership_mode" || return "$?"
-    # Start is preparation only. The following updater must replace this exact
-    # supervisor itself; its existing replacement and auth assertions remain required.
+
+
     phase prepare-recovery-service run_update_restart_probe_gateway start 18789 "$COMMAND_TIMEOUT"
     local preparation_status=$?
     [ "$preparation_status" -eq 0 ] || return "$preparation_status"
@@ -2274,8 +2283,8 @@ repair_update_restart_auth() {
     local recovery_status=$?
     [ "$recovery_status" -eq 0 ] || return "$recovery_status"
     if [ "${last_update_restart_route:-}" = resident ]; then
-      # A resident Gateway finishes the core run before its watcher records plugin
-      # maintenance; the plugin assertions below read that terminal result.
+
+
       phase await-recovery-plugin-maintenance await_resident_plugin_maintenance \
         recovery "$ARTIFACT_ROOT/recovery-update.json" openclaw || return "$?"
     fi
@@ -2368,8 +2377,8 @@ NODE
 
 repair_fixture_plugin_consent() {
   if [ "$update_repair_required" = "1" ]; then
-    # Migration assertions run first: explicit fixture consent must not conceal a
-    # broken doctor migration. The candidate owns staged-artifact acceptance.
+
+
     if ! openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update repair \
       --accept-capabilities --yes --no-restart --json >"$REPAIR_JSON" 2>"$ARTIFACT_ROOT/repair.err"; then
       echo "openclaw update repair failed" >&2
@@ -2437,7 +2446,7 @@ process.stdout.write(String(contract.stateSchemaVersion));
 NODE
 )" || return "$?"
     else
-      # Published openclaw@2026.9.3 declares state schema 16.
+
       expected_state_schema=16
     fi
     node scripts/e2e/lib/external-package-transition.mjs schema "$expected_state_schema" \
@@ -2475,7 +2484,7 @@ probe_gateway_endpoint() {
   fi
   args+=(--out "$out_file")
   start_epoch="$(node -e "process.stdout.write(String(Date.now()))")"
-  # Command substitution does not inherit errexit; preserve the probe failure.
+
   node scripts/e2e/lib/upgrade-survivor/probe-gateway.mjs "${args[@]}" || return "$?"
   end_epoch="$(node -e "process.stdout.write(String(Date.now()))")"
   printf '%s\n' "$(((end_epoch - start_epoch + 999) / 1000))"
@@ -2501,6 +2510,9 @@ start_gateway() {
   fi
   openclaw_e2e_wait_gateway_ready "$gateway_pid" "$GATEWAY_LOG" "$((10#$budget * 4))" "$port" "$readiness_mode" || return "$?"
   ready_epoch="$(node -e "process.stdout.write(String(Date.now()))")" || return "$?"
+  if [ -n "$serving_candidate_identity" ] && [ "$SCENARIO" != "cron-requester-admission" ]; then
+    check_gateway_status "$ARTIFACT_ROOT/${CURRENT_PHASE:-gateway-start}-serving" || return "$?"
+  fi
   start_seconds=$(((ready_epoch - start_epoch + 999) / 1000))
   if [ "$start_seconds" -gt "$budget" ]; then
     if ! node scripts/lib/check-limits.mts scripts/e2e/lib/upgrade-survivor/run.sh "Upgrade startup budget" "gateway startup exceeded survivor budget: ${start_seconds}s > ${budget}s"; then
@@ -2523,6 +2535,9 @@ check_gateway_probes() {
 }
 
 check_gateway_status() {
+  if [ -n "${1:-}" ]; then
+    local STATUS_JSON="$1.json" STATUS_ERR="$1.err"
+  fi
   local port=18789
   local gateway_ws_url="ws://127.0.0.1:$port"
   if [ "${SCENARIO:-}" = "watchos-direct-node" ]; then
@@ -2551,7 +2566,11 @@ check_gateway_status() {
       return 1
     fi
   fi
-  node scripts/e2e/lib/upgrade-survivor/assertions.mjs assert-status-json "$STATUS_JSON"
+  local trial_file=""
+  if [ "${resident_install:-0}" = 1 ]; then
+    trial_file="$OPENCLAW_STATE_DIR/git-install/releases/.trial"
+  fi
+  node scripts/e2e/lib/upgrade-survivor/assertions.mjs assert-status-json "$STATUS_JSON" "$serving_candidate_identity" "$trial_file"
 }
 
 run_live_models() {
@@ -2644,7 +2663,7 @@ backup_project_worktree_fixture() {
 }
 
 prepare_project_worktree_startup_fixture() (
-  # The parent phase owns failure and cleanup; this child only prepares published state.
+
   trap - ERR EXIT HUP INT TERM
   local published_identity="$ARTIFACT_ROOT/baseline-package-identity.json"
   ARTIFACT_ROOT="$ARTIFACT_ROOT/worktree-startup"
@@ -2690,8 +2709,9 @@ validate_worker_cell() {
     return 0
   fi
   local baseline_supported=0
-  if [ "$BASELINE_RAW" = "openclaw@2026.9.4" ] ||
-    { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.7" ]; }; then
+  if { [ "$SCENARIO" != "cron-requester-admission" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.4" ]; } ||
+    { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.7" ]; } ||
+    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_RAW" = "openclaw@2026.11.5" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.7" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.8" ]; }; }; then
     baseline_supported=1
   fi
   if [ "$baseline_supported" != "1" ] || [ "$CANDIDATE_KIND" != "tarball" ] ||
@@ -2721,7 +2741,7 @@ if [ "$SCENARIO" = "boot-plugin-convergence" ]; then
     phase "pack-boot-plugin-$version" openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" npm pack \
       "$RUNTIME_ROOT/boot-plugin-packages/$version" --ignore-scripts --pack-destination "$ARTIFACT_ROOT" --silent
   done
-  # Use real npm archives and a moving selector, not fabricated install records or a pin.
+
   phase baseline-boot-plugin-registry openclaw_prepublish_plugin_registry_start \
     "" "" "1.0.0" "" "$RUNTIME_ROOT/boot-plugin-registry-v1" plugin_registry_pid \
     survivor-boot-plugin 1.0.0 "$ARTIFACT_ROOT/survivor-boot-plugin-1.0.0.tgz"
@@ -2733,7 +2753,7 @@ if [ "$SCENARIO" = "boot-plugin-convergence" ]; then
   phase baseline-boot-plugin-runtime node "$boot_plugin_helper" observe baseline 1.0.0
   phase baseline-boot-plugin-stop stop_gateway
   phase resolve-boot-plugin-candidate resolve_candidate_version
-  # Deliberately bypass openclaw update, trial, and Doctor: replace only the installed core.
+
   phase manual-core-swap openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" npm install \
     -g --prefix "$npm_config_prefix" "$CANDIDATE_SPEC" --no-fund --no-audit \
     >"$ARTIFACT_ROOT/boot-plugin-manual-core-swap.log" 2>&1
@@ -2769,7 +2789,7 @@ if [ "$SCENARIO" = "session-share" ]; then
     exit 1
   fi
   phase sharing-installed-package node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs installed "$(package_root)" "$CANDIDATE_SPEC"
-  # Read the updater's result before Gateway startup or a standalone Doctor can repair it.
+
   phase inspect-sharing-first-hop node scripts/e2e/lib/upgrade-survivor/session-share.mjs inspect "$(package_root)"
   phase start-sharing-candidate start_gateway
   phase assert-sharing-candidate node scripts/e2e/lib/upgrade-survivor/session-share.mjs candidate "$(package_root)"
@@ -2804,6 +2824,46 @@ if [ "$SCENARIO" = "backup-schedule" ]; then
   echo "Backup schedule survivor passed: published ${baseline_version} updater preserved Git declaration, argv, ledger, and health without enabling storage."
   exit 0
 fi
+if [ "$SCENARIO" = "cron-requester-admission" ]; then
+  cron_requester_helper=scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs
+  phase cron-requester-published-package node "$cron_requester_helper" published "$(package_root)" "$baseline_version"
+  phase configure-cron-requester node "$cron_requester_helper" configure
+  node "$cron_requester_helper" serve >"$ARTIFACT_ROOT/cron-requester-services.log" 2>&1 &
+  cron_requester_pid="$!"
+  for _ in $(seq 1 80); do
+    [ -s "$ARTIFACT_ROOT/cron-requester-service.json" ] && break
+    kill -0 "$cron_requester_pid" || exit 1
+    sleep 0.25
+  done
+  test -s "$ARTIFACT_ROOT/cron-requester-service.json"
+  phase cron-requester-baseline-doctor openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw doctor --fix --non-interactive >"$BASELINE_DOCTOR_LOG" 2>&1
+  phase cron-requester-baseline-start start_gateway
+  phase cron-requester-published-create node "$cron_requester_helper" seed "$(package_root)"
+  phase cron-requester-baseline-stop stop_gateway
+  if [ "$baseline_version" = "2026.11.5" ]; then
+    cron_requester_intermediate="$(node "$cron_requester_helper" archive 2026.12.7)"
+    phase cron-requester-published-update update_candidate 0 "file:$cron_requester_intermediate" 2026.12.7
+    test "$update_outcome" = success
+    test "$update_repair_required" = 0
+    phase cron-requester-intermediate-package node "$cron_requester_helper" published "$(package_root)" 2026.12.7
+    phase cron-requester-intermediate-start start_gateway
+    phase cron-requester-owner-normalized node "$cron_requester_helper" normalized "$(package_root)"
+    phase cron-requester-intermediate-stop stop_gateway
+  fi
+  phase resolve-cron-requester-candidate resolve_candidate_version
+  phase cron-requester-candidate-package node "$cron_requester_helper" candidate "$(package_root)" "$CANDIDATE_SPEC"
+  phase cron-requester-candidate-update update_candidate
+  phase cron-requester-installed-package assert_worker_cell_update
+  OPENCLAW_SKIP_CRON=0 phase cron-requester-candidate-start start_gateway
+  phase cron-requester-candidate-startup probe_gateway_endpoint /startupz started "$ARTIFACT_ROOT/cron-requester-startup.json"
+  phase cron-requester-runtime-proof openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" node "$cron_requester_helper" prove "$(package_root)"
+  phase cron-requester-candidate-stop stop_gateway
+  openclaw_e2e_stop_process "$cron_requester_pid"
+  cron_requester_pid=""
+  run_completed="1"
+  echo "Published $baseline_version automation survived update, denied its unsaved requester, and resumed through authenticated Control UI enable."
+  exit 0
+fi
 if [ "$SCENARIO" = "cron-owner-doctor" ]; then
   phase cron-owner-baseline-package node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs baseline "$(package_root)"
   phase configure-cron-owner-baseline node scripts/e2e/lib/upgrade-survivor/cron-owner-doctor.mjs configure
@@ -2822,7 +2882,7 @@ if [ "$SCENARIO" = "cron-owner-doctor" ]; then
     >"$ARTIFACT_ROOT/cron-owner-backup.json" 2>"$ARTIFACT_ROOT/cron-owner-backup.err"
   phase update-cron-owner-candidate update_candidate
   phase cron-owner-installed-package assert_worker_cell_update
-  # Assert the installed driver's repair before any standalone candidate command.
+
   phase assert-cron-owner-update node scripts/e2e/lib/upgrade-survivor/cron-owner-doctor.mjs \
     assert-updated "$last_update_observation_root" "$(package_root)"
   phase cron-owner-repeat-doctor openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" \
@@ -2830,7 +2890,7 @@ if [ "$SCENARIO" = "cron-owner-doctor" ]; then
   phase assert-cron-owner-idempotence node scripts/e2e/lib/upgrade-survivor/cron-owner-doctor.mjs assert-idempotent
   phase prepare-cron-owner-runtime node scripts/e2e/lib/upgrade-survivor/cron-owner-doctor.mjs prepare-runtime
   OPENCLAW_SKIP_CRON=0 phase cron-owner-candidate-gateway-start start_gateway
-  # /readyz can precede optional-agent admission; continuity reads require settled startup.
+
   phase cron-owner-candidate-startup probe_gateway_endpoint /startupz started "$ARTIFACT_ROOT/cron-owner-startup.json"
   phase cron-owner-candidate-gateway-probes check_gateway_probes
   phase run-cron-owner-runtime openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" \
@@ -2847,11 +2907,11 @@ if [ "$SCENARIO" = "dreaming-cron-doctor" ]; then
   phase prepare-dreaming-baseline openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" \
     openclaw doctor --repair --non-interactive >"$BASELINE_DOCTOR_LOG" 2>&1
   phase resolve-dreaming-candidate resolve_candidate_version
-  # Baseline Doctor must finish before the legacy specimen exists.
+
   phase seed-dreaming-cron node scripts/e2e/lib/upgrade-survivor/dreaming-cron.mjs \
     seed "$(package_root)" "$CANDIDATE_SPEC"
   phase update-dreaming-candidate update_candidate
-  # Read SQLite directly before any standalone candidate Doctor or Gateway.
+
   phase assert-dreaming-update-child node scripts/e2e/lib/upgrade-survivor/dreaming-cron.mjs \
     assert-updated "$last_update_observation_root" "$(package_root)" "$CANDIDATE_SPEC"
   if [ "$update_outcome" != "success" ] || [ "$update_repair_required" != "0" ]; then
@@ -3026,7 +3086,7 @@ if [ "$SCENARIO" = "custom-plugin-siblings" ]; then
   if [ "$baseline_version" = "2026.9.6" ]; then
     phase refuse-sibling-candidate assert_sibling_published_refusal
   fi
-  # Isolate the successful update’s registrations from the baseline and refusal trial.
+
   : > "$ARTIFACT_ROOT/sibling-registrations.jsonl"
   phase update-sibling-candidate update_candidate
   sibling_update_receipt="$UPDATE_JSON"
@@ -3051,15 +3111,23 @@ if [ "$SCENARIO" = "abandoned-update" ]; then
   exit 0
 fi
 if [ "$SCENARIO" = "legacy-operator-state" ]; then
-  # The baseline CLI must author the endpoint already owned by the model mock.
+
   phase start-legacy-operator-mock start_legacy_operator_mock
 fi
 phase apply-baseline-config-recipe apply_baseline_config_recipe
-if [ "$SCENARIO" = "feishu-channel" ] && [ "$baseline_version" = "2026.12.1" ]; then
-  # This webhook was authored on a fresh baseline, not inherited from a legacy
-  # listener. Let the baseline Doctor record that before the first update adds
-  # historical-installation evidence and the launcher starts the candidate.
-  DOCTOR_LOG="$BASELINE_DOCTOR_LOG" phase prepare-feishu-webhook-baseline run_doctor
+if [ "$SCENARIO" = "feishu-channel" ]; then
+
+
+
+  prepare_feishu_baseline="$(node --input-type=module -e '
+    import { compareReleaseVersions } from "./scripts/lib/release-version.mjs";
+    const comparison = compareReleaseVersions(process.argv[1], "2026.12.1");
+    if (comparison === null) throw new Error("Invalid Feishu baseline version: " + process.argv[1]);
+    console.log(comparison >= 0);
+  ' -- "$baseline_version")"
+  if [ "$prepare_feishu_baseline" = true ]; then
+    DOCTOR_LOG="$BASELINE_DOCTOR_LOG" phase prepare-feishu-webhook-baseline run_doctor
+  fi
 fi
 run_missing_load_path_fixture seed
 if [ "$SCENARIO" = "watchos-direct-node" ]; then
@@ -3099,7 +3167,7 @@ if [ "$SCENARIO" = "missing-configured-plugin-migration" ]; then
   exit 0
 fi
 if companion_survivor_scenario || [ "$SCENARIO" = "legacy-operator-state" ]; then
-  # Legacy binds ClawHub after acquiring the independent published companion.
+
   unset OPENCLAW_CLAWHUB_URL CLAWHUB_URL
 else
   phase configure-clawhub-fixture configure_clawhub_fixture
@@ -3158,7 +3226,7 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
       phase handoff-native-assignments node scripts/e2e/lib/upgrade-survivor/native-assignments.mjs handoff
     fi
     phase restore-baseline-index node scripts/e2e/lib/upgrade-survivor/legacy-operator-restored-index.mjs restore
-    # Do not restart the published Gateway after restoring stale metadata over its current SQLite state.
+
   fi
   phase prepare-schema-expectation prepare_schema_expectation
   phase capture-backup-rollback capture_backup_rollback
@@ -3169,15 +3237,15 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
     phase prepare-baseline-update-manager install_update_restart_systemctl_shim
     phase prepare-baseline-update-service run_update_restart_probe_gateway start 18789 "$COMMAND_TIMEOUT"
   fi
-  # Reload is disabled: retain the serving baseline while reproducing missing-plugin config.
+
   phase seed-formerly-bundled-plugin node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
     seed-legacy-operator-external-plugin
 fi
 run_missing_load_path_fixture unavailable
 if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$UPDATE_RESTART_MODE" = "manual" ] &&
   { [ "${baseline_version:-}" = "2026.9.3" ] || [ "${baseline_version:-}" = "2026.9.4" ]; }; then
-  # Retained history is added after baseline/backup commands so only the real
-  # updater and its candidate Doctor can consume this migration specimen.
+
+
   phase seed-retained-cron-history node scripts/e2e/lib/upgrade-survivor/legacy-operator-cron-history.mjs \
     seed "$(package_root)" "$CANDIDATE_SPEC"
 fi
@@ -3185,7 +3253,7 @@ if [ "$native_assignment_enabled" = "1" ]; then
   phase capture-native-assignment-input node scripts/e2e/lib/upgrade-survivor/native-assignments.mjs before-update
 fi
 if [ "$SCENARIO" = "legacy-operator-state" ]; then
-  # Seed after baseline CLI work so only the published update can consume this legacy input.
+
   phase seed-legacy-pending-delivery node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
     seed-legacy-operator-pending-delivery
 fi
@@ -3195,7 +3263,7 @@ fi
 phase update-candidate update_candidate_for_install_mode
 if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$UPDATE_RESTART_MODE" = "manual" ] && [ "$baseline_version" = "2026.9.2" ]; then
   if [ "$CANDIDATE_KIND" = "tarball" ] && [ -n "${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" ]; then
-    # Observe the shipped unfenced updater's natural header before any candidate probe.
+
     phase observe-deferred-schema-doctor observe_deferred_schema_doctor
   else
     echo "Skipping deferred-schema Doctor witness: a selected tarball source is required." >&3
@@ -3219,12 +3287,12 @@ if [ "$CANDIDATE_KIND" = "tarball" ] && [ -n "${OPENCLAW_DOCKER_E2E_SELECTED_SHA
     "$installed_identity_mode" "$(package_root)" "$CANDIDATE_SPEC"
 fi
 if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$UPDATE_RESTART_MODE" = "manual" ] && [ "$baseline_version" = "2026.9.4" ]; then
-  # Inspect the first hop before any candidate CLI can repair a failed migration.
+
   phase assert-restored-index-update node scripts/e2e/lib/upgrade-survivor/legacy-operator-restored-index.mjs post-update "$(package_root)"
 fi
 if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$UPDATE_RESTART_MODE" = "manual" ] &&
   { [ "${baseline_version:-}" = "2026.9.3" ] || [ "${baseline_version:-}" = "2026.9.4" ]; }; then
-  # Native read-only inspection precedes every candidate CLI/Gateway probe.
+
   phase assert-retained-cron-doctor node scripts/e2e/lib/upgrade-survivor/legacy-operator-cron-history.mjs \
     assert "$last_update_observation_root"
 fi
@@ -3234,8 +3302,8 @@ fi
 run_missing_load_path_fixture post-update
 if [ "$SCENARIO" = "legacy-operator-state" ]; then
   if [ "$UPDATE_RESTART_MODE" = auto-auth ] && [ "$last_update_restart_route" = resident ]; then
-    # The update receipt only proves the new core is ready. The serving Gateway
-    # records configured external plugin installs from its post-ready watcher.
+
+
     phase await-legacy-plugin-maintenance await_resident_plugin_maintenance legacy "$UPDATE_JSON" openclaw
   fi
   phase assert-formerly-bundled-plugin node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
@@ -3248,7 +3316,7 @@ if [ "$candidate_install_mode" = "historical-package-replacement" ]; then
   phase assert-historical-package-replacement-prestart \
     assert_historical_package_replacement_prestart
 else
-  # A standalone Doctor pass would conceal missing migrations in the updater.
+
   phase assert-automatic-migration assert_survival
 fi
 if [ "$SCENARIO" = "legacy-operator-state" ]; then
@@ -3301,8 +3369,8 @@ if [ "$SCENARIO" = "recovery-cleanup" ]; then
   phase recovery-custom-restore node scripts/e2e/lib/upgrade-survivor/recovery-cleanup.mjs custom-restore
 fi
 if [ "$SCENARIO" = "meeting-transcripts-sqlite" ]; then
-  # Export recreates the archived source path. Finish every repeated survival
-  # check before exercising the explicit artifact materialization command.
+
+
   phase transcript-export node scripts/e2e/lib/upgrade-survivor/assertions.mjs assert-meeting-transcript-export
 fi
 phase gateway-start ensure_gateway_started
@@ -3319,12 +3387,12 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
   if [ "$native_assignment_enabled" = "1" ]; then
     phase verify-native-assignment-recovery node scripts/e2e/lib/upgrade-survivor/native-assignments.mjs live "$candidate_version"
   fi
-  # This proof owns separate state and a private registry; the candidate no-op
-  # and service checks only share its immutable installed package and archives.
+
+
   start_formerly_bundled_doctor
   if [ "$UPDATE_RESTART_MODE" = "auto-auth" ]; then
-    # The restart shim has no native service cgroup. After proving the published
-    # managed restart, exercise candidate no-op convergence with a foreground Gateway.
+
+
     phase legacy-operator-noop-service-stop stop_update_restart_probe_gateway "$COMMAND_TIMEOUT"
     phase legacy-operator-noop-foreground-start start_gateway
   fi
@@ -3344,7 +3412,7 @@ if [ "$SCENARIO" = "watchos-direct-node" ]; then
   phase gateway-stop stop_gateway
   phase gateway-restart start_gateway
   phase gateway-restart-probes check_gateway_probes
-  phase gateway-restart-status check_gateway_status
+  phase gateway-restart-status check_gateway_status "$ARTIFACT_ROOT/restart-status"
   phase watchos-restart-reconnect watchos_reconnect_restarted_candidate
   phase assert-restarted-survival assert_survival
 fi
@@ -3363,7 +3431,7 @@ if [ "$SCENARIO" = "recovery-cleanup" ]; then
   phase recovery-offline node scripts/e2e/lib/upgrade-survivor/recovery-cleanup.mjs offline
   phase gateway-restart start_gateway
   phase gateway-restart-probes check_gateway_probes
-  phase gateway-restart-status check_gateway_status
+  phase gateway-restart-status check_gateway_status "$ARTIFACT_ROOT/restart-status"
   phase recovery-restarted node scripts/e2e/lib/upgrade-survivor/recovery-cleanup.mjs restarted
   phase assert-restarted-survival assert_survival
 fi

@@ -80,8 +80,6 @@ async function readStableFile(
       throw new Error("changed artifact");
     }
     if (requireReplacement && process.platform === "linux") {
-      // fdinfo selects the opened file's actual mount, including stacked mounts.
-      // W_OK alone misses read-only mounts when DAC denies an otherwise replaceable 0400 file.
       const fdinfo = await fs.readFile(`/proc/self/fdinfo/${handle.fd}`, "utf8");
       const mountId = /^mnt_id:\s+(\d+)$/m.exec(fdinfo)?.[1];
       const mount = (await fs.readFile("/proc/self/mountinfo", "utf8"))
@@ -104,9 +102,6 @@ async function readStableFile(
   }
 }
 
-// systemd reports a unit's own drop-ins only after its fragment exists. Fingerprint
-// operator drop-ins already waiting beside a first publication so their discovery
-// is not mistaken for a concurrent edit; anything appearing later still changes it.
 async function readWaitingUnitDropIns(unit: string): Promise<string[]> {
   const directory = `${unit}.d`;
   const names = await fs.readdir(directory).catch((error: unknown) => {
@@ -155,8 +150,6 @@ async function inspect(
     const definitions = new Set(
       command ? (command.definitionPaths ?? []) : await readWaitingUnitDropIns(unit),
     );
-    // Type-wide service.d defaults are shared read-only inputs. Selected fragments
-    // and unit-specific overrides still require authority; never shadow a sealed unit.
     shared = new Set(
       [...definitions].filter(
         (file) =>
@@ -192,7 +185,6 @@ async function inspect(
         fingerprint.set(file, "missing");
         continue;
       }
-      // systemd retains lexical directory aliases; fingerprint both alias and target.
       if (!directory && stat.isSymbolicLink()) {
         return result({ kind: "unknown", reason: "symlink", artifact });
       }
@@ -204,9 +196,6 @@ async function inspect(
       if (directory && !actual.isDirectory()) {
         return result({ kind: "unknown", reason: "invalid-artifact", artifact });
       }
-      // Older installers inherited umask for the unit and copied its mode to .bak.
-      // Safe parent authority lets the installer replace these owned regular files;
-      // loaded overrides and generated environment files are not legacy unit outputs.
       const repairableGeneratedFile = actual.isFile() && (file === unit || file === `${unit}.bak`);
       const repairableStateDirectory =
         directory &&
@@ -300,8 +289,6 @@ export async function readSystemdDefinitionMutationCapability(
             return { kind: "sealed", reason: "system-owned" };
           }
           const unverified = { kind: "unknown", reason: "system-ownership-unverified" } as const;
-          // A loaded user unit whose artifacts this account owns is the manager in
-          // charge; an unreachable system manager cannot make it a competing owner.
           if (!options?.requireLoaded || !isSystemSystemdOwnershipError(error)) {
             return unverified;
           }
@@ -355,7 +342,6 @@ export async function withSystemdDefinitionMutation<T>(
     async () => {
       const initial = await inspect(env, environment, { timeoutMs: remainingTimeoutMs() });
       assertServiceDefinitionWritable(initial.capability);
-      // Group-writable umasks must not create directories that inspect() would reject.
       assertGatewayServiceUpdateCurrent();
       await fs.mkdir(path.dirname(unit), { recursive: true, mode: 0o755 });
       assertGatewayServiceUpdateCurrent();
@@ -370,7 +356,6 @@ export async function withSystemdDefinitionMutation<T>(
           if (stat.uid !== process.geteuid?.()) {
             throw new Error("Cannot repair a foreign-owned service state directory.");
           }
-          // Tighten the owned inode before writing service credentials; reads never chmod.
           assertGatewayServiceUpdateCurrent();
           await directory.chmod(0o700);
         } finally {
@@ -391,8 +376,6 @@ export async function withSystemdDefinitionMutation<T>(
       const current = await inspect(env, environment, { timeoutMs: remainingTimeoutMs() });
       assertServiceDefinitionWritable(current.capability);
       const expected = new Map(initial.fingerprint);
-      // LoadUnit can reveal shared defaults only after the first base publication.
-      // Admit only new shared inputs; every observed artifact must still match exactly.
       if (firstUnitPublication && !initial.sourcePath && current.sourcePath === unit) {
         for (const [file, fingerprint] of current.fingerprint) {
           if (current.shared.has(file) && !expected.has(file)) {
@@ -400,15 +383,21 @@ export async function withSystemdDefinitionMutation<T>(
           }
         }
       }
-      if (unchanged && !isDeepStrictEqual(current.fingerprint, expected)) {
-        throw new Error("Managed service artifacts changed during publication.");
+      if (unchanged) {
+        const changed = [...new Set([...expected.keys(), ...current.fingerprint.keys()])]
+          .filter((file) => current.fingerprint.get(file) !== expected.get(file))
+          .toSorted();
+        if (changed.length > 0) {
+          throw new Error(
+            `Service files changed during installation: ${changed.join(", ")}. Wait for other service-file changes to finish, then retry installation.`,
+          );
+        }
       }
       initial = current;
     };
     await withGatewayServiceInstallationRecovery(
       async () => {
         await refresh();
-        // Waiting may admit another writer's artifacts, never another directory's locks.
         if (!isDeepStrictEqual(await canonicalTargets(), lockedTargets)) {
           throw new Error("Managed service lock targets changed during acquisition.");
         }
@@ -461,14 +450,10 @@ export async function withSystemdDefinitionMutation<T>(
       const directory = await fs.realpath(path.dirname(file));
       const temporary = path.join(directory, `${path.basename(file)}.${randomUUID()}.tmp`);
       try {
-        // Keep owner-write during preparation so the descriptor can be reopened
-        // even when the final snapshot mode is read-only.
         assertGatewayServiceUpdateCurrent();
         await fs.writeFile(temporary, contents, { flag: "wx", mode: mode | 0o200 });
         const temporaryHandle = await fs.open(temporary, constants.O_WRONLY | constants.O_NOFOLLOW);
         try {
-          // Creation mode is filtered by umask. Apply the admitted mode through
-          // the already-open inode so rollback restores the exact snapshot mode.
           await temporaryHandle.chmod(mode);
         } finally {
           await temporaryHandle.close();
@@ -478,14 +463,10 @@ export async function withSystemdDefinitionMutation<T>(
           await options?.definitionTransaction?.filePrepared(file, temporary);
         }
         await refresh(true);
-        // Locks coordinate OpenClaw writers, not external editors: POSIX rename
-        // has no expected-inode check. Quiesce administrative edits during installation.
         assertGatewayServiceUpdateCurrent();
         options?.definitionTransaction?.assertCurrent();
         await fs.rename(temporary, file);
         reloadPending ||= file === unit;
-        // Re-read every artifact against this inode/payload. Canonical temp paths
-        // keep cleanup in the original directory even if the publication alias moves.
         const published = identity(written, Buffer.from(contents));
         initial.fingerprint.set(file, published);
         publications.set(file, published);
@@ -506,7 +487,6 @@ export async function withSystemdDefinitionMutation<T>(
             await options?.definitionTransaction?.fileWritten(file, contents);
           }
         };
-        // Receipt recovery owns ordering across files; standalone rollback must not recurse.
         if (options?.definitionTransaction) {
           await recordPublication();
         } else {
@@ -541,7 +521,6 @@ export async function withSystemdDefinitionMutation<T>(
         return false;
       }
       const current = await inspect(env, environment, { timeoutMs: remainingTimeoutMs() });
-      // A refreshed global snapshot never grants ownership of another artifact's edit.
       if (current.capability.kind !== "writable" || current.fingerprint.get(file) !== published) {
         return false;
       }
@@ -564,7 +543,6 @@ export async function withSystemdDefinitionMutation<T>(
       if (snapshot) {
         await publish(file, snapshot.contents, snapshot.mode, false);
       } else if (file === generated) {
-        // Disk restoration does not invalidate systemd's cached candidate definition.
         await reloadRestoredDefinition();
         await remove(file);
       } else {
@@ -585,8 +563,6 @@ export async function withSystemdDefinitionMutation<T>(
         let restored = false;
         let failure: Error | undefined;
         const files = [unit, `${unit}.bak`, ...(isNodeSystemdEnvironment(env) ? [] : [generated])];
-        // Restore existing inputs, then reload their restored unit before retiring new inputs.
-        // A superseded artifact is preserved; a failed unit restore still owns its references.
         const order = files.toSorted(
           (a, b) =>
             (a === unit ? 1 : snapshots.has(a) ? 0 : 2) -

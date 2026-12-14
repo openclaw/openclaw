@@ -98,8 +98,6 @@ async function inspectNodeServiceRepair(env: NodeJS.ProcessEnv) {
       programArguments,
     });
   }
-  // The native installer preserves arguments/env but needs a transaction to preserve custom policy.
-  // Leave customized definitions with their owner instead of silently resetting those settings.
   if (driftError || drift.some((fact) => fact.kind !== "outdated")) {
     return "Node service has custom or unverified native settings. Reinstall with openclaw node install --force after preserving those settings; it was left unchanged.";
   }
@@ -133,7 +131,6 @@ export async function checkNodeServiceRepairPending(
   return { pending: typeof repair === "object" ? "work" : "none", warning };
 }
 
-/** Repair the shipped direct-entry node definition without rebuilding its launch options. */
 export async function maybeRepairNodeServiceConfig(
   runtime: RuntimeEnv,
   prompter: DoctorPrompter,

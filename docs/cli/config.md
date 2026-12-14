@@ -71,6 +71,8 @@ install/update/uninstall/enable/disable, and mutating `openclaw update` flows.
 Startup-derived defaults stay runtime-only. Change the config through your
 external deployment system, then let the Gateway reload it or restart the Gateway
 as needed. Runtime state still needs a writable `OPENCLAW_STATE_DIR`.
+If `config get` reports a valid but unset setting in this mode, it points you
+to the deployment source instead of suggesting a CLI write.
 
 Doctor's `--fix --non-interactive` pass, including the official Docker image's
 startup pass, still repairs writable SQLite, session, and plugin state in this
@@ -238,6 +240,8 @@ Config read failures name the file being read and preserve the underlying error.
 Human validation diagnostics quote literal record keys, such as `agents.defaults.models["provider/model.v1"].alias`, instead of displaying the dot inside a key as nested traversal. Numeric array positions use brackets, such as `agents.entries.main.skills[0]`. The `issues[].path` field in `config validate --json` keeps its existing dot-joined representation.
 
 Validates the current config against the active schema without starting the gateway. It also checks provider/source compatibility for every registry-declared SecretRef, including disabled plugin or channel configuration. This strict command can report an inactive mismatch that does not block normal Gateway startup, where SecretRef resolution remains limited to effectively active surfaces.
+
+Generated bundled channel schemas are normally checked without loading the channel's plugin runtime, because validation seeds them from generated channel metadata. Schema contributed by plugins for other settings is checked only where it is available to the validating process, and incomplete discovery can defer even the bundled channel schema for a channel whose configured plugin path is missing or unreadable; those configurations are preserved with warnings, and the running Gateway can still reject the keys on hot reload. Validate in an environment with the same plugins available, or re-check the warnings after loading them.
 
 After schema validation, it checks every configured manual exec provider's command path using the same non-executing trust checks as startup: file presence, symlinks, trusted directories, permissions, ownership, and Windows ACL availability. `config set`, `config patch`, and `config unset` apply these checks only to providers changed or referenced by the operation, including during dry runs. Replacing the `secrets` or `secrets.providers` collection checks every remaining provider. An unrelated inactive provider does not block targeted repairs or removal of that provider.
 

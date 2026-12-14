@@ -7,10 +7,8 @@ import { resolveBootstrapContextForRun } from "openclaw/plugin-sdk/agent-harness
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readResolvedAttemptPath } from "./attempt-config.js";
 
-// The SDK loads AGENTS.md from its instruction directories; do not inject it twice.
 const COPILOT_NATIVE_PROJECT_DOC_BASENAMES = new Set(["agents.md"]);
 
-// Persona and identity precede free-form user context.
 const COPILOT_BOOTSTRAP_CONTEXT_ORDER = new Map<string, number>([
   ["soul.md", 10],
   ["identity.md", 20],
@@ -23,7 +21,6 @@ const COPILOT_BOOTSTRAP_CONTEXT_ORDER = new Map<string, number>([
 
 export async function loadCopilotWorkspaceInstructions(params: {
   attempt: AgentHarnessAttemptParamsV2;
-  /** SDK workspace after sandbox resolution; undefined before resolution. */
   effectiveWorkspaceDir: string | undefined;
   warn?: (message: string) => void;
 }): Promise<string | undefined> {
@@ -44,7 +41,6 @@ export async function loadCopilotWorkspaceInstructions(params: {
       contextMode: attempt.bootstrapContextMode,
       runKind: attempt.bootstrapContextRunKind,
     });
-    // Render the paths seen by sandboxed tools, while loading from the host workspace.
     const sourceContextFiles = bootstrapContext.contextFiles;
     const targetWorkspaceDir =
       readResolvedAttemptPath(params.effectiveWorkspaceDir) ?? workspaceDir;
@@ -53,7 +49,6 @@ export async function loadCopilotWorkspaceInstructions(params: {
         ? sourceContextFiles
         : sourceContextFiles.map((file) => {
             const relative = path.relative(workspaceDir, file.path);
-            // Files outside the workspace must retain their actual location.
             if (!isRelativePathInsideOrEqual(relative)) {
               return file;
             }

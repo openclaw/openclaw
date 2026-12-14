@@ -30,7 +30,6 @@ import { log } from "../logger.js";
 import { prepareEmbeddedRunTransport } from "./runtime-preparation.js";
 import { resolveRequestStreamTransportOverrides } from "./runtime-resolution.js";
 
-/** Admission and request policy survive replacement of a failed configured transport. */
 export async function prepareEmbeddedRunRuntime(
   input: Parameters<typeof prepareEmbeddedRunTransport>[0],
 ) {
@@ -78,6 +77,7 @@ export async function prepareEmbeddedRunRuntime(
         ...current,
         effectiveModel: transport === initial ? admitted.effectiveModel : transportModel,
         transportConfig,
+        thinking: admitted.thinking,
         thinkLevel: admitted.thinkLevel,
         preparedModelProfile: admitted.preparedModelProfile,
         modelContextWindow: admitted.modelContextWindow,
@@ -149,6 +149,10 @@ export async function prepareEmbeddedRunRuntime(
         ) {
           return;
         }
+        const preparedModelProfile = initialSnapshot.preparedModelProfile;
+        if (!preparedModelProfile) {
+          throw new Error("Connection recovery requires the admitted transport model profile.");
+        }
         const ownerInput = {
           config: publication.config,
           agentId: publication.agentId ?? params.agentId,
@@ -196,7 +200,7 @@ export async function prepareEmbeddedRunRuntime(
                     modelId: initial.modelId,
                     api: initialSnapshot.effectiveModel.api,
                     harnessId: initialSnapshot.agentHarness.id,
-                    preparedModelProfile: initialSnapshot.preparedModelProfile,
+                    preparedModelProfile,
                   },
                   preparedModelRuntime: fresh,
                   runParams: {
@@ -243,7 +247,6 @@ export async function prepareEmbeddedRunRuntime(
                 authHeader: nextModel.authHeader,
                 requestTimeoutMs: nextModel.requestTimeoutMs,
               },
-              // An empty current override clears any admitted transport symbol.
               getModelProviderRequestTransport(nextModel) ?? {},
             ),
           );
@@ -251,7 +254,6 @@ export async function prepareEmbeddedRunRuntime(
           transport = candidate;
           transportConfig = fresh.config;
           publication = fresh;
-          // A replaced auth callback may still be settling; the run retains its lease.
           leases.push(lease);
         } catch (error) {
           input.assertCurrent();

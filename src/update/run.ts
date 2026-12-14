@@ -1,29 +1,36 @@
-// One update, as the running release does it: admit, resolve, preflight, prepare, check with
-// the new code, publish a pending trial. Everything after that belongs to the launcher (the
-// switch and its trial) and to the new build (migration at boot, `ready`).
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   assertGlobalUpdateOwner,
+  requestUpdateDowngradeConfirmation,
   assertMacosGitForUnownedCheckout,
+  ensureGitCheckout,
+  resolveGitInstallDir,
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
+import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
+import { resolveUpdateInstallKind } from "../infra/update-check.js";
+import {
+  resolveDevUpdateTargetRevision,
+  type DevUpdateTarget,
+} from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
-import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type {
   FinishUpdateRunInput,
   UpdateRunPhase,
@@ -37,13 +44,16 @@ import {
   recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
-import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
+import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
+import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
-import { checkRelease } from "./check-release.js";
+import type { checkRelease } from "./check-release.js";
 import {
   checkUpdateInstallationSlot,
+  gitPinDowngradeRisk,
+  readGitPinInstallation,
   detectUpdateInstall,
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
@@ -67,32 +77,44 @@ import {
   readTrial,
   resolvePrefix,
 } from "./store.js";
-import { gitTargetIsCurrent, gitTargetSupportsReleaseUpdates, resolveTarget } from "./target.js";
+import {
+  gitTargetIsCurrent,
+  gitTargetSupportsReleaseUpdates,
+  resolveTarget,
+  resolveTargetKind,
+  type UpdateTarget,
+} from "./target.js";
 
-/** Preparation budget; an overrun keeps custody until its owner releases or exits. */
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
+export function writeUpdateChannel(channel: UpdateChannel | undefined) {
+  return mutateConfigFileWithRetry({
+    base: "source",
+    afterWrite: { mode: "auto" },
+    mutate: (next) => {
+      next.update = { ...next.update, channel };
+    },
+  });
+}
+
 export type UpdateRunOutcome =
-  | { status: "pending"; target: { version: string }; releaseRoot: string }
+  | { status: "pending"; record?: UpdateRunRecord }
   | { status: "current"; version: string; pluginsChanged: boolean }
   | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
 
-/**
- * Prepares and publishes the next release for `runId`. The caller restarts the Gateway when
- * this returns "pending"; the launcher then switches on its next child start.
- */
 export async function prepareUpdate(params: {
   runId: string;
   runningRoot: string;
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
+  gitPin?: { tag: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
+  requestedChannel?: UpdateChannel;
   sha?: string;
+  firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
   node?: string;
   env?: NodeJS.ProcessEnv;
-  /** The operator's overall budget (`--timeout`); without it, the default preparation deadline. */
   timeoutMs?: number;
-  /** `--accept-capabilities`: plugin maintenance may accept widened plugin capabilities. */
   acceptCapabilities?: boolean;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
@@ -107,11 +129,10 @@ export async function prepareUpdate(params: {
   const finishRun = (result: FinishUpdateRunInput) =>
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
-  // Already current: plugins are still maintained, by the running core; the caller restarts
-  // a running Gateway only when they changed.
+  let undoPinChannel = false;
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
-    const { plugins, step, nextAction } = await runPluginMaintenance({
+    const { plugins, step } = await runPluginMaintenance({
       root: serving.root,
       node,
       env,
@@ -120,11 +141,8 @@ export async function prepareUpdate(params: {
       acceptCapabilities: params.acceptCapabilities,
     });
     await recordStep(step);
-    await finishRun({
-      status: "skipped",
-      reason: "already-current",
-      ...(nextAction ? { nextAction } : {}),
-    });
+    await finishRun({ status: "skipped", reason: "already-current" });
+    undoPinChannel = false;
     return { status: "current", version, pluginsChanged: plugins?.changed === true };
   };
   const fail = async (
@@ -132,18 +150,26 @@ export async function prepareUpdate(params: {
     message: string,
     output?: string,
   ): Promise<UpdateRunOutcome> => {
-    // The ledger bounds detail from the head; preserve the command's final error first.
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
       : undefined;
     const record = await finishRun({
-      status: "failed",
+      status:
+        reason === "cancelled" || reason === "downgrade-confirmation-required"
+          ? "skipped"
+          : "failed",
       reason,
       nextAction: message,
       ...(detail ? { diagnostics: { failure: { step: "outcome", detail } } } : {}),
     });
     return { status: "failed", reason, message, record };
   };
+  const timedOut = () =>
+    fail("timeout", "The update timed out before staging the release. Run the update again.");
+  const noTarget = (error: unknown) =>
+    error instanceof UpdatePreMutationError
+      ? fail(error.reason, error.message)
+      : fail("no-target", `No update target: ${formatErrorMessage(error)}`);
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let releaseRoot: string | undefined;
   let gitCheckout: string | undefined;
@@ -154,39 +180,85 @@ export async function prepareUpdate(params: {
     }
     try {
       const trial = await readTrial(prefix);
-      if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
+      if (trial?.phase === "trial" || trial?.phase === "restoring") {
         return await fail(
           "update-running",
-          "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
+          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
       }
+      const superseded = trial?.phase === "pending" ? trial.runId : undefined;
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
+      const pin = params.gitPin;
+      let target: UpdateTarget | undefined;
+      let owner: Awaited<ReturnType<typeof readGitPinInstallation>>;
+      if (pin) {
+        try {
+          target = await resolveTarget({
+            kind: "git",
+            channel: params.channel,
+            checkout: params.runningRoot,
+            tag: pin.tag,
+            timeoutMs: remainingMs(),
+          });
+        } catch (error) {
+          return await noTarget(error);
+        }
+        owner = await readGitPinInstallation(params.runningRoot, env);
+        const version = owner ? owner.version : params.runningVersion;
+        if (!pin.yes && gitPinDowngradeRisk(version, target.version) !== false) {
+          const controller = new AbortController();
+          const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
+          const decision = await requestUpdateDowngradeConfirmation({
+            json: pin.json,
+            currentVersion: version ?? "an unknown Gateway version",
+            targetVersion: target.version,
+            tag: pin.tag,
+            signal: controller.signal,
+          }).finally(cancelDeadline);
+          if (controller.signal.aborted || Date.now() >= deadline) {
+            return await timedOut();
+          }
+          if (decision === "cancelled") {
+            return await fail("cancelled", "Update cancelled.");
+          }
+          if (decision !== "confirmed") {
+            return await fail(
+              "downgrade-confirmation-required",
+              "Run the update interactively or use --yes to confirm the possible downgrade.",
+            );
+          }
+        }
+      }
       serving = await captureServingRelease({
-        runningRoot: params.runningRoot,
-        runningVersion: params.runningVersion,
+        runningRoot: owner?.root ?? params.runningRoot,
+        runningVersion: owner?.version ?? params.runningVersion,
         prefix,
-        trial,
+        trial: superseded ? null : trial,
         env,
       });
+      const servingVersion = owner ? owner.version : serving.version;
+      const knownBuild =
+        !owner ||
+        (serving.selection && owner.root === serving.root && servingVersion === serving.version);
+      const servingSha = knownBuild ? serving.sha : null;
       const runningRoot = serving.root;
-      if (serving.selection) {
+      if (owner || serving.selection) {
         await recordPhase("requested", {
           before: {
-            version: serving.version,
-            sha: serving.sha,
-            buildId: serving.selection.capture.release.build,
+            version: servingVersion,
+            sha: servingSha,
+            buildId: knownBuild ? serving.selection?.capture.release.build : undefined,
           },
         });
       }
-      // Settle the recorded outcome before another update can replace its only receipt.
       await settleTrialHistory(trial, undefined, env);
       for (;;) {
         const unfinished = await listUpdateRunsAsync(
           {
             active: true,
             limit: 100,
-            excludeRunIds: [params.runId],
+            excludeRunIds: superseded ? [params.runId, superseded] : [params.runId],
           },
           { env },
           { current: true },
@@ -208,9 +280,11 @@ export async function prepareUpdate(params: {
       const install = missingGit
         ? ({ kind: "package" } as const)
         : await detectUpdateInstall(runningRoot);
+      const targetKind = resolveTargetKind(install.kind, params.requestedChannel);
+      const residentPackage = install.kind === "package" && (await hasReleaseUpdateOwner(env));
       if (
         install.kind === "package" &&
-        !(await hasReleaseUpdateOwner(env)) &&
+        !residentPackage &&
         (await isNodeOnlyUpdateInstallation(env))
       ) {
         return await fail(
@@ -229,10 +303,7 @@ export async function prepareUpdate(params: {
           await assertMacosGitForUnownedCheckout(ownership, { missingGit });
         }
       } catch (error) {
-        if (
-          error instanceof SystemPackageOwnershipError ||
-          error instanceof UpdatePreMutationError
-        ) {
+        if (error instanceof UpdatePreMutationError) {
           return await fail(error.reason, error.message);
         }
         throw error;
@@ -241,22 +312,77 @@ export async function prepareUpdate(params: {
         isBunRuntime(node) || (node === process.execPath && process.versions.bun)
           ? undefined
           : npmBesideNode(node);
-      if (install.kind === "package" && nodeNpm) {
+      if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
         const refusal = await checkNodeNpm(nodeNpm, env, Math.min(10_000, remainingMs()));
         if (refusal) {
           return await fail("missing-tool", refusal.message, refusal.detail);
         }
       }
-      staging = await allocateStaging({ kind: install.kind }, prefix);
-      gitCheckout = install.kind === "git" ? install.checkout : undefined;
-      let target;
+      const releases = path.join(prefix, "releases");
+      const globalPackage =
+        targetKind === "package" && !runningRoot.startsWith(releases + path.sep);
+      const firstSwitch = params.firstDevSwitch;
+      if (firstSwitch) {
+        const servingPackage =
+          residentPackage && serving.selection
+            ? trial &&
+              runningRoot === (await fs.realpath(params.runningRoot)) &&
+              (await resolveUpdateInstallKind(runningRoot, { timeoutMs: remainingMs() })) ===
+                "package"
+            : globalPackage;
+        if (
+          !servingPackage ||
+          params.channel !== "dev" ||
+          params.tag !== undefined ||
+          params.sha !== undefined
+        ) {
+          return await fail(
+            "installation-mismatch",
+            "This package-to-Git switch does not match the serving installation. Run the update from the selected installation without a package tag or Git SHA.",
+          );
+        }
+      }
+      const frontend = params.tag?.startsWith("file:")
+        ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
+        : undefined;
+      if (pin && params.requestedChannel) {
+        if (Date.now() >= deadline) {
+          return await timedOut();
+        }
+        await writeUpdateChannel(params.requestedChannel);
+        undoPinChannel = true;
+      }
+      if (pin && Date.now() >= deadline) {
+        return await timedOut();
+      }
+      staging = await allocateStaging({}, prefix);
+      if (firstSwitch) {
+        const unsupported = await describeUnsupportedGit(runCommandWithTimeout, {
+          timeoutMs: Math.min(10_000, remainingMs()),
+        });
+        if (unsupported) {
+          return await fail("git-version-unsupported", unsupported);
+        }
+        const clone = await ensureGitCheckout({
+          dir: resolveGitInstallDir(),
+          timeoutMs: remainingMs(),
+        });
+        if (clone.step && clone.step.exitCode !== 0) {
+          return await fail("git-clone-failed", clone.step.stderrTail || "Git clone failed.");
+        }
+        gitCheckout = clone.checkoutDir;
+      } else if (targetKind === "git" && install.kind === "git") {
+        gitCheckout = install.checkout;
+      }
       try {
-        target = await resolveTarget({
-          kind: install.kind,
+        target ??= await resolveTarget({
+          kind: firstSwitch ? "git" : targetKind,
           channel: params.channel,
           checkout: gitCheckout,
           tag: params.tag,
-          sha: params.sha,
+          sha:
+            params.sha ??
+            (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
           timeoutMs: remainingMs(),
           staging: staging.path,
           onReplaySkipped: async (detail) => {
@@ -264,22 +390,18 @@ export async function prepareUpdate(params: {
           },
         });
       } catch (error) {
-        return error instanceof UpdatePreMutationError
-          ? await fail(error.reason, error.message)
-          : await fail("no-target", `No update target: ${formatErrorMessage(error)}`);
+        return await noTarget(error);
       }
-      const frontend = params.tag?.startsWith("file:")
-        ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
-        : undefined;
       await recordPhase("staging", {
         target: {
-          kind: install.kind,
+          kind: target.kind,
           version: target.version,
           ...(target.kind === "git" ? { sha: target.sha } : {}),
         },
       });
       if (
         target.kind === "package" &&
+        install.kind === "package" &&
         isPackageTargetAlreadyCurrent({
           currentVersion: serving.version,
           targetVersion: target.version,
@@ -288,34 +410,37 @@ export async function prepareUpdate(params: {
       ) {
         return await current(target.version);
       }
-      // The serving build decides, not the checkout HEAD: a pull without a rebuild still runs the
-      // old code. An unknown build commit prepares a release.
-      if (target.kind === "git" && (await gitTargetIsCurrent(target, serving.sha, remainingMs()))) {
+      if (
+        !firstSwitch &&
+        target.kind === "git" &&
+        (await gitTargetIsCurrent(target, servingSha, remainingMs()))
+      ) {
         return await current(target.version);
       }
-      const releases = path.join(prefix, "releases");
-      const globalPackage =
-        install.kind === "package" && !runningRoot.startsWith(releases + path.sep);
-      // Keep the final check: access can change after campaign admission.
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
           "package-not-writable",
           `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
         );
       }
-      const checked = await preflight({ target, runningRoot, prefix, node, env });
+      const checked = await preflight({
+        target,
+        runningRoot,
+        prefix,
+        node,
+        env,
+        checkoutToCheck: firstSwitch && target.kind === "git" ? target.checkout : undefined,
+      });
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
       if (target.kind === "git") {
-        let supported: boolean;
-        try {
-          supported = await gitTargetSupportsReleaseUpdates(
-            target.checkout,
-            target.sha,
-            remainingMs(),
-          );
-        } catch {
+        const supported = await gitTargetSupportsReleaseUpdates(
+          target.checkout,
+          target.sha,
+          remainingMs(),
+        ).catch(() => undefined);
+        if (supported === undefined) {
           return await fail(
             "git-target-lookup-failed",
             "Git could not read the selected version to check whether it supports updates. The current version is still running. Check that your checkout is complete, then retry the update.",
@@ -360,14 +485,41 @@ export async function prepareUpdate(params: {
       if (!prepared.ok) {
         return await fail(
           prepared.reason,
-          "The new version could not be built. The current version is still running.",
+          firstSwitch
+            ? `The dev build at ${target.kind === "git" ? target.sha.slice(0, 12) : target.version} could not be built. Nothing changed and the current version is still running. Run \`openclaw update --channel dev\` again after the next dev commit, or stay on your current channel with \`openclaw update\`.`
+            : "The new version could not be built. The current version is still running.",
           prepared.stderrTail,
         );
       }
-      // An explicit artifact can be rebuilt at the same version: only the same known build
-      // identity is current. Missing identity is not equality.
+      if (firstSwitch?.reapplyLocalOverrides) {
+        const { captureLocalPackageOverrides, applyLocalPackageOverrides } =
+          await import("../infra/package-local-overrides.js");
+        const plan = await captureLocalPackageOverrides({ packageRoot: serving.root, env });
+        const replay = await applyLocalPackageOverrides({
+          packageRoot: prepared.releaseRoot,
+          plan,
+          reapply: true,
+          builtWorktree: true,
+        });
+        const detail = [
+          ...(replay.recoveryDir ? [`Recovery bundle: ${replay.recoveryDir}`] : []),
+          ...(replay.status === "applied"
+            ? [`Local changes reapplied: ${replay.applied}.`]
+            : replay.warnings),
+          ...(replay.conflicts[0] ? [`File not reapplied: ${replay.conflicts[0].path}.`] : []),
+        ].join(" ");
+        if (replay.status === "error") {
+          return await fail("local-overrides-failed", detail);
+        }
+        await recordStep({
+          step: "local-overrides",
+          status: replay.warnings.length ? "failed" : "completed",
+          detail: detail || "No local changes to reapply.",
+        });
+      }
       if (
         target.kind === "package" &&
+        install.kind === "package" &&
         prepared.buildId &&
         prepared.version === serving.version &&
         prepared.buildId === (await readBuiltGatewayBuildId(runningRoot))
@@ -375,7 +527,6 @@ export async function prepareUpdate(params: {
         return await current(prepared.version);
       }
       await recordPhase("validating");
-      // Missing modules identify an unsupported old target; command failures never bypass checks.
       if (target.kind === "package") {
         const modules = await fs.readdir(path.join(prepared.releaseRoot, "dist"));
         if (
@@ -421,7 +572,6 @@ export async function prepareUpdate(params: {
       releaseRoot = await publishStaging(staging);
       staging = undefined;
       if (target.kind === "git") {
-        // The worktree was registered at its staging path; record where it now lives.
         const repaired = await runCommandWithTimeout(
           ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
           { timeoutMs: 30_000 },
@@ -434,7 +584,6 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      // Preserve the selected runtime even when a newer linked worktree invoked this update.
       const warnings: string[] = [];
       const { launcher, previous } = await attachLauncher({
         prefix,
@@ -444,6 +593,9 @@ export async function prepareUpdate(params: {
         env,
         warn: (message) => warnings.push(message),
       });
+      if (target.kind === "git" && target.checkout !== runningRoot) {
+        await markForwarding(target.checkout, launcher, prefix);
+      }
       if (warnings.length > 0) {
         await recordStep({
           step: "service-definition",
@@ -451,15 +603,14 @@ export async function prepareUpdate(params: {
           detail: warnings.join("\n"),
         });
       }
-      // Older releases lack post-ready maintenance, but a lower semver can still have
-      // newer schemas. Never let that candidate migrate live state before the trial.
-      if ((compareSemverStrings(serving.version, prepared.version) ?? 0) > 0) {
+      if (servingVersion && (compareSemverStrings(servingVersion, prepared.version) ?? 0) > 0) {
         const schemas = parsePackageOpenClawSchemaVersions(
           JSON.parse(await fs.readFile(path.join(releaseRoot, "package.json"), "utf8")),
         );
         if (
           !schemas ||
-          (serving.schemas &&
+          (knownBuild &&
+            serving.schemas &&
             schemas.state <= serving.schemas.state &&
             schemas.agent <= serving.schemas.agent)
         ) {
@@ -474,7 +625,6 @@ export async function prepareUpdate(params: {
           await recordStep(step);
         }
       }
-      // Only an admitted global frontend is attached; arbitrary local artifacts stay independent.
       if (frontend) {
         try {
           await markForwarding(frontend.root, launcher, prefix);
@@ -486,36 +636,58 @@ export async function prepareUpdate(params: {
           });
         }
       }
-      await recordPhase("activating", {
+      const record = await recordPhase("activating", {
         after: {
           version: prepared.version,
+          ...(firstSwitch && target.kind === "git" ? { sha: target.sha } : {}),
           ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
         },
       });
       await verifyServingRelease(serving);
-      await createTrialPending(
-        {
-          runId: params.runId,
-          target: path.relative(prefix, releaseRoot),
-          previous,
-          version: prepared.version,
-          buildId: prepared.buildId,
-          ...(params.acceptCapabilities !== undefined
-            ? { acceptCapabilities: params.acceptCapabilities }
-            : {}),
-        },
-        prefix,
-      );
-      return { status: "pending", target: { version: prepared.version }, releaseRoot };
+      const trialTarget = path.relative(prefix, releaseRoot);
+      try {
+        await createTrialPending(
+          {
+            runId: params.runId,
+            target: trialTarget,
+            previous,
+            version: prepared.version,
+            buildId: prepared.buildId,
+            ...(params.acceptCapabilities !== undefined
+              ? { acceptCapabilities: params.acceptCapabilities }
+              : {}),
+          },
+          prefix,
+        );
+      } catch (error) {
+        if (!firstSwitch || (await readTrial(prefix))?.target !== trialTarget) {
+          throw error;
+        }
+      }
+      undoPinChannel = false;
+      if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
+        await finishUpdateRunAsync(
+          superseded,
+          { status: "failed", reason: "interrupted" },
+          { env },
+        );
+      }
+      return {
+        status: "pending",
+        ...(firstSwitch ? { record } : {}),
+      };
+    } catch (error) {
+      if (error instanceof UpdatePreMutationError) {
+        return await fail(error.reason, error.message);
+      }
+      throw error;
     } finally {
       const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
-      // Trial publication can succeed before its directory sync reports an error.
       if (
         abandonedRoot &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
       ) {
         if (gitCheckout) {
-          // Retire Git's registration before deleting a candidate without a pending trial.
           await runCommandWithTimeout(
             gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", abandonedRoot]),
             { timeoutMs: 30_000, killProcessTree: true },
@@ -525,7 +697,13 @@ export async function prepareUpdate(params: {
           .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
           .catch(() => undefined);
       }
-      await lock.release().catch(() => undefined);
+      try {
+        if (undoPinChannel) {
+          await writeUpdateChannel(params.gitPin?.previousChannel);
+        }
+      } finally {
+        await lock.release().catch(() => undefined);
+      }
     }
   } catch (error) {
     if (error instanceof ServingReleaseError) {
@@ -534,13 +712,11 @@ export async function prepareUpdate(params: {
     return await fail(
       "update-failed",
       "The update failed before anything changed. The current version is still running.",
-      // Exceptions put the cause first; fail() retains command-output tails.
       sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
     );
   }
 }
 
-/** The candidate checks its serving path within the time left in the overall update budget. */
 export async function runCheckRelease(
   root: string,
   node: string,
@@ -575,7 +751,6 @@ export async function runCheckRelease(
   };
 }
 
-/** Reports plugin maintenance separately from core activation. */
 export async function runPluginMaintenance(params: {
   root: string;
   node: string;
@@ -587,7 +762,6 @@ export async function runPluginMaintenance(params: {
 }): Promise<{
   plugins: PostCorePluginUpdateResult | undefined;
   step: UpdateRunStep;
-  nextAction?: string;
 }> {
   const { root, node, env, timeoutMs } = params;
   const startedAtMs = Date.now();
@@ -600,44 +774,48 @@ export async function runPluginMaintenance(params: {
     String(Math.max(1, Math.ceil(timeoutMs / 1000))),
     ...(params.acceptCapabilities ? ["--accept-capabilities"] : []),
   ];
-  // The maintenance CLI must unwind package work and release its lease before the next boot.
   const result = await runReleaseCommand(root, node, env, args, timeoutMs, 5_000);
   // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
   const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
   if (plugins) {
-    // A later convergence repair supersedes an earlier failure for the same plugin.
     plugins.npm.outcomes = [
       ...new Map(plugins.npm.outcomes.map((outcome) => [outcome.pluginId, outcome])).values(),
     ];
   }
   const failures = plugins?.npm.outcomes.filter((outcome) => outcome.status === "error") ?? [];
-  // Failed maintenance remains a failed step, not a failed core update.
   const failed =
     result.code !== 0 ||
     !plugins ||
     plugins.status === "error" ||
     plugins.sync.errors.length > 0 ||
     failures.length > 0;
+  const failedIds = failures.map((outcome) => outcome.pluginId);
+  const consentOnly =
+    failures.length > 0 &&
+    failures.every((outcome) => outcome.code === PLUGIN_CAPABILITY_CONSENT_REQUIRED);
   const messages = plugins
     ? [
-        ...(plugins.warnings ?? []).map((warning) => warning.message),
+        ...(plugins.warnings ?? []).flatMap((warning) =>
+          warning.pluginId && failedIds.includes(warning.pluginId)
+            ? []
+            : warning.reason === "plugin-operator-managed"
+              ? [`${warning.pluginId} is loaded from plugins.load.paths and was not updated.`]
+              : [warning.message],
+        ),
         ...plugins.sync.warnings,
         ...plugins.sync.errors,
-        ...failures.map((outcome) => outcome.message),
+        ...(consentOnly ? [] : failures.map((outcome) => outcome.message)),
         ...(plugins.reason ? [plugins.reason] : []),
       ]
     : [];
-  if (failed && messages.length === 0) {
-    // The CLI's failure renderer owns this prefix; earlier stderr may be runtime warnings.
+  if (failed && !consentOnly && messages.length === 0) {
     const reason = /^\[openclaw\] Reason: (.*)$/mu.exec(stripAnsi(result.stderr))?.[1];
     const fallback = result.code === null ? "timed out" : `exited ${result.code}`;
     messages.push(reason || result.stderr.trim() || fallback);
   }
-  const failedIds = failures.map((outcome) => outcome.pluginId);
-  const retry = failed ? createPluginMaintenanceRetry("update", failedIds) : undefined;
+  const retry = failed ? createPluginMaintenanceRetry("update", failedIds, consentOnly) : undefined;
   return {
     plugins,
-    ...(retry ? { nextAction: retry.command } : {}),
     step: {
       step: "plugins",
       status: failed ? "failed" : "completed",
@@ -649,7 +827,6 @@ export async function runPluginMaintenance(params: {
   };
 }
 
-/** Runs one of the release's own `openclaw update` subcommands; its JSON is the last stdout line. */
 async function runReleaseCommand(
   root: string,
   node: string,
@@ -658,7 +835,6 @@ async function runReleaseCommand(
   timeoutMs: number,
   killGraceMs?: number,
 ) {
-  // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
   delete childEnv.OPENCLAW_LAUNCHER_IPC;
   const runReleaseChildCommand =

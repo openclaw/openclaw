@@ -1,4 +1,3 @@
-/** Reads Agent/Codex/Claude/Cursor bundle manifests into OpenClaw plugin manifest metadata. */
 import path from "node:path";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -24,7 +23,6 @@ import {
   readPluginCacheFile,
 } from "./plugin-cache-files.js";
 
-/** Relative manifest path for Codex-style plugin bundles. */
 const CODEX_BUNDLE_MANIFEST_RELATIVE_PATH = ".codex-plugin/plugin.json";
 export const CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH = ".claude-plugin/plugin.json";
 const CURSOR_BUNDLE_MANIFEST_RELATIVE_PATH = ".cursor-plugin/plugin.json";
@@ -40,7 +38,6 @@ const AGENT_BUNDLE_MANIFEST_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/pl
 const MAX_AGENT_BUNDLE_MANIFEST_BYTES = 256 * 1024;
 const log = createSubsystemLogger("plugins/bundle-manifest");
 
-/** Normalized bundle manifest shape consumed by plugin discovery. */
 type BundlePluginManifest = {
   id: string;
   name?: string;
@@ -50,7 +47,6 @@ type BundlePluginManifest = {
   skills: string[];
   settingsFiles?: string[];
   onboardingSkill?: string;
-  // Only include hook roots that OpenClaw can execute via HOOK.md + handler files.
   hooks: string[];
   bundleFormat: PluginBundleFormat;
   activation?: PluginManifestActivation;
@@ -157,9 +153,18 @@ function resolveBundleCommandPaths(
   rootDir: string,
   format: "claude" | "cursor",
 ): string[] {
-  return resolveBundleComponentPaths(value, rootDir, [
+  const paths = resolveBundleComponentPaths(value, rootDir, [
     format === "cursor" ? ".cursor/commands" : "commands",
   ]);
+  const commands = path.resolve(rootDir, "commands");
+  if (
+    format === "cursor" &&
+    pluginCacheExistsSync(commands) &&
+    !paths.some((dir) => path.resolve(rootDir, dir) === commands)
+  ) {
+    paths.push("commands");
+  }
+  return paths;
 }
 
 export function readBundleCommandPaths(rootDir: string, format: "claude" | "cursor"): string[] {
@@ -237,7 +242,6 @@ export function loadBundleManifest(params: {
   | { ok: true; manifest: BundlePluginManifest; manifestPath: string }
   | { ok: false; error: string; manifestPath: string } {
   const rejectHardlinks = params.rejectHardlinks ?? true;
-  // Unknown runtime inputs retain the manifest reader's Claude fallback.
   const manifestRelativePath =
     params.bundleFormat === "codex" ||
     params.bundleFormat === "cursor" ||
@@ -418,8 +422,6 @@ export function detectBundleManifestFormat(rootDir: string): PluginBundleFormat 
   if (pluginCacheExistsSync(path.join(rootDir, PLUGIN_MANIFEST_FILENAME))) {
     return null;
   }
-  // Client-specific bundle dirs and native OpenClaw manifests take precedence;
-  // the portable root manifest is the fallback when neither is present.
   if (pluginCacheExistsSync(path.join(rootDir, AGENT_BUNDLE_MANIFEST_RELATIVE_PATH))) {
     const agentManifest = loadBundleManifestFile({
       rootDir,

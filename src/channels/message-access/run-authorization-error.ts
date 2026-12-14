@@ -1,6 +1,5 @@
 import { collectErrorGraphCandidates } from "@openclaw/normalization-core/error-coercion";
 
-/** A channel rejected source authorization before the model could execute. */
 export class ChannelRunAuthorizationError extends Error {
   constructor(
     cause: unknown,

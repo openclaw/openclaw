@@ -129,6 +129,32 @@ describe("exec approval card", () => {
   });
 
   it.each(["inline", "modal", "sidebar"] as const)(
+    "routes the %s system-agent grant to complete review and keeps denial local",
+    (variant) => {
+      const onDecision = vi.fn();
+      const request = approval({
+        id: "system-agent:complete",
+        kind: "system-agent",
+        urlPath: "/control/approve/system-agent%3Acomplete",
+        proposalHash: "a".repeat(64),
+        expiresAtMs: Date.now() + 60_000,
+        request: { command: "Change config", allowedDecisions: ["allow-once", "deny"] },
+      });
+      renderSurface(request, variant, onDecision);
+      const review = container.querySelector<HTMLAnchorElement>(
+        'a[href="/control/approve/system-agent%3Acomplete"]',
+      );
+      expect(review?.textContent).toContain("Review change");
+      expect(buttons().some((button) => button.textContent?.includes("Allow"))).toBe(false);
+      expect(onDecision).not.toHaveBeenCalled();
+      buttons()
+        .find((button) => button.textContent?.includes("Deny"))!
+        .click();
+      expect(onDecision).toHaveBeenCalledWith(request.id, "deny");
+    },
+  );
+
+  it.each(["inline", "modal", "sidebar"] as const)(
     "uses exact eligibility, not turn attribution, for the %s creator controls",
     (variant) => {
       const onDecision = vi.fn();
@@ -414,7 +440,6 @@ describe("exec approval card", () => {
         ["Allow while this App is open", "allow-always"],
         ["Deny", "deny"],
       ] as const;
-      // The right-aligned modal footer keeps its primary decision at the trailing edge.
       const order = variant === "modal" ? expected.toReversed() : expected;
       expect(actions.map((button) => button.textContent?.trim())).toEqual(
         order.map(([label]) => label),
@@ -539,7 +564,6 @@ describe("exec approval card", () => {
     );
     const disclosure = container.querySelector<HTMLDetailsElement>("details")!;
     const cancel = vi.fn();
-    // JSDOM lacks Web Animations; retain the resource returned to the real click handler.
     const animate = vi.fn(() => ({ cancel, onfinish: null }));
     Object.defineProperty(disclosure, "animate", { configurable: true, value: animate });
     disclosure

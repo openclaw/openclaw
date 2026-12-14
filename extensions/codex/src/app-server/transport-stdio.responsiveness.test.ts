@@ -16,7 +16,6 @@ vi.mock("./transport-process-registration.js", async (original) => ({
     await once(child, "spawn");
   },
 }));
-// Inject the same native spawn stall into the real worker and the pre-fix main thread.
 vi.mock("openclaw/plugin-sdk/process-runtime", async (original) => {
   const runtime = await original<typeof import("openclaw/plugin-sdk/process-runtime")>();
   return {

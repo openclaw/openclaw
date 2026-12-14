@@ -5,7 +5,6 @@ import type { NodeSession } from "./node-session.types.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
 import { closeGatewayTransportWithGrace } from "./server/connection-transport-close.js";
 
-/** Own MCP permissions and pending questions for this Gateway’s paired node sessions. */
 export class NodeMcpPolicy {
   readonly elicitation = new NodeMcpElicitationRegistry();
   private readonly permissions = new WeakMap<
@@ -64,7 +63,6 @@ export class NodeMcpPolicy {
     const revoked =
       previous?.allowed && allowed && [...previous.tools].some((tool) => !tools.has(tool));
     if (revoked) {
-      // Revoke old turn grants only when an exact previously admitted tool is withdrawn.
       this.send(node, false);
     }
     this.permissions.set(node, { allowed, tools });

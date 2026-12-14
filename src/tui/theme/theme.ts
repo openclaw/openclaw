@@ -136,7 +136,6 @@ export const markdownTheme: MarkdownTheme = {
   italic: tuiTheme.italic,
   strikethrough: (text) => chalk.strikethrough(text),
   underline: (text) => chalk.underline(text),
-  // Keep code blocks parser-free on the base TUI path.
   highlightCode: (code) => code.split("\n").map((line) => fg(palette.code)(line)),
 };
 

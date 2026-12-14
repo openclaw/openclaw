@@ -1,6 +1,3 @@
-// Session runtime-context Docker harness.
-// Imports packaged dist modules so transcript behavior is verified against the
-// npm tarball installed in the functional image.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -263,7 +260,6 @@ async function verifyDoctorRepair(root: string) {
       agentId: "main",
       sessionId: migratedSessionId,
       sessionKey: "agent:main:qa:docker-runtime-context",
-      // Doctor prepared its own process; bind this reader to the migrated fixture store.
       storePath: databasePath,
     })) as TranscriptEntry[];
   }

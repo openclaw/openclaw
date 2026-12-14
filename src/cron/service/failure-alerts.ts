@@ -1,4 +1,3 @@
-/** Resolves and emits cron failure-alert notifications. */
 import { randomUUID } from "node:crypto";
 import {
   normalizeOptionalLowercaseString,
@@ -46,12 +45,10 @@ import {
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
 const DEFAULT_FAILURE_ALERT_AFTER = 1;
-const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000; // 1 hour
-// The same unresolved failure is raised again at most daily, so a fix that did not
-// work is noticed on the next run of a daily or weekly job without hourly noise.
+const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000;
 const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
+const REPAIR_SIGNATURE = "owner-repair";
 
-/** Returns the last failure-notification delivery trace persisted on a cron job. */
 export function failureNotificationDeliveryFromJobState(
   job: CronJob,
 ): CronFailureNotificationDelivery | undefined {
@@ -78,7 +75,6 @@ function normalizeFailureAlertRecipient(channel: CronMessageChannel, to: string)
   try {
     return normalizeTargetForProvider(channel, to) ?? to;
   } catch {
-    // Invalid loaded targets are distinct routes; they must not block run finalization.
     return to;
   }
 }
@@ -112,7 +108,6 @@ function hasFailureRepairOwner(
   );
 }
 
-/** Resolves effective failure-alert policy from job config, delivery defaults, and global cron config. */
 export function resolveFailureAlert(
   state: {
     deps: Pick<
@@ -142,7 +137,6 @@ export function resolveFailureAlert(
     job,
     state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
   );
-  // The owner's agent route replaces the global route fields; tuning stays global.
   const globalConfig = resolveCronFailureAlertDefaults(defaults);
   const jobConfig = job.failureAlert === false ? undefined : job.failureAlert;
 
@@ -171,7 +165,6 @@ export function resolveFailureAlert(
   const primaryAnnounceRoute =
     primaryRoute?.mode === "announce" && primaryRoute.requested ? primaryRoute : undefined;
   const explicitlyConfigured = jobConfig !== undefined || globalConfig !== undefined;
-  // An owned job has a conversation to notify even without an external route.
   if (
     !alternateRoute &&
     !primaryAnnounceRoute &&
@@ -228,7 +221,6 @@ export function resolveFailureAlert(
   const accountId =
     normalizeOptionalString(route?.accountId) ??
     (primaryRecipientMatches ? primaryAnnounceRoute?.accountId : undefined);
-  // Preserve legacy thread inheritance when no explicit failure thread is set.
   const primaryThreadFallbackMatches =
     primaryRecipientMatches &&
     accountId === primaryAnnounceRoute?.accountId &&
@@ -267,10 +259,8 @@ export function resolveFailureAlert(
 }
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
-/** One notification-worthy failure: its dedupe signature and recovery scope. */
 type FailureAlertSignal = Required<FailureAlertIncident>;
 
-/** Dedupe policy of the agent-session notice for a job that has no failure-alert route. */
 const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
   channel: "last",
   mode: "announce",
@@ -280,14 +270,11 @@ const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
   alternateRoute: false,
 };
 
-/** The run could not sign in to its provider: no usable account, or one that needs a new login. */
 function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
 }
 
 function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTrace): string[] {
-  // A primary send receipt or resolved route identifies the channel that got a message.
-  // An intended route alone can name a missed destination, but cannot prove a send.
   const resolved = delivery?.resolved;
   const channel = findChatChannelLabel(
     state.lastDeliveryStatus === "delivered"
@@ -331,8 +318,6 @@ function buildFailureAlertPayload(params: {
 }) {
   const safeJobName = params.job.name || params.job.id;
   const errorReason = params.status === "error" ? params.errorReason : undefined;
-  // Keep alert bodies compact because they may route through chat channels
-  // with notification previews and provider-specific message limits.
   const statusVerb = params.status === "skipped" ? "skipped" : "failed";
   const detailLabel = params.status === "skipped" ? "Skip reason" : "Last error";
   const detailLines =
@@ -350,7 +335,6 @@ function buildFailureAlertPayload(params: {
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
         : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
-  // A provider's rate limit can hold the next run for days; say when it is.
   const nextRunAtMs = params.job.state.nextRunAtMs;
   const nextRunTimestamp =
     errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
@@ -376,7 +360,6 @@ function buildFailureAlertPayload(params: {
         oauthReason: oauthRefreshFailure?.reason,
       })
     : undefined;
-  // A recurring job keeps its schedule: the next run after sign-in uses the new account.
   const signInHint = signInFailure
     ? [
         providerLoginRecovery?.hint ?? AUTH_INVALID_TOKEN_USER_TEXT,
@@ -415,11 +398,10 @@ function requestFailureNotification(
   job: CronJob,
   alertConfig: ResolvedFailureAlert,
   incident: FailureAlertSignal,
-): boolean {
+  previousAlertNotDelivered = false,
+): false | "new" | "retry" {
   const now = state.deps.nowMs();
   const lastAlert = job.state.lastFailureAlertAtMs;
-  // Cooldown is stored on job state so process restarts and service reloads do
-  // not spam operators. Future timestamps cannot prove a recent prior alert.
   const sinceLastAlert =
     typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
   const sameFailure = job.state.failureAlertIncident?.signature === incident.signature;
@@ -427,10 +409,14 @@ function requestFailureNotification(
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);
   if (sinceLastAlert < quietMs) {
-    return false;
+    if (!sameFailure || !previousAlertNotDelivered) {
+      return false;
+    }
+    startFailureNotification(job);
+    return "retry";
   }
   startFailureAlertCycle(job, incident, now);
-  return true;
+  return "new";
 }
 
 function failureRecoveryScope(
@@ -454,7 +440,6 @@ function failureIncident(params: {
   failureNotificationDetail?: CronFailureNotificationDetail;
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
-  // Classified causes ignore changing provider prose; unknown errors stay private.
   const cause = params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim();
   const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
@@ -475,11 +460,6 @@ function failureIncident(params: {
   };
 }
 
-/**
- * Emits one failure notice when threshold, best-effort, and cooldown policy allow it.
- * A job owned by a conversation sends the notice to that conversation's agent, which fixes
- * the problem or tells the user; other jobs alert their route directly.
- */
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
@@ -493,6 +473,7 @@ function maybeEmitFailureAlert(
     consecutiveCount: number;
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
+    previousAlertNotDelivered?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
 ): void {
@@ -507,14 +488,9 @@ function maybeEmitFailureAlert(
     return;
   }
   recordUnresolvedFailure(params.job, params.failureNotificationDetail);
-  // A one-shot's final failure is its last outcome: its notice ignores the threshold and cooldown.
   const terminal = params.terminalOneShot === true;
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
-    // A job with no alert route, owner or alert config still tells its agent session that it
-    // waits for a sign-in, the reach the signed-out-account notice had. The notice shares the
-    // failure-alert incident dedupe, so one outage sends it once; a one-shot's final failure is
-    // its last chance to say so.
     if (
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
@@ -536,6 +512,7 @@ function maybeEmitFailureAlert(
       }
       params.deferredNotifications.push({
         kind: "auto-disabled",
+        skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
         text: [
           `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
@@ -551,24 +528,55 @@ function maybeEmitFailureAlert(
   if (!terminal && params.consecutiveCount < alertConfig.after) {
     return;
   }
-  // Best-effort delivery suppresses inherited alert noise, not an independently
-  // configured job alert that the operator explicitly requested.
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
-  const incident = failureIncident({ ...params, route: alertConfig });
-  if (terminal) {
-    // The retries' earlier notice shares this incident signature; the final outcome is still news.
+  const hasJobFailureDestination = [
+    params.job.failureAlert,
+    params.job.delivery?.failureDestination,
+  ].some(
+    (route) =>
+      route &&
+      (route.channel !== undefined ||
+        route.to !== undefined ||
+        route.threadId !== undefined ||
+        route.accountId !== undefined),
+  );
+  let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
+  const ownerConversation =
+    !hasJobFailureDestination &&
+    (terminal || alertConfig.mode === "announce") &&
+    params.status === "error" &&
+    !plainOnly &&
+    hasFailureRepairOwner(params.job) &&
+    (terminal || isJobEnabled(params.job));
+  const repairPending = params.job.state.failureAlertIncident?.signature === REPAIR_SIGNATURE;
+  const repair =
+    ownerConversation &&
+    !isSignInFailure(params.errorReason) &&
+    (terminal || params.job.state.lastFailureAlertAtMs === undefined);
+  const incident = repair
+    ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
+    : failureIncident({ ...params, route: alertConfig });
+  if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
-  } else if (!requestFailureNotification(state, params.job, alertConfig, incident)) {
-    return;
+  } else {
+    const notification = requestFailureNotification(
+      state,
+      params.job,
+      alertConfig,
+      incident,
+      params.previousAlertNotDelivered,
+    );
+    if (!notification) {
+      return;
+    }
+    plainOnly ||= notification === "retry";
   }
   const job = cronNotificationJob(params.job);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
-    ...(params.failureNotificationDetail?.kind === "human-owner-unavailable"
-      ? { plainOnly: true as const }
-      : {}),
+    ...(plainOnly ? { plainOnly: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -585,39 +593,7 @@ function maybeEmitFailureAlert(
     runAtMs: params.runAtMs,
     route: alertConfig,
   };
-  // Destination selectors express alert-only intent; policy or mode-only overrides
-  // still go to the owner conversation. Do not infer intent from resolved routes.
-  const hasJobFailureDestination = [
-    params.job.failureAlert,
-    params.job.delivery?.failureDestination,
-  ].some(
-    (route) =>
-      route &&
-      (route.channel !== undefined ||
-        route.to !== undefined ||
-        route.threadId !== undefined ||
-        route.accountId !== undefined),
-  );
-  if (
-    !hasJobFailureDestination &&
-    (terminal || alertConfig.mode === "announce") &&
-    params.status === "error" &&
-    !alert.plainOnly &&
-    // Command jobs and on-exit or stream schedules are operator-only, so they alert as before.
-    hasFailureRepairOwner(params.job) &&
-    (terminal || isJobEnabled(params.job))
-  ) {
-    if (isSignInFailure(params.errorReason)) {
-      // The owner conversation gets the plain notice directly: a repair turn would usually run
-      // on the same signed-out account.
-      params.deferredNotifications.push({
-        kind: "auto-disabled",
-        job,
-        text: alert.payload.text ?? "",
-      });
-      return;
-    }
-    // If the owner turn cannot start, the user still gets the plain alert.
+  if (repair) {
     params.deferredNotifications.push({
       kind: "failure-repair",
       job,
@@ -627,19 +603,24 @@ function maybeEmitFailureAlert(
         consecutiveErrors: params.consecutiveCount,
         error: params.error,
         errorReason: params.errorReason,
+        runAtMs: params.runAtMs,
         terminal,
       }),
+    });
+    return;
+  }
+  if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
+    params.deferredNotifications.push({
+      kind: "auto-disabled",
+      skipRepairAfterPost: true,
+      job,
+      text: alert.payload.text ?? "",
     });
     return;
   }
   params.deferredNotifications.push(alert);
 }
 
-/**
- * Resolves the incident after execution succeeds. Recovery is visible in run history and
- * job state only: a working automation just works, so no notification is sent. Clearing
- * the incident and cooldown lets the next failure alert again.
- */
 export function resolveFailureIncident(job: CronJob, opts?: { triggerOnly?: boolean }): void {
   const incident = job.state.failureAlertIncident;
   if (!incident || (opts?.triggerOnly && incident.scope !== "trigger")) {
@@ -649,7 +630,6 @@ export function resolveFailureIncident(job: CronJob, opts?: { triggerOnly?: bool
   job.state.lastFailureAlertAtMs = undefined;
 }
 
-/** Finalizes execution or required-delivery alerts after scheduling policy settles. */
 export function finalizeCronFailureNotifications(
   state: CronJobPolicyContext,
   params: {
@@ -665,8 +645,8 @@ export function finalizeCronFailureNotifications(
     };
     completionStatus: CronCompletionStatus;
     terminalOneShot?: boolean;
-    /** A quick re-run for a provider outage is scheduled; alert/repair wait for its outcome. */
     pendingTransientRetry?: boolean;
+    previousAlertNotDelivered?: boolean;
     replay?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -679,7 +659,6 @@ export function finalizeCronFailureNotifications(
     return;
   }
   recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
-  // Replay repairs incident state but never requests a historical notification.
   if (params.replay) {
     return;
   }
@@ -701,6 +680,7 @@ export function finalizeCronFailureNotifications(
           ? params.job.state.consecutiveSkipped
           : params.job.state.consecutiveErrors) ?? 0,
       terminalOneShot: params.terminalOneShot,
+      previousAlertNotDelivered: params.previousAlertNotDelivered,
       deferredNotifications: params.deferredNotifications,
     });
   } else if (
@@ -709,19 +689,19 @@ export function finalizeCronFailureNotifications(
     params.job.state.lastDeliveryStatus === "not-delivered" &&
     params.alertConfig?.alternateRoute
   ) {
-    if (
-      !requestFailureNotification(
-        state,
-        params.job,
-        params.alertConfig,
-        failureIncident({
-          status: "delivery",
-          error: params.job.state.lastDeliveryError,
-          errorReason: params.job.state.lastErrorReason,
-          route: params.alertConfig,
-        }),
-      )
-    ) {
+    const notification = requestFailureNotification(
+      state,
+      params.job,
+      params.alertConfig,
+      failureIncident({
+        status: "delivery",
+        error: params.job.state.lastDeliveryError,
+        errorReason: params.job.state.lastErrorReason,
+        route: params.alertConfig,
+      }),
+      params.previousAlertNotDelivered,
+    );
+    if (!notification) {
       return;
     }
     const job = cronNotificationJob(params.job);
@@ -737,6 +717,7 @@ export function finalizeCronFailureNotifications(
     };
     params.deferredNotifications.push({
       kind: "failure-alert",
+      ...(notification === "retry" ? { plainOnly: true as const } : {}),
       job,
       payload,
       runAtMs: params.result.startedAt,

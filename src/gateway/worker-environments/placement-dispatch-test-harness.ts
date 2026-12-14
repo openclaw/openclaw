@@ -31,7 +31,7 @@ import {
   type WorkerTurnTunnelHandle,
   type WorkerWorkspaceReconcileRequest,
 } from "./tunnel-contract.js";
-import { readLaunchToolNames } from "./worker-turn-launcher.test-support.js";
+import { readLaunchCapabilities } from "./worker-turn-launcher.test-support.js";
 import {
   projectWorkspaceResultConflict,
   type WorkspaceResultConflictLookup,
@@ -209,7 +209,7 @@ export async function createHarness(
     environmentId: ready.environmentId,
     ownerEpoch,
     measureLaunchTurn: vi.fn(),
-    readLaunchToolNames,
+    readLaunchCapabilities,
     launchTurn: vi.fn(),
     quiesceWorkspace: vi.fn(async () => {
       log.push("workspace:quiesce");
@@ -361,6 +361,7 @@ export async function createHarness(
     supportsProviderExecutionMode: vi.fn(() => true),
     fenceWorkerTurnForRecovery: vi.fn(),
     ensureRetainedRunning: vi.fn(async () => {}),
+    recoverDisconnectedNode: vi.fn(async () => undefined),
     assertPreparedIntentCurrent: vi.fn(),
     prepareProjectIntent: vi.fn(async (_profileId, request) => {
       const {

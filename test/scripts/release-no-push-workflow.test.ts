@@ -67,6 +67,7 @@ beforeAll(() => {
     "scripts/lib/frozen-target-compat.sh",
     "scripts/lib/trusted-native-typescript.mjs",
     "scripts/lib/native-typescript.mts",
+    "scripts/lib/local-check-runtime.mts",
     "scripts/resolve-frozen-codex-live-suite.mjs",
     "scripts/resolve-fs-safe-native-contract.mjs",
     "scripts/e2e/lib/upgrade-survivor/config-recipe.mts",
@@ -1122,6 +1123,7 @@ describe("release validation no-push transport", () => {
         GITHUB_RUN_ATTEMPT: "1",
         RUNNER_TEMP: root,
         BARE_IMAGE: fixture.image,
+        CRON_REQUESTER_IMAGE: "",
         FUNCTIONAL_IMAGE: "openclaw-docker-e2e-functional:test",
         LIVE_IMAGE: fixture.image,
         NEEDS_BARE_IMAGE: "1",
@@ -1284,20 +1286,15 @@ describe("release validation no-push transport", () => {
     const verify = step(job(full, "summary"), "Verify exact release state artifacts");
     const dispatch = step(job(full, "summary"), "Request release evidence update");
 
-    expect(verify.run).toBe('node "$RELEASE_STATE_SCRIPT" verify');
-    const stateScript = job(full, "summary").env?.RELEASE_STATE_SCRIPT;
-    expect(stateScript).toContain("qualificationAdmission != null");
-    expect(stateScript).toContain(
-      "qualification-verifier/scripts/full-release-validation-state.mjs",
+    expect(verify.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" verify',
     );
-    for (const name of ["summary"]) {
-      const stateJob = job(full, name);
-      expect(stateJob.env?.RELEASE_STATE_SCRIPT).toBe(stateScript);
-      expect(step(stateJob, "Checkout admitted qualification verifier").with).toMatchObject({
-        ref: "${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}",
-        path: "qualification-verifier",
-      });
-    }
+    expect(
+      step(job(full, "summary"), "Checkout admitted qualification verifier").with,
+    ).toMatchObject({
+      ref: "${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}",
+      path: "qualification-verifier",
+    });
     const watcher = job(readWorkflow(".github/workflows/full-release-state-watcher.yml"), "watch");
     expect(step(watcher, "Checkout admitted qualification verifier").with).toMatchObject({
       ref: "${{ inputs.qualification_workflow_sha }}",
@@ -1942,7 +1939,9 @@ describe("release validation no-push transport", () => {
     expect(fullText).toContain("Report publication: disabled (artifacts only)");
     expect(
       step(job(readWorkflow(FULL_RELEASE), "summary"), "Write release validation manifest").run,
-    ).toBe('node "$RELEASE_STATE_SCRIPT" write-manifest');
+    ).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" write-manifest',
+    );
     expect(publisher.if).toContain("inputs.publish_reports == true");
     const guard = job(performance, "artifact_only_guard");
     expect(guard.if).toContain("inputs.publish_reports != true");
@@ -1961,6 +1960,30 @@ describe("release validation no-push transport", () => {
       expect(text).not.toContain("CLAWGRIT_REPORTS_APP_TOKEN");
       expect(text).not.toContain("create-github-app-token");
       expect(text).not.toContain("git push");
+    }
+  });
+
+  it("keeps publisher and focused evidence checkouts shallow for every input mode", () => {
+    for (const name of [
+      "openclaw-release-publish",
+      "openclaw-npm-release",
+      "authorized-beta-focused-validation",
+      "docker-release",
+      "android-release",
+      "plugin-npm-release",
+      "plugin-clawhub-release",
+      "plugin-clawhub-new",
+      "plugin-clawhub-recovery",
+    ]) {
+      const path = ".github/workflows/" + name + ".yml";
+      const checkouts = Object.values(readWorkflow(path).jobs ?? {}).flatMap((workflowJob) =>
+        (workflowJob.steps ?? []).filter((entry) => entry.uses?.startsWith("actions/checkout@")),
+      );
+      expect(checkouts.length, name).toBeGreaterThan(0);
+      for (const checkout of checkouts) {
+        expect(checkout.with?.["fetch-depth"] ?? 1, name + ": " + checkout.name).toBe(1);
+      }
+      expect(readFileSync(path, "utf8")).not.toContain("--unshallow");
     }
   });
 
@@ -2018,7 +2041,7 @@ describe("release validation no-push transport", () => {
     expect(publishJob.if).toBe("${{ !inputs.publish_docker_only }}");
     expect(validateEvidence.env?.TRUSTED_WORKFLOW_FULL_REF).toBe("${{ github.ref }}");
     expectText(validateReleaseBranch.run, [
-      'expected_ref="refs/remotes/origin/${EXPECTED_VALIDATION_BRANCH}"',
+      'expected_ref="refs/heads/${EXPECTED_VALIDATION_BRANCH}"',
       "must be reachable from ${EXPECTED_VALIDATION_BRANCH}",
     ]);
 

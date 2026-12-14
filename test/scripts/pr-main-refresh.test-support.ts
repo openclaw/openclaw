@@ -186,15 +186,14 @@ export function createMainRefreshFixture(
     // The wrapper's process-group runner executes canonical scripts/pr directly.
     copyTreeCloseOnExec(template.canonical, canonical);
   }
+  const repository = {
+    id: "fixture-repo",
+    nameWithOwner: "fixture/repo",
+    url: "https://github.com/fixture/repo",
+  };
   git(canonical, "remote", "set-url", "origin", origin);
-  git(canonical, "config", `url.${origin}.insteadOf`, "https://github.com/fixture/repo");
-  git(
-    canonical,
-    "config",
-    "--add",
-    `url.${origin}.insteadOf`,
-    "https://github.com/fixture/repo.git",
-  );
+  git(canonical, "config", `url.${origin}.insteadOf`, repository.url);
+  git(canonical, "config", "--add", `url.${origin}.insteadOf`, `${repository.url}.git`);
   linkPrWrapperDependencies(canonical);
   const local = join(worktree, ".local");
   const metadata = {
@@ -214,15 +213,10 @@ export function createMainRefreshFixture(
     author: { login: "fixture" },
     baseRefName: "main",
     baseRefOid: main,
-    baseRepository: {
-      id: "fixture-repo",
-      databaseId: 123,
-      nameWithOwner: "fixture/repo",
-      url: "https://github.com/fixture/repo",
-    },
+    baseRepository: { ...repository, databaseId: 123 },
     headRefName: "topic",
     headRefOid: head,
-    headRepository: { name: "repo", nameWithOwner: "fixture/repo", url: origin },
+    headRepository: { ...repository, name: "repo" },
     headRepositoryOwner: { login: "fixture", is_bot: false },
     changedFiles: 1,
     additions: 1,
@@ -235,7 +229,7 @@ export function createMainRefreshFixture(
     mkdirSync(local);
     writeFiles(local, {
       "pr-meta.json": JSON.stringify(metadata),
-      "pr-meta.env": `PR_NUMBER=42\nPR_URL=https://example.invalid/pr/42\nPR_AUTHOR=fixture\nPR_BASE=main\nPR_HEAD=topic\nPR_HEAD_SHA=${head}\nPR_HEAD_REPO_URL=${origin}\n`,
+      "pr-meta.env": `PR_NUMBER=42\nPR_URL=https://example.invalid/pr/42\nPR_AUTHOR=fixture\nPR_BASE=main\nPR_HEAD=topic\nPR_HEAD_SHA=${head}\nPR_HEAD_REPO_URL=${metadata.headRepository.url}\n`,
       "review-mode.env": "REVIEW_MODE=pr\n",
       "review.md": [
         `Review artifact for PR #42 at ${head}`,
@@ -643,7 +637,7 @@ if (args[0] === 'pr' && args[1] === 'view') {
       mergeable: control.metadata.mergeable === 'MERGEABLE' ? true : control.metadata.mergeable === 'CONFLICTING' ? false : null,
       mergeable_state: control.metadata.mergeStateStatus.toLowerCase(),
       head: { sha: control.metadata.headRefOid, ref: control.metadata.headRefName, repo: {
-        id: 123, full_name: control.metadata.headRepository.nameWithOwner,
+        id: 123, node_id: control.metadata.headRepository.id, full_name: control.metadata.headRepository.nameWithOwner,
         name: control.metadata.headRepository.name, html_url: control.metadata.headRepository.url,
         owner: control.metadata.headRepositoryOwner,
       } },

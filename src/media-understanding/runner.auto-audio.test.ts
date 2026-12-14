@@ -238,20 +238,62 @@ describe("runCapability audio", () => {
 });
 
 describe("runCapability provider options", () => {
-  it("keeps a per-file Deepgram language ahead of configured language and detection", async () => {
+  it("keeps per-file Deepgram model and language choices ahead of configured options", async () => {
     const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
     transcribeAudio.mockResolvedValue({ text: "ok" });
     await runAudio({
       cfg: mediaConfig({
-        audio: { providerOptions: { deepgram: { language: "fr", detectLanguage: true } } },
+        audio: {
+          providerOptions: {
+            deepgram: {
+              model: "nova-2",
+              language: "fr",
+              language_hint: "en",
+              detectLanguage: true,
+            },
+          },
+        },
         models: [{ provider: "deepgram", model: "nova-3", capabilities: ["audio"] }],
       }),
       providerRegistry: registry({ deepgram: { transcribeAudio } }),
-      request: { language: "en-GB" },
+      request: { language: "en-GB", modelOverride: { provider: "deepgram", model: "nova-3" } },
     });
     expect(transcribeAudio.mock.calls[0]?.[0]).toMatchObject({
+      model: "nova-3",
       language: "en-GB",
       query: undefined,
+    });
+  });
+
+  it("uses the proxy bearer and keeps the per-file Deepgram model and language", async () => {
+    resolveAuth.mockResolvedValueOnce({ source: "fixture", mode: "api-key" });
+    const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
+    transcribeAudio.mockResolvedValue({ text: "ok" });
+    await runAudio({
+      cfg: mediaConfig({
+        audio: {
+          headers: { Authorization: "Bearer fixture-default" },
+          providerOptions: { deepgram: { model: "nova-2", language: "fr", detectLanguage: true } },
+        },
+        models: [
+          {
+            provider: "deepgram",
+            model: "nova-3",
+            capabilities: ["audio"],
+            baseUrl: "https://proxy.example/v1",
+            headers: { authorization: "Bearer fixture-proxy" },
+            request: { auth: { mode: "authorization-bearer", token: "fixture-proxy" } },
+          },
+        ],
+      }),
+      providerRegistry: registry({ deepgram: { transcribeAudio } }),
+      request: { language: "en-GB", modelOverride: { provider: "deepgram", model: "nova-3" } },
+    });
+    expect(transcribeAudio.mock.calls[0]?.[0]).toMatchObject({
+      model: "nova-3",
+      language: "en-GB",
+      query: undefined,
+      request: { auth: { mode: "authorization-bearer", token: "fixture-proxy" } },
     });
   });
 

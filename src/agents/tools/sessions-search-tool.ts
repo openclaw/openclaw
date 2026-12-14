@@ -4,6 +4,7 @@ import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
 } from "../../config/sessions/session-transcript-search-policy.js";
+import { sessionSearchTiming } from "../../config/sessions/session-transcript-search-timing.js";
 import {
   snippetMatchRanges,
   transcriptSearchPhrases,
@@ -13,6 +14,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { renderCreatorReadAudienceRefusal } from "../../plugin-sdk/session-visibility-internal.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { optionalPositiveIntegerSchema, requesterProfileSchema } from "../schema/typebox.js";
@@ -44,13 +46,12 @@ import {
   resolveDisplaySessionKey,
   resolveSessionReference,
   resolveSessionToolAccess,
-  resolveSessionToolContext,
+  resolveSessionReadToolContext,
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
 
 const SESSIONS_SEARCH_DEFAULT_LIMIT = 10;
 const SESSIONS_SEARCH_MAX_LIMIT = 25;
-// Bounds FTS token expansion on the synchronous gateway path while leaving ample query context.
 const SESSIONS_SEARCH_MAX_QUERY_CHARS = 4096;
 const SESSIONS_SEARCH_MAX_BYTES = 32 * 1024;
 const SESSIONS_SEARCH_SNIPPET_MAX_CHARS = 300;
@@ -66,6 +67,7 @@ async function measureSessionsSearch<T>(
   run: (gatewayCall: GatewayCaller) => Promise<T>,
 ): Promise<T> {
   const started = performance.now();
+  const timing: NonNullable<ReturnType<typeof sessionSearchTiming.getStore>> = {};
   let searchMs = 0;
   const measuredCall: GatewayCaller = async (request) => {
     const before = performance.now();
@@ -79,7 +81,7 @@ async function measureSessionsSearch<T>(
     }
   };
   try {
-    return await run(measuredCall);
+    return await sessionSearchTiming.run(timing, run, measuredCall);
   } finally {
     const elapsedMs = performance.now() - started;
     if (elapsedMs >= 5_000) {
@@ -87,10 +89,12 @@ async function measureSessionsSearch<T>(
         log.warn("slow sessions search", {
           elapsedMs: Math.round(elapsedMs),
           searchMs: Math.round(searchMs),
+          visibilityMs: Math.round(timing.visibilityMs ?? 0),
+          admissionMs: Math.round(timing.admissionMs ?? 0),
+          workerMs: Math.round(timing.workerMs ?? 0),
+          indexStatusMs: Math.round(timing.indexStatusMs ?? 0),
         });
-      } catch {
-        // Diagnostics cannot replace the tool result or its original error.
-      }
+      } catch {}
     }
   }
 }
@@ -227,8 +231,6 @@ export function createSessionsSearchTool(opts?: {
     outputSchema: SessionsSearchOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args) =>
       measureSessionsSearch(callGateway, async (gatewayCall) => {
-        // Recall can include cross-agent descendants. Learning uses the bounded
-        // list and history tools instead of the general transcript index.
         if (opts?.sessionReadAgentOnly) {
           return jsonResult({
             status: "forbidden",
@@ -260,9 +262,8 @@ export function createSessionsSearchTool(opts?: {
           restrictToSpawned,
           sessionVisibility: visibility,
           a2aPolicy,
-        } = resolveSessionToolContext(opts);
-        // Host-bound and self scopes already identify the complete search universe.
-        // Reuse targeted authorization instead of enumerating unrelated sessions.
+          creatorReads,
+        } = await resolveSessionReadToolContext(opts, gatewayCall);
         const requestedSessionKey =
           readToolStringParam(params, "sessionKey") ||
           opts?.sessionReadScopeKey ||
@@ -350,6 +351,7 @@ export function createSessionsSearchTool(opts?: {
             requesterOwned,
             visibility,
             a2aPolicy,
+            creatorReads,
             callGateway: gatewayCall,
           });
           if (!access.allowed) {
@@ -474,6 +476,9 @@ export function createSessionsSearchTool(opts?: {
               : sessionKey === requesterDisplayKey,
           )
             ? "These matches are all from the current session. They don't rule out earlier work. To find another session, retry with distinctive topic words instead of the whole question, or use sessions_list and sessions_history if available."
+            : undefined,
+          !sessionTarget && creatorReads?.privateAudience === false
+            ? renderCreatorReadAudienceRefusal("search")
             : undefined,
         ].filter(Boolean);
         return jsonResult({

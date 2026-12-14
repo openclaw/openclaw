@@ -1,8 +1,3 @@
-/**
- * Owns results produced for a chat. A result is a stored pending-input row from the moment its
- * producer finishes; it leaves that state only when a turn appends it to the transcript, keyed by
- * its id, or when it is withheld with a cause.
- */
 import { randomUUID } from "node:crypto";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -14,11 +9,10 @@ import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recov
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import type { ChatRef } from "./chat-ref.js";
 
-/**
- * Who produced the result, saved as data: the requester's recorded source. Restart recovery
- * admits it again; a row without it can only be retired as display-only output.
- */
-type OwedOriginFacts = Readonly<{ operatorSource?: QueuedOperatorRecoverySource }>;
+type OwedOriginFacts = Readonly<{
+  operatorSource?: QueuedOperatorRecoverySource;
+  sourceRunId?: string;
+}>;
 
 export type Owed = {
   id: string;
@@ -28,7 +22,6 @@ export type Owed = {
   originFacts?: OwedOriginFacts;
 };
 
-/** Opens the owed row's store at the chat's current transcript and reads the row by its id. */
 async function openOwed(item: Owed) {
   const entry = await readSessionEntryReadOnlyInWorker({ ...item.to });
   if (!entry) {
@@ -67,7 +60,6 @@ const owedMessage = (item: Owed) => ({
   ...(item.originFacts ? { originFacts: item.originFacts } : {}),
 });
 
-/** The only writer of new owed rows. A second write of the same id keeps the first row. */
 export async function owe(item: Owed): Promise<void> {
   const opened = await openOwed(item);
   if (!opened) {
@@ -98,11 +90,6 @@ export async function owe(item: Owed): Promise<void> {
   }
 }
 
-/**
- * One shared turn answers several owed results. In one transaction the first row takes their
- * joined text and the other rows are consumed, so each result is delivered exactly once even if
- * the Gateway stops at any point.
- */
 export async function fold(first: Owed, others: readonly Owed[]): Promise<void> {
   const opened = await openOwed(first);
   if (!opened?.pending) {
@@ -131,7 +118,6 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
   }
 }
 
-/** The stored item while its row is neither appended nor withheld; a folded row has joined text. */
 export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
   const opened = await openOwed(item);
   await opened?.store.release();
@@ -139,7 +125,6 @@ export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
   return typeof content === "string" ? { ...item, text: content } : undefined;
 }
 
-/** An adopted pre-custody command may finish live; use the same atomic owner as restart replay. */
 export async function retireOwedOutput(
   item: Owed,
   sessionId: string,
@@ -152,10 +137,6 @@ export async function retireOwedOutput(
   );
 }
 
-/**
- * Ends a still-pending owed row; no-op once appended. `cancelled` shows the cause in the chat;
- * `interrupted` hides a row whose text another turn's input already carries.
- */
 export async function withhold(
   item: Owed,
   cause: SessionPendingInputEndCause,
@@ -188,7 +169,6 @@ export async function withhold(
   }
 }
 
-/** True while the chat has owed rows that no live turn holds: its next turn must append them. */
 export async function shouldWake(chat: ChatRef): Promise<boolean> {
   const entry = await readSessionEntryReadOnlyInWorker({ ...chat });
   if (!entry) {

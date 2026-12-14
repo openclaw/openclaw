@@ -677,6 +677,19 @@ private func withLastGatewaySnapshot(_ body: () -> Void) async {
             gatewayStableID: gatewayID) == .empty)
     }
 
+    @Test @MainActor func instanceLookupRestoresIdentityWithoutMigratingGatewaySelectors() async {
+        await withBootstrapSnapshots {
+            applyDefaults(["node.instanceId": nil, "gateway.preferredStableID": nil])
+            applyKeychain([instanceIdEntry: "restored-node", preferredGatewayEntry: "legacy-gateway"])
+
+            #expect(GatewaySettingsStore.currentInstanceID() == "restored-node")
+            #expect(UserDefaults.standard.string(forKey: "node.instanceId") == "restored-node")
+            #expect(UserDefaults.standard.string(forKey: "gateway.preferredStableID") == nil)
+            GatewaySettingsStore.bootstrapPersistence()
+            #expect(UserDefaults.standard.string(forKey: "gateway.preferredStableID") == "legacy-gateway")
+        }
+    }
+
     @Test @MainActor func `bootstrap copies defaults to keychain when missing`() async {
         await withBootstrapSnapshots {
             applyDefaults([

@@ -323,7 +323,9 @@ without changing the displayed title or inserted command name.
 OpenClaw resolves explicit references from authorized senders on every channel
 and on generic Gateway, CLI, and webhook agent turns. It matches the current
 agent's eligible, user-invocable skills and tells the model to read each
-referenced `SKILL.md` before acting. A single message can reference up to eight
+referenced `SKILL.md` before acting. Turning off a bundled or workspace skill for one
+chat removes it from that chat's picker and stops `$skill-name` from selecting it there.
+A single message can reference up to eight
 distinct skills; OpenClaw returns a visible error instead of ignoring extra or
 allowlist-hidden references. The `$` form is composable prompt text. On channel
 messages, `/release_notes ...` remains the standalone command form and may use
@@ -965,6 +967,12 @@ are rejected. Reads reject traversal, symlinks, hardlinks, and replaced skill
 directories. This extends the existing skill-read grant to that skill's files;
 it does not list directories or execute scripts. Sandbox, remote workspace,
 node-hosted, and required-workspace placements remain instruction-only.
+
+With `tools.fs.workspaceOnly`, the ordinary `read` tool can also read files in
+the installed skill directories selected for that run. Those reads retain the
+physical directory selected during preparation. Replacing that directory requires
+a newly prepared selection; it does not grant access to neighboring files or
+permit writes, directory listing, or script execution.
 
 For embedded runs, finite runtime tool allowlists retain the Skills catalog when
 the final callable tool set supports reading instructions. Missing readers are

@@ -132,6 +132,7 @@ async function plan(
       forceDirectMessageTool: false,
       requireExplicitMessageTarget: false,
       inheritedToolAllowlist: [],
+      childToolPolicyCapture: {},
       additionalInheritedToolNamesRef: [],
       localModelLeanEnabled: false,
       localModelLeanPreserveToolNames: [],
@@ -141,7 +142,6 @@ async function plan(
       toolSearchCatalogRef: surface.toolSearchCatalogRef,
       toolSurfaceRuntime: {
         ...surface,
-        // Fix only upstream compaction facts. The catalog computes every asserted allowlist.
         compactTools: () =>
           visibleTools
             ? {
@@ -318,7 +318,7 @@ describe("embedded attempt tool catalog", () => {
     },
   );
 
-  it("carries native catalog capabilities without widening direct execution authority", async () => {
+  it("lets the stream recognize catalog names without widening visible tools", async () => {
     const foreignTool = tool("sessions_yield");
     setPluginToolMeta(foreignTool, { pluginId: "bundle-mcp", optional: false });
     const catalog = [tool("sessions_spawn"), foreignTool];
@@ -330,7 +330,12 @@ describe("embedded attempt tool catalog", () => {
       allow: [],
     });
     expect([...result.visibleAllowedToolNames]).toEqual(["exec", "wait"]);
-    expect(result.liveAllowedToolNames).toBe(result.visibleAllowedToolNames);
+    expect([...result.liveAllowedToolNames].toSorted()).toEqual([
+      "exec",
+      "sessions_spawn",
+      "sessions_yield",
+      "wait",
+    ]);
     expect([...result.replayAllowedToolNames]).toEqual([
       "sessions_spawn",
       "sessions_yield",

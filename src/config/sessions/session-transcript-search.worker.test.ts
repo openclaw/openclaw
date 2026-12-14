@@ -12,6 +12,7 @@ import {
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { resolveCliDatabaseProcessRole } from "../../cli/database-process-role.js";
 import * as processRole from "../../infra/database-engine/admission-scope.js";
+import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import * as sqliteWorkerStore from "../../infra/sqlite-worker-store.js";
@@ -220,6 +221,7 @@ it("reuses completed readiness after idle writer eviction and observes a later t
     const reader = retainSessionHistoryWorkerDatabase(primary.database);
     const openWriter = vi.spyOn(sqliteWorkerStore, "openAgentDatabaseSqliteWorkerStore");
     try {
+      expect(await projectionWriter.readSessionTranscriptIndexStatus(primary.database)).toBe(false);
       const original = await searchSessionTranscripts(primary.request, primary.database);
       expect(original).toMatchObject({
         hits: [{ messageId: "message-0", snippet: "Original needle" }],
@@ -228,8 +230,10 @@ it("reuses completed readiness after idle writer eviction and observes a later t
       const nativeWriter = await openWriter.mock.results[0]!.value;
       const closeWriter = vi.spyOn(nativeWriter!, "close");
       try {
-        // Five stores exceed the idle writer limit; the first store retains only its reader.
         for (const peer of peers) {
+          expect(await projectionWriter.readSessionTranscriptIndexStatus(peer.database)).toBe(
+            false,
+          );
           expect((await searchSessionTranscripts(peer.request, peer.database)).indexing).toBe(
             false,
           );
@@ -310,6 +314,7 @@ it("keeps scoped search bytes while disk SQL executes outside the caller thread"
     };
     const hostSql = observeHostDataSql();
     try {
+      expect(await projectionWriter.readSessionTranscriptIndexStatus(database)).toBe(false);
       expect(await searchSessionTranscripts(request, database)).toEqual({
         ...golden,
         indexing: false,
@@ -381,7 +386,7 @@ it("keeps scoped search bytes while disk SQL executes outside the caller thread"
   });
 });
 
-it("cancels a search status callback queued behind a stuck writer at its deadline", async (test) => {
+it("returns committed search hits with unconfirmed completeness while the writer is busy", async (test) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { database, request } = await searchFixture(
       state,
@@ -389,6 +394,7 @@ it("cancels a search status callback queued behind a stuck writer at its deadlin
       "needle",
       "Committed needle",
     );
+    expect(await projectionWriter.readSessionTranscriptIndexStatus(database)).toBe(false);
     const committed = await searchSessionTranscripts(request, database);
     runOpenClawAgentWriteTransaction(({ db }) => {
       executeSqliteQuerySync(
@@ -406,30 +412,18 @@ it("cancels a search status callback queued behind a stuck writer at its deadlin
       await releaseWriter.promise;
     });
     await withinTest(writerEntered.promise, test.signal);
-    const entered = createDeferred<AbortSignal | undefined>();
-    const readStatus = projectionWriter.readSessionTranscriptIndexStatus;
-    const status = vi
-      .spyOn(projectionWriter, "readSessionTranscriptIndexStatus")
-      .mockImplementation((...args) => {
-        entered.resolve(args[2]);
-        return readStatus(...args);
-      });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const deadline = AbortSignal.timeout(2_000);
     const search = searchSessionTranscripts(request, database);
-    const outcome = Promise.allSettled([search]);
     try {
-      const signal = await withinTest(entered.promise, test.signal);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(signal?.aborted).toBe(true);
-      expect(await withinTest(outcome, test.signal)).toEqual([
-        { status: "rejected", reason: expect.objectContaining({ code: "timeout" }) },
-      ]);
+      expect(await withinTest(search, AbortSignal.any([deadline, test.signal]))).toEqual({
+        ...committed,
+        indexing: true,
+      });
     } finally {
-      vi.useRealTimers();
       releaseWriter.resolve();
       await writer;
-      await outcome;
-      status.mockRestore();
+      await Promise.allSettled([search]);
+      await waitForSessionTranscriptIndexReconcile(database);
     }
     expect(await searchSessionTranscripts(request, database)).toEqual({
       ...committed,
@@ -471,7 +465,6 @@ describe("search reader concurrency", () => {
               return worker;
             });
           let ownedLane: typeof historyLane | undefined;
-          // The pool captures its clock when constructed; no global lane is replaced.
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           try {
             const lane = registerSessionTranscriptReaderLane("Surplus history fixture", (closed) =>
@@ -507,7 +500,6 @@ describe("search reader concurrency", () => {
               expect(terminate).toHaveBeenCalledOnce();
               await withinTest(exited, context.signal);
               expect(lane.pool.getSnapshot()).toMatchObject({ workers: 1, activeTasks: 1 });
-              // The primary is still occupied, so this retained reader must reopen on a new worker.
               expect(await read()).toMatchObject(expected);
               expect(lane.pool.getSnapshot()).toMatchObject({ workers: 2, workersCreated: 3 });
             } finally {
@@ -518,7 +510,6 @@ describe("search reader concurrency", () => {
           } finally {
             release.resolve();
             try {
-              // Closing cancels unfinished requests even when their fake deadlines have not fired.
               const closed = await Promise.allSettled(ownedLane ? [ownedLane.pool.close()] : []);
               await Promise.allSettled(pending);
               for (const reader of readers) {
@@ -582,7 +573,6 @@ it("keeps a one-shot CLI search open while its sibling endpoint retires", async 
           },
         },
       );
-      // Retirement must overlap the native database claim held across the host exchange.
       await withinTest(
         awaitGateBeforeSettlement(entered.promise, search, "Search ended before its host exchange"),
         signal,
@@ -625,7 +615,6 @@ it.each(["cache pressure", "a sibling error"])(
             }),
           ).rejects.toThrow("failed sibling");
         } else {
-          // Fill the 64-entry history cache while its oldest scope has an outstanding claim.
           let oldestIdle: typeof held.database | undefined;
           for (let index = 0; index < 64; index++) {
             const peerPath = state.statePath(`reader-${index}.sqlite`);
@@ -693,6 +682,66 @@ it.for([false, true])(
     });
   },
 );
+
+it("keeps a lean lane's read open while an idle sibling lane of the shared host retires", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { database, request } = await searchFixture(
+      state,
+      "hosted-lanes",
+      "hosted-needle",
+      "Hosted lane needle",
+    );
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, "main");
+    initializeGatewayResourceProfile({ profile: "lean" });
+    const reading = createSessionTranscriptHistoryPool(1);
+    const sibling = createSessionTranscriptHistoryPool(1);
+    const entered = createDeferred();
+    const release = createDeferred();
+    try {
+      const warm = {
+        kind: "projection-status" as const,
+        database,
+        env: state.env,
+        sessionId: "hosted-lanes",
+      };
+      await reading.run(warm, {});
+      await sibling.run(warm, {});
+      expect(
+        workerCpu
+          .getTrackedWorkerPoolSnapshot()
+          .workerCensus.find((row) => row.kind === "shared-worker-host.worker.js"),
+      ).toMatchObject({ count: 1, hostedEndpoints: 2 });
+      const search = reading.run(
+        { kind: "transcript-search", database, params: { ...request, filterCandidates: true } },
+        {
+          timeoutMs: 20_000,
+          onRequest: async (value: unknown) => {
+            if (!Array.isArray(value)) {
+              return { input: false, timeoutMs: 20_000 };
+            }
+            entered.resolve();
+            await release.promise;
+            return { input: value.map(() => true), timeoutMs: 20_000 };
+          },
+        },
+      );
+      search.catch(() => undefined);
+      await withinTest(entered.promise, signal);
+      await sibling.rotate();
+      release.resolve();
+      await expect(withinTest(search, signal)).resolves.toMatchObject({
+        ok: true,
+        value: { result: { hits: [{ messageId: "hosted-needle" }] } },
+      });
+    } finally {
+      release.resolve();
+      await Promise.allSettled([reading.close(), sibling.close()]);
+      initializeGatewayResourceProfile({ profile: "standard" });
+    }
+  });
+});
 
 it("releases a projection status execution when canceled during async capture", async (test) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

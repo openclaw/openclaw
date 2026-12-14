@@ -3,10 +3,10 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
-import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
 import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { showToast } from "../../lib/toast.ts";
 import { buildInitialChatSubmission } from "../chat/user-message-content.ts";
 import { retainCreatedComposer } from "./creation-composer-registry.ts";
@@ -17,7 +17,6 @@ import type { StartedSessionNavigation } from "./started-session-navigation.ts";
 
 registerModelControlsEnglish();
 
-/** Transfer accepted or rejected first-turn display through the existing owners. */
 type InitialTurn = {
   context: ApplicationContext;
   client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
@@ -25,7 +24,6 @@ type InitialTurn = {
   result: SessionCreateOutcome;
   turn: Parameters<typeof buildInitialChatSubmission>[1] & {
     attachments: ChatAttachment[];
-    /** The turn came from an agent-authored widget prompt; retries keep command suppression. */
     widgetPrompt?: true;
   };
 };
@@ -50,12 +48,12 @@ function retainInitialSessionTurn(options: InitialTurn, retryAfter?: Promise<boo
   return handedOffAttachments;
 }
 
-/** Settle only the captured draft and publish under the still-current route owner. */
 export async function completeInitialSessionTurn(
   options: InitialTurn & {
     instant: InstantThreadHandoff | undefined;
     composer?: CreationComposer;
     navigation: StartedSessionNavigation;
+    talkPlayback?: GatewaySpeechPlayback;
     isCurrent: () => boolean;
     clearDraft: (releasePayloads: boolean, keepPending?: boolean) => Promise<void>;
     completeInBackground: (key: string, runId?: string) => boolean;
@@ -65,8 +63,6 @@ export async function completeInitialSessionTurn(
 ) {
   const { context, client, agentId, result, instant } = options;
   const { key, initialRun } = result;
-  // Capture attachment display bytes before consuming the accepted draft. Lazy
-  // preview navigation must not keep sent input in the new-session cache.
   const acceptedSubmission =
     initialRun.status === "started"
       ? buildInitialChatSubmission(key, options.turn, client, initialRun.runId)
@@ -85,8 +81,6 @@ export async function completeInitialSessionTurn(
     await Promise.all([instant?.waitForReady(), clearing]);
   }
   if (!options.isCurrent() || (instant && !instant.isCurrent())) {
-    // A confirmed send retires its captured draft, but never publishes a first
-    // turn into a different authenticated or navigation owner.
     return;
   }
   const restriction =
@@ -123,7 +117,7 @@ export async function completeInitialSessionTurn(
     instant?.admitted(key, agentId);
     await options.navigation.navigate(
       context,
-      { client, key, agentId, entry: result.entry },
+      { client, key, agentId, entry: result.entry, talkPlayback: options.talkPlayback },
       instant?.commit.bind(instant),
     );
     options.finishNavigation();
@@ -135,7 +129,6 @@ export async function completeInitialSessionTurn(
         context.gateway.snapshot.hello === snapshot.hello &&
         areUiSessionKeysEquivalent(context.gateway.snapshot.sessionKey, key);
       try {
-        // Load consent only for refused first turns, after capturing the navigation owner.
         const { confirmNativeRuntimePermissionRecovery } =
           await import("../chat/chat-native-runtime-recovery.ts");
         const recovered = await confirmNativeRuntimePermissionRecovery(
@@ -152,12 +145,11 @@ export async function completeInitialSessionTurn(
           },
         );
         retry?.resolve(Boolean(recovered && canDispatch()));
-      } catch (error) {
+      } catch {
         if (canDispatch()) {
           showToast({
             severity: "error",
             message: t("chat.nativeRuntimeRecovery.failed", { error: "" }).trim(),
-            detail: formatUiErrorDetails(error),
           });
         }
       }

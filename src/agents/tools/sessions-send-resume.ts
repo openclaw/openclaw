@@ -1,5 +1,4 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-/** Parent task continuation with one completion owner across execution turns. */
 import { readAcpSessionEntryAsync } from "../../acp/runtime/session-meta.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
@@ -11,7 +10,6 @@ import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-helpers.js";
 
-/** Retain the admitted caller before asynchronous session resolution. */
 export function captureSessionsSendResumeCaller(
   retainedSourceAssertion?: () => void,
 ): TrustedAgentToolCaller | undefined {
@@ -19,8 +17,6 @@ export function captureSessionsSendResumeCaller(
   if (!caller) {
     return undefined;
   }
-  // A host-retained replay has no live model turn. Its existing handoff supplies
-  // the independently retained source + original conversation fence instead.
   if (caller.operationalRunInstance) {
     return { agentId: caller.agentId, sessionKey: caller.sessionKey };
   }
@@ -33,7 +29,6 @@ export function captureSessionsSendResumeCaller(
     : undefined;
 }
 
-/** Dispatches one exact paused-task successor and leaves final delivery to its registry owner. */
 export async function resumeSessionsSendTask(params: {
   cfg: OpenClawConfig;
   caller: TrustedAgentToolCaller;
@@ -58,7 +53,6 @@ export async function resumeSessionsSendTask(params: {
     if (!entry || entry.archivedAt !== undefined || session.acp) {
       throw new Error("Task resume requires the existing, unarchived native child session.");
     }
-    // Bound to the task's current paused run at dispatch; never replayed from an earlier capture.
     const subagentResume = bindParentSubagentResume({
       cfg: params.cfg,
       caller: params.caller,
@@ -95,7 +89,6 @@ export async function resumeSessionsSendTask(params: {
       targetAgentId: params.targetAgentId,
       targetSessionKey: params.sessionKey,
     });
-    // No agent.wait, watch registration, or A2A flow may compete with task completion.
     return {
       result: jsonResult({
         status: "accepted",

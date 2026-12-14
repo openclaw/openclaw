@@ -128,8 +128,6 @@ export function createTelegramCallbackRouter({
     }
 
     try {
-      // A channel post's buttons belong to that channel's conversation, as its posts do
-      // (bot-handlers.inbound-pipeline.ts treats channel posts as supergroup messages).
       const callbackMessage =
         callback.message?.chat.type === "channel"
           ? {
@@ -147,8 +145,6 @@ export function createTelegramCallbackRouter({
       const hasReservedModelPrefix = data.startsWith("mdl1~");
       const hasReservedOpaquePrefix = hasTelegramOpaqueCallbackPrefix(data);
       const opaqueCallbackData = parseTelegramOpaqueCallbackData(callback.data?.trimStart());
-      // Agent-authored values stay data even when slash-prefixed; commands use action.type "command".
-      // Agent buttons already delivered by v2026.11.5 continue as their marked value.
       const agentCallbackData = parseTelegramAgentCallbackData(data) ?? data;
       const agentCallbackText = agentControlText(agentCallbackData);
       const hasReservedTypedPrefix = hasReservedOpaquePrefix || agentCallbackText !== undefined;
@@ -174,8 +170,6 @@ export function createTelegramCallbackRouter({
         inlineButtonsScope === "off" ||
         (inlineButtonsScope === "dm" && isGroup) ||
         (inlineButtonsScope === "group" && !isGroup);
-      // Runtime controls retain their authorization after inline-button capability changes.
-      // Stale typed controls cross this gate only to render their terminal result.
       if (
         !isRuntimeControlCallback &&
         inlineButtonsUnavailable &&
@@ -229,8 +223,6 @@ export function createTelegramCallbackRouter({
           }
         }
       };
-      // Callback data comes from the client and need not belong to the pressed message. A message
-      // whose keyboard lacks the data keeps its buttons and gets no notice.
       const callbackKeyboard = callbackMessage.reply_markup?.inline_keyboard ?? [];
       const callbackDataOnMessage = callbackKeyboard.some((row) =>
         row.some((button) => "callback_data" in button && button.callback_data === callback.data),
@@ -308,6 +300,7 @@ export function createTelegramCallbackRouter({
         await handleTelegramQuestionCallback({
           callback: typedQuestionCallback,
           cfg: runtimeCfg,
+          accountId,
           senderId,
           feedback: async (text, mode) =>
             await sendTelegramQuestionFeedback({

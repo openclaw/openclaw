@@ -1,4 +1,3 @@
-// Benchmark-only host I/O and integrity-transport attribution; no product hooks.
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";

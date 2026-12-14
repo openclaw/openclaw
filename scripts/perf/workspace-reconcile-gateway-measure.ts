@@ -1,26 +1,3 @@
-/**
- * Reconcile synthetic bytes through a real isolated built Gateway and paired worker.
- * Build the selected checkout first; do not rebuild it during measurement.
- * node --import ./scripts/tsx.mjs scripts/perf/workspace-reconcile-gateway-measure.ts \
- *   --repo-root /task/checkout --output-dir /task/new-result --arm candidate
- * Optional: --files 4096 --ballast-mib 8192. Defaults match the Gateway campaign:
- * 4096 small inventory files, two tracked inputs, one binary result, minimal QA DB.
- * Dispatch, first changed turn, warm changed turn and unchanged turn stay separate.
- * Run separate baseline/candidate processes in alternating order, with A/A controls.
- * Linux containers need Node, Git and ps (procps), and an unprivileged fixture user.
- * If a read-only container excludes Git metadata, record the clean source head's
- * mapping to buildManifestSha256 on the host; never mount unrelated Git/home data.
- * This is a small real-Gateway companion to workspace-reconcile-spawn-measure.ts,
- * not the 62k-file owner fixture. The local model provider is synthetic.
- * Reports native asynchronous Gateway launches, synchronous spawn-initiation time,
- * loop delay, main-thread/process CPU, RSS and heapUsed delta (NOT allocation).
- * Captures ChildProcess.prototype.spawn only: spawnSync/execFileSync and broker CPU
- * are excluded. Selected fast-import launches use this asynchronous boundary.
- * Linux requires the real broker; other platforms retain their native fallback.
- * Source/build hashes, logs and metrics remain in output; all owned processes join
- * before temporary fixture cleanup. Failed fixtures remain for diagnosis, with
- * their path in result.json. No existing Gateway or user data is touched.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -84,7 +61,6 @@ async function fingerprintBuild(relative = "dist") {
     if (entry.isDirectory()) {
       await fingerprintBuild(name);
     } else if (entry.isSymbolicLink()) {
-      // Dependency links are part of dist; their contents belong to the lockfile.
       buildFiles[name] = `symlink:${hash(await fs.readlink(path.join(repoRoot, name)))}`;
     } else {
       assert(entry.isFile(), `Build fingerprint requires regular files: ${name}`);
@@ -105,7 +81,6 @@ try {
     status: git("status", "--porcelain").toString(),
   };
 } catch {
-  // Read-only container projections may deliberately exclude host Git metadata.
   source = {
     unavailable: "Git metadata unavailable; use build manifest and build-info provenance",
   };
@@ -121,7 +96,6 @@ const provenance = {
 const fixtureRoot = await fs.mkdtemp(
   path.join(process.platform === "darwin" ? "/private/tmp" : os.tmpdir(), "oc-reconcile-"),
 );
-// The source node-host fixture must use the built anchor without source-loader hooks.
 const releaseNativeOwner = bindInheritedNativeProcessOwner(
   resolveRuntimeWorkerUrl({ ...runtimeProcessEntrypoints.serviceChildGroupAnchor, root: repoRoot })
     .href,

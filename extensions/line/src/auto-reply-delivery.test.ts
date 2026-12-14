@@ -32,7 +32,6 @@ const createOrderedDeps = () =>
   createDeps({ processLineMessage: processOrderedLineMessage, chunkMarkdownText });
 
 describe("deliverLineAutoReply", () => {
-  // Empty carousels must not take down the accompanying text.
   it("still sends the reply text when a carousel carries nothing to render", async () => {
     const { replyMessageLine } = createDeps({ buildTemplateMessageFromPayload });
 
@@ -129,6 +128,9 @@ describe("deliverLineAutoReply", () => {
       prepared.channelData?.line as Record<string, unknown> | undefined,
       "prepared LINE channel data",
     );
+    expect(prepared.text).toBe("Agent needs input:\n1. Alpha");
+    expect(lineData.flexMessage).toBeUndefined();
+    expect(lineData.quickReplyItems).toHaveLength(1);
     const { replyMessageLine } = createDeps();
 
     await deliver(prepared, lineData);
@@ -136,6 +138,16 @@ describe("deliverLineAutoReply", () => {
     expect(replyMessageLine.mock.calls[0]?.[1]).toMatchObject([
       { type: "text", text: "Agent needs input:\n1. Alpha" },
     ]);
+    expect(replyMessageLine.mock.calls[0]?.[1][0]).toMatchObject({
+      quickReply: {
+        items: [
+          {
+            type: "action",
+            action: { type: "postback", label: "Alpha", data: "alpha", displayText: "Alpha" },
+          },
+        ],
+      },
+    });
   });
 
   it("delivers whatever the location builder returns, including its text degradation", async () => {
@@ -241,22 +253,12 @@ describe("deliverLineAutoReply", () => {
     );
   });
 
-  it("delivers a bare audio URL through the shared media builder", async () => {
-    const { buildMediaMessage, replyMessageLine, pushMessagesLine } = createMediaDeps();
+  it("delivers a bare audio URL as an audio reply", async () => {
+    const { replyMessageLine, pushMessagesLine } = createMediaDeps();
 
     const result = await deliverMedia("https://example.com/voice.m4a");
 
     expect(result.status).toBe("delivered");
-    expect(buildMediaMessage).toHaveBeenCalledWith(
-      "https://example.com/voice.m4a",
-      {
-        mediaKind: undefined,
-        previewImageUrl: undefined,
-        durationMs: undefined,
-        trackingId: undefined,
-      },
-      "line:user:1",
-    );
     expect(replyMessageLine).toHaveBeenCalledExactlyOnceWith(
       ...replyArgs([
         { type: "audio", originalContentUrl: "https://example.com/voice.m4a", duration: 60_000 },

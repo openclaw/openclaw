@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { stripCompactionReplayCheckpointInPlace } from "@openclaw/ai/transports";
 import {
   createPromotedPlainTextToolCallEvents,
   normalizePlainTextToolCallStreamEvents,
@@ -47,7 +46,6 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       resolveProtectedRanges,
       requireAssistantRole: true,
     });
-    // Name the call that ended the reply; an unfinished one only has its opening line.
     scrubbedEndingToolName = scrubbed?.endingCall
       ? (parseStandalonePlainTextToolCallBlocks(scrubbed.endingCall)?.at(-1)?.name ??
         /^\s*(?:<function=([^<>\s]+)>|\[(?:tool:)?([^\]\s]+)\])/
@@ -56,7 +54,6 @@ function wrapStreamPromoteStandaloneTextToolCalls(
           .find(Boolean))
       : undefined;
     if (scrubbed) {
-      stripCompactionReplayCheckpointInPlace(scrubbed.message);
       return { kind: "scrubbed", ...scrubbed };
     }
     if (!params.allowPromotion) {
@@ -89,9 +86,6 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       resolveProtectedRanges,
       resolveToolName: (name) => resolveToolCallName(name, allowedToolNames, undefined, true),
     });
-    if (promoted) {
-      stripCompactionReplayCheckpointInPlace(promoted.message);
-    }
     return promoted ? { kind: "promoted", ...promoted } : undefined;
   };
 
@@ -102,7 +96,6 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       allowPromotion: STANDALONE_TEXT_TOOL_CALL_PROMOTION_STOP_REASONS.has(message.stopReason),
       message,
     });
-    // Scrubbing hides the call from terminal recovery; report it so the turn is not a success.
     onResult?.(scrubbedEndingToolName);
     return (normalized?.message ?? message) as Awaited<ReturnType<typeof originalResult>>;
   };
@@ -117,9 +110,6 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
       matcher,
       normalizeTerminalMessage,
-      // The resolver preserves exactly the CommonMark fenced/indented/inline code shapes
-      // the carried fence scan models (and yields to the full parse for the rest), so its
-      // protection is safe to trust from the fast path.
       protectedRangesFenceCompatible: true,
       resolveProtectedRanges,
     })[Symbol.asyncIterator]();
@@ -136,7 +126,6 @@ function wrapStreamPromoteStandaloneTextToolCalls(
         try {
           return (await iterator.return?.(value)) ?? { done: true, value: undefined };
         } finally {
-          // An unopened normalizer has not entered its for-await cleanup yet.
           if (unopened) {
             await sourceIterator.return?.(value);
           }

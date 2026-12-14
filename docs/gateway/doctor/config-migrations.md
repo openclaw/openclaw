@@ -349,6 +349,14 @@ contains the retired setting.
 
 ### Provider configuration
 
+Set `models.providers.codex.nativeCodexRouting: true` when provisioning a catalog
+for an explicitly configured native Codex app-server provider. Doctor and
+Gateway startup then keep the catalog and its config, session, and automation
+references on `codex`. A reference such as `codex/broker/vendor/model` still
+selects the native provider `broker` and model ID `vendor/model`. The setting
+does not configure the native provider itself. Without it, the legacy
+OpenAI/Codex migration is unchanged, even for model IDs containing slashes.
+
 Runtime config reads require per-model context budgets and current GitHub Copilot
 settings. Doctor migrates retired provider-level `contextTokens` and
 `contextWindow` values into explicit model entries, preserves existing per-model
@@ -745,11 +753,12 @@ entries become objects with stable IDs. Obsolete `commandText` and unrecognized
 source labels remain in the backup; current command-use metadata, socket
 credentials, and the row's update timestamp are preserved.
 
-Runtime readers require the current policy format and report `openclaw doctor --fix`
-guidance for a legacy row without replacing it. The update-time Doctor pass
-runs the same migration. Repeating Doctor leaves the normalized row and its IDs
-unchanged. Published SDK and operator input normalization remain available at
-the input boundary.
+Runtime readers refuse legacy policy and tell you to run `openclaw doctor --fix`.
+`openclaw update` runs the same migration. Repeating Doctor leaves the normalized
+row and its IDs unchanged.
+
+Use `agents.main` in policies you submit. The Gateway, node host, and local CLI
+reject writes that include `agents.default`.
 
 ## Template provenance schema
 

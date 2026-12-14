@@ -1,5 +1,4 @@
 import { readAssistantThinkingAppend } from "@openclaw/ai/internal/shared";
-import { stripCompactionReplayCheckpointInPlace } from "@openclaw/ai/transports";
 import { createInlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
 import type { AssistantHistoryMessage, ThinkingContent } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -16,6 +15,7 @@ import {
   createTextProjection,
   trimTextFilter,
   trimTextPreservingCode,
+  type TextFilter,
 } from "../shared/text/text-projection.js";
 import {
   sanitizeUserFacingText,
@@ -74,19 +74,49 @@ export function createAssistantVisibleStreamText(
   ]);
 }
 
-function finalizeAssistantExtraction(
-  errorContext: boolean,
-  extracted: string,
-  projection?: ReturnType<typeof createTextProjection>,
-): string {
-  if (errorContext) {
-    return renderUserFacingText(extracted, { errorContext: true });
+export function createAssistantCommentaryProjection(
+  earlierParts: readonly string[] = [],
+  breaks: readonly number[] = [],
+) {
+  const join = (parts: readonly string[]) =>
+    parts
+      .map((part) => trimTextPreservingCode(part))
+      .filter(Boolean)
+      .join("\n");
+  const prepend = (prefix: string): TextFilter[] =>
+    prefix
+      ? [
+          {
+            transform: (tail) => (tail ? `${prefix}\n${tail}` : prefix),
+            create() {
+              let hadTail = false;
+              return ({ text, delta }) => {
+                const append = !hadTail && text && delta !== null ? `\n${delta}` : delta;
+                hadTail = Boolean(text);
+                return { text: text ? `${prefix}\n${text}` : prefix, delta: append };
+              };
+            },
+          },
+        ]
+      : [];
+  let start = 0;
+  const visiblePrefix: string[] = [];
+  for (const end of breaks) {
+    visiblePrefix.push(sanitizeAssistantText(join(earlierParts.slice(start, end)), "commentary"));
+    start = end;
   }
-  return projection
-    ? (extracted.startsWith(projection.source)
-        ? projection.append(extracted.slice(projection.source.length), extracted)
-        : projection.replace(extracted)
-      ).text
+  return createTextProjection([
+    trimTextFilter("both", { preserveCodeIndentation: true }),
+    ...prepend(join(earlierParts.slice(start))),
+    ...assistantVisibleTextFilters("delivery"),
+    ...prepend(visiblePrefix.filter(Boolean).join("\n")),
+    ...userFacingTextFilters(),
+  ]);
+}
+
+function finalizeAssistantExtraction(errorContext: boolean, extracted: string): string {
+  return errorContext
+    ? renderUserFacingText(extracted, { errorContext: true })
     : sanitizeUserFacingText(extracted);
 }
 
@@ -100,9 +130,7 @@ function prepareEmbeddedAssistantTextForPhase(
   msg: AssistantTextSource,
   requestedPhase: AssistantPhase,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
-  projection?: ReturnType<typeof createTextProjection>,
 ): () => string {
-  // Replacement callbacks own their text; source snapshots project inside their callback.
   const nativeToolMarkerBlocks =
     requestedPhase === "final_answer" && !prepareText
       ? findNativeToolMarkerTextBlocks(msg)
@@ -110,7 +138,7 @@ function prepareEmbeddedAssistantTextForPhase(
   const prepareRender = (selectedPhase: AssistantPhase | undefined, renderText: () => string) => {
     const errorContext = msg.stopReason === "error";
     return () => {
-      const extracted = finalizeAssistantExtraction(errorContext, renderText(), projection);
+      const extracted = finalizeAssistantExtraction(errorContext, renderText());
       return selectedPhase === "final_answer" && !extracted.trim() ? "" : extracted;
     };
   };
@@ -147,7 +175,6 @@ function prepareEmbeddedAssistantTextForPhase(
       break;
     }
   }
-  // An empty final text block still owns the answer; only absence allows unphased fallback.
   const selectedPhase =
     requestedPhase === "final_answer" &&
     !hasFinalAnswerText &&
@@ -179,7 +206,6 @@ function prepareEmbeddedAssistantTextForPhase(
       part.text = prepareText(part.text, index === parts.length - 1, part.phase, part.contentIndex);
     }
   }
-  // Adjacent blocks in the same phase share markup state; a phase boundary stays explicit.
   const groupedParts: { text: string; phase?: AssistantPhase; contentIndex: number }[] = [];
   for (const part of parts) {
     const text = trimTextPreservingCode(part.text);
@@ -208,7 +234,6 @@ function prepareEmbeddedAssistantTextForPhase(
   );
 }
 
-/** Prepare selected source parts now; render their visible text only when requested. */
 export function prepareAssistantVisibleText(
   msg: AssistantTextSource,
   prepareText?: (
@@ -221,7 +246,6 @@ export function prepareAssistantVisibleText(
   return prepareEmbeddedAssistantTextForPhase(msg, "final_answer", prepareText);
 }
 
-/** Extract text intended for users, preferring explicit final-answer phase blocks. */
 export function extractAssistantVisibleText(
   msg: AssistantTextSource,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
@@ -230,11 +254,10 @@ export function extractAssistantVisibleText(
 }
 
 export function extractAssistantCommentaryText(
-  msg: AssistantHistoryMessage,
+  msg: AssistantTextSource,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
-  projection?: ReturnType<typeof createTextProjection>,
 ): string {
-  return prepareEmbeddedAssistantTextForPhase(msg, "commentary", prepareText, projection)();
+  return prepareEmbeddedAssistantTextForPhase(msg, "commentary", prepareText)();
 }
 
 export function extractEmbeddedAssistantText(msg: AssistantHistoryMessage): string {
@@ -244,14 +267,9 @@ export function extractEmbeddedAssistantText(msg: AssistantHistoryMessage): stri
       joinWith: "\n",
       normalizeText: (text) => text.trimEnd(),
     }) ?? "";
-  // Only apply keyword-based error rewrites when the assistant message is actually an error.
-  // Otherwise normal prose that *mentions* errors (e.g. "context overflow") can get clobbered.
-  // Gate on stopReason only — a non-error response with an errorMessage set (e.g. from a
-  // background tool failure) should not have its content rewritten.
   return finalizeAssistantExtraction(msg.stopReason === "error", extracted);
 }
 
-/** Extract native thinking block text; signature-only blocks (no summary) surface nothing. */
 export function extractAssistantThinking(msg: AssistantHistoryMessage): string {
   if (!Array.isArray(msg.content)) {
     return "";
@@ -265,7 +283,6 @@ export function extractAssistantThinking(msg: AssistantHistoryMessage): string {
     const rawThinking = Reflect.get(block, "thinking");
     if (type === "thinking" && typeof rawThinking === "string") {
       const thinking = rawThinking.trim();
-      // Empty signed summaries produce no bubble; the original block still owns API replay.
       if (thinking) {
         blocks.push(thinking);
       }
@@ -274,10 +291,8 @@ export function extractAssistantThinking(msg: AssistantHistoryMessage): string {
   return blocks.join("\n");
 }
 
-/** Project native summaries incrementally while retaining snapshot replacement semantics. */
 export function createAssistantThinkingStream() {
   let reasoningProjection = createTextProjection([trimTextFilter("both")]);
-  // Keep producer snapshots: comparing reconstructed prefixes would flatten each append.
   let reasoningRaw: string | undefined;
   const reasoningPrefixBlocks: string[] = [];
   let reasoningPrefix = "";
@@ -329,8 +344,6 @@ export function createAssistantThinkingStream() {
             ? reasoningProjection.append(append)
             : reasoningProjection.replace(text);
       reasoningRaw = typeof input === "string" ? undefined : text;
-      // Only an unchanged prefix plus a producer-proven tail append can extend the
-      // combined summary. Snapshot corrections still replace the complete projection.
       let delta = prefixUnchanged ? projected.delta : null;
       if (delta !== null && !previousTail && projected.text && reasoningPrefix) {
         delta = "\n" + delta;
@@ -344,7 +357,6 @@ export function createAssistantThinkingStream() {
         reasoningText = fallback.trim();
         delta = null;
         reasoningRaw = undefined;
-        // A fallback is not part of the native snapshot's prefix.
         reasoningProjection = createTextProjection([trimTextFilter("both")]);
       }
       projected.text = reasoningText;
@@ -359,9 +371,6 @@ export function formatReasoningMessage(text: string): string {
   if (!trimmed) {
     return "";
   }
-  // Keep a plain prefix so existing parsing/detection keeps working.
-  // Note: Underscore markdown cannot span multiple lines on Telegram, so we wrap
-  // each non-empty line separately.
   const italicLines = trimmed
     .split("\n")
     .map((line) => (line ? `_${line}_` : line))
@@ -412,9 +421,6 @@ export function createThinkingTagStreamState(): ThinkingTagStreamState {
 
 function splitThinkingTaggedText(text: string): ThinkTaggedSplitBlock[] | null {
   const trimmedStart = text.trimStart();
-  // Avoid false positives: only treat it as structured thinking when it begins
-  // with a think tag (common for local/OpenAI-compat providers that emulate
-  // reasoning blocks via tags).
   if (
     !trimmedStart.startsWith("<") ||
     !THINKING_TAG_OPEN_RE.test(trimmedStart) ||
@@ -438,7 +444,6 @@ function splitThinkingTaggedText(text: string): ThinkTaggedSplitBlock[] | null {
     const index = match.index;
     const isClose = match[1]?.includes("/") ?? false;
 
-    // Ignore nested opens and unmatched closes.
     if (isClose !== inThinking) {
       continue;
     }
@@ -493,7 +498,6 @@ export function promoteThinkingTagsToBlocks(message: AssistantHistoryMessage): v
     return;
   }
   message.content = next;
-  stripCompactionReplayCheckpointInPlace(message);
 }
 
 export function extractThinkingFromTaggedText(text: string): string {
@@ -520,8 +524,6 @@ export function extractThinkingFromTaggedStream(
   state: ThinkingTagStreamState,
   delta: string,
 ): string {
-  // Indexing the growing rope flattens the entire reply on each token. Scan the
-  // appended chunk directly; a checkpoint reset still needs its unscanned prefix.
   const unscanned =
     text.length - state.scannedOffset === delta.length ? delta : text.slice(state.scannedOffset);
   for (let offset = 0; offset < unscanned.length; offset += 1) {

@@ -63,7 +63,6 @@ function inlineConfig(phases: Record<string, unknown>, extra: Record<string, unk
   });
 }
 
-// Separate storage is the default; explicitly exercise inline output here.
 const INLINE_CONFIG = inlineConfig({ light: { enabled: true, limit: 20, lookbackDays: 2 } });
 
 function setStateDir(stateDir: string): void {
@@ -115,8 +114,6 @@ async function seedTranscript(params: {
       typeof message.timestamp === "number" ? message.timestamp : Date.parse(message.timestamp),
     )
     .filter((timestamp) => Number.isFinite(timestamp));
-  // Accessor writes run normal maintenance; keep fixture entries fresh while
-  // retaining per-message timestamps as the dreaming corpus clock.
   const updatedAt = Math.max(Date.now(), ...timestamps);
   await fs.mkdir(sessionsDir, { recursive: true });
   const registration = {
@@ -196,7 +193,6 @@ function setTime(offsetMinutes = 0) {
 }
 
 async function withClock(run: () => Promise<void>) {
-  // Worker lifecycle deadlines share real monotonic time; only dreaming's wall clock is synthetic.
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     await run();
@@ -690,7 +686,6 @@ describe("memory-core dreaming phases", () => {
     expect(corpus).not.toContain("🎉");
     expect(corpus).not.toContain("🌍");
 
-    // Unmarked messages remain untrusted even though they enter the recall store.
     const recalled = (await readRecalls(Date.parse("2026-04-05T19:00:00.000Z"))).filter((entry) =>
       entry.path.includes("session-corpus"),
     );
@@ -882,6 +877,33 @@ describe("memory-core dreaming phases", () => {
       }
     },
   );
+
+  it("keeps session-memory headers out of recall and REM themes", async () => {
+    const fact = "**Source**: The garden irrigation plan is in the workshop.";
+    for (const [index, field] of ["Source", "Reason", "Source", "Reason"].entries()) {
+      await write(
+        `memory/${DAY}-100${index}.md`,
+        [
+          `# Session: ${DAY} 10:0${index}:00 Australia/Adelaide`,
+          "",
+          "- **Session Key**: agent:main:main",
+          `- **Session ID**: example-${index}`,
+          field === "Source" ? "- **Source**: telegram" : "- **Reason**: reset",
+          "",
+          "## Conversation Summary",
+          "",
+          `- ${fact}`,
+        ].join("\n"),
+      );
+    }
+    await runLight(createDailyHarness().sweep);
+    const entries = await readRecalls();
+    const { reflections } = previewRemDreaming({ entries, limit: 5, minPatternStrength: 0.75 });
+    expect(reflections.join("\n")).not.toMatch(/adelaide/i);
+    expect(entries).toMatchObject([
+      { startLine: 9, endLine: 9, snippet: `Conversation Summary: ${fact}` },
+    ]);
+  });
 
   it("normalizes and deduplicates stored concept tags before REM reflections", () => {
     const noise = [
@@ -1253,7 +1275,6 @@ describe("memory-core dreaming phases", () => {
   });
 
   it("checkpoints daily notes once per dreaming day without refreshing recall timestamps", async () => {
-    // Unchanged notes must contribute again on the next ingestion day.
     await write(
       "memory/2026-04-03.md",
       "# 2026-04-03\n\n- Move backups to S3 Glacier.\n- Keep retention at 365 days.",

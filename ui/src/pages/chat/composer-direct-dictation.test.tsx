@@ -34,6 +34,7 @@ const dictationHarness = vi.hoisted(() => {
       this.dispatchEvent(new Event("change"));
       return true;
     });
+    finishForSend = vi.fn(() => this.finishActive());
 
     constructor(
       private options: {
@@ -84,6 +85,7 @@ vi.mock("./composer-microphone-picker.ts", async (importOriginal) => ({
     issue = null;
     realtimeStatus = "ready";
     dictationStatus = "ready";
+    readDictationReady = () => true;
     subscribe() {
       return () => {};
     }
@@ -205,7 +207,6 @@ describe("DirectDictationControl", () => {
     controller.transcript = "spoken";
     expect(control.previewDraft()).toBe("draft spoken");
     const { container, update } = mountControl(control, true);
-    // The phase view is a lazy chunk that loads with the first dictation.
     await vi.waitFor(() =>
       expect(container.querySelector(".agent-chat__dictation-status")?.textContent).toContain(
         "Listening",

@@ -23,7 +23,6 @@ import {
 } from "./providers/tool-result-text.js";
 import type { ResolvedOpenAICompletionsCompat } from "./transports/openai-completions-compat.js";
 import {
-  hasRuntimeContextMarker,
   isRuntimeContextMessage,
   runtimeContextContentToText,
   type PreparedSystemPrompt,
@@ -41,7 +40,6 @@ type ChatCompletionContentPartVideo = {
   video_url: { url: string };
 };
 
-/** Convert a normalized transcript to OpenAI Chat Completions messages. */
 export function convertMessages(
   model: ProviderModel,
   context: ProviderContext,
@@ -59,8 +57,6 @@ export function convertMessages(
   const nativeToolCalls = new Map<string, boolean>();
 
   const normalizeToolCallId = (id: string): string => {
-    // Responses ids can contain a pipe plus a long provider item id. Chat
-    // Completions accepts only the call id prefix and caps it at 40 chars.
     if (id.includes("|")) {
       const callId = id.slice(0, id.indexOf("|"));
       return callId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40);
@@ -75,13 +71,10 @@ export function convertMessages(
   const transformedMessages = transformMessages(
     context.messages,
     model,
-    // Textual IDs need no provider shortening: distinct historical calls must stay distinct.
     options.strictMessageKeys ? undefined : normalizeToolCallId,
     options.strictMessageKeys ? "recorded" : "adjacent",
   ) as ProviderMessage[];
 
-  // Local chat templates can place tools after system content. Move only the
-  // bounded Runtime facts so session identifiers do not split that prefix.
   let prompt: PreparedSystemPrompt | undefined;
   let systemMessage: { role: "developer" | "system"; content: string } | undefined;
   if (context.systemPrompt) {
@@ -90,7 +83,6 @@ export function convertMessages(
     prompt = options.preserveSystemPromptCacheBoundary
       ? undefined
       : prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
-    // Verified Anthropic routes preserve the seam until checkpoint placement.
     systemMessage = {
       role,
       content: prompt
@@ -124,7 +116,9 @@ export function convertMessages(
         role: compat.supportsDeveloperRole ? "developer" : "user",
         content: sanitizeSurrogates(runtimeContextContentToText(msg.content)),
       });
-      options.cacheOptOutIndexes?.add(params.length - 1);
+      if (msg.cacheCheckpoint === false) {
+        options.cacheOptOutIndexes?.add(params.length - 1);
+      }
     } else if (msg.role === "user") {
       let userParam: ChatCompletionMessageParam;
       if (typeof msg.content === "string") {
@@ -157,7 +151,7 @@ export function convertMessages(
         }
         userParam = { role: "user", content } as ChatCompletionMessageParam;
       }
-      if (hasRuntimeContextMarker(msg) || msg.cacheCheckpoint === false) {
+      if (msg.cacheCheckpoint === false) {
         options.cacheOptOutIndexes?.add(params.length);
       }
       params.push(userParam);
@@ -169,12 +163,16 @@ export function convertMessages(
 
       const assistantTexts: string[] = [];
       const nonEmptyThinkingBlocks: ThinkingContent[] = [];
+      let replaySignature: string | undefined;
       const toolCalls: ToolCall[] = [];
       msg.content.forEach((block) => {
         if (block.type === "text" && block.text.trim().length > 0) {
           assistantTexts.push(sanitizeSurrogates(block.text));
-        } else if (block.type === "thinking" && block.thinking.trim().length > 0) {
-          nonEmptyThinkingBlocks.push(block);
+        } else if (block.type === "thinking") {
+          replaySignature ??= block.thinkingSignature;
+          if (block.thinking.trim().length > 0) {
+            nonEmptyThinkingBlocks.push(block);
+          }
         } else if (block.type === "toolCall") {
           const native =
             !options.declaredToolNames ||
@@ -204,13 +202,16 @@ export function convertMessages(
           })),
         ];
       } else {
-        // Keep separate utterances apart in the interoperable string replay shape.
         const assistantText = assistantTexts.join("\n");
         if (assistantText.length > 0) {
           assistantMsg.content = assistantText;
         }
+        const opaque = readReasoningOpaqueSignature(replaySignature);
+        if (opaque) {
+          Object.assign(assistantMsg, { reasoning_opaque: opaque.reasoning_opaque });
+        }
         if (nonEmptyThinkingBlocks.length > 0) {
-          let signature = nonEmptyThinkingBlocks.at(0)?.thinkingSignature;
+          let signature = opaque ? opaque.field : nonEmptyThinkingBlocks.at(0)?.thinkingSignature;
           if (model.provider === "opencode-go" && signature === "reasoning") {
             signature = "reasoning_content";
           }
@@ -307,7 +308,6 @@ export function convertMessages(
             JSON.stringify({
               id: sanitizeSurrogates(toolMsg.toolCallId),
               name: sanitizeSurrogates(toolMsg.toolName),
-              // A pairing repair records an unknown outcome, not output from the tool.
               [missing ? "missing" : "content"]: sanitizeSurrogates(content),
             }),
           );
@@ -315,7 +315,6 @@ export function convertMessages(
 
         if (images.length > 0 && model.input.includes("image")) {
           const boundedToolName = sanitizeSurrogates(truncateUtf16Safe(toolMsg.toolName ?? "", 64));
-          // Count text-only replies too: names and bounded call IDs can collide.
           imageContentParts.push({
             type: "text",
             text: `Image(s) from tool result #${j - i + 1}${boundedToolName ? ` (${boundedToolName})` : ""}:`,
@@ -332,9 +331,6 @@ export function convertMessages(
 
       i = j - 1;
       if (textResults.length > 0 || imageContentParts.length > 0) {
-        // Native results must stay contiguous. A textual result is external input,
-        // not assistant prefill or a new human instruction. JSON lines keep data
-        // (including newlines and quotes) inside each result's own boundary.
         if (hasNativeResults && compat.requiresAssistantAfterToolResult) {
           params.push({ role: "assistant", content: "I have processed the tool results." });
         }
@@ -365,7 +361,6 @@ export function convertMessages(
       relocation === undefined ? prepareSystemPrompt(prompt.text).relocation : relocation;
     if (parts) {
       const { relocatable: text, remainingPrompt } = parts;
-      // A trailing carrier would rewrite the earlier user turn on every follow-up.
       for (let index = 1; index < params.length; index++) {
         const param = params[index];
         if (param?.role !== "user") {
@@ -376,7 +371,6 @@ export function convertMessages(
             ? `${param.content}\n\n${text}`
             : [...param.content, { type: "text", text }];
         systemMessage.content = remainingPrompt;
-        // The turn now carries volatile text, so it must not anchor a cache breakpoint.
         options.cacheOptOutIndexes?.add(index);
         return params;
       }
@@ -385,4 +379,23 @@ export function convertMessages(
   }
 
   return params;
+}
+
+function readReasoningOpaqueSignature(
+  signature: string | undefined,
+): { reasoning_opaque: string; field?: string } | undefined {
+  if (!signature?.startsWith('{"reasoning_opaque":')) {
+    return undefined;
+  }
+  try {
+    const parsed = asOptionalObjectRecord(JSON.parse(signature));
+    return typeof parsed?.reasoning_opaque === "string" && parsed.reasoning_opaque
+      ? {
+          reasoning_opaque: parsed.reasoning_opaque,
+          ...(typeof parsed.field === "string" ? { field: parsed.field } : {}),
+        }
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }

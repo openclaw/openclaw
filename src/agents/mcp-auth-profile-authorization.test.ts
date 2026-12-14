@@ -299,7 +299,6 @@ it("enrolls an absent agent's inheritance tombstone through its native first-use
     const observe = directoryObservation.observeOwnedDirectory;
     using watcher = vi.spyOn(directoryObservation, "observeOwnedDirectory");
     watcher.mockImplementation((directory, onChange) =>
-      // Native commit publication must not depend on a later filesystem notification.
       directory === agentDir
         ? { close() {}, isWatching: () => false }
         : observe(directory, onChange),
@@ -329,7 +328,6 @@ it.each([undefined, ""])(
               access: "synthetic-access-only",
               ...(refresh === undefined ? {} : { refresh }),
               expires,
-              // Persisted access-only input intentionally lacks the writer type's refresh field.
             } as OAuthCredential,
           },
         ],
@@ -355,7 +353,6 @@ it("records an upgrade copy's authorization as the live databases it is publishe
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawAgentDatabasesForTest();
     clearRuntimeAuthProfileStoreSnapshots();
-    // The state upgrade runs Doctor on a private copy inside the live state directory.
     const shadow = path.join(root.stateDir, ".upgrade-test", "state");
     for (const dir of ["agents", "state"]) {
       fs.cpSync(path.join(root.stateDir, dir), path.join(shadow, dir), { recursive: true });

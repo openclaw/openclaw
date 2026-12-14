@@ -13,6 +13,10 @@ import * as embeddedAgent from "../agents/embedded-agent.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
+import {
+  SessionReplayAdmissionConflictError,
+  SessionWorkStartChangedError,
+} from "../config/sessions/work-start-error.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -20,6 +24,7 @@ import {
   releaseAgentRunContext,
 } from "../infra/agent-run-registry.js";
 import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import * as sessionRunError from "../sessions/session-run-error.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { persistInternalSourceReply } from "./internal-source-reply-persistence.js";
 import { installGatewayServerChatTestSuite } from "./server.chat.gateway-server-chat.test-support.js";
@@ -36,7 +41,6 @@ import {
   writeSessionStore,
 } from "./test-helpers.js";
 
-// Lazy reply modules must retain this same spy across cases instead of a disposed one.
 const runEmbeddedAgent = vi.spyOn(embeddedAgent, "runEmbeddedAgent");
 beforeEach(() => {
   runEmbeddedAgent.mockReset();
@@ -307,7 +311,6 @@ describe("gateway server chat lifecycle", () => {
         const subscribeRes = await rpcReq(ws, "sessions.subscribe", {});
         expect(subscribeRes.ok).toBe(true);
         await sendChatAndExpectStarted(runId, "hold chat run open");
-        // The ACK precedes dispatch; emit lifecycle only after the runtime owns this run.
         await runtimeStarted.promise;
 
         const terminalSessionChange = onceMessage(
@@ -329,7 +332,6 @@ describe("gateway server chat lifecycle", () => {
         });
         expectAgentWaitTimeout(waitWhileChatActive);
 
-        // Coalescing may replace the reason label; assert current ownership instead.
         const settledSessionChange = onceMessage(
           ws,
           (event) =>
@@ -428,6 +430,87 @@ describe("gateway server chat lifecycle", () => {
     },
   );
 
+  test.each([true, false])(
+    "chat.send waits for failure history unless replay conflicted (%s)",
+    async (replayConflict) => {
+      await withMainSessionStore(async () => {
+        const runId = `idem-held-failure-notice-${replayConflict}`;
+        const copy =
+          "I couldn't start your request because the conversation changed. Please send your message again.";
+        const reader = await openBrowser();
+        const writing = createDeferred();
+        const release = createDeferred();
+        const writeNotice = sessionRunError.recordGatewaySessionRunFailure;
+        using heldNotice = vi
+          .spyOn(sessionRunError, "recordGatewaySessionRunFailure")
+          .mockImplementation(async (params) => {
+            if (params.runId === runId) {
+              writing.resolve();
+              await release.promise;
+            }
+            return writeNotice(params);
+          });
+        void heldNotice;
+        const terminals: unknown[] = [];
+        const collect = (data: RawData) => {
+          const frame = JSON.parse(rawDataToString(data));
+          if (
+            frame.event === "chat" &&
+            frame.payload?.runId === runId &&
+            ["aborted", "error", "final"].includes(frame.payload.state)
+          ) {
+            terminals.push(frame.payload);
+          }
+        };
+        ws.on("message", collect);
+        const readNotices = async () => {
+          const history = await rpcReq<{ messages: Array<Record<string, unknown>> }>(
+            reader,
+            "chat.history",
+            { sessionKey: "main" },
+          );
+          expect(history.ok).toBe(true);
+          return history.payload?.messages.filter(
+            (message) => message.customType === "run-failed-before-reply",
+          );
+        };
+        runEmbeddedAgent.mockRejectedValueOnce(
+          replayConflict
+            ? new SessionReplayAdmissionConflictError()
+            : new SessionWorkStartChangedError("Synthetic non-replay failure"),
+        );
+        mockGetReplyFromConfigOnce((...args) => getReplyFromConfig(...args));
+        const shown = terminalEvent(ws, runId);
+        try {
+          await sendChatAndExpectStarted(runId, "Synthetic replay request");
+          if (replayConflict) {
+            expect((await shown).payload).toMatchObject({ state: "error", errorMessage: copy });
+          }
+          await writing.promise;
+          expect(await readNotices()).toEqual([]);
+          expect(terminals).toHaveLength(replayConflict ? 1 : 0);
+          release.resolve();
+          expect((await shown).payload).toMatchObject({ state: "error" });
+          if (!replayConflict) {
+            expect(await readNotices()).toMatchObject([{ openclawRunError: { runId } }]);
+          }
+          await settleGatewayFixture();
+          if (replayConflict) {
+            expect(await readNotices()).toMatchObject([
+              { openclawRunError: { runId, summary: copy, summaryAsTitle: true } },
+            ]);
+          }
+          expect(await readNotices()).toHaveLength(1);
+          expect(terminals).toHaveLength(1);
+        } finally {
+          release.resolve();
+          ws.off("message", collect);
+          reader.close();
+        }
+      });
+    },
+  );
+
   test("chat.send publishes one terminal for persisted native message-tool replies", async () => {
     await withMainSessionStore(async () => {
       const runId = "idem-message-tool-owned-terminal";
@@ -483,7 +566,6 @@ describe("gateway server chat lifecycle", () => {
           });
         }
         await publish("assistant", { text: answer, delta: answer });
-        // The real native caller owns the terminal after the attempt's finishing event.
         await publish("lifecycle", { phase: "finishing", startedAt: 1, endedAt: 2 });
         return {
           sourceReplyDeliveryState: "delivered" as const,

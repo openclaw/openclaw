@@ -21,7 +21,6 @@ export function isWithinRehearsal(root: string, target: string): boolean {
   );
 }
 
-/** Strict data inspection; only the terminal entry in a code walk may be an owned link. */
 export function createRehearsalPathInspector(
   stateDir: string,
   facts: readonly UpdateCandidatePluginCodeLink[],

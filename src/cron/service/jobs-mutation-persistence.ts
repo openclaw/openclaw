@@ -14,8 +14,16 @@ import {
   resolveCronAuthenticatedChannelRequester,
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
-import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
-import { cronJobMessageActionAuthorityInputsEqual } from "./jobs-tool-policy.js";
+import {
+  findJobOrThrow,
+  isJobEnabled,
+  isRecurringTimeSchedule,
+  isTimeScheduledJob,
+} from "./jobs-scheduling.js";
+import {
+  cronJobMessageActionAuthorityInputsEqual,
+  resolveCronJobRunRevision,
+} from "./jobs-tool-policy.js";
 import {
   discardCommittedJobNotices,
   emit,
@@ -49,11 +57,15 @@ export async function persistUpdatedJob(params: {
   resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
 
   const triggerStateChanged =
-    !isDeepStrictEqual(previousJob.trigger, nextJob.trigger) ||
+    previousJob.trigger?.script !== nextJob.trigger?.script ||
     !isDeepStrictEqual(previousJob.state.triggerState, nextJob.state.triggerState) ||
     ((previousJob.payload.kind === "script" || nextJob.payload.kind === "script") &&
       !isDeepStrictEqual(previousJob.payload, nextJob.payload));
-  const scheduleChanged = !cronSchedulingInputsEqual(previousJob, nextJob);
+  const ownerChanged = previousJob.ownerProfileId !== nextJob.ownerProfileId;
+  const scheduleChanged =
+    (previousJob.trigger?.once === true) !== (nextJob.trigger?.once === true) ||
+    !cronSchedulingInputsEqual(previousJob, nextJob) ||
+    previousJob.state.scheduleActivatedAtMs !== nextJob.state.scheduleActivatedAtMs;
   const messageSourceAuthorityChanged =
     !isDeepStrictEqual(previousJob.operatorSource, nextJob.operatorSource) ||
     !cronJobMessageActionAuthorityInputsEqual(previousJob, nextJob) ||
@@ -64,10 +76,23 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(previousJob) ||
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
-  if (!isJobEnabled(previousJob) && isJobEnabled(nextJob)) {
-    // Clear any notices left by an older Gateway before this job can receive new ones.
-    await state.deps.discardDeferredSessionEvents?.(nextJob.id);
-  }
+  const disabling =
+    params.jobMutation.kind === "update"
+      ? params.jobMutation.patch.enabled === false
+      : isJobEnabled(previousJob) && !isJobEnabled(nextJob);
+  const keepOverflowForJobCreatedAtMs =
+    !ownerChanged &&
+    !disabling &&
+    !isJobEnabled(previousJob) &&
+    (!isJobEnabled(nextJob) ||
+      (isRecurringTimeSchedule(nextJob.schedule) && !nextJob.trigger?.once))
+      ? previousJob.createdAtMs
+      : undefined;
+  const recovered =
+    !isJobEnabled(previousJob) && isJobEnabled(nextJob)
+      ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, keepOverflowForJobCreatedAtMs)
+      : undefined;
+  const previousRevision = resolveCronJobConfigRevision(previousJob);
   await persistCronJobMutation({
     state,
     source: params.source,
@@ -83,44 +108,51 @@ export async function persistUpdatedJob(params: {
     streamAuthority: params.streamAuthority,
     agentId: params.agentId,
     preconditionJob: params.preconditionJob,
-    expectedJob: { id: previousJob.id, configRevision: resolveCronJobConfigRevision(previousJob) },
+    expectedJob: { id: previousJob.id, configRevision: previousRevision },
     jobMutation: params.jobMutation,
     jobMutationSnapshot: params.jobMutationSnapshot,
     suppressScheduledJobId: nextJob.id,
     receiptMutation: {
       jobId: nextJob.id,
       triggerStateChanged,
-      scheduleChanged,
+      scheduleChanged: scheduleChanged || ownerChanged,
     },
     afterCommit: () => {
       if (messageSourceAuthorityChanged) {
         noteActiveCronJobMessageSourceAuthorityMutation(nextJob.id);
       }
-      if (scheduleChanged) {
+      if (scheduleChanged || ownerChanged) {
         const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+        const committedJob = findJobOrThrow(state, nextJob.id);
+        const oldSource = previousJob.operatorSource?.source;
+        const newSource = committedJob.operatorSource?.source;
         const intervalOnly =
+          !ownerChanged &&
           previousJob.trigger?.once &&
           previousJob.schedule.kind === "every" &&
           patch?.schedule?.kind === "every" &&
           patch.schedule.everyMs !== previousJob.schedule.everyMs &&
           patch.schedule.anchorMs === undefined &&
-          Object.keys(patch).length === 1 &&
-          previousJob.state.runningScheduleChangeId === undefined;
+          patch.state === undefined &&
+          previousJob.state.runningScheduleChangeId === undefined &&
+          (!oldSource ||
+            isDeepStrictEqual(
+              oldSource,
+              newSource?.kind === "gateway"
+                ? { ...newSource, sourceRunId: oldSource.sourceRunId }
+                : newSource,
+            )) &&
+          resolveCronJobRunRevision({ ...committedJob, schedule: previousJob.schedule }) ===
+            resolveCronJobRunRevision(previousJob);
         noteActiveCronJobScheduleMutation(
           nextJob.id,
-          intervalOnly
-            ? findJobOrThrow(state, nextJob.id).state.runningScheduleChangeId
-            : undefined,
+          intervalOnly ? committedJob.state.runningScheduleChangeId : undefined,
         );
       }
       try {
-        if (previousJob.ownerProfileId !== nextJob.ownerProfileId) {
+        if (ownerChanged) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job ownership transferred.");
-        } else if (
-          params.jobMutation.kind === "update"
-            ? params.jobMutation.patch.enabled === false
-            : isJobEnabled(previousJob) && !isJobEnabled(nextJob)
-        ) {
+        } else if (disabling) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job disabled by operator.");
         }
       } finally {
@@ -141,12 +173,15 @@ export async function persistUpdatedJob(params: {
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
-  if (!isJobEnabled(committedJob)) {
-    await discardCommittedJobNotices(state, committedJob.id);
+  if (ownerChanged || !isJobEnabled(committedJob)) {
+    await discardCommittedJobNotices(state, committedJob.id, keepOverflowForJobCreatedAtMs);
+  } else if (recovered?.size && toMs !== undefined) {
+    await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, recovered, toMs);
   } else if (
     isTimeScheduledJob(previousJob) &&
     isTimeScheduledJob(committedJob) &&
-    !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) &&
+    (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
+      !isDeepStrictEqual(previousJob.pacing, committedJob.pacing)) &&
     toMs !== undefined
   ) {
     const fromMs =

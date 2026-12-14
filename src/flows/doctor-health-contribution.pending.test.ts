@@ -17,7 +17,6 @@ import { createDoctorHealthContribution, legacyOwnedRepair } from "./doctor-heal
 import { resolveDoctorHealthContributions } from "./doctor-health-contributions.test-support.js";
 import type { HealthFinding } from "./health-checks.js";
 
-// The OS boundary: systemd queries and the interactive loginctl repair.
 const systemd = vi.hoisted(() => ({
   linger: vi.fn<() => Promise<{ user: string; linger: "yes" | "no" } | null>>(),
   ensureLinger: vi.fn(async () => {}),
@@ -93,7 +92,6 @@ describe("health-check contributions derive pending work from their repairs", ()
 
     await expect(decideDoctorContributionPending(derived, context())).resolves.toBe("work");
     expect(fs.existsSync(marker)).toBe(false);
-    // Plain Doctor runs repairs as a dry run, which writes nothing.
     const plain = context({ prompter: createDoctorPrompterFixture(false) });
     await expect(decideDoctorContributionPending(derived, plain)).resolves.toBe("none");
 
@@ -151,7 +149,6 @@ describe("contributions that Doctor defers while it holds Gateway maintenance", 
     "%s has work only outside maintenance",
     async (id) => {
       mockProcessPlatform("linux");
-      // The account's own home: the default install, which owns its service.
       const env = { HOME: os.userInfo().homedir };
       await expect(
         decideDoctorContributionPending(contribution(id), context({ env })),
@@ -218,12 +215,10 @@ describe("config writer contributions", () => {
         context({ cfg, cfgForPersistence: structuredClone(cfg), env: state.env });
       const before = listFiles(state.root);
 
-      // Nothing planned and no cron rows: the final pass's cron read creates nothing.
       await expect(decideDoctorContributionPending(initial, healthy())).resolves.toBe("none");
       await expect(decideDoctorContributionPending(final, healthy())).resolves.toBe("none");
       expect(listFiles(state.root)).toEqual(before);
 
-      // A later contribution edited the config: only the final writer persists it.
       const edited = context({ cfg: { gateway: { mode: "remote" } }, cfgForPersistence: cfg });
       await expect(decideDoctorContributionPending(initial, edited)).resolves.toBe("none");
       await expect(decideDoctorContributionPending(final, edited)).resolves.toBe("work");

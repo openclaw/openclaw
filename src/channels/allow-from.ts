@@ -1,8 +1,5 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 
-/**
- * Prefix that marks an allowFrom entry as an access-group reference instead of a sender id.
- */
 export const ACCESS_GROUP_ALLOW_FROM_PREFIX = "accessGroup:";
 
 export function parseAccessGroupAllowFromEntry(entry: string): string | null {
@@ -14,9 +11,6 @@ export function parseAccessGroupAllowFromEntry(entry: string): string | null {
   return name.length > 0 ? name : null;
 }
 
-/**
- * Merges configured DM allowFrom entries with pairing-store sender ids when policy allows it.
- */
 export function mergeDmAllowFromSources(params: {
   allowFrom?: Array<string | number>;
   storeAllowFrom?: Array<string | number>;
@@ -29,9 +23,6 @@ export function mergeDmAllowFromSources(params: {
   return normalizeStringEntries([...(params.allowFrom ?? []), ...storeEntries]);
 }
 
-/**
- * Resolves the allowFrom entries used for group chats, optionally falling back to DM policy.
- */
 export function resolveGroupAllowFromSources(params: {
   allowFrom?: Array<string | number>;
   groupAllowFrom?: Array<string | number>;
@@ -49,9 +40,6 @@ export function resolveGroupAllowFromSources(params: {
   return normalizeStringEntries(scoped);
 }
 
-/**
- * Returns the first value that is present, preserving falsy values such as false, 0, and "".
- */
 export function firstDefined<T>(...values: Array<T | undefined>): T | undefined {
   return values.find((value) => value !== undefined);
 }
@@ -67,7 +55,6 @@ export function isSenderIdAllowed(
   if (allow.hasWildcard) {
     return true;
   }
-  // A non-empty allowlist without wildcard needs a concrete sender id match.
   if (!senderId) {
     return false;
   }

@@ -59,7 +59,7 @@ import { listRunningSessions, waitForExecScope } from "../agents/bash-process-re
 import { runExecProcess } from "../agents/bash-tools.exec-runtime.js";
 import { hasModelFallbackStop } from "../agents/failover-error.js";
 import { prepareCoreToolPolicy } from "../agents/prepared-tool-surface.js";
-import * as agentSessionSdk from "../agents/sessions/sdk.js";
+import { AgentSession } from "../agents/sessions/agent-session.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import { createToolSurfacePresentationForTest } from "../agents/tool-surface-plan.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -117,8 +117,6 @@ vi.mock("./browser-runtime.js", () => {
   return { createWorkerBrowserToolRuntime: browserRuntimeMocks.createWorkerBrowserToolRuntime };
 });
 
-// Compile the real lazy runtimes during collection, not inside the first turn.
-// Cold imports must not consume these integration cases' lifecycle deadlines.
 await Promise.all([import("./embedded-agent.runtime.js"), import("../agents/bash-tools.js")]);
 
 function waitForFast<T>(
@@ -198,6 +196,8 @@ type InferenceOutput = {
 const USAGE = createUsageFixture(2, 3, 5);
 
 type FakeGatewayOptions = WorkerExecFixtureOptions & {
+  onFirstTranscript?: (accept: () => void, reject: () => void) => void;
+  onTurnAdmission?: (reply: (outcome: "allow" | "block") => void) => void;
   admissionFailure?: "gateway-unavailable" | "invalid-credential" | "owner-epoch-mismatch";
   execApprovals?: Parameters<typeof saveExecApprovals>[0];
   inferencePlans?: InferencePlan[];
@@ -259,6 +259,15 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   readonly computerRequests: WorkerComputerParams[] = [];
   readonly applicationOrder: string[] = [];
 
+  sendTurnSteer(
+    event: "worker.turn.steer" | "worker.turn.steer.withdraw",
+    payload: { runEpoch: number; runId: string; steerIdentity: string; text?: string },
+  ): void {
+    for (const client of this.clients) {
+      this.send(client, { type: "event", event, payload });
+    }
+  }
+
   get messages() {
     return this.acceptedTranscriptRequests.flatMap((request) => request.messages);
   }
@@ -279,7 +288,6 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   }
 
   async start(): Promise<void> {
-    // Leave room for the isolated test temp root within macOS Unix socket limits.
     this.rootDir = await mkdtemp(path.join(tmpdir(), "oc-wg-"));
     this.socketPath = path.join(this.rootDir, "gateway.sock");
     const listening = once(this.webSocketServer, "listening");
@@ -343,11 +351,30 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
         this.turnAdmissionRequests.push(structuredClone(parsed.params));
         this.applicationOrder.push("admission");
         const lastTranscript = this.acceptedTranscriptRequests.at(-1);
-        // This fixture starts with admitted input; only worker output advances its leaf.
-        this.reply(socket, parsed.id, {
-          outcome: "allow",
-          baseLeafId: lastTranscript ? `leaf-${lastTranscript.seq}` : "leaf-base",
-        });
+        const reply = (outcome: "allow" | "block") =>
+          this.reply(
+            socket,
+            parsed.id,
+            outcome === "block"
+              ? { outcome }
+              : {
+                  outcome,
+                  baseLeafId: lastTranscript ? `leaf-${lastTranscript.seq}` : "leaf-base",
+                },
+          );
+        if (this.options.onTurnAdmission) {
+          this.options.onTurnAdmission(reply);
+        } else {
+          reply("allow");
+        }
+        return;
+      }
+      if (parsed.method === "worker.turn.steer.receipt" && isRecord(parsed.params)) {
+        this.methods.push(parsed.method);
+        this.applicationOrder.push(
+          `receipt:${String(parsed.params.steerIdentity)}:${String(parsed.params.state)}`,
+        );
+        this.reply(socket, parsed.id, { recorded: true });
         return;
       }
       if (this.handleExecApproval(parsed, (id, payload) => this.reply(socket, id, payload))) {
@@ -475,7 +502,6 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
     this.methods.push("worker.gatewayTool.invoke");
     this.gatewayToolRequests.push(structuredClone(request));
     if (this.gatewayToolRequests.length <= (this.options.dropSessionToolResponses ?? 0)) {
-      // Lose the response after recording its request, without a heartbeat race.
       socket.terminate();
       return;
     }
@@ -501,14 +527,42 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       this.droppedTranscript = true;
       return;
     }
-    this.acceptedTranscriptRequests.push(structuredClone(frame.params));
-    this.applicationOrder.push(`transcript:${frame.params.seq}`);
-    this.reply(socket, frame.id, {
-      entryIds: frame.params.messages.map(
-        (_message, index) => `entry-${frame.params.seq}-${index}`,
-      ),
-      newLeafId: `leaf-${frame.params.seq}`,
-    });
+    let settled = false;
+    const accept = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      this.acceptedTranscriptRequests.push(structuredClone(frame.params));
+      this.applicationOrder.push(`transcript:${frame.params.seq}`);
+      this.reply(socket, frame.id, {
+        entryIds: frame.params.messages.map(
+          (_message, index) => `entry-${frame.params.seq}-${index}`,
+        ),
+        newLeafId: `leaf-${frame.params.seq}`,
+      });
+    };
+    if (this.transcriptRequests.length === 1 && this.options.onFirstTranscript) {
+      this.options.onFirstTranscript(accept, () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this.send(socket, {
+          type: "res",
+          id: frame.id,
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            retryable: false,
+            message: "Worker transcript commit failed; check Gateway logs.",
+            details: { reason: "gateway-unavailable" },
+          },
+        });
+      });
+    } else {
+      accept();
+    }
   }
 
   private handleLiveEvent(socket: WebSocket, frame: WorkerLiveEventRequestFrame): void {
@@ -626,7 +680,6 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
     chunkCount = 1_100,
     terminal: "done" | "error" = "done",
   ): void {
-    // Keep each chunk 40 bytes without triggering repetitive-output protection.
     const chunks = Array.from({ length: chunkCount }, (_, i) => sha256(String(i)).slice(0, 40));
     this.sendTurn(
       output,
@@ -900,6 +953,155 @@ it("settles a real image above 64 KiB through input and a tool result", async ()
 
 registerWorkerPromptTests({ setup, modelRef: MODEL_REF });
 
+it.for(["allow", "block"] as const)(
+  "overlaps tool preparation with admission but waits for %s before inference",
+  async (outcome, context) => {
+    const admission = createDeferred<(outcome: "allow" | "block") => void>();
+    const browserStarted = createDeferred();
+    const browserReady = createDeferred();
+    const { gateway, launch } = await setup({ onTurnAdmission: admission.resolve });
+    launch.assignment.browser = {
+      cdpUrl: "http://127.0.0.1:9222",
+      launcherPath: "/synthetic/browser",
+    };
+    launch.assignment.toolAuthority.allowedToolNames.push("browser");
+    const dispose = vi.fn(async () => {});
+    const controller = new AbortController();
+    browserRuntimeMocks.createWorkerBrowserToolRuntime.mockImplementationOnce(async () => {
+      browserStarted.resolve();
+      await browserReady.promise;
+      return {
+        tool: {
+          name: "browser",
+          label: "Browser",
+          description: "Fixture browser",
+          parameters: Type.Object({}),
+          execute: async () => ({ content: [] }),
+        },
+        dispose,
+      };
+    });
+    const running = runWorkerDescriptor(launch, { signal: controller.signal });
+    let reply: ((outcome: "allow" | "block") => void) | undefined;
+    try {
+      await withinTest(browserStarted.promise, context.signal);
+      reply = await withinTest(admission.promise, context.signal);
+      expect(gateway.inferenceRequests).toEqual([]);
+      expect(gateway.transcriptRequests).toEqual([]);
+      expect(gateway.liveEventRequests).toEqual([]);
+      browserReady.resolve();
+      reply(outcome);
+      expect(await running).toMatchObject({ status: "completed" });
+      expect(gateway.inferenceRequests).toHaveLength(outcome === "allow" ? 1 : 0);
+      expect(dispose).toHaveBeenCalledOnce();
+      if (outcome === "allow") {
+        expect(
+          gateway.inferenceRequests[0]?.context.tools?.some((tool) => tool.name === "browser"),
+        ).toBe(true);
+      } else {
+        expect(gateway.transcriptRequests).toEqual([]);
+      }
+    } finally {
+      browserReady.resolve();
+      reply?.(outcome);
+      controller.abort();
+      await running.catch(() => {});
+    }
+  },
+);
+
+it("settles steering held by a blocked turn before its terminal", async (context) => {
+  const admission = createDeferred<(outcome: "allow" | "block") => void>();
+  const { gateway, launch } = await setup({ onTurnAdmission: admission.resolve });
+  const running = runWorkerDescriptor(launch);
+  const reply = await withinTest(admission.promise, context.signal);
+  const target = { runEpoch: launch.admission.ownerEpoch, runId: launch.assignment.runId };
+  gateway.sendTurnSteer("worker.turn.steer", { ...target, steerIdentity: "held", text: "held" });
+  gateway.sendTurnSteer("worker.turn.steer", {
+    ...target,
+    steerIdentity: "cancelled",
+    text: "cancelled",
+  });
+  gateway.sendTurnSteer("worker.turn.steer.withdraw", { ...target, steerIdentity: "cancelled" });
+  await waitForFast(() =>
+    expect(gateway.applicationOrder).toContain("receipt:cancelled:withdrawn"),
+  );
+  expect(gateway.applicationOrder.filter((entry) => entry.startsWith("receipt:"))).toEqual([
+    "receipt:cancelled:withdrawn",
+  ]);
+  reply("block");
+
+  expect(await running).toMatchObject({ status: "completed" });
+  expect(gateway.inferenceRequests).toEqual([]);
+  const order = gateway.applicationOrder;
+  const terminal = order.findIndex(
+    (entry) => entry.startsWith("live:lifecycle:") && entry !== "live:lifecycle:start",
+  );
+  expect(terminal).toBeGreaterThan(-1);
+  expect(order.filter((entry) => entry.startsWith("receipt:"))).toEqual([
+    "receipt:cancelled:withdrawn",
+    "receipt:held:refused",
+  ]);
+  expect(order.indexOf("receipt:held:refused")).toBeLessThan(terminal);
+});
+
+it.for(["accepted", "failed"] as const)(
+  "pipelines initial input before its ACK (%s commit)",
+  async (outcome, context) => {
+    const firstCommit = createDeferred<{ accept: () => void; reject: () => void }>();
+    const { gateway, launch } = await setup({
+      inferencePlans: [outcome === "failed" ? "hold" : "text"],
+      onFirstTranscript: (accept, reject) => firstCommit.resolve({ accept, reject }),
+    });
+    launch.assignment.runtimeContext = [{ kind: "conversation-data", text: "fixture context" }];
+    let completed = false;
+    const running = runWorkerDescriptor(launch).then(
+      (value) => {
+        completed = true;
+        return { kind: "completed", value };
+      },
+      (error: unknown) => {
+        completed = true;
+        return { kind: "failed", error };
+      },
+    );
+    const commit = await withinTest(firstCommit.promise, context.signal);
+    try {
+      await withinTest(gateway.waitForInferenceStart(), context.signal);
+      expect(completed).toBe(false);
+      expect(gateway.transcriptRequests).toHaveLength(1);
+      expect(gateway.transcriptRequests[0]?.messages.map((message) => message.role)).toEqual([
+        "user",
+        "custom",
+      ]);
+      commit[outcome === "accepted" ? "accept" : "reject"]();
+      const result = await running;
+      expect(gateway.inferenceRequests).toHaveLength(1);
+      if (outcome === "failed") {
+        expect(result).toMatchObject({
+          kind: "failed",
+          error: { message: "Worker transcript commit failed; check Gateway logs." },
+        });
+        expect(
+          gateway.methods.filter((method) => method === "worker.inference.cancel"),
+        ).toHaveLength(1);
+        expect(gateway.acceptedTranscriptRequests).toEqual([]);
+        expect(gateway.transcriptRequests).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({ kind: "completed", value: { status: "completed" } });
+        expect(gateway.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+        expect(gateway.liveEventRequests.at(-1)?.event).toMatchObject({
+          kind: "lifecycle",
+          payload: { phase: "finishing" },
+        });
+      }
+    } finally {
+      commit[outcome === "accepted" ? "accept" : "reject"]();
+      await running;
+    }
+  },
+);
+
 registerWorkerGatewayToolAvailabilityTests({ setup });
 
 it("settles Browser, computer, and transcript owners concurrently before finishing", async () => {
@@ -975,11 +1177,11 @@ it.each(["error", "setup"] as const)(
     });
     launch.assignment.toolAuthority.allowedToolNames = ["browser"];
     launch.assignment.browser = { ...BROWSER };
-    const createSession =
+    const setupFailure =
       outcome === "setup"
-        ? vi
-            .spyOn(agentSessionSdk, "createAgentSession")
-            .mockRejectedValueOnce(new Error("fixture setup failed"))
+        ? vi.spyOn(AgentSession.prototype, "replaceCustomTools").mockImplementationOnce(() => {
+            throw new Error("fixture setup failed");
+          })
         : undefined;
     browserRuntimeMocks.dispose.mockRejectedValueOnce(new Error("fixture browser cleanup failed"));
     try {
@@ -1003,7 +1205,7 @@ it.each(["error", "setup"] as const)(
       }
       expect(browserRuntimeMocks.dispose).toHaveBeenCalledOnce();
     } finally {
-      createSession?.mockRestore();
+      setupFailure?.mockRestore();
     }
   },
 );
@@ -1165,8 +1367,6 @@ it.each(["initial admission", "running turn"] as const)(
     tempDirs.push(workspaceDir);
     const launch = descriptor(path.join(workspaceDir, "gateway.sock"), workspaceDir);
     const connection = createWorkerConnectionForTest(launch);
-    // Production formats the last failure into the deadline message
-    // (WorkerConnection.failAdmissionDeadline); model that here.
     const deadline = new WorkerAdmissionDeadlineExceededError(
       "no admission after 3 attempts to gateway.sock: connect ECONNREFUSED",
     );
@@ -1384,7 +1584,6 @@ it("executes coding tools locally without reading the preexisting auth profile",
   ).toBe(true);
 });
 
-// The probe uses a POSIX shell; Windows launches exec through PowerShell.
 it.skipIf(process.platform === "win32")(
   "binds the turn GitHub identity and checkout to real exec without publishing its token",
   async () => {
@@ -1460,7 +1659,6 @@ it.skipIf(process.platform === "win32")(
           .map((line) => line.slice("command\t".length)),
       ).toEqual(["", "!gh auth git-credential"]);
       const helpers = output.split("helpers-start\n")[1]?.split("\nhelpers-end")[0]?.split("\n");
-      // Git lists inherited helpers too; an empty value resets the effective helper list.
       expect(helpers?.slice(helpers.lastIndexOf(""))).toEqual(["", "!gh auth git-credential"]);
       expect((await stat(profileDir)).mode & 0o777).toBe(0o700);
       const hostsPath = path.join(profileDir, "hosts.yml");
@@ -1517,7 +1715,6 @@ it.skipIf(process.platform === "win32")(
         result: { status: "completed" },
         retainWorker: true,
       });
-      // A receipt can arrive after the exec settles; its durable file is written first.
       await withinTest(
         Promise.race([receipts.waitFor(profilePath, "ready"), waitForExecScope(scopeKey)]),
         signal,
@@ -1553,7 +1750,6 @@ it.skipIf(process.platform === "win32")(
       expect(hosts).not.toContain("worker-a");
       expect(hosts).not.toContain(launch.assignment.github.token);
       await writeFile(path.join(workspaceDir, "retained-marker"), "read");
-      // idle-ready follows exec settlement and both profile disposals, including the shell's mv.
       expect(
         await withinTest(
           awaitGateBeforeSettlement(

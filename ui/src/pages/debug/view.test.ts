@@ -43,13 +43,14 @@ function mountPage(
   responses: Record<string, () => unknown> = {},
   phase: ApplicationGatewaySnapshot["phase"] = "connected",
   events: readonly EventLogEntry[] = [],
+  scopes?: readonly string[],
 ) {
   let marker = "initial";
   const request = vi.fn(
     async (method: string, _params?: unknown, _options?: { signal?: AbortSignal }) =>
       responses[method] ? responses[method]() : diagnosticResponse(method, marker),
   );
-  const initial = createDebugApplicationContext(request, phase);
+  const initial = createDebugApplicationContext(request, phase, scopes);
   const source = gatewaySource(initial);
   Object.assign(source.gateway, { eventLog: events });
   const selection = createAgentSelectionCapability(
@@ -123,6 +124,17 @@ it("names the page with a level-one heading", async () => {
   const h = mountPage();
   await h.ready();
   expect(getQueriesForElement(h.page).getByRole("heading", { level: 1 }).textContent).toBe("Debug");
+});
+
+it("shows the read-access denial without diagnostics calls", async () => {
+  vi.useFakeTimers();
+  const h = mountPage({}, "connected", [], ["operator.sessions.read"]);
+  await tick(3_000);
+  await tick();
+  expect(h.alert()?.textContent).toContain(
+    "This connection doesn’t have read access to Gateway diagnostics. Ask the person who manages your access to grant it.",
+  );
+  expect(h.request).not.toHaveBeenCalled();
 });
 
 it("tolerates out-of-range event timestamps", async () => {
@@ -328,17 +340,43 @@ it.each(["reconnecting", "offline"] as const)("disables refresh while %s", async
   }
 });
 
-it.each(["response", "error"])("ignores an older manual RPC %s", async (outcome) => {
+it("admits only one manual RPC before the disabled button renders", async () => {
+  const pending = hold({ result: "manual response" });
+  const h = mountPage({ "manual.latest": () => pending.promise });
+  await h.ready();
+  const select = h.page.querySelector<HTMLSelectElement>('select[aria-label="Method"]')!;
+  select.value = "manual.latest";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+  const button = h.page.querySelector<HTMLButtonElement>("button.primary")!;
+  button.click();
+  button.click();
+  expect(h.request.mock.calls.filter(([method]) => method === "manual.latest")).toHaveLength(1);
+  flush();
+  expect(button.disabled).toBe(true);
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect(normalizedText(button)).toBe("Call");
+  pending.resolve({ result: "manual response" });
+  await waitForSolid(() =>
+    expect(h.snapshot("manual.latest: OK")).toEqual({ result: "manual response" }),
+  );
+  expect(button.disabled).toBe(false);
+  expect(button.getAttribute("aria-busy")).toBe("false");
+});
+
+it.each(["response", "error"])("ignores a pre-reconnect manual RPC %s", async (outcome) => {
   const older = hold<unknown>({});
+  const current = hold({ result: "latest response" });
   const h = mountPage({
     "manual.first": () => older.promise,
-    "manual.latest": () => ({ result: "latest response" }),
+    "manual.latest": () => current.promise,
   });
   await h.ready();
   h.call("manual.first");
   const olderRequest = h.request.mock.results.at(-1)!.value;
+  h.source.publish({ ...h.source.gateway.snapshot, phase: "reconnecting" });
+  h.source.publish({ ...h.source.gateway.snapshot, phase: "connected" });
   h.call();
-  await waitForSolid(() => expect(h.page.textContent).toContain("latest response"));
   if (outcome === "error") {
     older.reject(new Error("stale manual failure"));
   } else {
@@ -346,9 +384,11 @@ it.each(["response", "error"])("ignores an older manual RPC %s", async (outcome)
   }
   await olderRequest.catch(() => undefined);
   flush();
-  expect(h.page.textContent).toContain("latest response");
+  expect(h.page.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
   expect(h.page.textContent).not.toContain("stale response");
   expect(h.query('[role="alert"]')).toBeNull();
+  current.resolve({ result: "latest response" });
+  await waitForSolid(() => expect(h.page.textContent).toContain("latest response"));
 });
 
 it.each(["success", "error"] as const)(

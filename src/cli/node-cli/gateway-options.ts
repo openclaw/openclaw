@@ -1,6 +1,6 @@
+import { parseCanonicalIpAddress } from "@openclaw/net-policy/ip";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { requireTlsFingerprint } from "../../../packages/gateway-client/src/client-address-utils.js";
-import { formatHostForUrl } from "../../infra/net/hostname.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
 import type { NodeHostConfig, NodeHostGatewayConfig } from "../../node-host/config.js";
 import {
@@ -10,6 +10,10 @@ import {
 import { decodePairingSetupCode } from "../../pairing/setup-code.js";
 
 type NodePairGatewayOptions = ReturnType<typeof resolveNodePairGatewayPayload>;
+
+function gatewayHostForComparison(host: string): string {
+  return host.includes(":") ? (parseCanonicalIpAddress(host)?.toString() ?? host) : host;
+}
 
 function gatewayConfigFromUrl(
   url: string,
@@ -33,7 +37,6 @@ export function resolveNodePairGatewayOptions(
   return resolveNodePairGatewayPayload(decodePairingSetupCode(input, options));
 }
 
-/** Project a validated pairing payload into the canonical node-host candidate list. */
 export function resolveNodePairGatewayPayload(payload: ReturnType<typeof decodePairingSetupCode>) {
   const candidates = (payload.urls ?? [payload.url]).map((url) =>
     gatewayConfigFromUrl(url, url === payload.url ? payload.tlsFingerprint : undefined),
@@ -71,10 +74,9 @@ export function resolveNodeGatewayOptions(
   const host = normalizeOptionalString(options.host) || baselineHost;
   const port = options.port === undefined ? baselinePort : parseTcpPort(options.port);
   const endpointChanged =
-    formatHostForUrl(host) !== formatHostForUrl(baselineHost) ||
+    gatewayHostForComparison(host) !== gatewayHostForComparison(baselineHost) ||
     (port !== null && port !== baselinePort);
   const baselineTlsFingerprint = pair?.tlsFingerprint ?? savedGateway?.tlsFingerprint;
-  // Empty CLI values must not discard the saved endpoint's certificate pin.
   const selectedTlsFingerprint =
     options.tls === false
       ? undefined

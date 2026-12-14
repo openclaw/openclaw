@@ -83,7 +83,6 @@ describe("configured transcript source provenance", () => {
           next.transcripts.autoStart.map(({ sessionId }) => ({ sessionId, state: "armed" })),
         );
         expect(start).toHaveBeenCalledTimes(3);
-        // An admitted retry keeps its existing capture title even after a future-title edit.
         expect(start.mock.calls.at(-1)![0].session.title).toBe("Original waiting");
         const status = await readTranscriptLibraryStatus(f.store, next);
         for (const configured of status.configuredSources) {
@@ -357,7 +356,6 @@ describe("configured transcript source provenance", () => {
 
   it("rejects a duplicate fixed ID after its first capture ends without changing saved notes", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
-    // Crossing midnight lets an accidental second capture create a distinct archive row.
     vi.setSystemTime(new Date("2026-09-05T23:59:58.000Z"));
     const entry = { ...room, sessionId: "daily" };
     const delayedId = "delayed-voice";
@@ -811,7 +809,6 @@ it.each(["same date", "next date"] as const)(
       const saved = await f.store.readSession(selector);
       f.ctx.logger.warn.mockClear();
       const write = vi.spyOn(TranscriptsStore.prototype, "writeSession");
-      // A new admission has a new tuple even on the same date.
       vi.setSystemTime(startedAt + 60_000 + (date === "next date" ? 86_400_000 : 0));
       await service.start().settled;
       if (date === "same date") {

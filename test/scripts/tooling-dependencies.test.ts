@@ -2,6 +2,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   copyFileSync,
+  chmodSync,
+  cpSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -9,7 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -65,6 +67,55 @@ it.each([
   expect(result, result.stderr).toMatchObject({ status: 0, stdout: "qualified bootstrap OK\n" });
   expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
 });
+
+it.skipIf(process.platform === "win32")(
+  "replaces a stale shared donor without changing the old install",
+  () => {
+    const root = tempDirs.make("openclaw-tooling-refresh-");
+    const fixture = createToolingDependencyFixture(root);
+    copyFileSync(
+      "scripts/lib/pnpm-lockfile-documents.mjs",
+      join(fixture.checkout, "scripts/lib/pnpm-lockfile-documents.mjs"),
+    );
+    const lock = "lockfileVersion: '9.0'\n";
+    mkdirSync(join(fixture.tooling, "node_modules/.pnpm"));
+    writeFileSync(join(fixture.tooling, "node_modules/.pnpm/lock.yaml"), lock);
+    const modules = join(root, "matching-modules");
+    cpSync(join(fixture.tooling, "node_modules"), modules, { recursive: true });
+    fixture.writePackage("tsx", staleSource, "0.0.0-stale");
+    writeFileSync(
+      join(fixture.tooling, "node_modules/.pnpm/lock.yaml"),
+      "lockfileVersion: '6.0'\n",
+    );
+    writeFileSync(join(fixture.checkout, "pnpm-lock.yaml"), lock);
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", fixture.checkout, ...args], { encoding: "utf8" }).trim();
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    git("add", ".");
+    git("commit", "-qm", "fixture");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("config", "openclaw.pr.toolingRoot", fixture.tooling);
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const pnpm = join(bin, "pnpm");
+    writeFileSync(
+      pnpm,
+      `#!${process.execPath}
+require("node:fs").cpSync(${JSON.stringify(modules)}, "node_modules", {recursive:true});
+`,
+    );
+    chmodSync(pnpm, 0o755);
+    delete fixture.env.OPENCLAW_PR_TOOLING_ROOT;
+    fixture.env.PATH = bin + delimiter + process.env.PATH;
+    expectRun(fixture, 0, "qualified bootstrap OK\n");
+    const replacement = git("config", "--get", "openclaw.pr.toolingRoot");
+    expect(replacement).not.toBe(fixture.tooling);
+    expect(readFileSync(join(fixture.tooling, "node_modules/.pnpm/lock.yaml"), "utf8")).toBe(
+      "lockfileVersion: '6.0'\n",
+    );
+  },
+);
 
 function createWorkspaceFixture(root: string, mode: "import" | "require" = "import") {
   const fixture = createToolingDependencyFixture(root);

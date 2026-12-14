@@ -20,7 +20,6 @@ export type ChatSessionAbortParams = {
   agentId?: string;
   sessionId?: string;
   runId?: string;
-  /** Supplied only by narrow admission, from its original materialized target. */
   requiredSessionId?: string;
   session?: ChatAbortSessionSnapshot;
   defaultAgentId?: string;
@@ -31,20 +30,13 @@ export type ChatSessionAbortParams = {
   controllerTargets?: readonly SessionTarget[];
   requester: ChatAbortRequester;
   assertCurrent?: () => void;
-  /**
-   * Explicit user Stop: announce the stopped runs through `notifySessionRunStopped`, and
-   * cancel each stopped run's descendants when no whole-session cascade runs.
-   */
   announceRunStopped?: true;
   preserveSideRuns?: boolean;
   cascadeDescendants?: true;
-  /** Current session lifecycle owner; reporting only, never descendant selection. */
+  keepQueued?: true;
   yieldedRequesterRunId?: string;
-  /** Exact lifecycle owners may include hidden and side runs for this one session. */
   includeProtectedRuns?: boolean;
-  /** Captures exact registrations before cancellation can remove them. */
   onControllerTargets?: (targets: Array<{ runId: string; entry: RpcSourceRef }>) => void;
-  /** Runs after authorized synchronous abort, before terminal/partial persistence can yield. */
   onCancellationStarted?: () => void;
 };
 
@@ -57,12 +49,12 @@ export type ChatSessionAbortResult = {
 };
 
 export type ChatAbortLifecycle = {
-  /** Internal composition may advance only after this exact run was cancelled. */
   onExactRunAborted?: (runId: string) => void;
   onDescendantsCancelled?: (
     result: NonNullable<Awaited<ReturnType<typeof abortControlledSubagents>>>,
   ) => void;
   cascadeDescendants?: true;
+  keepQueued?: true;
   yieldedRequesterRunId?: string;
   hookContext?: SessionStopHookContext;
 };

@@ -1,6 +1,7 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createCronExecutionId } from "../../../../src/cron/run-id.js";
 import type { CronJob } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import type { CronState } from "../../lib/cron/types.ts";
@@ -11,9 +12,8 @@ export function resolveCronRouteData(search: string): {
   jobId: string | null;
   runId: string | null;
   settings?: true;
-  /** `?new` opens the create panel, as the sidebar's New automation does. */
+  clone?: true;
   create?: true;
-  /** `?activity` opens every automation's run history, as the sidebar's Activity does. */
   activity?: true;
 } {
   const params = new URLSearchParams(search);
@@ -21,6 +21,7 @@ export function resolveCronRouteData(search: string): {
   return {
     jobId,
     runId: jobId ? params.get("run")?.trim() || null : null,
+    ...(jobId && !params.has("run") && params.has("clone") ? { clone: true as const } : {}),
     ...(jobId && !params.has("run") && params.get("tab") === "settings"
       ? { settings: true as const }
       : {}),
@@ -29,7 +30,24 @@ export function resolveCronRouteData(search: string): {
   };
 }
 
-/** Keeps current selection intent separate from transport-owned reads and job data. */
+export function cronJobHistorySearch(jobId: string, runId?: string | null) {
+  return `?job=${encodeURIComponent(jobId)}${runId ? `&run=${encodeURIComponent(runId)}` : ""}`;
+}
+
+export function closeJobSettings(context: Pick<ApplicationContext, "replace">, state: CronState) {
+  if (!state.cronEditingJob) {
+    return;
+  }
+  const search = cronJobHistorySearch(state.cronEditingJob.id, state.cronRunsRunId);
+  const nav = window.navigation;
+  const previous = nav?.entries()[(nav.currentEntry?.index ?? 0) - 1];
+  if (previous?.sameDocument && previous.url === new URL(search, window.location.href).href) {
+    window.history.back();
+  } else {
+    context.replace("cron", { search });
+  }
+}
+
 export function createCronRouteSelection() {
   const selection: { target: ReturnType<typeof resolveCronRouteData> | null; requested: boolean } =
     { target: null, requested: false };
@@ -57,7 +75,6 @@ export function createCronRouteSelection() {
     selection.requested = true;
     const ownsSelection = () => isCurrent() && selection.target === target;
     try {
-      // A filtered inventory cannot resolve an exact link or a resumed selection.
       const job = await state.client.request<CronJob>("cron.get", { id: target.jobId });
       if (ownsSelection()) {
         apply(job, target.runId);
@@ -79,14 +96,12 @@ export function createCronRouteSelection() {
   return Object.assign(selection, { bind, resolve, select });
 }
 
-/** The run a failure banner reviews: the saved job's last run, when the job recorded one. */
 export function failedRunId(job: CronJob): string | null {
   return typeof job.state.lastRunAtMs === "number"
     ? createCronExecutionId(job.id, job.state.lastRunAtMs)
     : null;
 }
 
-/** Ordinary job links keep the prompt and history; an explicit settings link opens the editor. */
 export function resolveCronDetailTab(
   job: CronJob | null,
   target: ReturnType<typeof resolveCronRouteData> | null,

@@ -134,6 +134,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       configuredMcpDynamicSurface: attemptTools.configuredMcp !== undefined,
       configuredMcpOwnershipVersion: attemptTools.configuredMcpOwnershipVersion,
       nativeToolSurfaceEnabled,
+      directToolEndpoint: attemptTools.directToolEndpoint,
       nativeProviderWebSearchSupport,
       sandboxExecServerEnabled,
       sandbox,
@@ -150,7 +151,6 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       },
       spawnedBy: params.spawnedBy,
     });
-    // Keep cleanup and the active turn on the same state object.
     const state = Object.assign(preparingState, {
       client: startupResult.client,
       thread: startupResult.thread,
@@ -158,7 +158,6 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
     });
     state.runtimeArtifact = startupResult.runtimeArtifact;
     state.turnRoute = startupResult.turnRoute;
-    // Adopt cleanup ownership before any fallible validation of the started thread.
     state.sandboxExecEnvironment = startupResult.sandboxEnvironment;
     state.releaseSharedClientLease = startupResult.releaseSharedClientLease;
     state.restartContextEngineCodexThread = startupResult.restartContextEngineCodexThread;
@@ -174,8 +173,6 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
             timeoutMs: 2500,
           }),
       }).then(
-        // model/list does not expose truncation_policy. Listed models get a modest initial
-        // page; a missing model uses Codex's 10,000-byte fallback (0.172.0 models-manager/src/model_info.rs).
         ({ models }) =>
           models.some((row) => row.model === (thread.model ?? effectiveRuntimeModelId))
             ? 16_000
@@ -183,8 +180,6 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
         () => 10_000,
       ));
     prompt.adoptThreadBaseInstructions(state.thread);
-    // Capture native authority only after this exact client's managed-policy
-    // preflight succeeds; startup retries may have replaced the initial client.
     await attemptTools.captureCronCreatorToolAllowlist();
     pluginAppServer = startupResult.pluginAppServer;
     toolBridge.setRemoteWorkspaceFileReader?.(
@@ -251,7 +246,6 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       toolCount: flattenCodexDynamicToolFunctions(toolBridge.specs).length,
     });
     connection.mutable.pluginAppServer = pluginAppServer;
-    // Monitor setup still belongs to startup's resource cleanup boundary.
     await resources.registerNativeSubagentMonitor(state);
     return { ...resources, state };
   } catch (error) {

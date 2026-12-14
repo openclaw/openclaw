@@ -9,7 +9,7 @@ import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { z } from "zod";
 
-type NativeOptions = { signal?: AbortSignal; env?: NodeJS.ProcessEnv };
+type NativeOptions = { signal?: AbortSignal; env?: NodeJS.ProcessEnv; timeoutMs?: number };
 const SETUP_REQUIRED = "Run Apple Foundation Models setup again to build its native helper.";
 const infoSchema = z.object({
   available: z.boolean(),
@@ -101,15 +101,22 @@ export function createAppleFmNative(pluginRoot: string) {
     options: NativeOptions,
   ): Promise<unknown> {
     options.signal?.throwIfAborted();
+    const timeoutMs = args[0] === "info" ? 15_000 : (options.timeoutMs ?? 120_000);
     const result = await runCommandBuffered([command, ...args], {
       input,
       baseEnv: nativeEnvironment(options.env),
       signal: options.signal,
-      timeoutMs: args[0] === "info" ? 15_000 : 120_000,
+      timeoutMs,
       maxOutputBytes: { stdout: 2 * 1024 * 1024, stderr: 8 * 1024 },
       killProcessTree: true,
     });
     options.signal?.throwIfAborted();
+    if (result.termination === "timeout") {
+      const seconds = timeoutMs / 1_000;
+      throw new Error(
+        `Apple Foundation Models helper timed out and stopped after ${seconds} ${seconds === 1 ? "second" : "seconds"}.`,
+      );
+    }
     if (result.code !== 0 || result.termination !== "exit") {
       throw new Error(
         `Apple Foundation Models helper failed (${result.termination}, exit ${result.code ?? "none"}). ${result.stderr.toString("utf8").trim()}`,
@@ -132,8 +139,6 @@ export function createAppleFmNative(pluginRoot: string) {
     if (await helperExists(command)) {
       return infoSchema.parse(await invoke(command, ["info"], "", options));
     }
-    // First-time discovery runs a disposable helper off-process. It must not install
-    // anything in OpenClaw state before the user selects this model.
     const directory = await fs.mkdtemp(
       path.join(resolvePreferredOpenClawTmpDir(), "openclaw-apple-fm-probe-"),
     );
@@ -144,7 +149,6 @@ export function createAppleFmNative(pluginRoot: string) {
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     };
     try {
-      // Discovery only runs `info`; swiftc -O made cold setup detection several times slower.
       await compileHelper(temporary, probeOptions, "-Onone");
       return infoSchema.parse(await invoke(temporary, ["info"], "", probeOptions));
     } finally {
@@ -202,7 +206,6 @@ export function createAppleFmNative(pluginRoot: string) {
     }
   }
 
-  /** Setup and upgrade repair publish the helper matching the bundled source and host. */
   async function prepareAppleFm(options: NativeOptions = {}): Promise<AppleFmFacts> {
     options.signal?.throwIfAborted();
     if (!supportsNativeModel()) {

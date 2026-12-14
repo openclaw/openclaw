@@ -119,6 +119,7 @@ final class NativeToolSettingsInventory {
     var pendingID: String?
     var failure: String?
     var notice: String?
+    var isOffline = false
 }
 
 struct NativeInstalledPluginsReport: Decodable {

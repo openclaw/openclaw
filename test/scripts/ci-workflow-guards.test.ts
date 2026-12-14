@@ -33,6 +33,7 @@ import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescrip
 import { pnpmLockfileDocuments } from "../../scripts/lib/pnpm-lockfile-documents.mjs";
 import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
 import { resolveRunVitestSpawnEnv } from "../../scripts/lib/vitest-process-env.mts";
+import nativeProtocolInputs from "../../scripts/native-protocol-inputs.json" with { type: "json" };
 import { resolvePnpmRunner } from "../../scripts/pnpm-runner.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { awaitGateBeforeSettlement, withinTest } from "../helpers/promise.js";
@@ -80,6 +81,11 @@ import {
   writeExecutable,
 } from "./ci-workflow.test-support.js";
 import {
+  CONTROL_UI_LOCALE_REFRESH_WORKFLOW,
+  CREATE_GENERATED_PR_TOKENS_ACTION,
+  PUBLISH_GENERATED_PR_ACTION,
+  PUBLISH_GENERATED_PR_POLICY,
+  PUBLISHER_PREFLIGHT_FILES,
   runGeneratedPublisherReconcileThenPublish,
   runGeneratedPublisherScenario,
 } from "./generated-publisher.test-support.js";
@@ -101,11 +107,7 @@ const CREATE_GITHUB_APP_TOKEN_V3_3 =
   "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510";
 const OPENGREP_PR_DIFF_WORKFLOW = ".github/workflows/opengrep-precise.yml";
 const OPENGREP_FULL_WORKFLOW = ".github/workflows/opengrep-precise-full.yml";
-const CONTROL_UI_LOCALE_REFRESH_WORKFLOW = ".github/workflows/control-ui-locale-refresh.yml";
 const NATIVE_APP_LOCALE_REFRESH_WORKFLOW = ".github/workflows/native-app-locale-refresh.yml";
-const CREATE_GENERATED_PR_TOKENS_ACTION = ".github/actions/create-generated-pr-tokens/action.yml";
-const PUBLISH_GENERATED_PR_ACTION = ".github/actions/publish-generated-pr/action.yml";
-const PUBLISH_GENERATED_PR_POLICY = ".github/actions/publish-generated-pr/policy.py";
 const PINNED_GIT_OWNER = {
   name: "Prepare Git owner",
   uses: "openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef",
@@ -221,10 +223,6 @@ function readAndroidReleaseWorkflow() {
 
 function readWorkflowSanityWorkflow() {
   return readWorkflow(".github/workflows/workflow-sanity.yml");
-}
-
-function readRealBehaviorProofWorkflow() {
-  return readWorkflow(".github/workflows/real-behavior-proof.yml");
 }
 
 function readAndroidCompileSdk(relativePath: string): number {
@@ -776,18 +774,86 @@ AFTER_CD
       requiredWorkflowStep(steps, "Dispatch GitHub activity to ClawSweeper").run,
       "ClawSweeper GitHub activity dispatch",
     );
-    expect(activityRun).toMatch(
-      /push: \(if \$event_name == "push" then \{\s+before: \.before,\s+after: \.after,\s+ref: \.ref,\s+compare: \.compare,\s+head_commit: \.head_commit\.id\s+\} else null end\)/u,
-    );
-
     const exactReviewStep = requiredWorkflowStep(steps, "Dispatch exact ClawSweeper review");
     expect(exactReviewStep.env?.TARGET_BRANCH).toBe(
       "${{ github.event.repository.default_branch }}",
     );
-    expect(exactReviewStep.run).toContain('--arg target_branch "$TARGET_BRANCH"');
-    expect(exactReviewStep.run).toContain("target_branch:$target_branch");
-    expect(exactReviewStep.run).toContain('ingress_route:"target_dispatcher"');
-    expect(exactReviewStep.run).toContain("ingress_fingerprint:$ingress_fingerprint");
+    if (process.platform === "win32") {
+      return;
+    }
+
+    // Exercise the workflow's jq and Node code, capturing POST stdin instead of contacting GitHub.
+    const root = tempDirs.make("clawsweeper-dispatch-");
+    symlinkSync(process.execPath, path.join(root, "node"));
+    symlinkSync(
+      execFileSync("/bin/bash", ["-c", "command -v jq"], { encoding: "utf8" }).trim(),
+      path.join(root, "jq"),
+    );
+    writeFileSync(
+      path.join(root, "github-api-backoff.sh"),
+      'gh_api_with_retry() { [[ "$*" == "repos/openclaw/clawsweeper/dispatches --method POST --input -" ]] || exit 1; jq -c . >> payload.json; }',
+    );
+    function dispatch(run: string, event: object, env: Record<string, string>): unknown {
+      writeFileSync(path.join(root, "payload.json"), "");
+      writeFileSync(path.join(root, "event.json"), JSON.stringify(event));
+      execFileSync("/bin/bash", ["-e", "-c", run], {
+        cwd: root,
+        timeout: 5000,
+        env: {
+          PATH: root,
+          RUNNER_TEMP: root,
+          GITHUB_EVENT_PATH: "event.json",
+          GH_TOKEN: "fixture",
+          TARGET_REPO: "example/repo",
+          ...env,
+        },
+      });
+      return JSON.parse(readFileSync(path.join(root, "payload.json"), "utf8"));
+    }
+    const push = {
+      before: "old",
+      after: "new",
+      ref: "refs/heads/main",
+      compare: "comparison",
+      head_commit: { id: "head" },
+    };
+    expect(
+      dispatch(activityRun, push, { SOURCE_EVENT: "push", SOURCE_ACTION: "", ACTOR: "sender" }),
+    ).toMatchObject({
+      event_type: "github_activity",
+      client_payload: { activity: { push: { ...push, head_commit: "head" } } },
+    });
+    expect(
+      dispatch(
+        activityRun,
+        { issue: { number: 42, updated_at: "today" } },
+        {
+          SOURCE_EVENT: "issues",
+          SOURCE_ACTION: "opened",
+          ACTOR: "sender",
+        },
+      ),
+    ).not.toHaveProperty("client_payload.activity.push");
+    const review = dispatch(
+      expectDefined(exactReviewStep.run, "exact review"),
+      { pull_request: { head: { sha: "a".repeat(40) }, updated_at: "2026-01-01T00:00:00Z" } },
+      {
+        TARGET_BRANCH: "trunk",
+        ITEM_NUMBER: "42",
+        ITEM_KIND: "pull_request",
+        SOURCE_EVENT: "pull_request_target",
+        SOURCE_ACTION: "opened",
+        SUPERSEDES_IN_PROGRESS: "false",
+      },
+    );
+    expect(review).toMatchObject({
+      event_type: "clawsweeper_item",
+      client_payload: {
+        target_branch: "trunk",
+        ingress_route: "target_dispatcher",
+        ingress_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      },
+    });
   });
 
   it.each([
@@ -1294,15 +1360,24 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "disarms a stale generated PR before locale matrix work",
-    () => {
+  it.skipIf(process.platform === "win32").each([
+    [CONTROL_UI_LOCALE_REFRESH_WORKFLOW, "ui/src/i18n/locales/en.ts"],
+    [NATIVE_APP_LOCALE_REFRESH_WORKFLOW, "apps/android/app/src/main/res/values/strings.xml"],
+  ])(
+    "disarms a stale PR from the sparse checkout in %s without fetching locale inputs",
+    (workflow, updateSource) => {
+      const steps: WorkflowStep[] = readWorkflow(workflow).jobs["publisher-preflight"].steps;
+      const publisher = steps.find(
+        (step) => step.uses === "./.github/actions/publish-generated-pr",
+      );
       const result = runGeneratedPublisherScenario(null, {
         autoMerge: true,
         existingAutoMergeMethod: "SQUASH",
         existingPr: true,
+        invalidationPaths: String(publisher?.with?.["invalidation-paths"]),
         mode: "reconcile-stale",
-        updateSource: true,
+        preflightWorkflow: workflow,
+        updateSource,
       });
 
       expect(result.branchHead).toBe(result.initialBranch);
@@ -1789,13 +1864,54 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     }
   });
 
-  it("runs real behavior proof from the trusted workflow revision", () => {
-    const workflow = readRealBehaviorProofWorkflow();
-    const checkout = workflow.jobs["real-behavior-proof"].steps.find(
-      (step: WorkflowStep) => step.uses === CHECKOUT_V6,
-    );
-
-    expect(checkout.with.ref).toBe("${{ github.workflow_sha }}");
+  it.each([
+    [
+      "auto-response",
+      "auto-response",
+      "scripts/github/barnacle-auto-response.mjs",
+      "${{ github.sha }}",
+      6,
+    ],
+    [
+      "real-behavior-proof",
+      "real-behavior-proof",
+      "scripts/github/real-behavior-proof-check.mjs",
+      "${{ github.workflow_sha }}",
+      5,
+    ],
+    ["pr-ci-sweeper", "sweep", "scripts/github/pr-ci-sweeper.mjs", "${{ github.sha }}", 1],
+    ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.py", undefined, 1],
+  ] as const)("loads %s / %s from its sparse trusted checkout", (name, job, entry, ref, count) => {
+    const steps: WorkflowStep[] = readWorkflow(`.github/workflows/${name}.yml`).jobs[job].steps;
+    const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
+    expect(inputs?.ref).toBe(ref);
+    expect(inputs).toMatchObject({
+      "fetch-depth": 1,
+      "persist-credentials": false,
+      "sparse-checkout-cone-mode": false,
+      filter: "blob:none",
+    });
+    const root = tempDirs.make("openclaw-pr-helper-");
+    const paths = String(inputs?.["sparse-checkout"]).trim().split("\n");
+    expect(paths).toHaveLength(count);
+    for (const pattern of paths) {
+      expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.(?:mjs|py)$/u);
+      const file = pattern.slice(1);
+      const target = path.join(root, file);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, readTrackedText(file));
+    }
+    if (entry.endsWith(".py")) {
+      execFileSync(
+        "python3",
+        ["-IB", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])", entry],
+        { cwd: root },
+      );
+    } else {
+      execFileSync(testNodeExecPath, ["--input-type=module", "-e", `await import("./${entry}")`], {
+        cwd: root,
+      });
+    }
   });
 
   it("keeps docs-change detection fail-safe and fixture-aware", () => {
@@ -4543,7 +4659,7 @@ server.listen(0, "127.0.0.1", () => {
   });
 
   it("retains fetch deadlines in other standalone workflows", () => {
-    const workflowPaths = [[".github/workflows/crabbox-hydrate.yml", "30s"]] as const;
+    const workflowPaths = [[".github/workflows/crabbox-hydrate.yml", "120s"]] as const;
 
     for (const [workflowPath, timeoutSeconds] of workflowPaths) {
       const workflow = readFileSync(workflowPath, "utf8");
@@ -4562,6 +4678,109 @@ server.listen(0, "127.0.0.1", () => {
         workflowPath,
       ).toBe(true);
     }
+  });
+
+  it("limits validation and locale preflight checkouts to the files and history they need", () => {
+    const validator = ".github/actions/mantis-validate-trusted-ref/action.yml";
+    const cases = [
+      ["control-ui-locale-refresh", "publisher-preflight", PUBLISHER_PREFLIGHT_FILES, 1],
+      ["native-app-locale-refresh", "publisher-preflight", PUBLISHER_PREFLIGHT_FILES, 1],
+      ["mantis-discord-smoke", "validate_selected_ref", []],
+      ["mantis-discord-status-reactions", "validate_refs", [validator]],
+      ["mantis-discord-thread-attachment", "validate_candidate", [validator]],
+      ["mantis-slack-desktop-smoke", "validate_ref", [validator]],
+      [
+        "mantis-telegram-bot-e2e-proof",
+        "admit_request",
+        [validator, "scripts/mantis/request-workflow-admission.mjs"],
+      ],
+      ["mantis-web-ui-chat-proof", "validate_candidate", [validator]],
+      ["qa-live-transports-convex", "validate_selected_ref", []],
+      ["qa-profile-evidence", "validate_selected_ref", []],
+    ] as const;
+    for (const [name, job, files, depth = 0] of cases) {
+      const workflow = readWorkflow(`.github/workflows/${name}.yml`);
+      const steps: WorkflowStep[] = workflow.jobs[job].steps;
+      const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
+      expect(inputs, name).toMatchObject({
+        "fetch-depth": depth,
+        "persist-credentials": false,
+        "sparse-checkout": expect.stringMatching(/\S/u),
+        "sparse-checkout-cone-mode": false,
+        filter: depth === 0 ? "tree:0" : "blob:none",
+      });
+      const patterns = String(inputs?.["sparse-checkout"]).trim().split("\n");
+      const matches = runGit(process.cwd(), [
+        "ls-files",
+        "--cached",
+        "--ignored",
+        ...patterns.map((pattern) => `--exclude=${pattern}`),
+      ]);
+      expect(matches, name).toBe(files.join("\n"));
+    }
+  });
+
+  it("keeps native locale worker inputs without fetching unrelated assets or translation memories", () => {
+    const { steps } = readWorkflow(NATIVE_APP_LOCALE_REFRESH_WORKFLOW).jobs.refresh;
+    const checkout = requiredWorkflowStep(steps, "Checkout");
+    expect(checkout).toMatchObject({
+      uses: CHECKOUT_V6,
+      with: {
+        ref: "${{ needs.resolve-base.outputs.sha }}",
+        "fetch-depth": 1,
+        filter: "blob:none",
+        "sparse-checkout-cone-mode": false,
+        "persist-credentials": false,
+        submodules: false,
+      },
+    });
+    const patterns = String(checkout.with?.["sparse-checkout"]).trim().split("\n");
+    const required = [
+      ".github/actions/setup-node-env",
+      ".github/actions/setup-pnpm-store-cache",
+      ".npmrc",
+      ".oxfmtrc.jsonc",
+      "**/package.json",
+      "pnpm-lock.yaml",
+      "pnpm-workspace.yaml",
+      // esbuild needs the inherited path aliases to resolve workspace source before dist exists.
+      "config/tsconfig",
+      ":(glob)src/**/tsconfig.json",
+      "ui/tsconfig.json",
+      "patches",
+      // Match the inventory scanner and the existing per-locale translation files.
+      "apps/*.json",
+      "apps/*.kt",
+      "apps/*.kts",
+      "apps/*.plist",
+      "apps/*.swift",
+      "apps/*.xml",
+      "packages",
+      "scripts",
+      ...nativeProtocolInputs.directories,
+      ...nativeProtocolInputs.files,
+      "src/state/*-schema.sql",
+      "ui/src/pages/chat/chat-transcript-metadata.ts",
+      ...collectRuntimeImportClosure(process.cwd(), [
+        "scripts/native-app-i18n.ts",
+        "scripts/control-ui-i18n.ts",
+      ]),
+    ];
+    const selected = runGit(process.cwd(), [
+      "ls-files",
+      "--cached",
+      "--ignored",
+      ...patterns.map((line) => `--exclude=${line}`),
+      "--",
+      ...required,
+      "*.tm.jsonl",
+      "apps/*.png",
+      "apps/*.ttf",
+      "apps/*.xcstrings",
+      "test/*.test.ts",
+      "docs/*.md",
+    ]);
+    expect(selected).toBe(runGit(process.cwd(), ["ls-files", "--", ...required]));
   });
 
   it("keeps shared Mantis reaction ownership stable", () => {
@@ -6010,7 +6229,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       if (task === "bundled-protocol") {
         expect(consumers.map(({ args }) => args)).toEqual(
           eventName === "pull_request"
-            ? [["protocol:check"]]
+            ? [["gateway:validators:check"], ["protocol:check"]]
             : [["test:bundled"], ["protocol:check"]],
         );
       } else if (task === "guards") {
@@ -7117,17 +7336,53 @@ function expectProcessExit<
   return result;
 }
 
+it.skipIf(process.platform === "win32")(
+  "reserves a fresh checkout for the publisher Git owner",
+  () => {
+    const steps: WorkflowStep[] = readWorkflow(PUBLISH_GENERATED_PR_ACTION).runs.steps;
+    const reserve = requiredWorkflowStep(steps, "Reserve Git owner directory");
+    const workspace = tempDirs.make("openclaw-publisher-owner-");
+    const run = () =>
+      runWorkflowShellScript(expectDefined(reserve.run, "owner reservation"), {
+        cwd: workspace,
+        env: { ...process.env, GITHUB_WORKSPACE: workspace },
+      });
+    expectProcessExit(run(), 0);
+    const existing = path.join(workspace, ".publisher-owner", "existing");
+    writeFileSync(existing, "keep");
+    expectProcessExit(run(), 1);
+    expect(readFileSync(existing, "utf8")).toBe("keep");
+  },
+);
+
 it("pins generated publisher and maturity owners before credentials and selected checkout", () => {
   const action = readWorkflow(PUBLISH_GENERATED_PR_ACTION);
-  expect(action.runs.steps.map(({ name }: WorkflowStep) => name)).toEqual([
-    "Prepare Git owner",
-    "Create generated PR tokens",
-    "Publish generated pull request",
+  expect(action.runs.steps).toEqual([
+    {
+      name: "Reserve Git owner directory",
+      shell: "bash",
+      run: expect.any(String),
+    },
+    {
+      name: "Checkout pinned Git owner",
+      uses: CHECKOUT_V6,
+      with: {
+        repository: "openclaw/openclaw",
+        ref: "8743f1bfafa41aebdb3a33a7137eaa6d70bd0eb7",
+        path: ".publisher-owner",
+        "fetch-depth": 1,
+        filter: "blob:none",
+        "sparse-checkout":
+          "/.github/actions/git-owner/action.yml\n/.github/actions/git-owner/owner.py\n",
+        "sparse-checkout-cone-mode": false,
+        "persist-credentials": false,
+        submodules: false,
+      },
+    },
+    { name: "Prepare Git owner", uses: "./.publisher-owner/.github/actions/git-owner" },
+    expect.objectContaining({ name: "Create generated PR tokens" }),
+    expect.objectContaining({ name: "Publish generated pull request" }),
   ]);
-  expect(action.runs.steps[0]).toEqual({
-    ...PINNED_GIT_OWNER,
-    uses: "openclaw/openclaw/.github/actions/git-owner@8743f1bfafa41aebdb3a33a7137eaa6d70bd0eb7",
-  });
   const sanitySteps: WorkflowStep[] = readWorkflowSanityWorkflow().jobs.actionlint.steps;
   const audit = sanitySteps.findIndex(
     ({ name }) => name === "Prepare trusted workflow audit configs",

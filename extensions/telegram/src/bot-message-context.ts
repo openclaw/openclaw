@@ -107,6 +107,7 @@ export const buildTelegramMessageContext = async ({
   replyChain = [],
   promptContext = [],
   resolveSenderMedia,
+  resolveBufferedReplyMedia,
   storeAllowFrom,
   options,
   bot,
@@ -303,8 +304,6 @@ export const buildTelegramMessageContext = async ({
     return null;
   }
 
-  // Private bot forums use message_thread_id/is_topic_message. They are direct
-  // conversations, not group forums or channel Direct Messages topics.
   if (
     !isGroup &&
     threadSpec.scope === "dm" &&
@@ -336,8 +335,6 @@ export const buildTelegramMessageContext = async ({
     cfg,
   });
   const baseRequireMention = resolveGroupRequireMention(chatId, cfg);
-  // Persisted session activation intentionally interleaves topic and group config.
-  // ScopeTree resolves config only, so this precedence remains session-owned here.
   const configuredGroupRequireMention = firstDefined(
     topicConfig?.requireMention,
     activationOverride,
@@ -431,6 +428,7 @@ export const buildTelegramMessageContext = async ({
     conversationAvatar: resolveDirectAvatar?.(primaryCtx, cfg),
     replyMedia,
     replyChain,
+    resolveBufferedReplyMedia,
     promptContext: senderMedia?.promptContext ?? promptContext,
     isForum,
     dmThreadId,

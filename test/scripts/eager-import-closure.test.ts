@@ -130,6 +130,11 @@ it("keeps legacy lease inspection out of the file-lock heartbeat", () => {
   expect(files).not.toContain("src/infra/node-sqlite.ts");
 });
 
+it("keeps oMLX default projection independent of bundled thinking-profile ownership", () => {
+  const files = collectRuntimeImportClosure(process.cwd(), ["src/config/omlx-model-defaults.ts"]);
+  expect(files).not.toContain("src/plugins/provider-manifest-defaults.ts");
+});
+
 it("keeps the PR wrapper inventory closed over runtime imports", () => {
   const components = readFileSync(wrapperInventory, "utf8").trim().split("\n");
   const stale = components.filter((file) => !existsSync(file)).toSorted();
@@ -669,15 +674,6 @@ const sessionMemoryOwners: string[] = [
 ];
 
 const deferredOwnerCases: Array<[string, string[], string[], boolean?]> = [
-  [
-    "persisted operator recovery schemas",
-    ["src/gateway/operator-run-recovery-source.codec.ts", "src/cron/store/read-only.worker.ts"],
-    [
-      "src/config/zod-schema.gateway.ts",
-      "src/config/zod-schema.root-support.ts",
-      "src/config/zod-schema.memory-search.ts",
-    ],
-  ],
   [
     "operator role policy",
     ["src/gateway/operator-role-policy.ts"],

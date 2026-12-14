@@ -239,7 +239,6 @@ describe("actor-owned transcript search", () => {
     });
     expect((await search("fresh", { sessionId: "before-reset" })).hits).toHaveLength(1);
     expect((await search("fresh", { sessionId: "after-reset" })).hits).toEqual([]);
-    // A current acquisition closes the previous window's handle; deletion removes every retained window.
     const current = (await acquireSessionActorStorage(
       { agentId, storePath, env, sessionKey: session.sessionKey },
       { authority, lifetime },
@@ -422,7 +421,6 @@ describe("Memory export from the session actor", () => {
   });
 
   it("blocks the next export page when a page consumer revokes permission", async () => {
-    // Each message fills one 512 KiB export page.
     const { actor } = await fixture(scope, [
       message("first", `first ${"x".repeat(600_000)}`),
       message("second", `second ${"y".repeat(600_000)}`),

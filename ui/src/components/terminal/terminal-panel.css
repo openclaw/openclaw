@@ -12,7 +12,6 @@ openclaw-terminal-panel {
     --tp-session-menu-max-height: calc(100dvh - var(--shell-topbar-height, 0px) - 44px);
   }
   .tp--main {
-    /* Main mode owns the content region; later sibling docks may overlay it. */
     top: var(--shell-topbar-height, 0);
     left: var(--shell-nav-width, 0);
     right: 0;
@@ -30,10 +29,6 @@ openclaw-terminal-panel {
   .tp-header .tabstrip-tab__icon {
     color: var(--muted);
   }
-  /* Same glyph system as the side panel rail. Positioned so the session
-     menu anchors to the header, not its mid-toolbar trigger: a
-     trigger-anchored menu wider than the icons spills past the panel's
-     left edge, and header anchoring makes 100% mean "panel width". */
   .tp-header {
     position: relative;
   }
@@ -63,8 +58,6 @@ openclaw-terminal-panel {
     right: 8px;
     width: auto;
     max-width: 360px;
-    /* Both edges are pinned, so the menu can never reach past the panel; the
-       auto margin keeps it right-aligned under its trigger while it fits. */
     margin-left: auto;
     max-height: min(420px, var(--tp-session-menu-max-height));
     overflow-y: auto;
@@ -88,7 +81,6 @@ openclaw-terminal-panel {
     font-size: 12px;
     font-weight: 600;
   }
-  /* Refreshing the list is not destructive, so it reads as a plain action. */
   .tp-session-refresh:where(:not(.session-panel-rail__button)) {
     border: 0;
     background: transparent;
@@ -256,7 +248,6 @@ openclaw-terminal-panel {
     column-gap: inherit;
     row-gap: 2px;
   }
-  /* Keep status beside a name and path that fit; otherwise give the identity the whole line. */
   .tp-session__identity {
     flex: 1 1 auto;
     min-width: 0;
@@ -542,6 +533,9 @@ openclaw-terminal-panel {
     padding: 6px 8px;
     caret-color: transparent;
   }
+  .tp-viewport--replay .tp-host {
+    touch-action: pan-x pinch-zoom;
+  }
   .tp-error {
     display: flex;
     align-items: center;
@@ -677,7 +671,8 @@ openclaw-terminal-panel {
     background: var(--accent);
   }
   .tp-upload-progress__fill {
-    transition: width 180ms ease-out;
+    width: 100%;
+    transition: transform 180ms ease-out;
   }
   .tp-upload-progress__activity {
     width: 26%;

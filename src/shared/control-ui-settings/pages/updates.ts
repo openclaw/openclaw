@@ -13,6 +13,5 @@ export const UPDATES_SETTINGS = defineSettingsPage({
     "updates.scheduleTime": { label: "Time of day" },
     "updates.scheduleDay": { label: "Day of the week" },
     "updates.scheduleCron": { label: "Cron expression" },
-    "updates.updateNow": { label: "Update Gateway" },
   },
 });

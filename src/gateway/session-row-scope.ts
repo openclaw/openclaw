@@ -30,7 +30,6 @@ type SessionRowScope =
   | Pick<ReturnType<typeof prepareSessionRowScopes>, "physicalPaths">
   | undefined;
 
-/** Discover current keys in SQLite, then prepare every physical competitor before federation. */
 export async function readSessionRowLookup(
   selection:
     | { kind: "session-id-or-key"; sessionIdOrKey: string }
@@ -86,7 +85,6 @@ export async function readSessionRowLookup(
   );
 }
 
-/** Keyed publications select resident identities and admit only their named destination. */
 export function visitSessionRowPublicationTargets(
   change: Extract<SessionRowChange, { sessionKey: string }>,
   owner: {
@@ -127,7 +125,6 @@ export function visitSessionRowPublicationTargets(
   }
 }
 
-/** Witness repeated registrations without replacing the topology owner's discovery snapshot. */
 export function createSessionRowRegistryRead(owner: {
   env: NodeJS.ProcessEnv;
   stores: () => ReadonlyMap<string, records.SessionRowStore>;
@@ -191,7 +188,6 @@ export function createSessionRowRegistryRead(owner: {
   };
 }
 
-/** Early publications retain literal paths until topology has prepared their aliases. */
 function resolveSessionRowScopePaths(query: SessionRowScopeQuery, scope: SessionRowScope) {
   return query.storePath
     ? (scope?.physicalPaths(query.storePath, query.agentId) ?? [query.storePath])
@@ -253,7 +249,6 @@ export function selectMatchingSessionRows<T extends SessionRowScopeTarget>(
   return selected;
 }
 
-/** Resolve query-specific federation once when the physical topology is published. */
 export function prepareSessionRowScopes(
   cfg: OpenClawConfig,
   agentIds: Iterable<string>,
@@ -262,9 +257,6 @@ export function prepareSessionRowScopes(
 ) {
   const ownerAgentIds: ReadonlySet<string> = new Set(listAgentIds(cfg));
   const residentPath = (pathname: string) => residentPaths.get(pathname) ?? pathname;
-  // Resident stores are keyed by canonical filename. Admission may name the same file
-  // another way (a different case on a case-insensitive volume), so resolve each physical
-  // target once here; row queries then compare the prepared strings only.
   const residentTargets = new Map<string, string>();
   const residentTarget = (pathname: string) => {
     let target = residentTargets.get(pathname);
@@ -347,7 +339,15 @@ export function prepareSessionRowScopes(
   const agents = new Map(
     [...new Set([...ownerAgentIds, ...agentIds])].map((agentId) => [agentId, capture({ agentId })]),
   );
-  // These lists belong to this topology, not to individual row publications or readers.
+  const sharingStores = new Map<string, string | null>();
+  for (const owners of aliases.values()) {
+    for (const [agentId, store] of owners) {
+      const previous = sharingStores.get(agentId);
+      if (previous !== store) {
+        sharingStores.set(agentId, previous === undefined ? store : null);
+      }
+    }
+  }
   const preparedPaths = new Map(
     [...new Set([...filenames.keys(), ...aliases.keys()])].map((locator) => {
       const owners = aliases.get(locator);
@@ -387,8 +387,14 @@ export function prepareSessionRowScopes(
   };
   return {
     select,
+    singleAgentStore(agentId: string) {
+      const store = sharingStores.get(agentId);
+      const scope = agents.get(agentId);
+      return store && scope && !(scope instanceof Error) && scope.paths.has(store)
+        ? store
+        : undefined;
+    },
     physicalPaths(this: void, locator: string, agentId?: string) {
-      // Resident physical locators were normalized when the topology was prepared.
       let normalized = preparedPaths.has(locator) ? locator : residentPath(path.resolve(locator));
       if (!preparedPaths.has(normalized)) {
         const identity = admittedIdentity(normalized);
@@ -418,7 +424,6 @@ type SessionRowEntrySelection = {
   referenced: (reference: string) => records.Row | undefined;
 };
 
-/** Selection consumes prepared metadata in the projection's synchronous owner frame. */
 export function createSessionRowEntrySelector(owner: {
   isActive: () => boolean;
   runAsOwner: <T>(read: () => T) => T;
@@ -462,29 +467,31 @@ export function createSessionRowEntrySelector(owner: {
     );
     return selected;
   }
-  /** Read clean singleton keys directly; dirty rows and collisions keep selection's acquisition rules. */
   function withExactEntrySelection<T>(
-    consume: (select: (key: string) => records.SelectionRow | undefined) => T,
+    consume: (
+      select: (key: string, agentQualified?: boolean) => records.SelectionRow | undefined,
+    ) => T,
   ) {
     const task = getMainThreadTaskName();
     const state = withSelection((current) => current);
     const scope = state.scope.select({});
     let selected = 0;
-    const result = consume((key) => {
+    const result = consume((key, agentQualified) => {
       const ids = state.byKey.get(`key:${key}`);
       if (!ids) {
         return undefined;
       }
-      if (ids.size === 1) {
-        const id = expectDefined(ids.values().next().value, "indexed row");
-        const row = state.rows.get(id);
-        if (!state.dirty.has(id) && row?.unresolvedDatabaseFacts !== "category") {
-          if (!records.hasEntry(row)) {
-            return undefined;
-          }
-          selected++;
-          return isSelectionRowInScope(state.cfg, scope, row) ? row : undefined;
+      const id = expectDefined(ids.values().next().value, "indexed row");
+      const row = state.rows.get(id);
+      if (agentQualified && row?.selection.parsedKey === null) {
+        return undefined;
+      }
+      if (ids.size === 1 && !state.dirty.has(id) && row?.unresolvedDatabaseFacts !== "category") {
+        if (!records.hasEntry(row)) {
+          return undefined;
         }
+        selected++;
+        return isSelectionRowInScope(state.cfg, scope, row) ? row : undefined;
       }
       const rows = withSelection((current) =>
         selectSessionRowEntries(current, { key, sortBy: null }, current.dirty),
@@ -498,7 +505,6 @@ export function createSessionRowEntrySelector(owner: {
   return { selectEntries, withExactEntrySelection };
 }
 
-/** Select metadata before federation, visibility, and reader-only materialization. */
 function selectSessionRowEntries(
   params: SessionRowEntrySelection,
   query: records.Query,
@@ -520,7 +526,6 @@ function selectSessionRowEntries(
       }
     };
     if (parentKey === "global" || parentKey === "unknown") {
-      // Sentinels retain physical and cross-agent alias links even without a parent row.
       for (const ref of byParent.keys()) {
         if (ref.slice(ref.indexOf("\0") + 1) === parentKey) {
           addReference(ref);
@@ -541,11 +546,8 @@ function selectSessionRowEntries(
   const identities =
     query.candidateSessionIdsOrKeys ?? (query.sessionIdOrKey ? [query.sessionIdOrKey] : undefined);
   if (identities) {
-    // Broad publications can change IDs before the resident index has caught up.
     for (const id of dirty) {
       const row = rows.get(id);
-      // Category cannot change an ID; unrelated uncertain categories do not
-      // participate in the structural refresh needed to resolve this lookup.
       if (
         row &&
         row.unresolvedDatabaseFacts !== "category" &&
@@ -562,11 +564,9 @@ function selectSessionRowEntries(
       }
     }
   }
-  // Keep every physical competitor; federation precedes ID, parent, and visibility filtering.
   const candidates = keys
     ? [...keys].flatMap((key) => matching({ ...query, key }))
     : matching(query);
-  // The facts owner tracks category uncertainty even when display rows are evicted.
   if (params.hasUnresolvedCategories) {
     const pending: records.Lookup[] = [];
     for (const row of candidates) {
@@ -588,8 +588,6 @@ function selectSessionRowEntries(
     identities || dirty.size === 0
       ? candidates
       : candidates.map((row) => (dirty.has(records.identity(row)) ? acquire(row) : row));
-  // Each candidate path returns an owned array. Finish all acquisitions before
-  // compacting it, since acquiring one dirty row can update another row's facts.
   let selectedCount = 0;
   for (const row of acquired) {
     if (records.hasEntry(row) && matchesSessionRowScope(row, query, paths, true)) {

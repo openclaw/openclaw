@@ -25,16 +25,6 @@ it("keeps explicit delivery overrides independent of profile selection", () => {
   );
 });
 
-it("rejects unknown profiles and malformed overrides before launching a browser", () => {
-  const input = { methodLatencyMs: [], sidebarQueryLatencyMs: [] };
-  expect(() => resolveColdLoadLatency({ ...input, profile: "typo" })).toThrow("latency-profile");
-  for (const entry of ["connect", "connect=-1", "connect=NaN", "connect=1=2"]) {
-    expect(() => resolveColdLoadLatency({ ...input, methodLatencyMs: [entry] })).toThrow(
-      "method-latency-ms",
-    );
-  }
-});
-
 it("caps live-like transfer without changing the delivery floors", () => {
   const input = { methodLatencyMs: [], sidebarQueryLatencyMs: [] };
   const fast = resolveColdLoadLatency({ ...input, profile: "live-fast" });

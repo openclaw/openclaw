@@ -25,12 +25,6 @@ export type SkillStatusEntry = {
   blockedByAllowlist: boolean;
   blockedByAgentFilter: boolean;
   eligible: boolean;
-  /**
-   * True when the skill declares an OS requirement that does not include the
-   * current platform (e.g. a macOS-only skill on Linux/Windows). Such skills are
-   * inapplicable by design rather than broken installs, so callers can surface
-   * them separately from genuine "missing requirements".
-   */
   platformIncompatible: boolean;
   modelVisible: boolean;
   userInvocable: boolean;
@@ -41,7 +35,6 @@ export type SkillStatusEntry = {
   install: SkillInstallOption[];
   clawhub?: ClawHubSkillStatusLink;
   skillCard?: LocalSkillCardStatus;
-  /** The skill file mentions files that are not there; `openclaw skills lint` lists them. */
   missingFiles?: { count: number; first: { target: string; line: number } };
 };
 
@@ -53,7 +46,6 @@ export type SkillStatusReport = {
   skills: SkillStatusEntry[];
 };
 
-/** Filesystem facts, separate from Gateway policy and execution-host requirements. */
 export type WorkspaceSkillStatusFacts = {
   workspaceDir: string;
   managedSkillsDir: string;

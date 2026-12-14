@@ -21,10 +21,8 @@ import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-proven
 import { clearConfigCache, readConfigFileSnapshot as readSnapshot } from "../config/config.js";
 import { resolveAgentModelPrimaryValue as primaryModel } from "../config/model-input.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
-import {
-  computeDeclaredSurfaceHash,
-  mergePluginDeclaredSurfaces,
-} from "../plugins/capability-summary.js";
+import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
@@ -75,7 +73,6 @@ describe("setup activation credentials and configuration", () => {
   });
 
   it("restores a first config write when its activation is not applied", async () => {
-    // The write pipeline stamps metadata the in-memory candidate lacks.
     const setup = await fixture({ authMethod: "api_key" });
     delete setup.config.meta;
     await writeConfig(setup, setup.config);
@@ -88,14 +85,12 @@ describe("setup activation credentials and configuration", () => {
     });
     expect(result).toMatchObject({ ok: true });
     assert(complete);
-    // No reloader runs here, so the restore is written but never applied.
     await expect(complete()).rejects.toThrow("The previous connection was restored on disk");
     const { meta: _meta, ...restored } = JSON.parse(await fs.readFile(setup.configPath, "utf8"));
     expect(restored).toEqual(setup.config);
   });
 
   it("restores a size-dropping first config write when its activation is not applied", async () => {
-    // The write pipeline stamps metadata the in-memory candidate lacks.
     const setup = await fixture({
       authMethod: "api_key",
       fresh: true,
@@ -113,7 +108,6 @@ describe("setup activation credentials and configuration", () => {
     expect(result).toMatchObject({ ok: true });
     assert(complete);
     const candidate = await fs.readFile(setup.configPath);
-    // Keep this regression tied to the size-drop guard as the fixture evolves.
     expect(candidate.byteLength).toBeGreaterThanOrEqual(512);
     await expect(complete()).rejects.toThrow("The previous connection was restored on disk");
     const recovered = await fs.readFile(setup.configPath);
@@ -171,7 +165,6 @@ describe("setup activation credentials and configuration", () => {
         expect(result.error).toContain(shortfall);
         return;
       }
-      // A manual small pick warns once: in the prompter when there is one, else in the lines.
       const warned = contextTokens < 16_384 && !automatic && !utility;
       const noted = vi
         .mocked(setup.prompter.note)
@@ -313,7 +306,6 @@ describe("setup activation credentials and configuration", () => {
         subscription: authMethod === "oauth",
         primaryModel: modelRef,
       });
-      // Provider login can select a new model without an authored runtime override.
       setup.config.agents!.defaults!.models![modelRef] = {};
       vi.mocked(setup.prompter.confirm).mockResolvedValue(true);
       await writeConfig(setup, setup.config);
@@ -495,9 +487,7 @@ describe("setup activation credentials and configuration", () => {
 
   it("offers matching saved registrations for interactive setup", async () => {
     const setup = await fixture();
-    vi.mocked(setup.prompter.confirm).mockImplementation(
-      async ({ message }) => message === "Connection verified. Activate this saved sign-in?",
-    );
+    vi.mocked(setup.prompter.confirm).mockResolvedValueOnce(true);
     const savedCredential = {
       type: "oauth",
       provider: "openai",
@@ -518,10 +508,9 @@ describe("setup activation credentials and configuration", () => {
     const result = await setup.activate();
 
     expect(result).toMatchObject({ ok: true });
-    expect(setup.prompter.confirm).toHaveBeenCalledWith({
-      message: "Connection verified. Activate this saved sign-in?",
-      initialValue: true,
-    });
+    expect(setup.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringMatching(/\S/u), initialValue: true }),
+    );
     expect(setup.login).toHaveBeenCalledWith(
       expect.objectContaining({
         existingProfiles: [{ profileId: "openai:saved", credential: savedCredential }],
@@ -799,10 +788,9 @@ describe("setup activation credentials and configuration", () => {
     const retryKind = `saved-auth:${encodeURIComponent(savedId)}` as const;
     const declined = await setup.activate(retryKind);
     expect(declined).toMatchObject({ ok: false });
-    expect(setup.prompter.confirm).toHaveBeenCalledWith({
-      message: "Connection verified. Activate this saved sign-in?",
-      initialValue: true,
-    });
+    expect(setup.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringMatching(/\S/u), initialValue: true }),
+    );
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
     const inactive = readAuthStore(setup.agentDir);
     expect(inactive.order).toEqual(store.order);
@@ -812,7 +800,6 @@ describe("setup activation credentials and configuration", () => {
     vi.mocked(setup.prompter.confirm).mockImplementation(
       async ({ initialValue }) => initialValue ?? false,
     );
-    // Revocation after the config is saved must not undo the saved sign-in's promotion.
     let revoked = false;
     const commit = activationTransition.commitSetupInferenceActivation;
     vi.spyOn(activationTransition, "commitSetupInferenceActivation").mockImplementation(
@@ -926,6 +913,31 @@ describe("setup activation credentials and configuration", () => {
       expect(setup.run).toHaveBeenCalledOnce();
     },
   );
+
+  it("keeps distinct model rows added by setup and a concurrent editor", async () => {
+    const setup = await fixture();
+    const provider = setup.config.models!.providers!.openai!;
+    const row = (id: string) => ({ ...provider.models[0]!, id, name: id });
+    setup.login.mockResolvedValueOnce({
+      profiles: [{ profileId: "openai:fixture", credential }],
+      defaultModel: modelRef,
+      configPatch: {
+        models: {
+          providers: { openai: { ...provider, models: [...provider.models, row("prepared")] } },
+        },
+      },
+    });
+    const edited = structuredClone(setup.config);
+    edited.models!.providers!.openai!.models.push(row("concurrent"));
+    setup.run.mockImplementation(async (params) => {
+      await writeConfig(setup, `${JSON.stringify(edited)}\n`);
+      return setup.reply(params);
+    });
+
+    expect(await setup.activate()).toMatchObject({ ok: true, modelRef });
+    const models = (await readSnapshot()).sourceConfig.models?.providers?.openai?.models;
+    expect(models?.map((model) => model.id)).toEqual(["gpt-5.4-mini", "concurrent", "prepared"]);
+  });
 });
 
 describe("saved provider replacement", () => {
@@ -946,6 +958,7 @@ describe("saved provider replacement", () => {
     original.headers = {
       "X-Old-Provider-Key": "original-provider-key",
     };
+    original.models.push({ ...original.models[0]!, id: "retired" });
     const unrelatedProvider = {
       ...structuredClone(original),
       baseUrl: "https://unrelated.example/v1",

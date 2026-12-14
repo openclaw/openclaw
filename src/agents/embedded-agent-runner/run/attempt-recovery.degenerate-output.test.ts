@@ -23,12 +23,31 @@ const runaway = {
   fallbackConfigured: true,
 } satisfies TransportDropScenario;
 
+const commentary = {
+  type: "text" as const,
+  text: "I will check one more detail.",
+  textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
+};
+
 it.each<[string, TransportDropScenario]>([
   ["no prior completed tools", { noTools: true }],
   ["unrecorded tool results", { missingToolResult: true }],
-  ["admitted tools still active", { activeCount: 1 }],
+  ["admitted tools still active after commentary", { activeCount: 1, content: [commentary] }],
   ["a pending approval", { didSendDeterministicApprovalPrompt: true }],
   ["a composed answer", { content: [{ type: "text", text: "Already answered." }] }],
+  [
+    "a composed answer after commentary",
+    {
+      content: [
+        commentary,
+        {
+          type: "text",
+          text: "Already answered.",
+          textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+        },
+      ],
+    },
+  ],
   ["a delivered source reply", { sourceReplyDelivered: true }],
   ["provider retries disabled", { retryAvailable: false }],
 ])("does not retry a whitespace runaway with %s", async (_name, scenario) => {
@@ -41,25 +60,26 @@ it.each<[string, TransportDropScenario]>([
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
 });
 
-it("continues settled tool results once without a transport retry or profile rotation", async () => {
+it("continues settled tool results once per model step without a transport retry or profile rotation", async () => {
   const fixture = await recoverAfterTransportDrop({ ...runaway, replaySafe: false });
   expect(fixture.recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
   expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
     unsettledTail: true,
-    includeToolFailureInstruction: false,
   });
   expect(await fixture.recover()).toEqual({ action: "proceed" });
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+  fixture.contextRecoveryState
+    .beginAttempt(undefined)
+    .onContextAccountingEvent({ kind: "model", contextTokens: undefined, successful: true });
+  expect(await fixture.recover()).toMatchObject({ action: "retry" });
+  expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledTimes(2);
   expect(sleepWithAbort).not.toHaveBeenCalled();
   expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
   expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
 });
 
-// Unattended runs (subagents, tasks) report to their parent through the run terminal outcome.
-// A runaway arrives there as a failure carrying the same cause-and-next-step copy the person
-// sees, never as an empty success, including after visible progress earlier in the turn.
 it.each([
   ["reasoning only", [{ type: "thinking" as const, thinking: "Checking which files changed." }]],
   ["no output", []],
@@ -84,7 +104,6 @@ it.each([
     fallbackExhausted: false,
   });
   expect(outcome).toMatchObject({ status: "error" });
-  // What the parent model reads about its child.
   const findings = prepareChildCompletionFindings([
     {
       childSessionKey: "agent:main:subagent:runaway",

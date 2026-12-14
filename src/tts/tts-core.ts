@@ -40,8 +40,6 @@ type DefaultSummarizeTextDeps = Omit<SummarizeTextDeps, "prepareSimpleCompletion
 let defaultSummarizeTextDepsPromise: Promise<DefaultSummarizeTextDeps> | undefined;
 
 function loadDefaultSummarizeTextDeps(): Promise<DefaultSummarizeTextDeps> {
-  // Speech provider imports should not initialize the LLM stack. Load it only
-  // when synthesis actually needs summarization, then reuse the module bindings.
   return (defaultSummarizeTextDepsPromise ??= Promise.all([
     import("../agents/simple-completion-runtime.js"),
     import("../agents/model-auth.js"),
@@ -133,8 +131,6 @@ export async function summarizeText(
       const timeout = setTimeout(() => controller.abort(), resolvedTimeoutMs);
 
       try {
-        // Keep summarization on the simple-completion path so provider auth,
-        // aliases, and timeout behavior match other lightweight model calls.
         const res = await completionDeps.completeWithPreparedSimpleCompletionModel({
           model: completionModel,
           auth: { ...prepared.auth, apiKey: providerKey },
@@ -155,7 +151,6 @@ export async function summarizeText(
           options: {
             maxTokens: Math.ceil(targetLength / 2),
             temperature: 0.3,
-            // Summary text is spoken; never recover incomplete reasoning as visible prose.
             strictReasoningTags: true,
             signal: controller.signal,
           },
@@ -190,7 +185,6 @@ export async function summarizeText(
     }
   };
 
-  // The shipped dependency-injection argument keeps its caller-owned prepared model contract.
   if (deps) {
     const { selection } = resolveSummaryModelSelection(cfg, config);
     const prepared = await deps.prepareSimpleCompletionModel({
@@ -203,7 +197,6 @@ export async function summarizeText(
 
   const resolvedDeps = await loadDefaultSummarizeTextDeps();
   return await runWithAsyncWorkResources(async (onAcquired) => {
-    // Preparation precedes the request timer; the completion and its cleanup own the model.
     const prepared = await resolvedDeps.acquireSimpleCompletionModelWithSelection(
       { cfg, allowBundledStaticCatalogFallback: true, ...(agentId ? { agentId } : {}) },
       (manifestPlugins) => resolveSummaryModelSelection(cfg, config, manifestPlugins),

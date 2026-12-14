@@ -80,8 +80,6 @@ class RequestByteReader {
     this.#signal.throwIfAborted();
     if (this.#pending.length === 0 && !this.#done) {
       const next = await this.#iterator.next();
-      // Authority cannot change while buffered bytes are consumed in one turn.
-      // Revalidate after the iterator yields; callers do the same after their own awaited I/O.
       this.#assertCurrent();
       this.#signal.throwIfAborted();
       this.#done = Boolean(next.done);
@@ -100,8 +98,6 @@ class RequestByteReader {
     }
     const count = Math.min(maxBytes, this.#pending.length);
     const value = this.#pending.subarray(0, count);
-    // Coalesced records must not repeatedly copy the unread suffix.
-    // Release exhausted chunks rather than retaining their backing storage.
     this.#pending =
       count === this.#pending.length ? Buffer.alloc(0) : this.#pending.subarray(count);
     this.bytesRead += value.byteLength;
@@ -188,7 +184,6 @@ export type NodeWorkspaceTransferUpload = {
   gitPackPath?: string;
 };
 
-/** The upload owns both the manifest tree and its optional sibling Git pack. */
 export async function removeNodeWorkspaceUpload(
   upload: Pick<NodeWorkspaceTransferUpload, "stagingRoot" | "gitPackPath">,
 ): Promise<void> {
@@ -201,7 +196,6 @@ export async function removeNodeWorkspaceUpload(
   }
 }
 
-/** Stages one bounded upload before its context owner publishes the authenticated result. */
 export async function readNodeWorkspaceUpload(params: {
   request: IncomingMessage;
   baseManifestRef: string;
@@ -291,7 +285,6 @@ export async function readNodeWorkspaceUpload(params: {
           assertCurrent();
         }
       }
-      // No parent-directory or file writes may follow an uploaded symlink.
       for (const { destination, target } of symlinks) {
         await fsp.symlink(target, destination);
         assertCurrent();
@@ -345,7 +338,6 @@ export async function readNodeWorkspaceUpload(params: {
         );
       }
       if (packBytes > 0n) {
-        // A sibling keeps transport data outside manifest-controlled workspace paths.
         gitPackPath = path.join(stagingRoot, "../", `${path.basename(stagingRoot)}.pack`);
         const handle = await fsp.open(gitPackPath, "wx", 0o600);
         try {
@@ -374,11 +366,9 @@ export async function readNodeWorkspaceUpload(params: {
     try {
       await assertWorkspaceMatchesManifest({
         root: stagingRoot,
-        manifest: current,
         entries: transferEntries,
       });
     } catch (error) {
-      // Discard joins this validation; a later cancellation must not hide its failure.
       throw wrapValidationError(
         error,
         "staging",

@@ -212,7 +212,6 @@ function resolveQwenTokenPlanThinkingProfile(modelId: string) {
   if (qwenProfile) {
     return qwenProfile;
   }
-  // Uncataloged exact refs remain selectable, so family predicates preserve their request controls.
   if (isQwenTokenPlanThinkingOnlyModelId(modelId)) {
     return {
       levels: [{ id: "low" as const, label: "on" }],
@@ -280,7 +279,7 @@ export default defineSingleProviderPluginEntry({
     resolveThinkingProfile: (ctx) => {
       const profile = resolveQwenThinkingProfile(ctx.modelId);
       const requestedDefaultLevel =
-        normalizeLowercaseStringOrEmpty(ctx.modelId) === "qwen3.8-flash"
+        isQwen38ModelId(ctx.modelId) || isQwen4MaxModelId(ctx.modelId)
           ? ctx.modelProfileDefaultThinkingLevel
           : undefined;
       return profile && requestedDefaultLevel !== undefined

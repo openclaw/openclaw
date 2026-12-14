@@ -1,11 +1,9 @@
-// Invites someone new to this claw from the composer's @ picker. The Gateway binds the invite to
-// a placeholder profile, so the composer can mention the invitee before they join.
 import "../../pages/access/access-page.css";
 import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { createSignal, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
+import { registerChatMentionInviteEnglish } from "../../i18n/locales/en-chat-mention-invite.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createInvite, RoleClassificationChangedError } from "../../pages/access/invites.ts";
@@ -17,24 +15,18 @@ import type { Link, Role } from "../../pages/access/types.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { CopyButton } from "../solid/copy-button.tsx";
 
-registerEnglishCatalog(registerChatComposerEnglish);
+registerEnglishCatalog(registerChatMentionInviteEnglish);
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 type MentionPerson = UsersMentionableResult["users"][number];
 
-// Roles that can reach a session after a mention; "none" would drop the invitation.
 const sessionRoles = (roles: readonly Role[]) =>
   grantableRoles([...roles]).filter((role) => role.defined && role.sessions !== "none");
 
-/**
- * Creates an invite link for `email` and resolves with the invitee as a mentionable person once
- * the owner has the link, or undefined when dismissed. Only an owner browser can sign the invite.
- */
 export function showMentionInviteDialog(params: {
   client: GatewayBrowserClient;
   email: string;
-  /** This session's mention directory entry for the new placeholder, if it can be mentioned. */
   resolvePerson: (email: string, profileId: string) => Promise<MentionPerson | undefined>;
 }): Promise<MentionPerson | undefined> {
   const lifetime = { signal: openClawIdFeatureSignal(), value: undefined };
@@ -55,7 +47,6 @@ export function showMentionInviteDialog(params: {
       }>();
       let emailInput: HTMLInputElement | undefined;
       const roles = () => sessionRoles(link()?.roles ?? []);
-      // Default to a role that sees only the sessions it is invited into, when one exists.
       const role = () =>
         roles().find((entry) => entry.name === selected()) ??
         roles().find((entry) => entry.defined && entry.sessions === "invited") ??
@@ -72,7 +63,6 @@ export function showMentionInviteDialog(params: {
           (failure: unknown) => setError(peopleError(failure, "load", (text) => text).message),
         );
       });
-      // Reported member emails are display facts; they only ask the owner to double-check.
       const existingMember = () => {
         const address = email().trim().toLowerCase();
         return link()?.members?.find((member) => member.email?.trim().toLowerCase() === address);
@@ -94,7 +84,6 @@ export function showMentionInviteDialog(params: {
         setBusy(true);
         setError(null);
         try {
-          // Sign against the owner state read now; the claw's seq moves on its own.
           const { link: current } = await request<{ link: Link }>("openclawId.people");
           const made = await createInvite(request, current, address, chosen.name, confirmedAdmin, {
             placeholder: true,

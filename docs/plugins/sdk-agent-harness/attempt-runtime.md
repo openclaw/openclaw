@@ -10,6 +10,22 @@ sidebarTitle: "Attempt runtime"
 
 The helpers a selected harness calls while an attempt is running and as it finalizes: guarded input injection, tool-result middleware, terminal outcome classification, live token usage, and agent-end side effects. Part of the [Agent harness plugins](/plugins/sdk-agent-harness) reference.
 
+## Native thinking intent
+
+`AgentHarnessAttemptParamsV3` and `EmbeddedRunAttemptParamsV3` are available from
+`openclaw/plugin-sdk/agent-harness-runtime`. Only the native-auth branch allows
+omitted `thinkLevel`. Preserve that omission through native start, resume, and
+turn requests so the runtime retains its own settings. A supplied level is
+explicit intent, including `"off"`; validate it against the actual native model.
+A level marked as host-inferred is omitted before the public handoff. Existing
+callers that supply a level without an explicitness flag keep that supplied intent.
+
+The host keeps the captured native thinking decision across retries and transport
+refresh. Host error-message recovery cannot invent a different thinking level
+for that branch. Host-owned routes continue resolving and passing a concrete
+level, and the V1/V2 aliases remain required-level contracts. This version does
+not change admission, cancellation, tool authority, or session lifecycle.
+
 ## Guarded active-run injection
 
 Backends that accept source-bound controls advertise `messageInjectionV2` on
@@ -249,6 +265,11 @@ retire them. Retries retain every occurrence actually included in the candidate.
 Without `occurrenceId`, retirement uses `itemId` or the host's source receipt.
 Text without either identity stays live until terminal settlement; matching
 durable text alone never proves ownership.
+
+For a cumulative assistant event whose text is exactly the previous item text
+plus `data.delta`, you can pass that previous text as `assistantAppendBase`.
+The Gateway uses it to merge a matching append without scanning the reply.
+Send corrections as snapshots with the appropriate replacement flag.
 
 The private `openclaw/plugin-sdk/agent-harness-tool-runtime` provides correlated
 execution promises and argument/start snapshots through

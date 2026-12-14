@@ -60,7 +60,6 @@ function sessionEntryPair(row: GatewaySessionRow): SessionEntryPair {
   ];
 }
 
-/** Owns the synthetic Gateway's changing membership; production code packs its wire rows. */
 export function createTeamScaleSidebarListOwner(input: TeamScaleSidebarListInventory) {
   const admit = (row: GatewaySessionRow): TeamScaleSidebarRow =>
     Object.freeze({ ...row, updatedAt: row.updatedAt ?? null });
@@ -385,7 +384,6 @@ export function createTeamScaleSessionEvents(
         },
       };
     }
-    // References must preserve raw version 1 so a later wire delta still decodes.
     const atMs = durationMs + 125;
     const ts = now + atMs;
     const changed = {
@@ -423,7 +421,6 @@ export function createTeamScaleSessionEvents(
   return liveEvents;
 }
 
-/** Applies membership churn to the existing 125-frame, 20-second live stream. */
 export function prepareTeamScaleSidebarListChurn({
   sessions,
   people,
@@ -521,7 +518,6 @@ export function prepareTeamScaleSidebarListChurn({
         const parent = working.get(selectedSessionKey)!;
         ancestors = [{ ...parent, snapshotAt: ts, childSessions: [key] }];
       }
-      // A following run-start can supersede creation in the Gateway event coalescer.
       reason = "agent.run.started";
       sessionMutation = { upsert: [row, ...ancestors] };
     } else if (cycle === 0) {

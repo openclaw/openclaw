@@ -7,6 +7,7 @@ import { intersectExecPolicyCeilings, type ExecPolicyCeiling } from "../infra/ex
 import { DEFAULT_PARTICIPATION_TOOLS } from "../shared/participation-tools.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { intersectSessionPermissionModes } from "./session-permission-mode.js";
+import { filterToolOperations } from "./tool-operation-policy.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
@@ -15,39 +16,29 @@ import {
 } from "./tool-policy.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
-/** Host-stamped input authority. Never accept this field from message text or RPC parameters. */
 export type ParticipationCeiling = {
   readonly kind: "send";
   readonly profileId: string;
   readonly sessionKey: string;
-  /** Tool policy patterns captured at admission; omission uses participant defaults. */
   readonly tools?: readonly string[];
-  /** Independent personal edits; never a grant to manage the inviter’s jobs or start new work. */
   readonly personalAutomationEdits?: true;
-  /** Independent retained/current restrictions; every list must permit a tool. */
   readonly toolConstraints?: readonly (readonly string[])[];
-  /** Effective permission captured at admission; missing stored values retain guarded authority. */
   readonly permission?: SessionPermissionMode;
-  /** Exact child execution floor when the permission label cannot represent it. */
   readonly execPolicy?: ExecPolicyCeiling;
-  /** Original invitation and file root; descendants never retarget this source. */
   readonly source?: SessionParticipationSource;
 };
 
-/** A run restriction is bound to its original invitation before it can be retained. */
 export type BoundParticipationCeiling = ParticipationCeiling & {
   readonly tools: readonly string[];
   readonly permission: SessionPermissionMode;
   readonly source: NonNullable<ParticipationCeiling["source"]>;
 };
 
-/** Participation defaults live here; other policy layers may only narrow these capabilities. */
 export function participationPermission(ceiling: ParticipationCeiling): SessionPermissionMode {
   return ceiling.permission ?? "guarded";
 }
 export { DEFAULT_PARTICIPATION_TOOLS };
 
-/** Resolve role replacement/addition once before capturing the input's tool ceiling. */
 export function resolveParticipationTools(policy?: {
   invitedTools?: readonly string[];
   invitedAlsoAllow?: readonly string[];
@@ -62,7 +53,6 @@ export function resolveParticipationTools(policy?: {
   ];
 }
 
-/** Durable independent lists preserve intersecting globs across queueing and restart. */
 export function participationToolConstraints(ceiling: ParticipationCeiling): string[][] {
   const tools = ceiling.tools ?? DEFAULT_PARTICIPATION_TOOLS;
   return [
@@ -71,7 +61,6 @@ export function participationToolConstraints(ceiling: ParticipationCeiling): str
   ].map((allow) => allow.slice());
 }
 
-/** Apply ordinary policy syntax while retaining an empty list as deny-all. */
 export function participationToolPolicy(ceiling: ParticipationCeiling) {
   const constraints = participationToolConstraints(ceiling);
   return {
@@ -80,7 +69,6 @@ export function participationToolPolicy(ceiling: ParticipationCeiling) {
   };
 }
 
-/** Project concrete core/plugin/MCP tools without inventing a second policy language. */
 export function filterParticipationTools<T extends { name: string }>(
   tools: T[],
   ceiling: ParticipationCeiling | undefined,
@@ -90,20 +78,25 @@ export function filterParticipationTools<T extends { name: string }>(
   if (!ceiling) {
     return tools;
   }
+  return filterToolOperations(tools, participationToolMatcher(tools, ceiling, toolMeta));
+}
+
+export function participationToolMatcher<T extends { name: string }>(
+  tools: T[],
+  ceiling: ParticipationCeiling,
+  toolMeta: (tool: T) => { pluginId: string; ownerUnverified?: boolean } | undefined,
+) {
   const policy = expandPolicyWithPluginGroups(
     participationToolPolicy(ceiling),
     buildPluginToolGroups({ tools, toolMeta }),
   );
-  const matches = createToolPolicyMatcher(policy);
-  return tools.filter((tool) => matches(tool.name));
+  return createToolPolicyMatcher(policy);
 }
 
-/** Test a core capability at admission using the same matcher as the tool surface. */
 export function participationAllowsTool(ceiling: ParticipationCeiling, name: string): boolean {
   return filterParticipationTools([{ name }], ceiling).length === 1;
 }
 
-/** A continuation retains one original invitation, never a union of different participants. */
 export function intersectParticipationCeilings(
   retained: BoundParticipationCeiling | undefined,
   current: BoundParticipationCeiling | undefined,
@@ -179,7 +172,6 @@ export function assertParticipationRuntime(
 const PARTICIPATION_WORKER_ERROR =
   "Participating inputs require Gateway-local OpenClaw execution. Worker placements cannot enforce their permission ceiling; use a Gateway-local OpenClaw session.";
 
-/** Worker launch protocols do not carry the per-input execution ceiling. */
 export function assertParticipationWorkerExecution(
   ceiling: ParticipationCeiling | undefined,
 ): void {

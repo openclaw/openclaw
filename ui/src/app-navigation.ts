@@ -21,14 +21,6 @@ export type ShellNavigationIntent = "sidebar-section";
 
 type NavigationPresentation = readonly [icon: IconName, titleKey: string, subtitleKey?: string];
 
-// Pages derives its built-in catalog from these destinations. Personal rail
-// pins reference the catalog without changing its availability. Chat has the
-// Sessions view; Settings/Docs remain in the profile menu.
-// Skills, Skill Workshop and Templates are reached from the ClawHub sidebar, not sidebar items.
-// Apps is reached from the profile menu and the command palette; Activity is the
-// rail's People section.
-// Worktrees is a tab of the Sessions hub, so it is not listed either.
-// Workboard is plugin-owned and enters the zone through its Control UI descriptor.
 export const SIDEBAR_NAV_ROUTES = [
   "dashboards",
   "usage",
@@ -40,8 +32,6 @@ export const SIDEBAR_NAV_ROUTES = [
   "portals",
 ] as const satisfies readonly NavigationRouteId[];
 
-// Pages of the ClawHub section, listed in its sidebar. The rail highlights the
-// ClawHub entry for all of them, mirroring how config covers settings routes.
 export function isPluginsHubRoute(routeId: NavigationRouteId): boolean {
   return (
     routeId === "plugins" ||
@@ -51,10 +41,10 @@ export function isPluginsHubRoute(routeId: NavigationRouteId): boolean {
   );
 }
 
-/** Every view the sidebar beside the rail can show; its boot snapshot saves each of them. */
 export const SIDEBAR_NAVIGATION_VIEWS = [
   "dashboards",
   "automations",
+  "portals",
   "customize",
   "sessions",
   "online",
@@ -62,10 +52,12 @@ export const SIDEBAR_NAVIGATION_VIEWS = [
 ] as const;
 export type SidebarNavigationView = (typeof SIDEBAR_NAVIGATION_VIEWS)[number];
 
-/** Section pages own a sidebar of their own; other pages run full width. */
 export function sidebarSectionForRoute(
   route: NavigationRouteId,
-): "automations" | "customize" | "online" | undefined {
+): "automations" | "portals" | "customize" | "online" | undefined {
+  if (route === "portals") {
+    return "portals";
+  }
   return route === "cron"
     ? "automations"
     : isPluginsHubRoute(route)
@@ -75,11 +67,6 @@ export function sidebarSectionForRoute(
         : undefined;
 }
 
-/**
- * The sidebar a page shows, decided by the page alone: its section's list, the Sessions list
- * beside conversations, or none, leaving only the rail. A plugin page whose navigation item
- * has children (Workboard and its boards) lists them in a plugin sidebar.
- */
 export function sidebarViewForPage(
   route: NavigationRouteId,
   pluginSection = false,
@@ -91,8 +78,6 @@ export function sidebarViewForPage(
   if (pluginSection) {
     return "plugin";
   }
-  // Systems lists its machines in the Sessions view of the sidebar; the Sessions page sits
-  // beside the Sessions list it expands. A terminal is a conversation opened from that list.
   return isSessionRouteId(route) ||
     route === "new-session" ||
     route === "terminal" ||
@@ -102,8 +87,6 @@ export function sidebarViewForPage(
     : undefined;
 }
 
-// Projects and Worktrees render as tabs of the Sessions hub; the sidebar highlights
-// the Sessions entry for every hub route, mirroring the Plugins hub behavior.
 export function isSessionsHubRoute(routeId: NavigationRouteId): boolean {
   return routeId === "sessions" || routeId === "projects" || routeId === "worktrees";
 }
@@ -118,15 +101,11 @@ export type SidebarZoneEntry =
   | { type: "route"; route: PersistedSidebarRoute }
   | { type: "plugin"; key: string }
   | { type: "session"; key: string; rail?: true }
-  | { type: "person"; profileId: string };
+  | { type: "person"; profileId: string }
+  | { type: "portal"; key: string };
 
-// Below the fixed Users item, the rail starts with Automations, ClawHub and
-// Usage; every other page waits in the "more" menu until it is pinned.
 export const DEFAULT_SIDEBAR_ENTRIES = DEFAULT_RAIL_SHORTCUTS;
 
-/**
- * Parse the compact persisted representation used by browser and synced prefs.
- */
 export function parseSidebarEntry(value: unknown): SidebarZoneEntry | null {
   if (typeof value !== "string") {
     return null;
@@ -150,17 +129,18 @@ export function parseSidebarEntry(value: unknown): SidebarZoneEntry | null {
     }
     return { type: "person", profileId };
   }
+  if (value.startsWith("portal:")) {
+    const key = value.slice("portal:".length);
+    return /^[\w.-]{1,128}$/u.test(key) ? { type: "portal", key } : null;
+  }
   if (value.startsWith("workboard:")) {
     const boardId = value.slice("workboard:".length).trim();
-    // Normalize the shipped Workboard pin format at the preference boundary.
     return isValidWorkboardBoardId(boardId)
       ? { type: "plugin", key: `workboard/board-${boardId}` }
       : null;
   }
   if (value.startsWith("plugin:")) {
     const key = value.slice("plugin:".length);
-    // Descriptor ids are opaque, unlike native registration ids. The catalog
-    // controls availability; preserving a key never grants access to a plugin.
     const separator = key.indexOf("/");
     return separator > 0 && separator < key.length - 1 ? { type: "plugin", key } : null;
   }
@@ -180,20 +160,12 @@ export function serializeSidebarEntry(entry: SidebarZoneEntry): string {
   return `${prefix}:${key}`;
 }
 
-/**
- * Native section pins lead the rail, above the Pages control and its separator;
- * plugin, session and person pins always follow it, bundled plugins included.
- */
 export function isRailSectionPin(entry: string): boolean {
-  return entry.startsWith("route:");
+  return entry.startsWith("route:") || entry.startsWith("portal:");
 }
 
 export { personalSessionPinKeys } from "../../packages/gateway-protocol/src/schema/ui-navigation-preferences.ts";
 
-/**
- * Normalize a persisted sidebar-zone list. Returns null when the value is not a
- * list; malformed and duplicate entries are dropped.
- */
 export function normalizeSidebarEntries(value: unknown): string[] | null {
   if (!Array.isArray(value)) {
     return null;
@@ -213,7 +185,6 @@ export function sidebarEntriesByKey(values: readonly unknown[]): Map<string, Sid
 }
 
 type SettingsNavigationGroup = {
-  /** i18n key for the group heading; null renders the group without a label. */
   labelKey: string | null;
   routes: readonly NavigationRouteId[];
 };
@@ -226,10 +197,6 @@ export type SettingsSearchBlock = {
   hash: string;
 };
 
-// Grouping feeds the full-page settings sidebar (settings-sidebar.ts). Ordered
-// by user attention: personal/look-and-feel first, system plumbing last.
-// Management surfaces (sessions, projects, worktrees, activity, memory import) are
-// workspace destinations, not settings; model setup is a subpage of Models.
 const SETTINGS_NAVIGATION_GROUPS = [
   { labelKey: null, routes: ["custodian"] },
   { labelKey: "nav.settingsGroupPreferences", routes: ["profile", "appearance", "notifications"] },
@@ -332,7 +299,6 @@ export function visibleSettingsNavigationGroups(
   nativeDeviceSettings: NativeDeviceSettingsCapability | null = null,
 ): readonly (SettingsNavigationGroup & { key: NavigationRouteId })[] {
   return SETTINGS_NAVIGATION_GROUPS.map((group) => ({
-    // Keep the group identity independent of permission filtering and device-specific labels.
     key: group.routes[0],
     labelKey:
       group.labelKey === "nav.settingsGroupDevice"
@@ -344,11 +310,7 @@ export function visibleSettingsNavigationGroups(
   })).filter((group) => group.routes.length > 0);
 }
 
-// Settings subpages render with settings chrome but stay out of the sidebar.
-// Subpages with a visible owner keep that owner selected so users retain
-// location context while completing the nested flow.
 const SETTINGS_SUBPAGE_ROUTES: readonly NavigationRouteId[] = [
-  // Legacy General redirects remain Settings-owned during router transitions.
   "config",
   "ai-agents",
   "model-setup",
@@ -387,8 +349,7 @@ const NAVIGATION_PRESENTATION: Record<NavigationRouteId, NavigationPresentation>
   cron: navigationPresentation("automations", "cron"),
   skills: navigationPresentation("bookOpenText", "skills"),
   "skill-settings": navigationPresentation("bookOpenText", "skills"),
-  // The Plugins hub is the ClawHub section; its first tab keeps the Plugins name.
-  plugins: ["customize", "tabs.clawhub", "subtitles.plugins"],
+  plugins: ["customize", "tabs.customize", "subtitles.plugins"],
   "plugin-settings": navigationPresentation("plug", "plugins"),
   "skill-workshop": navigationPresentation("wrench", "skillWorkshop"),
   device: navigationPresentation("monitor", "device"),
@@ -454,8 +415,6 @@ export function titleForRoute(routeId: NavigationRouteId, translate = t): string
   return translate(titleKey);
 }
 
-/** The title a route's own page shows: the actual device on the device route, and the
- * plugin page's own label on the shared plugin route once that label is known. */
 export function pageTitleForRoute(
   routeId: NavigationRouteId,
   deviceSnapshot?: NativeDeviceSettingsSnapshot | null,
@@ -467,8 +426,6 @@ export function pageTitleForRoute(
   return (routeId === "plugin" && pluginPageLabel?.()) || titleForRoute(routeId);
 }
 
-/** Window/tab title, attention leftmost because tabs truncate from the right.
- * Titles already ending in the brand skip the suffix to avoid duplication. */
 export function formatDocumentTitle(options: {
   context: string;
   attentionCount?: number;

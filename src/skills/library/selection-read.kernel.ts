@@ -27,7 +27,6 @@ function revisionBatchQuery(db: EngineConnection, selections: readonly RevisionS
     );
 }
 
-/** Resolve a bounded session selection in its original order, including repeated pins. */
 function orderRevisionRows<Row extends { skill_id: string; revision: string }>(
   selections: readonly RevisionSelection[],
   rows: readonly Row[],

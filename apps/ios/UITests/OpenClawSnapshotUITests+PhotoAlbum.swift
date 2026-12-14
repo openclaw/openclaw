@@ -1,6 +1,47 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testCommentSendsOnlyTheSelectedPhotoAndPreservesTheComposer() throws {
+        let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "image-comment")
+        self.launchApp(for: target, appearance: "light", additionalArguments: [
+            "--openclaw-photo-album-fixture", "5", "--openclaw-photo-album-assistant",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let draft = app.textViews["chat-message-input"]
+        draft.tap()
+        draft.typeText("Keep this draft")
+        let album = app.buttons["5 images"]
+        XCTAssertTrue(album.waitForExistence(timeout: 5))
+        album.tap()
+        let second = app.buttons["chat-image-viewer-thumbnail-1"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        second.tap()
+        app.buttons["chat-image-comment-open"].tap()
+        let field = app.descendants(matching: .any)["chat-image-comment-field"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        XCTAssertFalse(second.exists)
+        field.typeText("Keep the orange version")
+        // XCTest can hide the software keyboard after injecting text. Tap the field again and wait
+        // for the footer to finish moving above it rather than tapping its previous coordinates.
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 4))
+        let send = app.buttons["chat-image-comment-send"]
+        let aboveKeyboard = NSPredicate { _, _ in
+            send.isHittable && send.frame.maxY <= keyboard.frame.minY
+        }
+        expectation(for: aboveKeyboard, evaluatedWith: send)
+        waitForExpectations(timeout: 4)
+        send.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Keep the orange version"].waitForExistence(timeout: 5))
+        XCTAssertEqual(draft.value as? String, "Keep this draft")
+        // Reopen the sent attachment: there must be only the second photo, not the whole album or its cover.
+        app.buttons["Photo"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Study 2.png"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["chat-image-viewer-thumbnail-0"].exists)
+    }
+
     func testAssistantImagesStayBetweenTheirCaptions() throws {
         let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "captioned-images")
         var ordered = true

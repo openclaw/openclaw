@@ -36,7 +36,6 @@ export type TranscriptReport =
   | {
       kind: "custom";
       customTypes: readonly string[];
-      /** Pure selection; a definite concurrent transcript change may repeat it. */
       selectReport: (
         latest: CustomMessageReport | undefined,
       ) => CustomMessageReportAppend | undefined;

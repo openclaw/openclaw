@@ -4,15 +4,14 @@ import { sanitizeSurrogates } from "./sanitize-unicode.js";
 
 export const SYSTEM_PROMPT_CACHE_BOUNDARY = "\n<!-- OPENCLAW_CACHE_BOUNDARY -->\n";
 
-/** Producer-delimited Runtime facts; instructions must remain outside this region. */
 export const SYSTEM_PROMPT_RELOCATABLE_BOUNDARY = "\n<!-- OPENCLAW-RELOCATABLE-BOUNDARY -->\n";
 export const SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END = "\n<!-- /OPENCLAW-RELOCATABLE-BOUNDARY -->";
 
-// Request conversion and egress observation strip the same session prompt every turn.
 const strippedSystemPrompts = new Map<string, string>();
 const MAX_STRIPPED_SYSTEM_PROMPTS = 32;
+const MAX_STRIPPED_SYSTEM_PROMPT_BYTES = 8 * 1024 * 1024;
+let strippedSystemPromptBytes = 0;
 
-/** Carry this fact with its session; interleaved sessions cannot evict a live revision. */
 export function prepareSystemPrompt(
   text: string,
   previous?: PreparedSystemPrompt,
@@ -48,7 +47,6 @@ export function prepareSystemPrompt(
   });
 }
 
-/** A stream's boundary transform carries the revision it actually passes downstream. */
 export function createSystemPromptCacheBoundaryStripper() {
   let prepared: PreparedSystemPrompt | undefined;
   return <T extends Pick<Context, "systemPrompt" | "preparedSystemPrompt">>(context: T): T => {
@@ -70,24 +68,30 @@ export function stripSystemPromptCacheBoundary(text: string): string {
     stripped === undefined &&
     /<!-- (?:OPENCLAW_CACHE_BOUNDARY|\/?OPENCLAW-RELOCATABLE-BOUNDARY) -->/.test(text)
   ) {
-    // Marker removal is ordered: one removal can join text into the next marker.
     stripped = stripSystemPromptRelocatableBoundary(
       text
         .replaceAll(SYSTEM_PROMPT_CACHE_BOUNDARY, "\n")
         .replaceAll(SYSTEM_PROMPT_CACHE_BOUNDARY.trim(), ""),
     );
-    for (const oldest of strippedSystemPrompts.keys()) {
-      if (strippedSystemPrompts.size < MAX_STRIPPED_SYSTEM_PROMPTS) {
-        break;
+    const bytes = 2 * (text.length + stripped.length);
+    if (bytes <= MAX_STRIPPED_SYSTEM_PROMPT_BYTES) {
+      for (const [oldest, cached] of strippedSystemPrompts) {
+        if (
+          strippedSystemPrompts.size < MAX_STRIPPED_SYSTEM_PROMPTS &&
+          strippedSystemPromptBytes + bytes <= MAX_STRIPPED_SYSTEM_PROMPT_BYTES
+        ) {
+          break;
+        }
+        strippedSystemPrompts.delete(oldest);
+        strippedSystemPromptBytes -= 2 * (oldest.length + cached.length);
       }
-      strippedSystemPrompts.delete(oldest);
+      strippedSystemPrompts.set(text, stripped);
+      strippedSystemPromptBytes += bytes;
     }
-    strippedSystemPrompts.set(text, stripped);
   }
   return stripped ?? text;
 }
 
-/** Reject ambiguous markers from workspace or hook text instead of moving instructions. */
 export function splitSystemPromptRelocatableBoundary(
   text: string,
 ): { remainingPrompt: string; relocatable: string } | undefined {
@@ -111,8 +115,6 @@ export function splitSystemPromptRelocatableBoundary(
   };
 }
 
-// Append the cache boundary when a prompt has none (e.g. a hook systemPrompt override),
-// so dynamic additions route into an uncached suffix instead of the cached prefix.
 export function ensureSystemPromptCacheBoundary(systemPrompt: string): string {
   if (systemPrompt.trim().length === 0) {
     return systemPrompt;
@@ -135,7 +137,6 @@ export function splitSystemPromptCacheBoundary(
   };
 }
 
-/** Keep the stripped prompt's separator in wire text while marking its stable prefix. */
 export function splitSystemPromptCacheBoundaryForWire(
   text: string,
 ): { stablePrefix: string; dynamicSuffix: string } | undefined {
@@ -152,11 +153,7 @@ export function splitSystemPromptCacheBoundaryForWire(
     : { stablePrefix: wireText, dynamicSuffix: "" };
 }
 
-/** Keep explicit cache breakpoints while removing relocation metadata. */
 export function stripSystemPromptRelocatableBoundary(text: string): string {
-  // The closing marker carries its own leading newline and is dropped whole:
-  // the prompt builder closes the region on its last line, so substituting a
-  // newline there would leave trailing whitespace the prompt never had.
   return text
     .replaceAll(SYSTEM_PROMPT_RELOCATABLE_BOUNDARY, "\n")
     .replaceAll(SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END, "")

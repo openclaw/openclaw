@@ -76,6 +76,7 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
       credentialAuthorityUnchanged: boolean;
       transferAuthorityUnchanged: boolean;
       attachmentAuthorityUnchanged: boolean;
+      attachmentBindingAuthorityUnchanged: boolean;
     }
   >();
   let sequence = 0;
@@ -98,7 +99,7 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
   };
   const assertReadable = (
     id: string,
-    authority: "environment" | "credential" | "transfer" | "attachment",
+    authority: "environment" | "credential" | "transfer" | "attachment" | "attachmentBinding",
   ) => {
     assertActive();
     const row = unreadable.get(id);
@@ -130,7 +131,6 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
   };
   return {
     incarnation: randomUUID(),
-    // Subscriptions belong to live store facades, across database generations.
     revocationListeners,
     get active() {
       return active;
@@ -170,7 +170,7 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
     withAdmission<T>(token: object, callback: () => T): T {
       return ownAdmission.run(token, callback);
     },
-    fence(facts: WorkerEnvironmentCommitAdmission, token: object) {
+    fence(facts: WorkerEnvironmentCommitAdmission, token: object, attachmentActivityOnly = false) {
       assertActive();
       for (const {
         environmentId,
@@ -183,12 +183,15 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
         if (previous && previous.token !== token) {
           throw new Error("Worker inventory mutation ordering was lost");
         }
+        const attachmentAuthorityUnchanged =
+          attachmentAuthority ===
+          (attachmentAuthorities.get(environmentId) ??
+            digestWorkerEnvironmentAttachmentAuthority(undefined));
         pending.set(environmentId, {
           token,
-          attachmentAuthorityUnchanged:
-            attachmentAuthority ===
-            (attachmentAuthorities.get(environmentId) ??
-              digestWorkerEnvironmentAttachmentAuthority(undefined)),
+          attachmentAuthorityUnchanged,
+          attachmentBindingAuthorityUnchanged:
+            attachmentActivityOnly || attachmentAuthorityUnchanged,
           environmentAuthorityUnchanged:
             environmentAuthority ===
             digestWorkerEnvironmentAuthority(environments.get(environmentId)),
@@ -224,7 +227,6 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
     },
     install(facts: WorkerEnvironmentFacts, revision: number, notify = true) {
       assertActive();
-      // Worker replies already own their rows; freeze each published revision for shared reads.
       const changed = new Set(facts.ids);
       const retainedSessions = new Set(
         facts.attachments
@@ -325,7 +327,6 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
     },
     hasNodeEnrollmentOwner(nodeId: string) {
       assertActive();
-      // An unreadable row may own this node; do not retire or reuse its pairing role.
       if (unreadable.size) {
         return true;
       }
@@ -381,6 +382,8 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
       return {
         environment: {
           ownerEpoch: row.ownerEpoch,
+          provisionOperationId: row.provisionOperationId,
+          preparation: row.preparation,
           attachedSessionIds: row.attachedSessionIds,
           destroyRequestedAtMs: row.destroyRequestedAtMs,
           state: row.state,
@@ -439,11 +442,11 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
       }
       return false;
     },
-    attachment(sessionId: string) {
+    attachment(sessionId: string, authority: "attachment" | "attachmentBinding" = "attachment") {
       assertActive();
       const row = attachments.get(sessionId);
       if (row) {
-        assertReadable(row.environmentId, "attachment");
+        assertReadable(row.environmentId, authority);
       }
       return row;
     },
@@ -472,7 +475,6 @@ function createWorkerEnvironmentProjectionRegistry() {
       if (!entry.owner.active && !includeRetired) {
         return undefined;
       }
-      // First creation promotes the existing admission even through another filesystem alias.
       if (identity.key.startsWith("file:") && key !== identity.key) {
         owners.delete(key);
         owners.set(identity.key, entry);

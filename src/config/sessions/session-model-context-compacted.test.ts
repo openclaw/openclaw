@@ -12,7 +12,11 @@ import { createSqliteDatabaseAdmissionRelay } from "../../infra/sqlite-worker-op
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
-import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
+import {
+  readSessionTranscriptContextMessages,
+  readSessionTranscriptContextSeed,
+  readSessionTranscriptModelContext,
+} from "./session-accessor.sqlite-model-context.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
@@ -21,6 +25,7 @@ import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
 } from "./session-model-context-compacted.test-support.js";
+import { MODEL_CONTEXT_PAGE_SIZE } from "./session-model-context-pages.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 
@@ -153,7 +158,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 details: { private: "not-model-input" },
               });
               if (kind === "excluded-prefix" && turn < 70) {
-                // Long sessions accumulate excluded rows and settled placements before compaction.
                 message(`excluded-${turn}`, {
                   role: "user",
                   content: `Excluded ${turn}`,
@@ -207,6 +211,11 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               }
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
+              }
+              if (turn === 40 && kind === "prefix-rewrite") {
+                for (let marker = 0; marker < MODEL_CONTEXT_PAGE_SIZE; marker++) {
+                  add(`marker-${marker}`, { type: "label", targetId: "user-0", label: "history" });
+                }
               }
               if (turn === 40 && kind === "prior-reset") {
                 add("old-compaction", {
@@ -270,7 +279,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
-    // The supported synchronous caller retains the original full-navigation implementation.
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
       JSON.stringify(
         runWithSessionTranscriptReadFence(request.admission, () =>
@@ -286,6 +294,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       }
     });
     expect(actual.map((result) => result.json)).toEqual(expected);
+    if (kind === "compaction" || kind === "prefix-rewrite") {
+      expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
+    }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
@@ -302,7 +313,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "excluded-prefix",
       ].includes(kind)
     ) {
-      // The cold read follows the window after the compaction, not the 240+ row prefix.
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
@@ -368,4 +378,105 @@ it("keeps discarded-prefix projected costs when there is no semantic boundary", 
       outputs.push(events.map((event) => event.id).join(","));
     }
     expect(outputs).toEqual(["same-header,e58,e59,e60", "same-header,e55,e56,e57,e58,e59,e60"]);
+  }));
+
+it("skips compacted history for messages and admitted-key seed reads while preserving unbounded model context", () =>
+  withOpenClawTestState({ label: "compacted-unbounded-readers" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "unbounded-compacted",
+      sessionKey: "agent:main:unbounded-compacted",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          for (let turn = 0; turn < 80; turn++) {
+            add(`user-${turn}`, {
+              type: "message",
+              message: {
+                role: "user",
+                content: `Question ${turn}`,
+                idempotencyKey: `key-${turn}`,
+                timestamp: turn,
+              },
+            });
+            add(`assistant-${turn}`, {
+              type: "message",
+              message: {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: [{ type: "text", text: `Answer ${turn}` }],
+                timestamp: turn,
+              },
+            });
+          }
+          add("compaction", {
+            type: "compaction",
+            summary: "Compacted earlier turns",
+            firstKeptEntryId: "user-79",
+            tokensBefore: 1000,
+          });
+          add("user-admitted", {
+            type: "message",
+            message: {
+              role: "user",
+              content: "Current turn",
+              idempotencyKey: "admitted-current",
+              timestamp: 80,
+            },
+          });
+          add("assistant-tail", {
+            type: "message",
+            message: {
+              role: "assistant",
+              provider: "openai",
+              model: "synthetic",
+              content: [{ type: "text", text: "Tail reply" }],
+              timestamp: 81,
+            },
+          });
+        },
+      },
+    ]);
+    const seedRequest = {
+      maxBytes: 64 * 1024,
+      tokenBudget: 8000,
+      admittedKey: "admitted-current",
+      beforeAdmittedUser: true,
+    };
+    const [unbounded, messages, seed] = await readWorker({
+      scope,
+      requests: [
+        { mode: "model-context" },
+        { mode: "messages" },
+        { mode: "seed", seed: seedRequest },
+      ],
+    });
+    expect(unbounded!.json).toBe(JSON.stringify(readSessionTranscriptModelContext(scope)));
+    expect(messages!.json).toBe(
+      JSON.stringify(
+        readSessionTranscriptContextMessages(scope, (items, hdr, version) => ({
+          messages: [...items],
+          header: hdr,
+          version,
+        })),
+      ),
+    );
+    expect(seed!.json).toBe(JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest)));
+    expect(unbounded!.navigationRows).toBeGreaterThan(150);
+    expect(messages!.navigationRows).toBeLessThan(20);
+    expect(seed!.navigationRows).toBeLessThan(20);
+    expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
+    expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
   }));

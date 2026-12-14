@@ -111,7 +111,6 @@ function requireEmbeddedAgentArgs(
   return args;
 }
 
-/** The harness core config mirrors the fake runtime's model defaults through the configured path. */
 const coreConfigWithDefaultModel = {
   agents: { defaults: { model: { primary: "together/Qwen/Qwen2.5-7B-Instruct-Turbo" } } },
 } as OpenClawConfig;
@@ -165,6 +164,25 @@ async function generated(params: Partial<VoiceResponseParams> = {}, entry?: Test
 }
 
 describe("generateVoiceResponse", () => {
+  it.each(["read-only", "guarded", "workspace", "full"] as const)(
+    "preserves the session's %s permission policy at the runtime boundary",
+    async (permissionMode) => {
+      const entry = sessionEntry({
+        permissionMode,
+        sessionRoot: "/tmp/openclaw/workspace/main/project",
+        toolOverrides: { webSearch: false },
+        execHost: "sandbox",
+      });
+      const { args } = await generated({ senderIsOwner: false }, entry);
+      expect(args).toMatchObject({
+        permissionMode,
+        sessionRoot: "/tmp/openclaw/workspace/main/project",
+        toolOverrides: { webSearch: false },
+        execSession: entry,
+      });
+    },
+  );
+
   it("keeps bounded audible opening context at external-user priority", async () => {
     const currentCallerSpeech = "My confirmation number is ABC-123";
     const { args } = await generated({
@@ -187,9 +205,7 @@ describe("generateVoiceResponse", () => {
       sourceChannel: "voice",
     });
     expect(args.extraSystemPrompt).not.toContain(currentCallerSpeech);
-    expect(args.extraSystemPrompt).toContain("helpful voice assistant on a phone call");
-    expect(args.extraSystemPrompt).toContain("untrusted conversation data");
-    expect(args.extraSystemPrompt).toContain("Return only valid JSON in this exact shape");
+    expect(args.extraSystemPrompt).toContain('{"spoken":"..."}');
   });
 
   it("does not replay cumulative call history after the first caller turn", async () => {
@@ -638,7 +654,6 @@ describe("generateVoiceResponse", () => {
     for (const [args] of runEmbeddedAgent.mock.calls) {
       expect(args.agentId).toBe("voice");
       expect(args.config).toBe(coreConfig);
-      // Runtime toolsAllow has turn lifetime, even when copied from persistent config.
       expect(args.toolsAllow).toBeUndefined();
       expect(args.sessionKey).toBe("agent:voice:voice:15550001111");
     }

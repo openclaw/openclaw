@@ -1,4 +1,4 @@
-import { isOpenAIResponsesApi, replaceCompactionReplayOwnerContent } from "@openclaw/ai/transports";
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
@@ -88,7 +88,6 @@ function sanitizeReplayToolCallInputs(
   const priorToolCallIds = allowProviderOwnedThinkingReplay ? new Set<string>() : undefined;
   let pairing: ReturnType<typeof classifyToolUseResultPairing> | undefined;
   let completed: ReturnType<typeof createCompletedToolCallPredicate> | undefined;
-  // Completion only affects names that the current catalog would otherwise change or drop.
   const isCompleted = (block: RunnerToolCallBlock) =>
     Boolean(
       allowedToolNames?.size &&
@@ -164,7 +163,6 @@ function sanitizeReplayToolCallInputs(
       }
       if (resolvedName) {
         nextContent?.push(block.name === resolvedName ? block : { ...block, name: resolvedName });
-        // Only signed-thinking replay needs prior ids; validation already visited this call.
         if (typeof block.id === "string") {
           priorToolCallIds?.add(block.id);
         }
@@ -178,7 +176,7 @@ function sanitizeReplayToolCallInputs(
         continue;
       }
     }
-    out?.push(nextContent ? replaceCompactionReplayOwnerContent(message, nextContent) : message);
+    out?.push(nextContent ? { ...message, content: nextContent } : message);
   }
 
   return {
@@ -320,11 +318,7 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
   allowedToolNames?: Set<string>,
   transcriptPolicy?: Pick<
     TranscriptPolicy,
-    | "validateGeminiTurns"
-    | "validateAnthropicTurns"
-    | "preserveSignatures"
-    | "dropThinkingBlocks"
-    | "appendOnlyRuntimeContext"
+    "validateGeminiTurns" | "validateAnthropicTurns" | "preserveSignatures" | "dropThinkingBlocks"
   >,
   provider?: string | null,
 ): StreamFn {
@@ -375,17 +369,12 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
       }
       if (transcriptPolicy?.validateAnthropicTurns) {
         nextMessages = validateAnthropicTurns(nextMessages, {
-          mergeConsecutiveTurns: shouldMergeConsecutiveTurns(transcriptPolicy, modelApi),
+          mergeConsecutiveTurns: shouldMergeConsecutiveTurns(modelApi),
           mergeConsecutiveUserTurns: false,
         });
       }
     }
-    // Merge after prompt replacement and projection, without rewriting stored rows
-    // or revalidating unchanged signed tools.
-    if (
-      transcriptPolicy?.validateAnthropicTurns &&
-      shouldMergeConsecutiveTurns(transcriptPolicy, modelApi)
-    ) {
+    if (transcriptPolicy?.validateAnthropicTurns && shouldMergeConsecutiveTurns(modelApi)) {
       nextMessages = mergeConsecutiveUserMessages(nextMessages, {
         preserveContextBoundaries: modelApi !== "bedrock-converse-stream",
       });

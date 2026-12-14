@@ -5,14 +5,12 @@ import { listen } from "../../lib/reactive/listener.ts";
 
 registerDesktopEnglish();
 
-// Document PiP is not yet in our TypeScript DOM library. Detect the API, not the UA.
 type PictureInPictureWindow = Window & {
   documentPictureInPicture?: {
     requestWindow(options: { width: number; height: number }): Promise<Window>;
   };
 };
 
-/** View-only pixels from the existing RFB connection; never owns a socket or input. */
 export function createDesktopPictureInPicture(
   host: Pick<HTMLElement, "ownerDocument" | "isConnected">,
   readSource: () => HTMLCanvasElement | null,
@@ -39,7 +37,6 @@ export function createDesktopPictureInPicture(
     release();
   });
   const close = () => {
-    // A cancelled native request stays busy until the browser settles it.
     if (pending) {
       pending.cancelled = true;
     }
@@ -63,7 +60,6 @@ export function createDesktopPictureInPicture(
     setOpening(true);
     let popup: Window | null = null;
     try {
-      // Must happen directly in the click's user activation, before yielding.
       popup = yield api.requestWindow({ width: 640, height: 400 });
       if (
         popup.closed ||
@@ -98,7 +94,6 @@ export function createDesktopPictureInPicture(
     const canvas = doc.createElement("canvas");
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", t("desktop.pictureInPictureTitle"));
-    // No input listeners or focusable remote surface. The original canvas stays mounted.
     canvas.style.cssText =
       "display:block;width:100%;height:100%;object-fit:contain;pointer-events:none";
     doc.body.style.cssText =
@@ -116,8 +111,6 @@ export function createDesktopPictureInPicture(
       doc.documentElement.style.colorScheme = style.colorScheme;
     };
     syncTheme();
-    // Theme preferences can publish before a lazy palette loads. Observe the theme
-    // owner's applied presentation, including same-mode custom palette replacements.
     const themeObserver = new MutationObserver(syncTheme);
     themeObserver.observe(openerRoot, {
       attributes: true,
@@ -146,9 +139,6 @@ export function createDesktopPictureInPicture(
         return;
       }
       try {
-        // noVNC 1.7 flips incoming frames synchronously. Use the visible PiP window's
-        // clock, NOT the opener's rAF (suspended in background tabs). Bound copy work
-        // to 30fps and the displayed resolution; no encoding, stream, or second RFB.
         if (now - lastPaint >= 1000 / 30 && source.width > 0 && source.height > 0) {
           const scale = Math.min(
             1,
@@ -166,7 +156,6 @@ export function createDesktopPictureInPicture(
         }
         frame = popup.requestAnimationFrame(paint);
       } catch {
-        // Never leave a frozen image presented as a connected viewer.
         close();
         const result = Promise.reject(new Error(t("desktop.errors.pictureInPictureFailed")));
         setOutcome({ result });
@@ -182,7 +171,6 @@ export function createDesktopPictureInPicture(
     supported,
     close,
     toggle() {
-      // A duplicate click must keep observing the admitted native request.
       if (pending) {
         return undefined;
       }

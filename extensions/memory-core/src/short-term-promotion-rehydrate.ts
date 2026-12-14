@@ -229,8 +229,6 @@ function lineRangeOverlapsDreamingFence(
     const oneIndexed = i + 1;
     const isStart = DREAMING_FENCE_START_RE.test(line);
     const isEnd = DREAMING_FENCE_END_RE.test(line);
-    // Marker lines are managed content too; promoting them would leak
-    // dreaming scratchwork into MEMORY.md.
     if ((isStart || isEnd || insideFence) && oneIndexed >= safeStart && oneIndexed <= safeEnd) {
       return true;
     }
@@ -262,10 +260,6 @@ export async function rehydratePromotionCandidate(
     if (!relocated) {
       continue;
     }
-    // Managed dreaming blocks in daily memory files are scratchwork, not durable
-    // content. If rehydration lands inside an openclaw:dreaming fence (for example
-    // because file edits shifted lines between ranking and apply), refuse the
-    // candidate so dream artifacts cannot be promoted into MEMORY.md.
     if (lineRangeOverlapsDreamingFence(lines, relocated.startLine, relocated.endLine)) {
       continue;
     }

@@ -486,6 +486,7 @@ it.each(["executor", "reservation"] as const)(
         groupId: "owned-queue",
         swarmRequesterSessionKey: targetKey,
       });
+      await seedSession(run.childSessionKey, { spawnedBy: targetKey, visibility: "shared" });
       subagentRuns.set(run.runId, run);
       let claim: string | undefined;
       const reservationReleases: Promise<void>[] = [];

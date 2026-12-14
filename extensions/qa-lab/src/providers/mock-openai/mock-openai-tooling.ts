@@ -178,7 +178,6 @@ export function extractActiveMemorySummary(text: string) {
 }
 
 export function extractToolSearchTarget(text: string): string | null {
-  // Tool descriptions also contain target= arguments; only the QA marker selects a tool.
   const match = /\btool search qa (?:check|failure)\s+target=([A-Za-z0-9_.:-]+)\b/i.exec(text);
   return match?.[1] ?? null;
 }
@@ -198,7 +197,6 @@ export function toolSearchOutputHasCandidate(output: unknown, targetTool: string
   );
 }
 
-/** Stand-in for an API key an owner pastes into chat. */
 const QA_OWNER_CHAT_SECRET = "qa-owner-remote-token-5c1e8f2a9b7d";
 const RUNTIME_TOOL_SUCCESS_ARGS: Record<string, Record<string, unknown>> = {
   exec: { command: "echo runtime-tool-fixture", timeoutSeconds: 5 },
@@ -282,7 +280,6 @@ export function buildQaToolSearchArgs(
     return { __qaFailureMode: "denied-input" };
   }
   if (targetTool === "openclaw") {
-    // The system agent's own turn sees only the delegated message.
     if (/\bopenclaw_fixture=system-store-secret\b/u.test(prompt)) {
       return {
         action: "config_set_ref",

@@ -6,7 +6,6 @@ import type { CronJobCreate, CronJobPatch, CronStoredJob, CronStoreFile } from "
 import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
 import type { CronSchedulerSnapshot } from "./scheduler-actor.types.js";
 
-/** Only captured facts cross this boundary; callbacks and live authority stay on the host. */
 type CronJobMutationOptions = Pick<
   CronAddOptions,
   | "pluginCommand"
@@ -28,6 +27,8 @@ type CronJobMutationOptions = Pick<
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
   watchedCommandExited?: true;
+  offerOwnerProfileId?: string | null;
+  expectedOfferedOwner?: string;
   requireOwnerReauthorization?: true;
   operatorSourceCaptured?: true;
   adoptPersonalOwner?: CronStoredJob["owner"];

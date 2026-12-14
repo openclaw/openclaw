@@ -1,15 +1,3 @@
-/**
- * Resident transcript hydration through the real read owner and worker transport.
- * Run separate processes/passes; allocation sampling is not a latency/GC timing gate:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-resident-hydration-measure.ts \
- *     --mode timing --operations 400 --output .local/resident-hydration.json
- * Modes: timing, allocation, bytes. Optional --owners-dir loads frozen
- * session-transcript-hydration.ts and session-actor-replica.ts at their original module URLs.
- * Prepare those files with git show for each revision; dependencies must be identical.
- * Acceptance: unchanged transcript bytes and resident graph; fewer hydration reply
- * bytes plus lower main-thread CPU or sampled allocation over counterbalanced runs.
- * This is an owner benchmark, not whole-Gateway or production frequency evidence.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
