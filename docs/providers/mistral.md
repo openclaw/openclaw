@@ -124,6 +124,12 @@ openclaw infer model run --local \
 Mistral schedules both Voxtral defaults below for retirement on April 30, 2027.
 See the [Voxtral 3 migration guide](https://docs.mistral.ai/studio/audio/migrate-from-voxtral-2) for changes to realtime sessions.
 
+For Control UI dictation, set `talk.transcription.provider` to `"mistral"` to
+reuse `models.providers.mistral.apiKey` (including a resolved SecretRef).
+OpenClaw checks the streaming key, `MISTRAL_API_KEY`, and saved API-key profiles
+first. This fallback requires the official Mistral API and streaming endpoints.
+It does not enable automatic selection.
+
 Use Voxtral for batch audio transcription through the media understanding pipeline:
 
 ```json5
