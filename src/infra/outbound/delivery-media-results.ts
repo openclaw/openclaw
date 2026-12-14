@@ -6,6 +6,7 @@ import {
   isConcreteDeliveryMessageId,
   type DeliveryPlacementEvidence,
 } from "./delivery-placement-evidence.js";
+import { normalizeTargetForProvider } from "./target-normalization.js";
 
 export type MediaSendResult = DeliveryPlacementEvidence | "rejected" | undefined;
 
@@ -24,8 +25,24 @@ export const mediaResultsByOutcome = new WeakMap<
   RoutedDeliveryEvidence
 >();
 
-export function hasConflictingMediaPlacement(placement: DeliveryPlacementEvidence) {
-  return placement.invalid || placement.targets.length > 1 || placement.threads.length > 1;
+export function hasConflictingMediaPlacement(
+  placement: DeliveryPlacementEvidence,
+  channel: string,
+) {
+  if (placement.invalid || placement.threads.length > 1) {
+    return true;
+  }
+  const targets = placement.targets;
+  if (targets.length < 2) {
+    return false;
+  }
+  const first = normalizeTargetForProvider(channel, targets[0]);
+  return (
+    !first ||
+    targets.some(
+      (target, index) => index > 0 && normalizeTargetForProvider(channel, target) !== first,
+    )
+  );
 }
 
 export function resolveMediaReceipt(params: {
@@ -44,12 +61,11 @@ export function resolveMediaReceipt(params: {
   const { accepted, attempted, replaced = 0 } = params.mediaProgress;
   const pages = receipt.parts.filter((part) => part.kind === "text");
   if (
-    (priorMedia && (priorMedia.length !== 1 || attempted !== 1 || !pages.length)) ||
+    (priorMedia && (priorMedia.length !== 1 || attempted > 1 || !pages.length)) ||
     !Number.isSafeInteger(accepted) ||
     !Number.isSafeInteger(attempted) ||
     accepted < 0 ||
-    (accepted === 0 &&
-      (attempted === 0 || !pages.length || pages.length !== receipt.parts.length)) ||
+    (accepted === 0 && (!pages.length || pages.length !== receipt.parts.length)) ||
     !Number.isSafeInteger(replaced) ||
     replaced < 0 ||
     (replaced > 0 && !pages.length) ||
@@ -116,7 +132,7 @@ export function resolveMediaReceipt(params: {
       },
     });
     const local = recorder.snapshot(threadId);
-    return hasConflictingMediaPlacement(local) ||
+    return hasConflictingMediaPlacement(local, channel) ||
       (placement.targets.length > 0 && !local.targets.length) ||
       (placement.threads.length > 0 && !local.threads.length)
       ? "unknown"

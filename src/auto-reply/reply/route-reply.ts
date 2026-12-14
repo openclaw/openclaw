@@ -360,7 +360,7 @@ async function routeReplyOperation(
         if (!part || part === "rejected") {
           return part;
         }
-        return hasConflictingMediaPlacement(part) ? ("rejected" as const) : placed(part);
+        return hasConflictingMediaPlacement(part, channelId) ? ("rejected" as const) : placed(part);
       });
       const files = evidence.files.map(normalizeMediaReferenceForComparison);
       const original = operation.kind === "prepared" ? operation.plan.parts.mediaUrls : mediaUrls;

@@ -453,20 +453,24 @@ describe("prepared reply routing", () => {
     "returned receipt",
     "conflicting receipt",
     "text only",
+    "caption first",
+    "same room spelling",
   ])("credits the recipient of each accepted part with %s", async (mode) => {
     const other = "!other:example.invalid";
     const conflicting = mode === "conflicting receipt";
+    const captionFirst = mode === "caption first";
+    const equivalent = mode === "same room spelling";
     const photo = {
       channel: "matrix",
       messageId: "photo",
-      roomId: conflicting || mode === "photo elsewhere" ? other : room.to,
+      roomId: equivalent || conflicting || mode === "photo elsewhere" ? other : room.to,
     };
     const caption = {
       channel: "matrix",
       messageId: "caption",
       roomId: conflicting || mode === "photo elsewhere" ? room.to : other,
     };
-    const textOnly = mode === "text only";
+    const textOnly = captionFirst || mode === "text only";
     const results = textOnly
       ? [{ ...caption, roomId: room.to }]
       : mode === "receipt only"
@@ -478,37 +482,45 @@ describe("prepared reply routing", () => {
     } else if (receipt.parts[1]) {
       receipt.parts[1].kind = "text";
     }
-    const partial = mode === "prefix elsewhere";
+    const partial = captionFirst || mode === "prefix elsewhere";
     const refused = () =>
       new PlatformMessageNotDispatchedError("not dispatched", {
         cause: undefined,
         retryable: true,
       });
-    fixtures.register({
-      deliveryMode: "direct",
-      sendPayloadGroupsMedia: mode !== "returned receipt" && !conflicting,
-      deliveryCapabilities: { durableFinal: { payload: true } },
-      sendText: async () => caption,
-      sendMedia: async ({ mediaUrl }) => {
-        if (mediaUrl?.endsWith("/b.png")) {
-          throw refused();
-        }
-        return { ...photo, receipt, roomId: conflicting ? room.to : photo.roomId };
-      },
-      sendPayload: async ({ onDeliveryResult }) => {
-        if (mode !== "receipt only") {
-          for (const result of results) {
-            await onDeliveryResult?.(result);
+    fixtures.register(
+      {
+        deliveryMode: "direct",
+        sendPayloadGroupsMedia: mode !== "returned receipt" && !conflicting,
+        deliveryCapabilities: { durableFinal: { payload: true } },
+        sendText: async () => caption,
+        sendMedia: async ({ mediaUrl }) => {
+          if (mediaUrl?.endsWith("/b.png")) {
+            throw refused();
           }
-        }
-        throw createChannelPartialDeliveryError(refused(), {
-          visibleReplySent: true,
-          receipt,
-          content: partial ? "First " : "First page",
-          mediaProgress: { accepted: textOnly ? 0 : 1, attempted: partial ? 1 : 2 },
-        });
+          return { ...photo, receipt, roomId: conflicting ? room.to : photo.roomId };
+        },
+        sendPayload: async ({ onDeliveryResult }) => {
+          if (mode !== "receipt only") {
+            for (const result of results) {
+              await onDeliveryResult?.(
+                equivalent && result === photo ? { ...photo, roomId: "matrix:" + other } : result,
+              );
+            }
+          }
+          throw createChannelPartialDeliveryError(refused(), {
+            visibleReplySent: true,
+            receipt,
+            content: partial ? "First " : "First page",
+            mediaProgress: {
+              accepted: textOnly ? 0 : 1,
+              attempted: captionFirst ? 0 : partial ? 1 : 2,
+            },
+          });
+        },
       },
-    });
+      { messaging: { normalizeTarget: (raw) => raw.replace(/^matrix:/u, "") } },
+    );
     const delivered = vi.fn();
     const result = await routePreparedReply({
       ...destination,
@@ -523,11 +535,16 @@ describe("prepared reply routing", () => {
     expect(delivered).toHaveBeenCalledExactlyOnceWith({
       status: "pending",
       route:
-        conflicting || textOnly || mode === "receipt only" || mode === "photo elsewhere"
+        conflicting || mode === "text only" || mode === "receipt only" || mode === "photo elsewhere"
           ? room
           : undefined,
+      ...(captionFirst ? { captionRemainder: "page" } : {}),
       mediaRoutes: [
-        conflicting ? "rejected" : textOnly || mode === "photo elsewhere" ? undefined : room,
+        conflicting
+          ? "rejected"
+          : equivalent || textOnly || mode === "photo elsewhere"
+            ? undefined
+            : room,
         undefined,
       ],
     });
