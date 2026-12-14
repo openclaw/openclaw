@@ -93,7 +93,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
     ]),
   );
   let invalidated = false;
-  const removedConnectServerNames = new Set<string>();
+  const retiredConnectReasons = new Map<string, "removed" | "no-longer-requester">();
   let pendingDisposal = Promise.resolve();
   let cleanupFailure: PromiseRejectedResult | undefined;
   const disposeParts = (parts: SessionMcpRuntime[]) => {
@@ -136,10 +136,13 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
         execute &&
         (async (...args) => {
           if (!connectFingerprints.has(serverName)) {
+            const retiredReason = retiredConnectReasons.get(serverName);
             throw new Error(
-              removedConnectServerNames.has(serverName)
+              retiredReason === "removed"
                 ? `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid; this server was removed from the configuration`
-                : `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid after a configuration change; request a fresh sign-in action on the next message`,
+                : retiredReason === "no-longer-requester"
+                  ? `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid; this server no longer offers per-requester sign-in`
+                  : `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid after a configuration change; request a fresh sign-in action on the next message`,
             );
           }
           return await execute(...args);
@@ -219,10 +222,12 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
         ) {
           invalidated = true;
           connectFingerprints.delete(name);
-          if (Object.hasOwn(nextConfig.loaded.mcpServers, name)) {
-            removedConnectServerNames.delete(name);
+          if (!Object.hasOwn(nextConfig.loaded.mcpServers, name)) {
+            retiredConnectReasons.set(name, "removed");
+          } else if (!requesterScopedServerNames.includes(name)) {
+            retiredConnectReasons.set(name, "no-longer-requester");
           } else {
-            removedConnectServerNames.add(name);
+            retiredConnectReasons.delete(name);
           }
         }
       }

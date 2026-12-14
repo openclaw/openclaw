@@ -335,54 +335,67 @@ it("rotates one requester's changed server while retaining sibling connections a
   });
 });
 
-it.each(["removal", "public origin change", "plugin replacement with explicit shadow"])(
-  "revokes a retained connect callback on %s",
-  async (change) => {
-    const { manager, params } = await fixture();
-    const cfg: OpenClawConfig = {
-      ...mcpConfig({ calendar: { ...oauthServer(), cwd: params.workspaceDir } }),
-      gateway: { publicOrigin: "https://gateway.example.test" },
-    };
-    const calendar = expectDefined(cfg.mcp!.servers!.calendar, "calendar server");
-    const reloadPlugins = change === "plugin replacement with explicit shadow";
-    const manifestRegistry = reloadPlugins
-      ? pluginRegistry(params.workspaceDir, { calendar })
-      : params.manifestRegistry;
-    if (reloadPlugins) {
-      cfg.plugins = enabledPlugin();
-      cfg.mcp!.servers = {};
-    }
-    const runtime = await manager.getOrCreate({
-      ...params,
-      manifestRegistry,
-      cfg,
-      requesterSenderId: "alice",
-    });
-    const connect = runtime.requesterConnect?.createExecute("calendar");
-    expect(connect).toBeDefined();
-    await connect!("before", {});
-    expect(startAuthorization).toHaveBeenCalledOnce();
-    await manager.reloadConfig({
-      cfg:
-        change === "removal"
-          ? { ...cfg, mcp: { servers: {} } }
-          : reloadPlugins
-            ? { ...cfg, mcp: { servers: { calendar } } }
+it.each([
+  "removal",
+  "public origin change",
+  "oauth identity switch to shared",
+  "plugin replacement with explicit shadow",
+])("revokes a retained connect callback on %s", async (change) => {
+  const { manager, params } = await fixture();
+  const cfg: OpenClawConfig = {
+    ...mcpConfig({ calendar: { ...oauthServer(), cwd: params.workspaceDir } }),
+    gateway: { publicOrigin: "https://gateway.example.test" },
+  };
+  const calendar = expectDefined(cfg.mcp!.servers!.calendar, "calendar server");
+  const reloadPlugins = change === "plugin replacement with explicit shadow";
+  const manifestRegistry = reloadPlugins
+    ? pluginRegistry(params.workspaceDir, { calendar })
+    : params.manifestRegistry;
+  if (reloadPlugins) {
+    cfg.plugins = enabledPlugin();
+    cfg.mcp!.servers = {};
+  }
+  const runtime = await manager.getOrCreate({
+    ...params,
+    manifestRegistry,
+    cfg,
+    requesterSenderId: "alice",
+  });
+  const connect = runtime.requesterConnect?.createExecute("calendar");
+  expect(connect).toBeDefined();
+  await connect!("before", {});
+  expect(startAuthorization).toHaveBeenCalledOnce();
+  await manager.reloadConfig({
+    cfg:
+      change === "removal"
+        ? { ...cfg, mcp: { servers: {} } }
+        : reloadPlugins
+          ? { ...cfg, mcp: { servers: { calendar } } }
+          : change === "oauth identity switch to shared"
+            ? {
+                ...cfg,
+                mcp: {
+                  servers: {
+                    calendar: { ...calendar, oauth: { identity: "shared" as const } },
+                  },
+                },
+              }
             : {
                 ...cfg,
                 gateway: { publicOrigin: "https://replacement.example.test" },
               },
-      manifestRegistry,
-      reloadPlugins,
-    });
-    const expectedRefusal =
-      change === "removal"
-        ? 'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid; this server was removed from the configuration'
+    manifestRegistry,
+    reloadPlugins,
+  });
+  const expectedRefusal =
+    change === "removal"
+      ? 'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid; this server was removed from the configuration'
+      : change === "oauth identity switch to shared"
+        ? 'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid; this server no longer offers per-requester sign-in'
         : 'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid after a configuration change; request a fresh sign-in action on the next message';
-    await expect(connect!("after", {})).rejects.toThrow(expectedRefusal);
-    expect(startAuthorization).toHaveBeenCalledOnce();
-  },
-);
+  await expect(connect!("after", {})).rejects.toThrow(expectedRefusal);
+  expect(startAuthorization).toHaveBeenCalledOnce();
+});
 
 it("retires an in-flight plugin across publication and reconnects on the next acquisition", async () => {
   const resolverRegistry = createMcpProofPluginRegistry();
