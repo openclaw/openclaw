@@ -167,6 +167,7 @@ export function fixture(world: {
 export const reviewSession = {
   "Scribe · Knowledge Consolidation": {
     key: "s-review",
+    sessionId: "sid",
     displayName: "Scribe · Knowledge Consolidation",
   },
 };
