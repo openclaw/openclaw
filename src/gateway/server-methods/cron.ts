@@ -705,9 +705,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       operatorCapture?.disposeOperatorSource?.();
     }
     context.logGateway.info("cron: job updated", { jobId });
+    const { warning, ...updatedJob } = job;
     respond(
       true,
-      { ...cronJobReadView(job), ...(deliveryPreview ? { deliveryPreview } : {}) },
+      {
+        ...cronJobReadView(updatedJob),
+        ...(deliveryPreview ? { deliveryPreview } : {}),
+        ...(warning ? { warning } : {}),
+      },
       undefined,
     );
   },

@@ -12,6 +12,7 @@ import {
   hasUiE2eAffectingChange,
   packChangedNodeBoundary,
 } from "../../scripts/lib/ci-changed-node-test-plan.mts";
+import * as measuredPacking from "../../scripts/lib/ci-measured-compact-packing.mts";
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import {
   createNodeTestShardBundles,
@@ -1396,10 +1397,14 @@ describe("CI changed Node test plan", () => {
         "src/agents/embedded-agent-runner/run/attempt-transcript-helpers.presence.test.ts",
       ];
       const placement = vi.spyOn(testTimings, "readRuntimePlacementTimings").mockReturnValue([]);
+      const serialPacking = vi
+        .spyOn(measuredPacking, "rebalanceMeasuredSerialJobs")
+        .mockImplementation((jobs) => jobs);
       let full: CompactNodeTestShard[];
       try {
         full = fullOwnerPlan(runnerBackend);
       } finally {
+        serialPacking.mockRestore();
         placement.mockRestore();
       }
       const selected = expectDefined(
