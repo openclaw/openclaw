@@ -214,7 +214,7 @@ export function buildChatItems(
   let transitions: Transition[] = [];
   const handoffs = new Map<string, ContextHandoffFact>();
   const settleHandoff = () => {
-    const target = transitions.findLast((transition) => handoffs.has(transition.to));
+    const target = transitions.findLast((entry) => handoffs.has(entry.to));
     if (target) {
       const { index, timestamp, to, description } = target;
       const handoff = handoffs.get(to)!;
@@ -250,7 +250,7 @@ export function buildChatItems(
       if (handoff && !handoffs.has(handoff.route)) {
         handoffs.set(handoff.route, handoff);
         const to = handoff.route;
-        if (handoff.previousModel && !transitions.some((transition) => transition.to === to)) {
+        if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
           const change = { from: handoff.previousModel, to };
           const timestamp = rawMessageTimestamp(msg) ?? Date.now();
           transitions.push({ index: items.length, timestamp, ...change, added: true });
@@ -319,12 +319,10 @@ export function buildChatItems(
         ? t("chat.composer.fallbackReason", { reason: fallback.reason.replace(/_/g, " ") })
         : undefined;
       // A change added for the reply this notice follows takes the notice's place.
-      const added = transitions.find(
-        (transition) => transition.added && transition.to === fallback.toModel,
-      );
+      const added = transitions.find((entry) => entry.added && entry.to === fallback.toModel);
       const timestamp = added?.timestamp ?? rawMessageTimestamp(msg) ?? Date.now();
       const index = added?.index ?? items.length;
-      transitions = transitions.filter((transition) => transition !== added);
+      transitions = transitions.filter((entry) => entry !== added);
       transitions.push({
         index,
         timestamp,

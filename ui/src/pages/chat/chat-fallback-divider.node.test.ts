@@ -235,11 +235,12 @@ describe("model fallback transcript dividers", () => {
         reply("b", 6500, { previousModel: "fixture/a", omitted: 8 }),
         reply("c", 7000, { previousModel: "fixture/b", omitted: 9 }),
         fallback(8000, "fixture/b", "fixture/c"),
-        // A fallback to a model that read the whole history keeps its plain divider.
-        switchTo("b", "c", 9000),
+        // A fallback to a model that read the whole history keeps its plain divider, while the
+        // bounded view before it keeps its label (no selection changed, so the record adds it).
+        userTurn(9000),
         reply("b", 9500, { previousModel: "fixture/c", omitted: 12 }),
-        fallback(10_000, "fixture/b", "fixture/c"),
-        reply("c", 10_500),
+        fallback(10_000, "fixture/b", "fixture/a"),
+        reply("a", 10_500),
         // A changed default shows no model change, so the view adds one, once across a steer.
         userTurn(11_000),
         reply("d", 12_000, { previousModel: "fixture/c", omitted: 4 }),
@@ -259,7 +260,7 @@ describe("model fallback transcript dividers", () => {
         handoff("c", "b", 12),
         expect.objectContaining({
           kind: "divider",
-          label: "Model fallback: fixture/b → fixture/c",
+          label: "Model fallback: fixture/b → fixture/a",
           description: "Reason: empty response",
         }),
         handoff("c", "d", 4),
