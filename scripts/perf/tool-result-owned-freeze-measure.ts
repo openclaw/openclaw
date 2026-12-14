@@ -1,15 +1,3 @@
-/**
- * Measure the four owned cache-TTL text projection paths on the checked-out revision.
- * Synthetic workload: 18 retained tool results, 6,000 characters each, plus three
- * later turns; restored text projections carry eight blocks per retained result.
- * Copy this unchanged file to scripts/perf/tool-result-owned-freeze-measure.ts on
- * both revisions. Run timing separately from allocation, counterbalancing revisions:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-result-owned-freeze-measure.ts timing 3000 base
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-result-owned-freeze-measure.ts allocation 3000 base
- * Repeat base/candidate, candidate/base at least twice. Allocation includes dead
- * objects; sampled CPU is intentionally omitted from allocation output. These are
- * owner costs, not a whole-Gateway throughput or latency claim.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";

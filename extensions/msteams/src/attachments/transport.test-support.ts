@@ -18,8 +18,6 @@ export type AttachmentTestTransport = {
 };
 
 export function useAttachmentTestTransport() {
-  // Cached production namespaces may retain lookup after this suite. Restore
-  // native behavior rather than leaving an empty mock or splitting identities.
   afterEach(() => {
     vi.unstubAllGlobals();
     attachmentLookup.mockReset();

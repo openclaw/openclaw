@@ -85,7 +85,6 @@ test("loads direct children without repeated or unrelated host-thread payload va
     const runs: Run[] = [];
     const nativeJson = new DatabaseSync(":memory:");
     try {
-      // Async writes schedule maintenance whose retained-payload reads contaminate this observer.
       writeSession(parentKey, "parent");
       const other = "agent:main:other";
       for (const [runId, requesterSessionKey, controllerSessionKey] of [
@@ -139,7 +138,6 @@ test("loads direct children without repeated or unrelated host-thread payload va
         ...["explicit", "fallback", "alias"].map(childKey),
       ]);
       expect(unrelatedInspections).toBe(0);
-      // Host validation stays proportional to selected bytes, not metadata fields per payload.
       const selectedPayloadBytes = openOpenClawStateDatabase()
         .db.prepare(
           "SELECT sum(length(CAST(payload_json AS BLOB))) AS bytes FROM subagent_runs WHERE run_id IN ('explicit', 'fallback', 'alias')",
@@ -162,7 +160,6 @@ test("loads direct children without repeated or unrelated host-thread payload va
 test("projects lifecycle ownership and lineage without parsing retained task payloads", async () => {
   await withPayloadState(async () => {
     const now = Date.now();
-    // Stack formatting can parse this test’s source map; only runtime bytes identify stored tasks.
     const retainedTaskMarker = `retained-task-payload:${now}:`;
     const liveChildKey = childKey("lifecycle-child");
     const navigationKey = "agent:main:dashboard:navigation-parent";

@@ -14,7 +14,6 @@ import { BrowserProfileUnavailableError } from "./errors.js";
 
 const DEFAULT_CHROME_MCP_FEATURE_ARGS = [
   "--no-usage-statistics",
-  // Direct chrome-devtools-mcp launches do not enable structuredContent by default.
   "--experimentalStructuredContent",
 ];
 const CHROME_MCP_USAGE_STATISTICS_FLAG_RE = /^--(?:no-)?usage-?statistics(?:=.*)?$/i;
@@ -27,11 +26,8 @@ export function normalizeChromeMcpOptions(
   }
   const options = input ?? {};
   const configuredCommand = normalizeOptionalString(options.mcpCommand);
-  // Explicit npx has always selected OpenClaw's pinned server, including its package prefix.
   const customCommand = configuredCommand === "npx" ? undefined : configuredCommand;
   const extraArgs = Array.isArray(options.mcpArgs) ? options.mcpArgs.filter(hasNonEmptyString) : [];
-  // Match Chrome MCP's Yargs grammar, including short groups and camel-case
-  // aliases. Policy and direct CDP operations must use the endpoint it launches.
   const { argv, error } = parseArgs.detailed(extraArgs, {
     alias: { browserUrl: "u", wsEndpoint: "w" },
     string: ["browserUrl", "wsEndpoint", "userDataDir"],
@@ -87,14 +83,11 @@ export function normalizeChromeMcpOptions(
       env: tempEnv,
       userDataDir,
       browserUrl,
-      // Stable custom launchers may still need the opt-in flag; the pinned server enables it by default.
       args: [...commonArgs, "--experimental-page-id-routing", ...trailingArgs],
     };
   }
   return {
-    // The pinned server runs on the Gateway's own runtime, Node or Bun.
     command: process.execPath,
-    // Its update check shells out to npm, which Bun-only installs lack.
     env: { ...tempEnv, CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
     userDataDir,
     browserUrl,

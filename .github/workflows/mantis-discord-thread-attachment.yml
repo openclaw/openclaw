@@ -101,7 +101,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          filter: blob:none
+          filter: tree:0
           sparse-checkout: /.github/actions/mantis-validate-trusted-ref/action.yml
           sparse-checkout-cone-mode: false
 

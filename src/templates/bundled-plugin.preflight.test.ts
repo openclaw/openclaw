@@ -17,7 +17,7 @@ import { validateTemplateProject } from "./project.js";
 
 const io = vi.hoisted(() => ({ run: vi.fn() }));
 // mock-isolation: npm and the operator's policy executable are external I/O;
-// native staging, dependency traversal, policy admission and warning replay stay real.
+
 vi.mock("../process/exec.js", async (original) => {
   const actual = await original<typeof import("../process/exec.js")>();
   return {
@@ -109,7 +109,6 @@ it.each([
               ),
             ).toBe("dependency bytes\n");
           }
-          // At apply, scans from changeAt on return a warning planning did not see.
           const dependencyWarning =
             dependency && (planDependencyWarning || dependencyScans >= changeAt);
           return {
@@ -169,7 +168,6 @@ it.each([
         ),
         installPolicyWarningDigest: expect.stringMatching(/^sha256:/u),
       });
-      // A warned scan is replayed once for the reviewed warning.
       expect(phases).toEqual([
         ...(sourceWarning ? ["package", "package"] : ["package"]),
         ...(planDependencyWarning ? ["dependency-tree", "dependency-tree"] : ["dependency-tree"]),
@@ -204,9 +202,6 @@ it.each([
       });
       expect(plan.blockers).toEqual([]);
       dependencyScans = 0;
-      // Apply rechecks the reviewed preparation first (two dependency scans when it
-      // warned, one when it did not); the actual install then receives a different
-      // or new operator warning before its publication boundary.
       changeAt = planDependencyWarning ? 3 : 2;
       const apply = () =>
         installTemplatePackages(plan, {

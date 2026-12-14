@@ -103,7 +103,6 @@ async function getLayoutPage(viewport: (typeof viewports)[number], colorScheme: 
     sessionStorage.clear();
     Object.assign(window, { __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor } });
   }, viewport.formFactor);
-  // Retire the preceding route and reset the only mutable preference in this matrix.
   await evaluateControlUiContext(page, (context) => {
     context.theme.setMode("system");
     context.navigate("about");
@@ -154,7 +153,6 @@ suite.define(() => {
           await header.getByRole("heading", { name: destination.title, exact: true }).waitFor();
           expect(await page.locator(".shell-nav, openclaw-app-topbar").count()).toBe(0);
           await header.getByRole("button", { name: "Back", exact: true }).click();
-          // Memory's document link uses the parent fallback; hub tabs use app history.
           await waitForControlUiRoute(page, {
             routeId: destination.from,
             pathname: pathForRoute(destination.from),

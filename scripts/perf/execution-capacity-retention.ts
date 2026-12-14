@@ -1,10 +1,3 @@
-/**
- * Completed tasks must collect while their scheduled request contexts remain live.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/execution-capacity-retention.ts
- *   --output <result.json> --operations 1000 [--expect-released]
- * Baseline: --baseline-dir <directory containing exact baseline source files>.
- * Run --profile and --allocations separately from uninstrumented timing samples.
- */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

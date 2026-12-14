@@ -430,7 +430,6 @@ it.each([
     calls.length = 0;
     expect(await owner.allocate(context("cbx_next"))).toEqual({ kind: "cold" });
     expect(calls.some((argv) => argv[2] === "fork")).toBe(false);
-    // The failed lease still holds the checkpoint, so deletion waits for its release.
     expect(calls.some((argv) => argv[2] === "delete")).toBe(false);
     await owner.release(failed);
     expect(calls.some((argv) => argv[2] === "delete" && argv[3] === CHECKPOINT_ID)).toBe(true);

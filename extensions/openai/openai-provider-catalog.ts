@@ -68,8 +68,6 @@ export const OPENAI_CATALOG_AUGMENTATIONS = [
     contextWindow: 1_050_000,
     contextTokens: OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS,
   },
-  // Repair an already-authorized model before borrowing an older family template;
-  // remote discovery must not be needed to restore its native image capability.
   {
     id: OPENAI_GPT_54_MODEL_ID,
     templateIds: [OPENAI_GPT_54_MODEL_ID, OPENAI_GPT_55_MODEL_ID],
@@ -195,7 +193,6 @@ function buildOpenAICodexStaticProviderConfig(): ModelProviderConfig {
       if (isOpenAIPlatformOnlyRouteModelId(modelId)) {
         return [];
       }
-      // New model availability comes from successful account discovery.
       if (
         OPENAI_GPT_6_MODEL_IDS.some((id) => id === modelId) ||
         OPENAI_DAYBREAK_MODEL_IDS.some((id) => id === modelId) ||
@@ -240,11 +237,9 @@ async function buildOpenAICodexLiveProviderConfig(params: {
             ...(params.accountId ? { "ChatGPT-Account-ID": params.accountId } : {}),
           }),
         });
-        // A ChatGPT account always has models; an empty list is a backend fault, so keep the last rows.
         if (rows.length === 0) {
           throw new Error("OpenAI Codex model discovery returned no models");
         }
-        // The backend also sends prompt templates; retain only account catalog facts.
         return {
           provider: {
             baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
@@ -268,8 +263,6 @@ async function buildOpenAICodexLiveProviderConfig(params: {
         outcome: { provider: PROVIDER_ID, status: "auth-rejected" },
       };
     }
-    // Codex/ChatGPT discovery is advisory. Static OpenAI rows stay available
-    // when OAuth refresh or the remote model list is unavailable.
   }
   return {
     provider: buildOpenAICodexStaticProviderConfig(),

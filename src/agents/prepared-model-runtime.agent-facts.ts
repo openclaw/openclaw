@@ -31,8 +31,6 @@ export async function prepareAgentFacts(
   assertCurrent();
   const authFacts = await discoverAuthStorageFacts(input.agentDir, {
     config: input.config,
-    // Prepared owners consume only the already-published runtime auth generation. External CLI
-    // hydration belongs to startup/control-plane and turn-time producers, never rebuilds.
     readOnly: true,
     ambientCredentials,
     ...(preparedStore ? { preparedStore } : {}),
@@ -47,14 +45,10 @@ export async function prepareAgentFacts(
     authStore: authFacts.store,
     templateAuthStorage: authFacts.authStorage,
     credentials: authFacts.credentials,
-    // Keep order and case-distinct refs: registry lookup remains exact-case even
-    // where static/dynamic completion deduplicates case-insensitive merge keys.
     configuredModelRefs: configuredScope.configuredModelRefs.flatMap(({ value }) => {
       const ref = parseModelCatalogRef(value);
       return ref ? [ref] : [];
     }),
-    // Gateway startup prepares only providers named by config/model selection. An unrelated
-    // stored credential must not pull that provider's complete catalog into the admission path.
     providerIds: [
       ...new Set([
         ...configuredScope.providerIds,

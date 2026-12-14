@@ -12,7 +12,7 @@ import {
 } from "./client.js";
 import { readCodexPluginConfig } from "./config-parsing.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
-import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { isCodexAppServerProxyLaunch, readCodexAppServerConfigOptions } from "./launch-args.js";
 import { buildCodexRuntimeModelParams } from "./model-runtime.js";
 import {
   DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
@@ -38,6 +38,7 @@ function isModelInputType(value: string): value is ModelInputType {
 function codexAppServerModelsToCatalogEntries(
   models: readonly CodexAppServerModel[],
   runtime: string,
+  pinnedCatalog: boolean,
 ): ModelCatalogEntry[] {
   return models.map((model, providerOrder) => {
     const input = model.inputModalities.filter(isModelInputType);
@@ -52,6 +53,7 @@ function codexAppServerModelsToCatalogEntries(
       ...(input.length > 0 ? { input } : {}),
       ...(runtimeParams ? { params: runtimeParams } : {}),
       compat: {
+        ...(pinnedCatalog && model.serviceTiers && { supportedServiceTiers: model.serviceTiers }),
         supportsReasoningEffort: model.supportedReasoningEfforts.length > 0,
         supportedReasoningEfforts: model.supportedReasoningEfforts,
       },
@@ -59,12 +61,10 @@ function codexAppServerModelsToCatalogEntries(
   });
 }
 
-/** One harness registration owns its observations; none travel with worker snapshots. */
 export function createCodexAppServerModelCatalog(runtime: string) {
   type Discovery = {
     models: CodexAppServerModel[];
     client: CodexAppServerClient;
-    /** The account Codex reported before listing; a different account lists again. */
     account: string;
     isCurrent: () => boolean;
     listedAt: number;
@@ -120,7 +120,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       const key = scopeKey(params);
       const previous = observations.get(key);
       const observation: Observation = { pluginConfig };
-      // Revoke before any await, including failed/disabled refreshes and superseded reads.
       observations.set(key, observation);
       const configured = readCodexPluginConfig(pluginConfig);
       const discovery = configured.discovery;
@@ -147,8 +146,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         previous.authProfileId === authProfileId
           ? previous.discovery
           : undefined;
-      // SIWC's public provider owns the account model list. Native Codex sees only a
-      // placeholder API key here, so its bundled catalog cannot describe that account.
       if (isCodexResponsesOAuthCredential(authProfileStore?.profiles[authProfileId ?? ""])) {
         return { entries: [] };
       }
@@ -175,8 +172,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         },
         async (request, client): Promise<Discovery> => {
           try {
-            // Codex serializes this read after login's delayed account/updated.
-            // Drain startup before pinning the account revision for discovery.
             const startupIsCurrent = captureSharedCodexAppServerCatalogLifetime(client);
             let current = await request<CodexGetAccountResponse>({
               method: "account/read",
@@ -188,10 +183,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
                 requestParams: { refreshToken: false },
               });
             }
-            // Codex refetches an uncached /models on every model/list and remembers no failure,
-            // so an unreachable endpoint costs its full timeout per call. Reuse an earlier
-            // discovery only on the same client and account revision, for the account Codex
-            // reports now: an app-server not owned here can switch accounts without notifying.
             const account = JSON.stringify(current);
             if (
               reusable?.client === client &&
@@ -228,7 +219,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               accountType,
             };
           } catch (error) {
-            // Discovery owns its deadline; retire unanswered work without aborting sibling leases.
             if (isCodexAppServerIndeterminateRequestCancellationError(error)) {
               retireSharedCodexAppServerClientIfCurrent(client);
             }
@@ -236,7 +226,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           }
         },
       );
-      // Publish only after the bounded operation settles; a late timed-out callback cannot publish.
       if (disposed || observations.get(key) !== observation || !result.isCurrent()) {
         return { entries: [] };
       }
@@ -257,8 +246,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           ? result.accountType
           : undefined;
       observation.isCurrent = result.isCurrent;
-      // A remote ChatGPT account does not distinguish OAuth from caller-supplied tokens.
-      // Carry the local mode only after its account type matches this discovery observation.
       observation.authMode =
         observation.accountType === "apiKey"
           ? "api_key"
@@ -266,8 +253,15 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               (native?.mode === "oauth" || native?.mode === "token")
             ? native.mode
             : undefined;
+      const pinnedCatalog =
+        ownsLocalProcess &&
+        readCodexAppServerConfigOptions(start.args).some(
+          ({ name, value }) =>
+            (name === "-c" || name === "--config") &&
+            /^\s*model_catalog_json\s*=/u.test(value ?? ""),
+        );
       return {
-        entries: codexAppServerModelsToCatalogEntries(models, runtime),
+        entries: codexAppServerModelsToCatalogEntries(models, runtime, pinnedCatalog),
         outcomes: [
           {
             provider: "openai",

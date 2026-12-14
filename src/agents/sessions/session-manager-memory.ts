@@ -10,7 +10,6 @@ import { captureSessionMessageAdmission } from "./session-manager-message-admiss
 import { prepareSessionManagerMetadataCommand } from "./session-manager-metadata-command.js";
 import { SessionManagerActorCommittedError } from "./session-manager-persistence-error.js";
 
-/** Adapts the existing manager contract to its selected actor, without opening a database. */
 export function createSessionManagerMemoryDatabase(
   binding: ActiveSessionManagerMemoryBinding,
 ): SessionManagerIncognitoDatabase {

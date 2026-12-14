@@ -136,7 +136,6 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
         return;
       }
       reloaded = true;
-      // A pending background result takes precedence over the summary on bounded reload.
       const pending = {
         ...createAssistant(
           { ...testModel, provider: "openclaw", id: "automation-result" },
@@ -651,7 +650,6 @@ describe("provider retry and cold history", () => {
         const reopened = await createPersistedSession();
         await reopened.submit("second");
         expect(requests).toHaveLength(3);
-        // Boundary timestamp text and content before retained responses must replay byte-for-byte.
         const providerPrefix = (messages: Context["messages"]) =>
           JSON.stringify(messages.map(({ role, content }) => ({ role, content })));
         expect(providerPrefix(requests[2]!.slice(0, requests[0]!.length))).toBe(

@@ -71,14 +71,11 @@ type LoginQrRaceResult =
 
 const ACTIVE_LOGIN_TTL_MS = 3 * 60_000;
 const activeLogins = new Map<string, ActiveLogin>();
-// Accounts a QR login linked since their channel last started; that start records the number.
 const qrLinkedAccounts = new Set<string>();
 
 async function resetActiveLogin(accountId: string, reason?: string) {
   const login = activeLogins.get(accountId);
   if (login) {
-    // Revoke the operation before closing its socket so close-triggered credential
-    // work cannot race through with authority from the retired login instance.
     activeLogins.delete(accountId);
     closeWaSocket(login.sock);
   }
@@ -100,7 +97,6 @@ function notifyQrUpdate(login: ActiveLogin) {
 function updateLoginQrState(accountId: string, login: ActiveLogin, qr: string, notify = false) {
   login.qr = qr;
   login.qrVersion += 1;
-  // A rotated QR must not join the previous version's in-flight render.
   login.qrRenderPromise = null;
   if (notify) {
     notifyQrUpdate(login);
@@ -110,9 +106,7 @@ function updateLoginQrState(accountId: string, login: ActiveLogin, qr: string, n
     loginId: login.id,
     qr,
     qrVersion: login.qrVersion,
-  }).catch(() => {
-    // Background rendering must not clobber the active login; foreground callers report errors.
-  });
+  }).catch(() => {});
 }
 
 async function ensureQrDataUrl(params: {
@@ -239,7 +233,6 @@ async function waitForQrOrRecoveredLogin(params: {
   };
   const loginResult = params.login.waitPromise.then(async () => {
     if (activeLogins.get(params.accountId)?.id === params.login.id) {
-      // A QR may already be queued for the next task even if the login waiter won first.
       await waitForNextTask();
     }
     return readLoginResult("WhatsApp login failed.");
@@ -337,7 +330,6 @@ export async function startWebLoginWithQr(
 
   const qrReady = createDeferred<LoginQrRaceResult>();
 
-  // Socket bootstrap may outlive the deadline before any waiter can attach.
   const qrTimer = setTimeout(
     () => {
       qrReady.resolve({
@@ -404,8 +396,6 @@ export async function startWebLoginWithQr(
     assertCredentialPersistenceCurrent: opts.assertCredentialPersistenceCurrent,
   };
   try {
-    // Bootstrap authority is checked immediately before ownership transfers to
-    // this exact login instance; stale, expired, or replaced instances fail later writes.
     await beforeBootstrapPersistence();
   } catch (err) {
     clearTimeout(qrTimer);
@@ -573,10 +563,6 @@ export async function waitForWebLogin(
   };
 }
 
-/**
- * Called as a channel starts. After a QR link on the owner's own phone, admits the linked number
- * through the config writer; allowlist changes reload without restarting the channel.
- */
 export async function recordQrLinkedOwner(params: {
   cfg: OpenClawConfig;
   accountId: string;

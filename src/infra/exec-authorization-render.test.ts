@@ -76,8 +76,6 @@ describe("exec authorization renderer", () => {
       ["safeBuiltins"],
       "shell expansion in enforced arguments",
     ],
-    // A prompt-only eval plan lets the renderer inspect $$; ordinary commands are
-    // already rejected as dynamic arguments by the planner. No allowlist grant is supplied.
     [
       String.raw`eval git status $$'a\'?v`,
       "enforced",

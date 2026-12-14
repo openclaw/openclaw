@@ -35,10 +35,7 @@ it.for([true, false])(
       const prepared = kernel.prepareClose({ exitAfterClose });
       prepare = prepared;
       await withinTest(providerClosing.promise, signal);
-      // Preparation must return the plan while the provider still owns final speech.
       const close = await withinTest(prepared, signal);
-      // Exercise exit grace and Talk's embedded timeout. Final resource retirement
-      // has separate coverage and must retain unfinished writes.
       draining = runGatewayCloseSteps({
         owner: kernel,
         exitAfterClose,
