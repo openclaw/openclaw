@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Show, createDeferred, createMemo, createSignal, onSettled } from "solid-js";
 import type { CronCompactJob } from "../../../api/types.ts";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
@@ -60,7 +60,7 @@ export function createSessionAutomationInventory(
     return cron;
   };
   const scope = createMemo(state);
-  const read = createMemo<AutomationReadError | undefined>(() => {
+  const read = createDeferred<AutomationReadError | undefined>(() => {
     const current = scope();
     const admitted = receipt();
     return admitted?.state === current
