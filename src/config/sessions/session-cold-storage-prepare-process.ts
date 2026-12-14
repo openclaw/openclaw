@@ -1,11 +1,15 @@
-import { fork } from "node:child_process";
+import { type ChildProcess, fork } from "node:child_process";
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { rm } from "node:fs/promises";
+import { isWorkerIdleForPressure } from "@openclaw/worker-runtime";
 import { getEmbeddedStandaloneRuntimeRoot } from "../../../cli-invocation.mjs";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerEnv,
 } from "../../infra/runtime-worker-url.js";
+import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { hasPendingSqliteArchiveWork } from "./session-accessor.sqlite-archive-queue.js";
 import {
   SQLITE_COLD_PREPARATION_CHILD,
   type SessionColdBatchInput,
@@ -19,11 +23,75 @@ export type ColdPreparationReply =
   | { type: "archive-temporary-file"; filePath: string; retained: boolean }
   | { type: "error"; message: string };
 
-export async function prepareColdArchiveInProcess(
-  input: SessionColdBatchInput & { source: SessionColdSource },
-  signal: AbortSignal,
-): Promise<SessionColdBatchPrepared[]> {
-  signal.throwIfAborted();
+type ColdPreparationOutcome =
+  | Exclude<ColdPreparationReply, { type: "archive-temporary-file" }>
+  | { type: "closed"; code: number | null };
+
+type ColdPreparationChild = {
+  child: ChildProcess;
+  stateDir: string | undefined;
+  closed: Promise<void>;
+  paths: Set<string>;
+  failure?: Error;
+  idleSince?: number;
+  idleTimer?: NodeJS.Timeout;
+  settle?: (outcome: ColdPreparationOutcome) => void;
+};
+
+const COLD_PREPARATION_IDLE_MS = 5 * 60_000;
+const memoryPressure = diagnosticsChannel("openclaw.memory.critical");
+const preparations = resolveGlobalSingleton<{ warm?: ColdPreparationChild }>(
+  Symbol.for("openclaw.sessionColdPreparationProcess"),
+  () => ({}),
+  async (state) => {
+    const preparation = state.warm;
+    if (preparation) {
+      retire(preparation);
+      await preparation.closed;
+    }
+  },
+);
+
+function onMemoryPressure(critical: unknown) {
+  const preparation = preparations.warm;
+  if (
+    preparation &&
+    !preparation.settle &&
+    !hasPendingSqliteArchiveWork() &&
+    isWorkerIdleForPressure(preparation.idleSince, critical === true)
+  ) {
+    retire(preparation);
+  }
+}
+
+function retire(preparation: ColdPreparationChild) {
+  unpark(preparation);
+  if (preparations.warm === preparation) {
+    preparations.warm = undefined;
+  }
+  preparation.child.kill("SIGKILL");
+}
+
+function unpark(preparation: ColdPreparationChild) {
+  if (preparation.idleSince === undefined) {
+    return;
+  }
+  clearTimeout(preparation.idleTimer);
+  preparation.idleTimer = undefined;
+  preparation.idleSince = undefined;
+  memoryPressure.unsubscribe(onMemoryPressure);
+}
+
+function park(preparation: ColdPreparationChild) {
+  preparation.child.unref();
+  preparation.child.channel?.unref?.();
+  preparation.idleSince = performance.now();
+  preparation.idleTimer = setTimeout(() => retire(preparation), COLD_PREPARATION_IDLE_MS);
+  preparation.idleTimer.unref();
+  memoryPressure.subscribe(onMemoryPressure);
+}
+
+function startColdPreparationChild(): ColdPreparationChild {
   const entry = resolveRuntimeProcessEntrypointUrl("sessionTranscriptArchive");
   const child = fork(entry, [SQLITE_COLD_PREPARATION_CHILD], {
     env: getEmbeddedStandaloneRuntimeRoot()
@@ -33,60 +101,121 @@ export async function prepareColdArchiveInProcess(
     serialization: "advanced",
     stdio: ["ignore", "ignore", "inherit", "ipc"],
   });
-  const paths = new Set<string>();
-  let results: SessionColdBatchPrepared[] | undefined;
-  let failure: Error | undefined;
+  let markClosed!: () => void;
+  const preparation: ColdPreparationChild = {
+    child,
+    stateDir: process.env.OPENCLAW_STATE_DIR,
+    closed: new Promise((resolve) => {
+      markClosed = resolve;
+    }),
+    paths: new Set(),
+  };
   child.on("message", (reply: ColdPreparationReply) => {
     if (reply.type === "archive-temporary-file") {
       if (reply.retained) {
-        paths.add(reply.filePath);
+        preparation.paths.add(reply.filePath);
       } else {
-        paths.delete(reply.filePath);
+        preparation.paths.delete(reply.filePath);
       }
-    } else if (reply.type === "error") {
-      failure ??= new Error(reply.message);
     } else {
-      results = reply.results;
+      preparation.settle?.(reply);
     }
   });
   child.on("error", (error) => {
-    failure ??= error;
+    preparation.failure ??= error;
   });
+  child.once("close", (code) => {
+    if (preparations.warm === preparation) {
+      retire(preparation);
+    }
+    preparation.settle?.({ type: "closed", code });
+    markClosed();
+  });
+  return preparation;
+}
+
+function acquireColdPreparationChild(): ColdPreparationChild {
+  const current = preparations.warm;
+  if (current) {
+    unpark(current);
+    const { child } = current;
+    if (
+      current.stateDir === process.env.OPENCLAW_STATE_DIR &&
+      !current.failure &&
+      child.connected &&
+      child.exitCode === null &&
+      child.signalCode === null
+    ) {
+      child.ref();
+      child.channel?.ref?.();
+      return current;
+    }
+    retire(current);
+  }
+  const started = startColdPreparationChild();
+  preparations.warm = started;
+  return started;
+}
+
+function describeFailure(outcome: Exclude<ColdPreparationOutcome, { type: "cold-prepared" }>) {
+  return new Error(
+    outcome.type === "error"
+      ? outcome.message
+      : `Cold transcript preparation exited with code ${outcome.code}`,
+  );
+}
+
+export async function prepareColdArchiveInProcess(
+  input: SessionColdBatchInput & { source: SessionColdSource },
+  signal: AbortSignal,
+): Promise<SessionColdBatchPrepared[]> {
+  signal.throwIfAborted();
+  const preparation = acquireColdPreparationChild();
+  const { child } = preparation;
   const stop = () => {
     child.kill("SIGKILL");
   };
   const deadline = setTimeout(() => {
-    failure ??= new Error("Cold transcript preparation timed out");
+    preparation.failure ??= new Error("Cold transcript preparation timed out");
     stop();
   }, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
-  const closed = new Promise<number | null>((resolve) => {
-    child.once("close", resolve);
-  });
   signal.addEventListener("abort", stop, { once: true });
+  let prepared = false;
   try {
-    if (signal.aborted) {
-      stop();
-    } else {
-      child.send(input, (error) => {
-        if (error && !signal.aborted) {
-          failure ??= error;
-          stop();
-        }
-      });
-    }
-    const code = await closed;
+    const outcome = await new Promise<ColdPreparationOutcome>((resolve) => {
+      preparation.settle = resolve;
+      if (signal.aborted) {
+        stop();
+      } else {
+        child.send(input, (error) => {
+          if (error && !signal.aborted) {
+            preparation.failure ??= error;
+            stop();
+          }
+        });
+      }
+    });
     signal.throwIfAborted();
-    if (failure || code !== 0 || !results) {
-      throw failure ?? new Error(`Cold transcript preparation exited with code ${code}`);
+    if (preparation.failure) {
+      throw preparation.failure;
     }
-    return results;
+    if (outcome.type !== "cold-prepared") {
+      throw describeFailure(outcome);
+    }
+    prepared = true;
+    return outcome.results;
   } finally {
     clearTimeout(deadline);
     signal.removeEventListener("abort", stop);
-    if (child.exitCode === null && child.signalCode === null) {
-      stop();
-      await closed;
+    preparation.settle = undefined;
+    if (!prepared) {
+      retire(preparation);
+      await preparation.closed;
     }
-    await Promise.all([...paths].map((filePath) => rm(filePath, { force: true })));
+    await Promise.all([...preparation.paths].map((filePath) => rm(filePath, { force: true })));
+    preparation.paths.clear();
+    if (prepared && preparations.warm === preparation) {
+      park(preparation);
+    }
   }
 }

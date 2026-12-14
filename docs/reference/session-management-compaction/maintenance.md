@@ -175,7 +175,9 @@ existing cold history.
 
 When the Gateway stops or restarts, cold storage cancels pending preparation
 and stops starting new archive transactions. A transaction already authorized
-to commit finishes before the database closes.
+to commit finishes before the database closes. On the default SQLite engine,
+preparation runs in a child process that the Gateway reuses across batches and
+agents, so a maintenance pass does not fork once per agent.
 
 `coldStorage.enabled` is a separate, default-on policy. It runs even when
 `session.maintenance.mode` is `warn`; that mode controls age, count, and
