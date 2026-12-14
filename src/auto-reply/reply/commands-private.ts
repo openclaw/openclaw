@@ -58,7 +58,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
           : NOT_PRIVATE_REPLY,
       );
     }
-    const conversation = resolvePrivateSessionConversation(params.cfg, params.ctx);
+    const conversation = resolvePrivateSessionConversation(params.cfg, params.ctx, mode);
     if (!conversation) {
       return commandReply("/private is unavailable in this conversation.");
     }
@@ -108,7 +108,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
       if (!created.ok) {
         throw new Error(created.error.message);
       }
-      await bindings.bind({
+      const binding = await bindings.bind({
         targetSessionKey: created.key,
         targetKind: "session",
         placement: "current",
@@ -131,6 +131,11 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
           maxAgeMs: 0,
         });
         if (idle.length === 0 || maxAge.length === 0) {
+          await bindings.unbind({
+            bindingId: binding.bindingId,
+            scope: binding.conversation,
+            reason: "private-on-failed",
+          });
           throw new Error("the private binding could not be kept until /private off");
         }
       }

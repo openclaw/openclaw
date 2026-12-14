@@ -35,6 +35,7 @@ const dmKey = "agent:main:telegram:direct:user-1";
 const isolatedDms = { session: { dmScope: "per-channel-peer" } } as OpenClawConfig;
 const records: SessionBindingRecord[] = [];
 let bindFailure: string | undefined;
+let lifetimeFailure = false;
 const lifecycle = new Map<string, { idleTimeoutMs?: number; maxAgeMs?: number }>();
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
@@ -42,6 +43,7 @@ beforeEach(() => {
   previousRegistry = captureActivePluginRegistrySnapshot();
   records.length = 0;
   bindFailure = undefined;
+  lifetimeFailure = false;
   lifecycle.clear();
   testing.resetSessionBindingAdaptersForTests();
   setActivePluginRegistry(
@@ -63,7 +65,7 @@ beforeEach(() => {
               idleTimeoutMs: number;
             }) =>
               records
-                .filter((r) => r.targetSessionKey === targetSessionKey)
+                .filter((r) => !lifetimeFailure && r.targetSessionKey === targetSessionKey)
                 .map((r) => {
                   lifecycle.set(r.targetSessionKey, {
                     ...lifecycle.get(r.targetSessionKey),
@@ -273,6 +275,41 @@ it("tells the sender how to check the result when a private switch fails partway
     const result = await handlePrivateCommand(params("/private on", cfg), true);
     expect(result?.reply?.text).toBe(
       "Could not complete /private on: binding store unavailable. Send /private status to check whether this session is private before you continue.",
+    );
+  });
+});
+
+it("removes the new binding when the private binding's lifetime cannot be kept", async () => {
+  await withOpenClawTestState({ label: "private-command-lifetime" }, async (state) => {
+    const cfg = {
+      ...isolatedDms,
+      agents: { defaults: { workspace: state.workspaceDir } },
+    } as OpenClawConfig;
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    lifetimeFailure = true;
+    const result = await handlePrivateCommand(params("/private on", cfg), true);
+    expect(result?.reply?.text).toContain("Could not complete /private on");
+    expect(records).toEqual([]);
+  });
+});
+
+it("leaves private mode where the channel account can no longer bind the DM", async () => {
+  expect(
+    resetCommand("/private off", isolatedDms, false, undefined, { AccountId: "work" })
+      .matchedResetTriggerLower,
+  ).toBe("/private off");
+  await withOpenClawTestState({ label: "private-command-off-unbindable" }, async (state) => {
+    const cfg = {
+      ...isolatedDms,
+      agents: { defaults: { workspace: state.workspaceDir } },
+    } as OpenClawConfig;
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const off = params("/private off", cfg, { AccountId: "work" });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
+      "Private session closed and sealed. Started a fresh normal session.",
     );
   });
 });

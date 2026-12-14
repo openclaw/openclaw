@@ -29,14 +29,19 @@ export function isInapplicablePrivateToggle(
   return matchedResetTriggerLower === "/private off" && entry?.privateSession !== true;
 }
 
-export function resolvePrivateSessionConversation(cfg: OpenClawConfig, ctx: MsgContext) {
+export function resolvePrivateSessionConversation(
+  cfg: OpenClawConfig,
+  ctx: MsgContext,
+  mode: "on" | "off",
+) {
   const conversation = resolveConversationBindingContextFromMessage({
     cfg,
     ctx,
     commandTo: normalizeOptionalString(ctx.To) ?? normalizeOptionalString(ctx.OriginatingTo),
   });
   return conversation &&
-    getSessionBindingService().getCapabilities(conversation).placements.includes("current")
+    (mode === "off" ||
+      getSessionBindingService().getCapabilities(conversation).placements.includes("current"))
     ? conversation
     : null;
 }
@@ -53,7 +58,11 @@ export function resolvePrivateSessionToggle(
   if (
     !toggle ||
     params.isGroup ||
-    !resolvePrivateSessionConversation(params.cfg, params.ctx) ||
+    !resolvePrivateSessionConversation(
+      params.cfg,
+      params.ctx,
+      toggle === "/private on" ? "on" : "off",
+    ) ||
     !shouldHandleTextCommands({
       cfg: params.cfg,
       surface: normalizeLowercaseStringOrEmpty(params.ctx.Surface ?? params.ctx.Provider),
