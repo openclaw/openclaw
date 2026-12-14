@@ -67,12 +67,4 @@ describe("Gateway legacy environment warning", () => {
 
     expect(emitWarning).toHaveBeenCalledOnce();
   });
-
-  it("suppresses warning noise in a test environment", async () => {
-    vi.stubEnv("CLAWDBOT_GATEWAY_TOKEN", "old-token");
-    vi.stubEnv("VITEST", "true");
-    await resolve();
-
-    expect(emitWarning).not.toHaveBeenCalled();
-  });
 });

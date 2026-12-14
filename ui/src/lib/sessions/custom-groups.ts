@@ -27,7 +27,7 @@ export function normalizeSessionSectionOrderTokens(value: unknown): string[] | n
   if (!Array.isArray(value)) {
     return null;
   }
-  const normalized: string[] = [];
+  const normalized = new Set<string>();
   for (const entry of value) {
     if (typeof entry !== "string") {
       continue;
@@ -38,9 +38,9 @@ export function normalizeSessionSectionOrderTokens(value: unknown): string[] | n
     const token = prefix
       ? name && `${prefix}${name}`
       : BUILT_IN_SESSION_SECTION_IDS.has(trimmed) && trimmed;
-    if (token && !normalized.includes(token)) {
-      normalized.push(token);
+    if (token) {
+      normalized.add(token);
     }
   }
-  return normalized;
+  return [...normalized];
 }

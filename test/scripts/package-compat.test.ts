@@ -145,7 +145,6 @@ source scripts/lib/openclaw-e2e-instance.sh
 openclaw_e2e_fixture_plugin_command openclaw_e2e_maybe_timeout 5s node "$OPENCLAW_ENTRY" --
 `.trim();
 
-// Replace artifact construction and inventory assertions, not the CLI runner or scenario order.
 const sweepFixtureLoader = `
 source() {
   if [[ "$1" == scripts/e2e/lib/plugins/fixtures.sh ]]; then

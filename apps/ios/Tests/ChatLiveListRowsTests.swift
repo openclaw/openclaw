@@ -7,6 +7,40 @@ import XCTest
 
 @MainActor
 final class ChatLiveListRowsTests: XCTestCase {
+    func testOlderPageWaitsForTheReopenedReader() throws {
+        final class DraggingList: UICollectionView {
+            override var isDragging: Bool {
+                true
+            }
+        }
+
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        model.isLoadingOlderHistory = true
+        model.olderHistoryCanPublish = { true }
+        let scroll = ChatScrollFollowState()
+        let host = UIHostingController(rootView: ScrollView { Text("Current page") }
+            .chatOlderHistoryTrigger(ChatOlderHistoryReader(), viewModel: model, scroll: scroll, load: {}))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+
+        let list = DraggingList(frame: window.bounds, collectionViewLayout: UICollectionViewFlowLayout())
+        let marker = UIView()
+        list.addSubview(marker)
+        window.addSubview(list)
+        scroll.readingPosition.attach(from: marker)
+        XCTAssertFalse(scroll.readingPosition.canPublishOlderHistory)
+        XCTAssertEqual(model.olderHistoryCanPublish?(), false)
+        list.removeFromSuperview()
+        XCTAssertEqual(model.olderHistoryCanPublish?(), true)
+    }
+
     func testUngroupedStreamingAndWorkingKeepSeparateListRows() async throws {
         let scene = try XCTUnwrap(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }

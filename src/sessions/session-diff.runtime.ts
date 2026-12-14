@@ -361,84 +361,142 @@ export async function collectCheckoutDiff(
   }
   const { root, head, branch, objectFormat } = checkout;
   const realRoot = await fs.realpath(root).catch(() => root);
-  const branchBase = params.baseCommit
-    ? { base: params.baseCommit, baseRef: params.baseCommit }
-    : head
-      ? await resolveSessionDiffBase({ branch, gitOut, head, root })
-      : await resolveSessionDiffEmptyTree(root, objectFormat);
-  const metadata =
-    head && branchBase && !params.summaryOnly
-      ? await loadSessionDiffBranchMetadata({ base: branchBase.base, gitOut, head, root })
-      : {};
-  const repositoryFields = {
-    root,
-    ...(branch ? { branch } : {}),
-    ...(branchBase?.baseRef ? { baseRef: branchBase.baseRef } : {}),
-    ...metadata,
-  };
-  const unknownCommit = (): CheckoutDiffResult => ({
-    ...repositoryFields,
-    files: [],
-    additions: 0,
-    deletions: 0,
-    unavailableReason: "unknown_commit",
-  });
   const scope = params.scope ?? "all";
+  const summaryOnly = params.summaryOnly === true;
   const worktreeStatus =
     params.worktreeStatus?.root === realRoot && params.worktreeStatus.head === head
       ? params.worktreeStatus
       : undefined;
+  const branchBasePromise = params.baseCommit
+    ? Promise.resolve({ base: params.baseCommit, baseRef: params.baseCommit })
+    : head
+      ? resolveSessionDiffBase({ branch, gitOut, head, root })
+      : resolveSessionDiffEmptyTree(root, objectFormat);
+  const metadataPromise = summaryOnly
+    ? Promise.resolve({})
+    : branchBasePromise.then((resolved) =>
+        head && resolved
+          ? loadSessionDiffBranchMetadata({ base: resolved.base, gitOut, head, root })
+          : {},
+      );
+  const buildRepositoryFields = (
+    resolvedBase: { base: string; baseRef?: string } | null,
+    resolvedMetadata: Awaited<ReturnType<typeof loadSessionDiffBranchMetadata>>,
+  ) => ({
+    root,
+    ...(branch ? { branch } : {}),
+    ...(resolvedBase?.baseRef ? { baseRef: resolvedBase.baseRef } : {}),
+    ...resolvedMetadata,
+  });
+  const collectFiles = async (
+    revisions: readonly [string] | readonly [string, string] | undefined,
+  ): Promise<{
+    tracked: { files: SessionDiffFile[]; truncated: boolean };
+    untracked: { files: SessionDiffFile[]; truncated: boolean };
+  }> => {
+    const budget: PatchBudget = { remaining: MAX_TOTAL_PATCH_BYTES };
+    if (summaryOnly && scope !== "commit") {
+      const [tracked, untracked] = await Promise.all([
+        revisions
+          ? collectTrackedFiles(root, realRoot, revisions, budget, true)
+          : Promise.resolve({ files: [], truncated: false }),
+        collectUntrackedFiles(root, realRoot, budget, true, worktreeStatus?.untrackedPaths),
+      ]);
+      return { tracked, untracked };
+    }
+    const tracked = revisions
+      ? await collectTrackedFiles(root, realRoot, revisions, budget, summaryOnly)
+      : { files: [], truncated: false };
+    const untracked =
+      scope === "commit"
+        ? { files: [], truncated: false }
+        : await collectUntrackedFiles(
+            root,
+            realRoot,
+            budget,
+            summaryOnly,
+            worktreeStatus?.untrackedPaths,
+          );
+    return { tracked, untracked };
+  };
+
+  let branchBase: { base: string; baseRef?: string } | null;
+  let metadata: Awaited<ReturnType<typeof loadSessionDiffBranchMetadata>>;
   let revisions: readonly [string] | readonly [string, string] | undefined;
-  if (scope === "commit") {
-    if (!head || !branchBase || branchBase.base === "HEAD" || branchBase.base === head) {
-      return unknownCommit();
+  let collected:
+    | {
+        tracked: { files: SessionDiffFile[]; truncated: boolean };
+        untracked: { files: SessionDiffFile[]; truncated: boolean };
+      }
+    | undefined;
+
+  if (scope === "uncommitted" && head) {
+    revisions = [head];
+    if (worktreeStatus?.clean) {
+      [branchBase, metadata] = await Promise.all([branchBasePromise, metadataPromise]);
+      return {
+        ...buildRepositoryFields(branchBase, metadata),
+        files: [],
+        additions: 0,
+        deletions: 0,
+      };
     }
-    const commit = (
-      await gitOut(root, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "--end-of-options",
-        `${params.commit}^{commit}`,
-      ])
-    )?.trim();
-    if (!commit) {
-      return unknownCommit();
-    }
-    const isCommitInHeadHistory =
-      (await gitOut(root, ["merge-base", "--is-ancestor", commit, head], [0])) !== null;
-    const isCommitInBaseHistory =
-      (await gitOut(root, ["merge-base", "--is-ancestor", commit, branchBase.base], [0])) !== null;
-    if (!isCommitInHeadHistory || isCommitInBaseHistory) {
-      return unknownCommit();
-    }
-    const parent = (await gitOut(root, ["rev-parse", "--verify", "--quiet", `${commit}^`]))?.trim();
-    const commitBase = parent
-      ? { base: parent }
-      : await resolveSessionDiffEmptyTree(root, objectFormat);
-    revisions = commitBase ? [commitBase.base, commit] : undefined;
-  } else if (scope === "uncommitted") {
-    revisions = head ? [head] : branchBase ? [branchBase.base] : undefined;
+    [branchBase, metadata, collected] = await Promise.all([
+      branchBasePromise,
+      metadataPromise,
+      collectFiles(revisions),
+    ]);
   } else {
-    revisions = branchBase ? [branchBase.base] : undefined;
+    [branchBase, metadata] = await Promise.all([branchBasePromise, metadataPromise]);
+    const repositoryFields = buildRepositoryFields(branchBase, metadata);
+    const unknownCommit = (): CheckoutDiffResult => ({
+      ...repositoryFields,
+      files: [],
+      additions: 0,
+      deletions: 0,
+      unavailableReason: "unknown_commit",
+    });
+    if (scope === "commit") {
+      if (!head || !branchBase || branchBase.base === "HEAD" || branchBase.base === head) {
+        return unknownCommit();
+      }
+      const commit = (
+        await gitOut(root, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          "--end-of-options",
+          `${params.commit}^{commit}`,
+        ])
+      )?.trim();
+      if (!commit) {
+        return unknownCommit();
+      }
+      const isCommitInHeadHistory =
+        (await gitOut(root, ["merge-base", "--is-ancestor", commit, head], [0])) !== null;
+      const isCommitInBaseHistory =
+        (await gitOut(root, ["merge-base", "--is-ancestor", commit, branchBase.base], [0])) !==
+        null;
+      if (!isCommitInHeadHistory || isCommitInBaseHistory) {
+        return unknownCommit();
+      }
+      const parent = (
+        await gitOut(root, ["rev-parse", "--verify", "--quiet", `${commit}^`])
+      )?.trim();
+      const commitBase = parent
+        ? { base: parent }
+        : await resolveSessionDiffEmptyTree(root, objectFormat);
+      revisions = commitBase ? [commitBase.base, commit] : undefined;
+    } else {
+      revisions = branchBase ? [branchBase.base] : undefined;
+    }
+    if (worktreeStatus?.clean && revisions?.length === 1 && revisions[0] === head) {
+      return { ...repositoryFields, files: [], additions: 0, deletions: 0 };
+    }
+    collected = await collectFiles(revisions);
   }
-  if (worktreeStatus?.clean && revisions?.length === 1 && revisions[0] === head) {
-    return { ...repositoryFields, files: [], additions: 0, deletions: 0 };
-  }
-  const budget: PatchBudget = { remaining: MAX_TOTAL_PATCH_BYTES };
-  const tracked = revisions
-    ? await collectTrackedFiles(root, realRoot, revisions, budget, params.summaryOnly === true)
-    : { files: [], truncated: false };
-  const untracked =
-    scope === "commit"
-      ? { files: [], truncated: false }
-      : await collectUntrackedFiles(
-          root,
-          realRoot,
-          budget,
-          params.summaryOnly === true,
-          worktreeStatus?.untrackedPaths,
-        );
+  const repositoryFields = buildRepositoryFields(branchBase, metadata);
+  const { tracked, untracked } = collected;
   const files = [...tracked.files, ...untracked.files].toSorted((a, b) =>
     a.path.localeCompare(b.path),
   );

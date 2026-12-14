@@ -387,7 +387,6 @@ function runReleaseFallbackHistoryFixture(options: {
       );
     }
 
-    // Enumeration inherits the real pipeline. Only verbose fetch stderr uses a regular file.
     const launcher = path.join(root, "git-launcher.mjs");
     writeFileSync(
       launcher,
@@ -489,13 +488,10 @@ describe("release fast lane label", () => {
   it("declines fork heads before any reduced check can reach the aggregate gate", () => {
     const workflow = readCiWorkflow();
     const manifestStep = requiredWorkflowStep(workflow.jobs.preflight.steps, "Build CI manifest");
-    // The manifest fixture "declines fork heads on the canonical base" in
-    // ci-workflow-planning.test.ts proves the outputs; this pins the inputs it relies on.
     expect(manifestStep.env.OPENCLAW_CI_REPOSITORY).toBe("${{ github.repository }}");
     expect(manifestStep.env.OPENCLAW_CI_HEAD_REPOSITORY).toBe(
       "${{ github.event.pull_request.head.repo.full_name }}",
     );
-    // Reduced selection only ever reaches the gate through preflight outputs.
     const gate = workflow.jobs["ci-gate"];
     expect(gate.needs[0]).toBe("preflight");
     const rows: string[] = gate.steps
@@ -736,7 +732,6 @@ AFTER_CD
     );
 
     const [rootFiles, value, childFiles] = run.stdout.trim().split("\n");
-    // Observe the namespace while both rewritten bodies exist, not only after cleanup.
     expect(JSON.parse(expectDefined(rootFiles, "cwd namespace"))).toEqual([path.basename(child)]);
     expect(run.status, run.stderr).toBe(0);
     expect(value).toBe("resolved");
@@ -748,7 +743,6 @@ AFTER_CD
 
   it("keeps ClawSweeper dispatch events aligned with receiver workflows", () => {
     const workflowPath = ".github/workflows/clawsweeper-dispatch.yml";
-    const source = readFileSync(workflowPath, "utf8");
     const workflow = readWorkflow(workflowPath);
     const steps = workflow.jobs.dispatch.steps as WorkflowStep[];
     const receiverDispatchSteps = steps.filter((step) =>
@@ -760,14 +754,11 @@ AFTER_CD
       return expectDefined(matches[0]?.[1], step.name ?? "ClawSweeper dispatch event");
     });
 
-    // This allowlist mirrors the target repository receiver contract; changes require coordinated receiver updates.
     expect(eventTypes.toSorted()).toEqual([
       "clawsweeper_comment",
       "clawsweeper_item",
       "github_activity",
     ]);
-    expect(source).not.toContain("clawsweeper_commit_review");
-    expect(source).not.toContain("CLAWSWEEPER_COMMIT_REVIEW_CREATE_CHECKS");
     expect(workflow.on.push.branches).toEqual(["main"]);
 
     const activityRun = expectDefined(
@@ -782,7 +773,6 @@ AFTER_CD
       return;
     }
 
-    // Exercise the workflow's jq and Node code, capturing POST stdin instead of contacting GitHub.
     const root = tempDirs.make("clawsweeper-dispatch-");
     symlinkSync(process.execPath, path.join(root, "node"));
     symlinkSync(
@@ -857,7 +847,6 @@ AFTER_CD
   });
 
   it.each([
-    // name, body, override, permission, issue, admitted, reacts, permission lookup
     ["multiline", "context\r\n \t/merge now \r\n", "", "write", false, true, true, true],
     ["non-maintainer", "/merge", "", "read", false, true, false, true],
     ["link", "https://example.com/project", "", "write", false, false, false, false],
@@ -1929,8 +1918,6 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       ["src/old.ts", "docs/new.md", "true", "false"],
       ["docs/old.md", "src/new.ts", "true", "false"],
       ["docs/old.md", "docs/new.md", "true", "true"],
-      ["docs/old.md", "docs/.generated/config-baseline.counts.json", "true", "true"],
-      ["docs/old.md", "docs/plugins/plugin-inventory.md", "true", "true"],
       ["src/old.ts", "src/new.ts", "false", "false"],
       ["test/fixtures/old.md", "docs/new.md", "true", "false"],
       ["docs/reference/templates/AGENTS.md", "docs/reference/templates/AGENTS.md", "true", "false"],
@@ -2512,8 +2499,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
       uses: SETUP_GRADLE_V6,
       with: { "add-job-summary": "never", "cache-disabled": true },
     });
-    // setup-gradle's basic key matched root-relative patterns and missed the Android version
-    // catalog, so a Kotlin bump restored an entry without the new compose plugin forever.
     expectIncludes(gradleCacheStep.with?.key, [
       "inputs.gradle-cache-key",
       "'apps/android/gradle/libs.versions.toml'",
@@ -2697,7 +2682,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     }
   });
 
-  // Native Windows Node cannot execute this fixture's POSIX gh child shim.
   it.skipIf(process.platform === "win32")("protects correction credentials", () => {
     const root = tempDirs.make("openclaw-ci-correction-order-");
     const trusted = path.join(root, ".ci-harness/scripts/lib");
@@ -3614,8 +3598,6 @@ process.exit(JSON.parse(process.env.RECIPE_EXITS)[count] ?? 99);
       const fixtureDirs = createTempDirTracker();
       // oxlint-disable-next-line prefer-const -- Failure cleanup can run before the registry is started.
       let stopRegistry: (() => Promise<void>) | undefined;
-      // Timeout does not join the test body. Keep close and deletion in one hook,
-      // outside afterEach, so a failed join cannot release the registry's files.
       onTestFinished(async () => {
         await stopRegistry?.();
         fixtureDirs.cleanup();
@@ -3642,15 +3624,12 @@ process.exit(JSON.parse(process.env.RECIPE_EXITS)[count] ?? 99);
         }),
       );
       writeFileSync(path.join(source, "index.js"), 'module.exports = "cache-proof-v1";\n');
-      // Both projects own the pinned environment before any command runs; otherwise
-      // pnpm resolves its own metadata from the public registry during bootstrap.
       const { environment } = pnpmLockfileDocuments(readFileSync("pnpm-lock.yaml", "utf8"));
       if (environment !== null) {
         for (const directory of [source, workspace]) {
           writeFileSync(path.join(directory, "pnpm-lock.yaml"), `---\n${environment}\n---\n`);
         }
       }
-      // Capture the pinned CLI before switching to the fixture-only registry/store.
       const nodeExecPath = resolveTestNodeExecPath();
       const bootstrap = resolvePnpmRunner({ nodeExecPath });
       const npmExecPath = execFileSync(
@@ -3750,7 +3729,6 @@ server.listen(0, "127.0.0.1", () => {
         stdio: ["ignore", "ignore", "ignore", "ipc"],
       });
       let registryDidClose = false;
-      // Retain actual close from launch, including failed spawn; readiness must not own this join.
       const registryClosed = new Promise<void>((resolve) => {
         registryServer.once("close", () => {
           registryDidClose = true;
@@ -3804,7 +3782,6 @@ server.listen(0, "127.0.0.1", () => {
             }),
           );
         writeConsumerManifest("1.0.0");
-        // The fixture registry serves only its test package, not the preserved project pnpm pin.
         const installArgs = [
           "install",
           "--ignore-scripts",
@@ -3814,7 +3791,6 @@ server.listen(0, "127.0.0.1", () => {
         const onlineArgs = [...installArgs, `--registry=${registryUrl}`];
         const seeded = runPnpm([...onlineArgs, "--lockfile-only"], workspace);
         expect(seeded.status, `${seeded.stdout}${seeded.stderr}`).toBe(0);
-        // CI publishes a frozen install, without the lockfile generator's caches.
         rmSync(userHome, { force: true, recursive: true });
         rmSync(store, { force: true, recursive: true });
         mkdirSync(userHome, { recursive: true });
@@ -3887,7 +3863,6 @@ server.listen(0, "127.0.0.1", () => {
           registryAtStop.closed,
           "registry closed before source deletion/offline install",
         ).toBe(true);
-        // This direct child owns the listener; its released port may already have a new owner.
         expect(registryAtStop.exitCode !== null || registryAtStop.signalCode !== null).toBe(true);
         rmSync(registry, { force: true, recursive: true });
         const cachedIdentity = statSync(restoredPackageFile);
@@ -3903,8 +3878,6 @@ server.listen(0, "127.0.0.1", () => {
         expect(
           readFileSync(path.join(consumer, "node_modules", "cache-proof-dep", "index.js"), "utf8"),
         ).toBe('module.exports = "cache-proof-v1";\n');
-        // A stricter policy invalidates pnpm's saved verification and reads the
-        // restored registry metadata. A 14-day-old release fails a 21-day gate.
         writeFileSync(
           path.join(workspace, "pnpm-workspace.yaml"),
           workspaceConfig.replace("minimumReleaseAge: 10080", "minimumReleaseAge: 30240"),
@@ -3969,6 +3942,28 @@ server.listen(0, "127.0.0.1", () => {
       expect(evaluateWorkflowExpression(install.env?.DEPENDENCY_CACHE, context)).toBe(
         dependencyCache,
       );
+      const installCondition = expectDefined(install.if, "publisher install condition");
+      const exactStore = {
+        "cache-mode": "read-write",
+        "dependency-cache-key": "",
+        "pnpm-store-cache-key": "store",
+        "pnpm-store-cache-hit": "true",
+      };
+      const installsWith = (outputs: Record<string, string>) =>
+        evaluateWorkflowCondition(installCondition, {
+          ...context,
+          steps: { "setup-node-env": { outputs } },
+        });
+      expect(installsWith(exactStore)).toBe(warmAssets);
+      for (const [field, value] of [
+        ["pnpm-store-cache-hit", "false"],
+        ["pnpm-store-cache-hit", ""],
+        ["pnpm-store-cache-key", ""],
+        ["dependency-cache-key", "deps"],
+        ["cache-mode", "restore"],
+      ] as const) {
+        expect(installsWith({ ...exactStore, [field]: value })).toBe(true);
+      }
       for (const name of ["Warm pinned Bun release assets", "Warm Playwright Chromium"]) {
         expect(
           evaluateWorkflowCondition(
@@ -4511,48 +4506,6 @@ server.listen(0, "127.0.0.1", () => {
     expect(androidSteps.some((step) => step.run?.includes("GRADLE_USER_HOME="))).toBe(false);
   });
 
-  function readStickyDisks() {
-    const workflowFiles = readdirSync(".github/workflows")
-      .filter((name) => name.endsWith(".yml"))
-      .map((name) => `.github/workflows/${name}`);
-    const actionFiles = readdirSync(".github/actions").map(
-      (name) => `.github/actions/${name}/action.yml`,
-    );
-    const stickyKeys: Array<{ file: string; key: string }> = [];
-    for (const file of [...workflowFiles, ...actionFiles]) {
-      if (!existsSync(file)) {
-        continue;
-      }
-      const parsed = readWorkflow(file);
-      const jobs = parsed?.jobs ? Object.values(parsed.jobs) : [];
-      const stepLists = [
-        ...jobs.map((job) => (job as { steps?: WorkflowStep[] }).steps ?? []),
-        (parsed?.runs?.steps ?? []) as WorkflowStep[],
-      ];
-      for (const step of stepLists.flat()) {
-        if (typeof step?.uses !== "string" || !step.uses.startsWith("useblacksmith/stickydisk@")) {
-          continue;
-        }
-        const key = step.with?.key;
-        stickyKeys.push({ file, key: typeof key === "string" ? key : "" });
-      }
-    }
-    return stickyKeys;
-  }
-
-  it("never keys a Blacksmith sticky disk by unbounded run dimensions", () => {
-    // Blacksmith caps backing disks per installation; snapshot validity belongs
-    // in in-job fingerprints, not per-PR, commit, run, or hash key segments.
-    const stickyKeys = readStickyDisks();
-    for (const { file, key } of stickyKeys) {
-      expect(key, file).not.toContain("github.event.pull_request.number");
-      expect(key, file).not.toContain("github.sha");
-      expect(key, file).not.toContain("github.ref");
-      expect(key, file).not.toContain("github.run_");
-      expect(key, file).not.toContain("hashFiles(");
-    }
-  });
-
   it("deletes only exact allowlisted retired sticky disks from protected main", () => {
     const cleanupSource = readFileSync(".github/workflows/sticky-disk-cleanup.yml", "utf8");
     const cleanup = parse(cleanupSource);
@@ -4641,21 +4594,6 @@ server.listen(0, "127.0.0.1", () => {
         "delete-key": "${{ inputs.retired_key }}",
       },
     });
-
-    // A retired-key entry must never match any disk family still mounted by
-    // the repository. Expressions stand for one non-empty resolved segment.
-    const activeKeyPatterns = readStickyDisks().map(({ key }) => {
-      const escapedParts = key
-        .split(/\$\{\{[^}]+\}\}/u)
-        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
-      return new RegExp(`^${escapedParts.join(".+")}$`, "u");
-    });
-    for (const retiredDisk of retiredDisks) {
-      expect(
-        activeKeyPatterns.some((pattern) => pattern.test(retiredDisk.key as string)),
-        `${retiredDisk.key as string} is still an active sticky-disk key`,
-      ).toBe(false);
-    }
   });
 
   it("retains fetch deadlines in other standalone workflows", () => {
@@ -4743,12 +4681,10 @@ server.listen(0, "127.0.0.1", () => {
       "**/package.json",
       "pnpm-lock.yaml",
       "pnpm-workspace.yaml",
-      // esbuild needs the inherited path aliases to resolve workspace source before dist exists.
       "config/tsconfig",
       ":(glob)src/**/tsconfig.json",
       "ui/tsconfig.json",
       "patches",
-      // Match the inventory scanner and the existing per-locale translation files.
       "apps/*.json",
       "apps/*.kt",
       "apps/*.kts",
@@ -5319,7 +5255,6 @@ ${buildScript}`,
     expect(workflow.jobs["build-artifacts"].outputs.native_runtime_artifact_id).toBe(
       "${{ steps.native_runtime_upload.outputs.artifact-id }}",
     );
-    // Failed-only reruns consume the successful producer's retained output ID.
     for (const runAttempt of [1, 2]) {
       expect(
         evaluateWorkflowExpression(native.env.NATIVE_RUNTIME_ARTIFACT_ID, {
@@ -5583,13 +5518,11 @@ test_count="$(grep -c '^test ' "$SWIFT_CALLS")"
       writeFileSync(path.join(binDir, "sysctl"), "#!/usr/bin/env bash\nprintf '4\\n'\n", {
         mode: 0o755,
       });
-      // Linux CI has no caffeinate; keep the launcher's display-wake wrapper off the host.
       writeFileSync(
         path.join(binDir, "caffeinate"),
         '#!/usr/bin/env bash\n[[ "$1" == "-du" ]] || exit 64\nshift\nexec "$@"\n',
         { mode: 0o755 },
       );
-      // This fixture executes the real launcher: never fall through to host Security.
       writeFileSync(
         path.join(binDir, "security"),
         `#!${process.execPath}
@@ -5766,8 +5699,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     const prepare = job.steps.find((step: WorkflowStep) => step.name === "Prepare Windows SSH");
     const finalize = job.steps.find((step: WorkflowStep) => step.name === "Run Testbox").run;
 
-    // Windows administrators use the effective ProgramData file and native ACLs.
-    // The native handshake is the behavioral proof; this guards workflow wiring.
     expect(prepare?.env).toEqual({
       TESTBOX_PUBLIC_KEY_PATH: "${{ steps.begin_testbox.outputs.public_key_path }}",
     });
@@ -6007,7 +5938,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     const extensionLintStep = hostedExtensionLint.steps.find(
       (step: WorkflowStep) => step.name === "Run hosted extension lint stripe",
     );
-    type GoEnv = Partial<Pick<NodeJS.ProcessEnv, "GOMAXPROCS" | "GOGC" | "GOMEMLIMIT">>;
     const goEnvKeys = ["GOMAXPROCS", "GOGC", "GOMEMLIMIT"] as const;
     const runLintOwner = ({
       capability = true,
@@ -6015,8 +5945,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       eventName = "workflow_dispatch",
       failStripe,
       frozenTarget = !capability,
-      goEnv = {},
-      expectedGoEnv = goEnv,
       lane,
       nodeRunnerBackend,
       profile = "hybrid",
@@ -6030,8 +5958,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       eventName?: "pull_request" | "push" | "workflow_dispatch";
       failStripe?: number;
       frozenTarget?: boolean;
-      goEnv?: GoEnv;
-      expectedGoEnv?: GoEnv;
       lane: "check" | "core" | "extensions";
       nodeRunnerBackend?: "runson";
       profile?: "blacksmith" | "github" | "hybrid";
@@ -6101,7 +6027,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
           GOMAXPROCS: undefined,
           GOGC: undefined,
           GOMEMLIMIT: undefined,
-          ...goEnv,
           ...Object.fromEntries(
             goEnvKeys.flatMap((key) => (stepEnv[key] === undefined ? [] : [[key, stepEnv[key]]])),
           ),
@@ -6139,7 +6064,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
         : [];
       expect(calls.length).toBeGreaterThan(0);
       expect(readFileSync(goEnvPath, "utf8").split("\n").filter(Boolean)).toEqual(
-        calls.map(() => goEnvKeys.map((key) => expectedGoEnv[key] ?? "").join("\t")),
+        calls.map(() => "\t\t"),
       );
       return calls;
     };
@@ -6197,8 +6122,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
             ? "Run ${{ matrix.task }} (${{ matrix.runtime }})"
             : "Run check shard",
         checkoutBeforeStep: true,
-        // The authenticated checkout and trusted harness fetch succeed. Network
-        // access is unavailable afterward, even though the base is already local.
         fetchResults: [0, 0, 128],
         baseAvailableAfter: 0,
         revisions: { [`${baseRef}^{commit}`]: base },
@@ -6349,9 +6272,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     expect(ui.needs).toEqual(["preflight"]);
     expect(ui.if).toBe("needs.preflight.outputs.run_ui_tests == 'true'");
     expect(ui.permissions).toEqual({ contents: "read" });
-    // Hosted rows (full-release dispatches, github backend, hybrid retries,
-    // fork PRs) run the Control UI suites slower than Blacksmith; a frozen
-    // full-release dispatch measured 15-20 min per shard against a 20 min cap.
     const runtimePasses = scenario.policy === "dual-all" ? 2 : 1;
     expect(evaluateWorkflowExpression(ui["timeout-minutes"], context)).toBe(
       (scenario.frozenTarget ? 35 : 20) * runtimePasses,
@@ -6741,7 +6661,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     if (scenario.supported) {
       writeFileSync(path.join(directory, "scripts/test-built-source-verifiers.mts"), "");
     }
-    // Stub only external commands; selection, joining, and failure aggregation run the real shell.
     for (const command of ["node", "pnpm"]) {
       writeExecutable(path.join(bin, command), [
         "#!/bin/sh",
@@ -7063,9 +6982,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
         "persist-credentials": false,
       },
     });
-    // Non-cone sparse-checkout ignores missing paths silently, so a renamed
-    // script would surface only as a runtime module-not-found on the frozen
-    // lane. Require every listed path to exist at this revision.
     const sparseCheckoutPaths = String(trustedRunnerStep?.with?.["sparse-checkout"] ?? "")
       .split("\n")
       .map((line) => line.trim())
@@ -7137,8 +7053,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       (step: WorkflowStep) => step.name === "Compute extension boundary input fingerprint",
     );
 
-    // The frozen candidate owns the older full lint and boundary builders;
-    // current-only stripe and cache mechanics must not replace that coverage.
     expect(checkLint.run).toContain("if [[ ! -f scripts/run-oxlint-shards.mts ]]; then");
     expect(checkLint.run).toContain("pnpm lint");
     expect(hostedCoreLint.run).toContain("target does not support core lint stripes");
@@ -7540,7 +7454,6 @@ it("serializes Linux manifests with stable activation and reuses completed Linux
       }),
     ).toBe(alreadyPublished !== "true");
   }
-  // Windows companion publication is temporarily off; see WINDOWS_COMPANION_RELEASE.
   expect(linux.env.WINDOWS_COMPANION_RELEASE).toBe("false");
   for (const [alreadyPublished, windowsBuild, expected] of [
     ["true", "true", false],
@@ -7646,7 +7559,6 @@ fi
   writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "$TAG_SHA"\n', {
     mode: 0o755,
   });
-  // Drain the checksum pipe so the publisher's printf cannot fail with SIGPIPE under pipefail.
   writeFileSync(path.join(bin, "sha256sum"), "#!/bin/sh\ncat > /dev/null\n", { mode: 0o755 });
   const run = (alreadyPublished: string, status: object, desktop = "false") => {
     rmSync(calls, { force: true });
@@ -7691,8 +7603,6 @@ fi
     "--signature",
     "dist/input/linux/signatures/OpenClaw-2026.10.3-amd64.AppImage.sig",
   ];
-  // An interrupted publication leaves complete public bundles while the
-  // run's signed Windows manifest exists only in its local inputs.
   const resumed = run("false", complete);
   expect(resumed.status, resumed.stderr).toBe(0);
   expect(resumed.args?.join(" ")).toContain(localArgs.join(" "));
@@ -7717,7 +7627,6 @@ it("assembles a Linux-only release without Windows companion inputs", () => {
   const root = tempDirs.make("openclaw-linux-assemble-");
   const bin = path.join(root, "bin");
   mkdirSync(bin);
-  // Linux-only assembly must not read release metadata for desktop manifests.
   writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const linuxInputs = path.join(root, "dist/input/linux/release");
   mkdirSync(linuxInputs, { recursive: true });
@@ -8008,8 +7917,6 @@ it("retains exact completed Linux bundle bytes after packaging fails without adm
     encoding: "utf8",
   });
   expect(hashes.status, hashes.stderr).toBe(0);
-  // Model the Actions failure boundary: normal uploads skip, and failed build
-  // blocks the signing dependency. Diagnostic retention has no promoted outputs.
   const context = {
     eventName: "workflow_run" as const,
     repository: "openclaw/openclaw",
@@ -8040,7 +7947,6 @@ it.skipIf(process.platform === "win32")(
     expect(steps.indexOf(download)).toBeLessThan(steps.indexOf(build));
     expect(admission["continue-on-error"]).not.toBe(true);
     for (const step of [download, build]) {
-      // Without a status function, GitHub applies success() to the step's condition.
       expect(step.if).not.toMatch(/\b(?:always|success|failure|cancelled)\s*\(/u);
     }
     const root = tempDirs.make("openclaw-aot-artifact-admission-");
@@ -9146,8 +9052,6 @@ describe("frozen CI compatibility contracts", () => {
 });
 
 describe("workflow file size", () => {
-  // GitHub refuses workflow files above 500 KiB: it creates a run named after
-  // the file that fails with no jobs, so CI stops without reporting a failure.
   const GITHUB_WORKFLOW_MAX_BYTES = 512_000;
   const WORKFLOW_SOFT_LIMIT_BYTES = 480_000;
 

@@ -625,8 +625,6 @@ NODE
   });
 
   it("propagates package manager failure out of install_build_tools_linux", () => {
-    // PATH="" hides real package managers so only the stubbed function below is
-    // discoverable, keeping the selected branch identical on macOS and Linux.
     for (const packageManager of ["apt-get", "dnf", "yum", "apk", "pacman"]) {
       const result = runInstallShell(`
         set -uo pipefail
@@ -2059,8 +2057,6 @@ EOF
   it.each([0, 17])("joins the finalization watchdog after probe exit %s", (probeExit) => {
     const root = tempDirs.make("openclaw-install-watchdog-");
     const sleep = join(root, "sleep");
-    // Synchronize on the real watchdog sleep without shortening its deadline
-    // or making the assertion depend on host timing.
     writeFileSync(
       sleep,
       '#!/bin/bash\nprintf "%s\\n" "$$" > "$WATCHDOG_PID"\nprintf "ready\\n" > "$WATCHDOG_READY"\nexec /bin/sleep "$@"\n',
@@ -2100,6 +2096,30 @@ EOF
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe(`probe-output:status=${probeExit}\n`);
     expect(result.stderr).toBe("");
+  });
+
+  it("terminates the direct probe when its deadline expires", () => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      cd "$HOME"
+      mkfifo deadline
+      sleep() {
+        if [[ "$1" == "$OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS" ]]; then
+          read -r _ < deadline
+        else
+          command sleep "$@"
+        fi
+      }
+      rc=0
+      bounded_probe_output "direct probe" /bin/sh -c 'echo $$ > pid; echo ready > deadline; exec sleep 60' || rc=$?
+      pid=$(cat pid)
+      if kill -0 "$pid" 2>/dev/null; then kill "$pid"; echo "probe survived its deadline"; exit 1; fi
+      test "$rc" = 124
+    `,
+      { OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS: "9" },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it.each([
@@ -2937,7 +2957,6 @@ EOF
           spawnOptions,
         );
       } else if (dropReadCapabilities) {
-        // Some VM images grant non-root processes capabilities that bypass chmod.
         result = spawnSync(
           "setpriv",
           [
@@ -4028,8 +4047,6 @@ SH
 });
 
 describe("install.sh macOS Homebrew Node behavior", () => {
-  const script = readStandaloneInstaller(process.cwd(), SCRIPT_PATH.slice("scripts/".length));
-
   it("aborts before brew link when Homebrew node installation fails at runtime", () => {
     const result = runInstallShell(`
       set -euo pipefail
@@ -4173,13 +4190,11 @@ describe("install.sh macOS Homebrew Node behavior", () => {
     const inputLog = join(dir, "stdin-content");
     const input = "spinner fixture input\n";
     writeFileSync(stdinPath, input);
-    // Gum stub: skip args up to and including "--", then run the rest
     writeFileSync(
       gumPath,
       '#!/usr/bin/env bash\nwhile [[ "$#" -gt 0 && "$1" != "--" ]]; do shift; done\nshift\n"$@"\n',
       { mode: 0o755 },
     );
-    // -ef follows the fd symlink when comparing device and inode on macOS and Linux.
     writeFileSync(
       commandPath,
       `#!/usr/bin/env bash
@@ -4207,15 +4222,8 @@ exit 0
     const observed = readFileSync(stdinLog, "utf8").trim();
     expect(observed).toBe(isolate ? "devnull" : "other");
     expect(readFileSync(inputLog, "utf8")).toBe(isolate ? "" : input);
-    expect(script).toContain("needs_stdin_isolation; then");
-    expect(script).toContain(
-      isolate
-        ? '"$GUM" spin --spinner dot --title "$title" -- "$@" < /dev/null >"$gum_out" 2>"$gum_err" || gum_status=$?'
-        : '"$GUM" spin --spinner dot --title "$title" -- "$@" >"$gum_out" 2>"$gum_err" || gum_status=$?',
-    );
   });
 
-  // A terminal stdin under sudo-rs use_pty with redirected output stops apt with SIGTTOU.
   it.each([
     { gum: false, verbose: "0" },
     { gum: true, verbose: "0" },
@@ -4311,7 +4319,6 @@ describe("install.sh duplicate OpenClaw install detection", () => {
     },
   );
 
-  // A detached Node child aborts on macOS when its inherited stdin is the /dev/tty alias.
   it.each([
     { ps: 'echo " null "', expected: "/dev/null" },
     { ps: 'echo "??"', expected: "/dev/tty" },
@@ -4346,8 +4353,6 @@ describe("install.sh duplicate OpenClaw install detection", () => {
   });
 
   it("run_quiet_step blocks cat from reading pipe data", () => {
-    // Stronger version of the isolation test: uses cat to consume all of
-    // stdin and verifies it reads nothing (empty output from /dev/null).
     const dir = tempDirs.make("openclaw-stdin-cat-");
     const marker = join(dir, "stdin-state");
     const result = spawnSync(

@@ -457,7 +457,6 @@ async function runWithModelFallbackInternal<T>(
             fallbackReason: isPrimary ? undefined : attempts.at(-1)?.reason,
           },
         },
-        // Keep the lane available while the outer loop still has another candidate.
         deferSessionSuspension: hasRemainingCandidate,
         onDeferredSessionSuspension: (suspension) => {
           deferredSuspension.pending = suspension;
@@ -468,8 +467,6 @@ async function runWithModelFallbackInternal<T>(
         abortSignal: params.abortSignal,
       });
     } catch (error) {
-      // Coordination can fail after a provider request; release only when its owner proves
-      // this attempt stopped before provider dispatch.
       if (probeReservation && isKnownPreDispatchProbeFailure(error)) {
         releaseProbeAttempt(probeReservation);
       }
