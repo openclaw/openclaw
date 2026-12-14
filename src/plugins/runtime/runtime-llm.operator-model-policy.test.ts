@@ -771,7 +771,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
     after?: Promise<void>,
     signal?: AbortSignal,
   ) => {
-    const request = captureGatewayDeviceRevocation({}, {}, () => true);
+    const deviceRequest = captureGatewayDeviceRevocation({}, {}, () => true);
     return withPluginRuntimeGatewayRequestScope(
       {
         isWebchatConnect: () => true,
@@ -782,7 +782,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
               ...operatorSource,
               rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents },
               modelPolicy: preparePolicy(),
-              retain: () => retainGatewayDeviceRevocation(request.isCurrent)!,
+              retain: () => retainGatewayDeviceRevocation(deviceRequest.isCurrent)!,
               signal,
             }),
           },
@@ -795,10 +795,10 @@ it("binds an authorized session action through the lazy SDK without enabling ove
           const start = () => llm.complete({ agentId, messages: [] });
           modelResult = after ? after.then(start) : start();
         });
-        request.release();
+        deviceRequest.release();
         return modelResult;
       },
-    ).finally(request.release);
+    ).finally(deviceRequest.release);
   };
   expect((await run("work")).agentId).toBe("work");
   expect((await run(undefined, ["main"])).agentId).toBe("main");
@@ -812,9 +812,14 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   await expectDenied(late);
   await expectDenied(run(undefined, ["main"], settled.promise));
   await expectDenied(run("main", ["main"], settled.promise));
+  expect(mocks.acquire).toHaveBeenCalledTimes(2);
+  mocks.acquire.mockImplementation(async ({ signal }) => {
+    signal?.throwIfAborted();
+    return preparedModel();
+  });
   const stopped = new AbortController();
   const stopping = run("work", ["work"], undefined, stopped.signal);
   stopped.abort(new Error("Stopped model work"));
   await expect(stopping).rejects.toThrow("Stopped model work");
-  expect(mocks.acquire).toHaveBeenCalledTimes(2);
+  expect(mocks.complete).toHaveBeenCalledTimes(2);
 });
