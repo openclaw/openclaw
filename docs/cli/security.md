@@ -144,12 +144,14 @@ If remediation fails unexpectedly, the command exits with status 1 before runnin
 
 Applies safe, fixed repairs:
 
-- flips common `groupPolicy="open"` to `groupPolicy="allowlist"` (including account variants in supported channels)
+- changes audited `groupPolicy="open"` settings to `groupPolicy="allowlist"`, including account, group, and topic overrides
 - when WhatsApp group policy flips to `allowlist`, seeds `groupAllowFrom` from the stored `allowFrom` file when that list exists and config does not already define `allowFrom`
 - tightens permissions for state/config and common sensitive files (`credentials/*.json`, legacy `auth-profiles.json`, `openclaw-agent.sqlite`, and legacy session artifacts)
 - checks both the default auth store and any configured agent directory (`agentDir`), even outside the state directory. The audit also flags configured agent directories that look like synced folders
 - also tightens config include files referenced from `openclaw.json`
 - uses `chmod` on POSIX hosts and `icacls` resets on Windows
+
+If OpenClaw can't confirm a write, it reports the affected group policy paths. If your settings are invalid, `--fix` skips policy changes and can still repair file permissions. Correct the settings and rerun the audit so it can check nested policies in third-party plugins.
 
 For a configured `agentDir` outside the state directory, `--fix` skips the store if the directory or an ancestor is a symlink, isn't trusted, or is writable by others. Inspect skip reasons with `--fix --json`. On macOS, the standard root-owned `/tmp` and `/var` system aliases are checked at their `/private` destinations; a shared writable destination still causes a skip. The audit reports a writable external store directory even when its database file has private permissions.
 
