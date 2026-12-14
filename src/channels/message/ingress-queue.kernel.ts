@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Expression } from "kysely";
+import { engineGreatest } from "../../infra/database-engine/scalar.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -226,6 +227,29 @@ const insertEvent = createSqliteQueryCache((db) =>
   ),
 );
 
+const insertOrderedEvent = createSqliteQueryCache((db) =>
+  prepareSqliteQuerySync<IngressInsert, ChannelIngressRow>(db, (bind) => {
+    const values = ingressValues(bind);
+    const queueName = bind((row) => row.input.queueName);
+    const receivedAt = bind((row) => row.event.receivedAt);
+    const next = receiptQuery(db, queueName)
+      .clearSelect()
+      .select((eb) => eb("received_at", "+", 1).as("next_receipt"))
+      .orderBy("channel_ingress_events.received_at", "desc");
+    const fn = getQueue(db).fn;
+    return insertEvents(db, [
+      {
+        ...values,
+        received_at: engineGreatest(db, [
+          receivedAt,
+          fn.coalesce(next.where("status", "=", "pending"), receivedAt),
+          fn.coalesce(next.where("status", "=", "claimed"), receivedAt),
+        ]),
+      },
+    ]);
+  }),
+);
+
 export function enqueueChannelIngressInDatabase(
   db: EngineConnection,
   input: ChannelIngressScope & {
@@ -242,7 +266,9 @@ export function enqueueChannelIngressInDatabase(
   const claimOwnerId = input.events.length === 1 ? input.idleClaimOwnerId : undefined;
   const claimAt = claimOwnerId ? transitionNow() : undefined;
   let lastReceivedAt = -Infinity;
-  const preserveOrder = input.events.some((event) => event.preserveOrder);
+  const orderedSingleton =
+    !claimOwnerId && input.events.length === 1 && input.events[0]?.preserveOrder === true;
+  const preserveOrder = !orderedSingleton && input.events.some((event) => event.preserveOrder);
   if (preserveOrder) {
     const latest = latestReceipts(db)(input.queueName);
     lastReceivedAt = Math.max(latest?.pending ?? -Infinity, latest?.claimed ?? -Infinity);
@@ -260,7 +286,7 @@ export function enqueueChannelIngressInDatabase(
   const firstById = new Map<string, IngressEvent>();
   for (const event of input.events) {
     if (!firstById.has(event.id)) {
-      if (event.preserveOrder) {
+      if (event.preserveOrder && !orderedSingleton) {
         lastReceivedAt = Math.max(event.receivedAt, lastReceivedAt + 1);
         firstById.set(event.id, { ...event, receivedAt: lastReceivedAt });
       } else {
@@ -276,7 +302,11 @@ export function enqueueChannelIngressInDatabase(
     const first = events[0];
     const inserted =
       events.length === 1 && first
-        ? insertEvent(db)({ input, event: first, claim: freshClaim }).rows
+        ? (orderedSingleton ? insertOrderedEvent : insertEvent)(db)({
+            input,
+            event: first,
+            claim: freshClaim,
+          }).rows
         : executeSqliteQuerySync(
             db,
             insertEvents(

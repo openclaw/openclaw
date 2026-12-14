@@ -374,7 +374,7 @@ export function createChannelIngressQueue<
     payloadJson: JSON.stringify(event.payload),
     metadataJson: event.metadata === undefined ? null : JSON.stringify(event.metadata),
     receivedAt: event.receivedAt ?? now(),
-    preserveOrder: event.preserveOrder,
+    ...(event.preserveOrder ? { preserveOrder: true } : {}),
     laneKey: event.laneKey,
   });
   const enqueueBatch = async (

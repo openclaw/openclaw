@@ -275,22 +275,25 @@ describe("channel ingress queue", () => {
     await withTempState(async (stateDir) => {
       runOpenClawStateWriteTransaction(
         ({ db }) => {
-          const append = (accountId: string, id: string, receivedAt: number) =>
+          const append = (accountId: string, id: string, receivedAt: number, claim = true) =>
             enqueueChannelIngressInDatabase(db, {
               channelId: "test",
               accountId,
               queueName: JSON.stringify(["test", accountId]),
               now: receivedAt,
-              idleClaimOwnerId: accountId,
+              ...(claim ? { idleClaimOwnerId: accountId } : {}),
               events: [
                 { id, receivedAt, payloadJson: "{}", metadataJson: null, preserveOrder: true },
               ],
             })[0]?.row;
           append("a", "first", 100);
+          expect(append("a", "queued", 90, false)).toMatchObject({ received_at: 101 });
           using compile = vi.spyOn(getNodeSqliteKysely(db).getExecutor(), "compileQuery");
           expect(append("b", "first", 200)).toMatchObject({ claim_owner: "b", received_at: 200 });
-          expect(append("a", "next", 100)).toMatchObject({ claim_owner: null, received_at: 101 });
+          expect(append("a", "next", 100)).toMatchObject({ claim_owner: null, received_at: 102 });
           expect(append("b", "next", 150)).toMatchObject({ claim_owner: null, received_at: 201 });
+          expect(append("a", "ordered", 50, false)).toMatchObject({ received_at: 103 });
+          expect(append("b", "ordered", 50, false)).toMatchObject({ received_at: 202 });
           expect(compile).not.toHaveBeenCalled();
         },
         { env: { OPENCLAW_STATE_DIR: stateDir } },
