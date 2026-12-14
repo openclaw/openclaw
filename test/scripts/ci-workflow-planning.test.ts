@@ -5680,6 +5680,7 @@ describe("ci workflow guards", () => {
       { name: "maintainer", permission: "maintain", admitted: true },
       { name: "writer", permission: "write", admitted: true },
       { name: "default PR hybrid", requestedProfile: "hybrid", admitted: true },
+      { name: "full UI PR hybrid", requestedProfile: "hybrid", fullUi: true, admitted: true },
       { name: "main hybrid", ciShape: "main", requestedProfile: "hybrid", admitted: true },
       {
         name: "main configured backend",
@@ -5782,6 +5783,7 @@ describe("ci workflow guards", () => {
             branch: scenario.prBranch ?? "qualification-branch",
             base: scenario.prBase ?? "main",
             baseRepository: scenario.baseRepository ?? "openclaw/openclaw",
+            fullUi: "fullUi" in scenario && scenario.fullUi === true,
           }),
         },
       });
@@ -5792,6 +5794,9 @@ describe("ci workflow guards", () => {
           ? {
               eligible: "true",
               source_author: scenario.releaseGate === false ? "maintainer" : "pr-author",
+              ...((scenario.ciShape ?? "default") === "default"
+                ? { full_ui: String("fullUi" in scenario && scenario.fullUi === true) }
+                : {}),
             }
           : {},
       );
