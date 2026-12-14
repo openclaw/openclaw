@@ -104,7 +104,10 @@ checks.
   from a selected file before marking that file complete.
   Knowledge can keep one date from a quoted sentence or a dated event entry
   like `- 2025-04-01 — The gallery opened.`. A filename dates the note only.
-  If the proposed date does not match, the claim and citation are still saved.
+  For a validity window, Knowledge keeps the start and expiry together so
+  expired claims stay out of current results. An unverified window or a fact
+  with two timestamps and no stated bounds leaves the file pending. Other
+  unmatched dates are left off the saved claim.
   Check dates in sentences about several events. A date can be assigned to
   the wrong event within a sentence.
   Importing a note leaves existing memories intact.

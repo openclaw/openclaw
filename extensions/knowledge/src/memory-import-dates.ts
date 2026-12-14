@@ -39,14 +39,29 @@ export function matchingImportEntries(lines: readonly string[], text: string) {
   return matches;
 }
 
-function groundedSentence(text: string, value: string, sentences: readonly string[]) {
+const calendarDate =
+  /(?<![\p{L}\d/-]|\d\.)\d{4}(?:-\d{2}(?:-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\d/-]|\.\d)/gu;
+
+function groundedSentence(
+  text: string,
+  value: string,
+  sentences: readonly string[],
+  expiry?: string,
+) {
   if (sentences.filter((sentence) => sentence === text).length !== 1) {
     return false;
   }
-  const [match, extra] = text.matchAll(
-    /(?<![\p{L}\d/-]|\d\.)\d{4}(?:-\d{2}(?:-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\d/-]|\.\d)/gu,
-  );
+  const [match, second, extra] = text.matchAll(calendarDate);
   if (!match || extra) {
+    return false;
+  }
+  if (expiry !== undefined) {
+    return (
+      (match[0] === value && second?.[0] === expiry) ||
+      (match[0] === expiry && second?.[0] === value)
+    );
+  }
+  if (second) {
     return false;
   }
   const [token] = match;
@@ -104,7 +119,24 @@ export function memoryImportDates(
     const item: RememberItem = rest;
     const proposed = { occurred_at, due_at, valid_from, expires_at };
     const fields = dateFields.filter((key) => proposed[key] != null);
-    if (!entries || !sentences || fields.length !== 1) {
+    if (!entries || !sentences || !fields.length) {
+      return item;
+    }
+    const text = item.text.replace(listMarker, "").replace(/\r?\n/gu, " ");
+    if (valid_from != null && expires_at != null) {
+      if (
+        valid_from.endsWith("Z") &&
+        expires_at.endsWith("Z") &&
+        validSourceDate(valid_from) &&
+        validSourceDate(expires_at) &&
+        Date.parse(valid_from) < Date.parse(expires_at) &&
+        groundedSentence(text, valid_from, sentences, expires_at)
+      ) {
+        return { ...item, valid_from, expires_at };
+      }
+      return item;
+    }
+    if (fields.length !== 1) {
       return item;
     }
     const key = fields[0]!;
@@ -123,14 +155,28 @@ export function memoryImportDates(
       Array.from(segmenter.segment(item.text)).length === 1 &&
       (entries.includes(value + " — " + item.text) ||
         entries.includes("- " + value + " — " + item.text));
-    if (
-      structured ||
-      groundedSentence(item.text.replace(listMarker, "").replace(/\r?\n/gu, " "), value, sentences)
-    ) {
+    if (structured || groundedSentence(text, value, sentences)) {
       item[key] = value;
     }
     return item;
   });
+}
+
+export function unverifiedValidityWindow(
+  proposal: MemoryImportLearning["items"][number],
+  saved: RememberItem,
+) {
+  if (
+    saved.valid_from ||
+    saved.expires_at ||
+    (proposal.kind !== "fact" && proposal.valid_from == null && proposal.expires_at == null)
+  ) {
+    return false;
+  }
+  return (
+    (proposal.valid_from != null && proposal.expires_at != null) ||
+    (proposal.text.match(calendarDate) ?? []).filter((value) => value.includes("T")).length >= 2
+  );
 }
 
 export function hasUnresolvedImportDate(

@@ -156,6 +156,33 @@ it("keeps a completion authored alongside the last page pending until a later re
   });
 });
 
+it("keeps a verified Memory validity window out of current retrieval after expiry", async () => {
+  const start = "2025-04-01T00:00:00Z";
+  const end = "2025-05-01T00:00:00Z";
+  const text = "The gallery pass is valid from " + start + " until it expires on " + end;
+  const { f, file } = await openImport(text);
+  const save = (bounds: { valid_from?: string; expires_at?: string }) =>
+    f.tool(progress, {
+      operation: "save",
+      file,
+      result: {
+        excerpt: text,
+        items: [{ kind: "fact", text, ...bounds }],
+      },
+    });
+  const saved = await save({ valid_from: start, expires_at: end });
+  expect(saved.saved).toBe(1);
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
+  const [pass] = (await f.tool("knowledge_records", { kind: "claim", lifecycle: "all" })).records;
+  expect((await f.detail(pass.id)).metadata).toMatchObject({ valid_from: start, expires_at: end });
+  expect(saved.unresolvedDate).toBeUndefined();
+  await expect(save({})).rejects.toThrow(/validity window/);
+  await expect(save({ valid_from: start })).rejects.toThrow(/validity window/);
+  await expect(save({ valid_from: start, expires_at: "2025-06-01T00:00:00Z" })).rejects.toThrow(
+    /validity window/,
+  );
+});
+
 it("keeps a proposed date on its own Memory sentence and preserves its precision", async () => {
   const closed = "The gallery closed.";
   const opened = "Alice and Bob opened the gallery on 2025-04-01.";

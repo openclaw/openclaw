@@ -18,6 +18,7 @@ import {
   memoryImportDates,
   memoryImportEntries,
   memoryImportQuote,
+  unverifiedValidityWindow,
   type VerifiedLines,
 } from "./memory-import-dates.js";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
@@ -612,6 +613,16 @@ export class StorageIngestion extends StorageLifecycle {
           message: `Recovered published receipt ${restored.requestId}. It lists the inserted records. Original per-claim decisions were not recorded. Inspect it with knowledge_mutation. Use a fresh requestId for a new save.`,
         };
       }
+    }
+    if (
+      "memoryImport" in submission &&
+      submission.memoryImport.items.some((proposal, index) =>
+        unverifiedValidityWindow(proposal, input.items[index]!),
+      )
+    ) {
+      throw new Error(
+        `${NOTHING_SAVED} If the two timestamps describe a validity window, quote the sentence and supply both UTC bounds. Otherwise leave the file pending.`,
+      );
     }
     if (authoredExcerpt === null) {
       throw new Error(UNVERIFIED_USER_EXCERPT);
