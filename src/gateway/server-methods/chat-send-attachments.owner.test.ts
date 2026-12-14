@@ -45,6 +45,12 @@ import {
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
 import type { RespondFn } from "./types.js";
 
+vi.mock("../../agents/sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/sandbox/container-engine.js")>()),
+  execContainer: (await import("../../agents/sandbox/container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
+}));
+
 const it = test.extend<{ state: OpenClawTestState }>({
   state: async ({ task }, use) => {
     await withOpenClawTestState({ label: task.name }, async (state) => {

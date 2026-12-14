@@ -53,6 +53,19 @@ it.skipIf(process.platform === "win32")(
 
       writeFakeContainerExecutable(
         bin,
+        "podman",
+        String.raw`
+const args = process.argv.slice(process.argv[2] === "--remote=false" ? 3 : 2);
+if (args[0] === "info") {
+  process.stdout.write("false\tfalse\t\t5.0.0\n");
+} else if (args[0] !== "ps" || !args.includes("label=openclaw.sandbox=1")) {
+  process.stderr.write("Unexpected Podman fixture command: " + JSON.stringify(args));
+  process.exitCode = 1;
+}
+`,
+      );
+      writeFakeContainerExecutable(
+        bin,
         "docker",
         String.raw`
 const fs = require("node:fs");

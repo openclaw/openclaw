@@ -180,10 +180,10 @@ it.each([false, true])(
         return commandResult("sha256:fixture");
       } else if (args[0] === "rm") {
         const selected = args.at(-1)!;
-        const name = [...containers].find(
+        const removedName = [...containers].find(
           ([name, id]) => name === selected || id === selected,
         )?.[0];
-        expect(name && containers.delete(name)).toBe(true);
+        expect(removedName && containers.delete(removedName)).toBe(true);
       } else if (args[0] === "create") {
         expect(args).toContain("--name");
         const name = expectDefined(args[args.indexOf("--name") + 1], "Podman container name");
