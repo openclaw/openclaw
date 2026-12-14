@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -19,6 +20,8 @@ import {
   requiresAgentHarnessPluginSelection,
   resolveAgentHarnessOwnerPluginIds,
 } from "../agents/harness/runtime-plugin-load-plan.js";
+import { findModelCatalogEntry } from "../agents/model-catalog-lookup.js";
+import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
@@ -647,6 +650,42 @@ function* projectSessionPatchSteps(
     }
     if (agentModelFallback) {
       next.modelFallback = agentModelFallback;
+    }
+  }
+
+  if (typeof patch.model === "string" && patch.fastMode === "ultrafast" && loadedModelCatalog) {
+    const target = resolveSessionModelRef(cfg, next, sessionAgentId);
+    const unchanged =
+      target !== undefined &&
+      existing?.fastMode === patch.fastMode &&
+      sameModelRoute(target, resolveSessionSpeedModelRef(cfg, existing, sessionAgentId)) &&
+      next.authProfileOverride === existing.authProfileOverride &&
+      next.agentRuntimeOverride === existing.agentRuntimeOverride;
+    if (target?.provider === "openai" && !unchanged) {
+      const runtimeId = resolveThinkingRuntime(target.provider, target.model, next);
+      const entry = findModelCatalogEntry(loadedModelCatalog.entries, {
+        provider: target.provider,
+        modelId: target.model,
+      });
+      if (entry && runtimeId === "openclaw") {
+        const { variants } = selectModelCatalogRuntimeEntry({
+          entry,
+          routeVariants: loadedModelCatalog.routeVariants,
+          runtimeId,
+        });
+        if (
+          variants.length &&
+          variants.every(
+            (variant) =>
+              supportsNativeOpenAIResponsesEndpoint({ ...variant, api: variant.api ?? "" }) &&
+              variant.compat?.supportedServiceTiers?.includes("ultrafast") === false,
+          )
+        ) {
+          return invalid(
+            `Ultrafast is not supported for ${target.provider}/${target.model}. Choose a supported speed.`,
+          );
+        }
+      }
     }
   }
 
