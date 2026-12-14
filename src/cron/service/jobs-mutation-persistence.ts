@@ -35,7 +35,17 @@ import {
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
 import { resolveDeferredReceiverRunAt } from "./wake.js";
 
-function isIndependentOperator(source: NonNullable<CronStoredJob["operatorSource"]>["source"]) {
+type WatcherSource = NonNullable<CronStoredJob["operatorSource"]>["source"];
+
+function watcherGrantSnapshot({ snapshot }: WatcherSource) {
+  if (!snapshot.authPolicy?.browserOrigin) {
+    return snapshot;
+  }
+  const { browserOrigin: _browserOrigin, ...authPolicy } = snapshot.authPolicy;
+  return { ...snapshot, authPolicy };
+}
+
+function isIndependentOperator(source: WatcherSource) {
   const { snapshot } = source;
   return (
     source.kind === "gateway" &&
@@ -77,12 +87,16 @@ function resolveWatcherSourceMatch(
   if (before.source.kind !== "gateway" || before.source.agentId !== after.source.agentId) {
     return "replacement";
   }
-  const sameGrant = isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
   const bothDirect = before.directGatewayCapture === true && after.directGatewayCapture === true;
+  const scopedDelivery = deliveryOnly && after.directGatewayCapture && before.source.snapshot.grant;
+  const sameGrant =
+    bothDirect || scopedDelivery
+      ? isDeepStrictEqual(watcherGrantSnapshot(before.source), watcherGrantSnapshot(after.source))
+      : isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
   if (sameGrant && (intervalEdit || bothDirect)) {
     return "same";
   }
-  if (deliveryOnly && sameGrant && after.directGatewayCapture && before.source.snapshot.grant) {
+  if (scopedDelivery && sameGrant) {
     return "retry-only";
   }
   return after.directGatewayCapture &&

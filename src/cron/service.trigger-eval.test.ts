@@ -905,17 +905,43 @@ describe("cron trigger evaluation", () => {
     expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
   });
 
+  function directBrowserSource(requestHost: string, grantGeneration = "device") {
+    return {
+      ...gatewaySource,
+      snapshot: operatorRecoverySnapshotFixture("owner", grantGeneration, {
+        grant: grantedSource.snapshot.grant,
+        sourceIngress: "control-ui",
+        authPolicy: {
+          generation: "",
+          grantGeneration,
+          role: "operator",
+          authMethod: "token",
+          browserOrigin: { requestHost },
+        },
+      }),
+    };
+  }
+
   const deliveryCases = [
     { label: "ok", direct: undefined, scoped: false, status: "ok", armed: false },
     { label: "unknown", direct: undefined, scoped: false, status: "unknown", armed: true },
     { label: "error", direct: true, scoped: true, status: "error", armed: true },
+    { label: "host change", direct: true, scoped: true, status: "ok", armed: false },
+    { label: "new grant", direct: true, scoped: true, status: "ok", armed: true },
     { label: "inherited", direct: false, scoped: false, status: "ok", armed: true },
     { label: "legacy grant error", direct: undefined, scoped: true, status: "error", armed: true },
     { label: "legacy grant success", direct: undefined, scoped: true, status: "ok", armed: true },
   ] as const;
-  it.each(deliveryCases)("delivery on $label", async ({ direct, scoped, status, armed }) => {
+  it.each(deliveryCases)("delivery on $label", async ({ label, direct, scoped, status, armed }) => {
     const reset = Date.now() + 3_600_000;
-    const operatorSource = scoped ? grantedSource : gatewaySource;
+    const operatorSource = direct
+      ? directBrowserSource("first.example")
+      : scoped
+        ? grantedSource
+        : gatewaySource;
+    const renewed = direct
+      ? directBrowserSource("second.example", label === "new grant" ? "changed" : "device")
+      : operatorSource;
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob: async ({ job }) => {
@@ -925,7 +951,7 @@ describe("cron trigger evaluation", () => {
           { delivery },
           {
             directGatewayCapture: true,
-            operatorSource: { ...operatorSource, sourceRunId: "save" },
+            operatorSource: { ...renewed, sourceRunId: "save" },
             operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
               ...h.cron.getJob(job.id)!,
               delivery,
