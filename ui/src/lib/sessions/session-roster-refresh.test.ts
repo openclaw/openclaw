@@ -101,6 +101,13 @@ describe("session roster refresh", () => {
     expect(listRows(query)).toHaveLength(2);
   });
 
+  it("settles a rejected paged refresh without a subscriber", async () => {
+    const { sessions } = rosterFixture(vi.fn().mockRejectedValue(new Error("Read failed")));
+    const query = { archivedFilter: "all" as const, limit: 1, pageSize: 1 };
+    await sessions.refreshList({ ...query, force: true });
+    expect(sessions.listSnapshot(query)).toMatchObject({ loading: false, error: "Read failed" });
+  });
+
   it.each([true, false])(
     "retries the failed operation without mixing pages (replacement=%s)",
     async (replacement) => {

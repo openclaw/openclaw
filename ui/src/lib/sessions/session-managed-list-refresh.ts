@@ -137,9 +137,10 @@ export function createSessionManagedListRefresh(
   let primaryRetryAttempt = 0;
   const readIsCurrent = (read: SessionListRead) =>
     managedLists.get(read.entry.key) === read.entry && host.connection.isCurrent(read.scope);
+  const ownsManagedRead = (read: SessionListRead) =>
+    readIsCurrent(read) && read.revision === read.entry.readRevision;
   const managedIsCurrent = (read: SessionListRead) =>
-    readIsCurrent(read) &&
-    read.revision === read.entry.readRevision &&
+    ownsManagedRead(read) &&
     (!read.params.pageSize ||
       (read.generation === read.entry.readGeneration &&
         isPageActive() &&
@@ -281,7 +282,7 @@ export function createSessionManagedListRefresh(
       }
     } catch (error) {
       failure = { error };
-      if (read.managed && managedIsCurrent(read)) {
+      if (read.managed && ownsManagedRead(read)) {
         if (!read.managed.refresh.append) {
           entry.failedReplacement = true;
         }
