@@ -1,4 +1,4 @@
-import { WAMessageStubType } from "baileys";
+import { WAMessageStubType, type proto } from "baileys";
 import { observeChannelIngressQueueWrite } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
@@ -385,7 +385,7 @@ describe("web monitor inbox delivery and dedupe", () => {
     }
   });
 
-  it.each([
+  it.each<[string, proto.IMessage, true | undefined]>([
     [
       "a forwarded voice note",
       { audioMessage: { contextInfo: { isForwarded: true, forwardingScore: 1 } } },
@@ -406,11 +406,18 @@ describe("web monitor inbox delivery and dedupe", () => {
     const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
     try {
       const upsert = dmUpsert(nextMessageId("forward-flag"));
-      upsert.messages[0].message = message as never;
-      sock.ev.emit("messages.upsert", upsert);
+      sock.ev.emit("messages.upsert", {
+        ...upsert,
+        messages: [{ ...upsert.messages[0], message }],
+      });
       await waitForInboundWorkDrained();
 
-      expect(inboundMessage(onMessage).forwarded).toBe(expected);
+      const delivered = inboundMessage(onMessage);
+      if (expected) {
+        expect(delivered.forwarded).toBe(true);
+      } else {
+        expect(delivered).not.toHaveProperty("forwarded");
+      }
     } finally {
       await listener.close();
     }
