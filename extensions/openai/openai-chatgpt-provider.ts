@@ -146,13 +146,10 @@ function normalizeConfiguredChatGPTRow(model: ProviderRuntimeModel): ProviderRun
   ) {
     return model;
   }
-  // A configured registry row can have no catalog backing it, or only
-  // partial compat. Supply the provider defaults before the row's fields.
   const id = normalizeLowercaseStringOrEmpty(model.id);
   const defaults = OPENAI_MANIFEST_MODELS.find((entry) => entry.id === id)?.compat;
   return {
     ...model,
-    // The runner compares this donor with the already normalized request route.
     baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
     ...(defaults ? { compat: { ...defaults, ...model.compat } } : {}),
   };
@@ -544,12 +541,7 @@ export function buildOpenAICodexProviderHooks(): Required<
       if (!isOpenAIProvider(ctx.provider)) {
         return undefined;
       }
-      // When discovery is skipped, the authored URL survives until this hook.
-      const row =
-        ctx.model.baseUrl === OPENAI_CODEX_RESPONSES_BASE_URL
-          ? ctx.model
-          : normalizeConfiguredChatGPTRow(ctx.model);
-      let model = normalizeCodexTransport(row);
+      let model = normalizeCodexTransport(normalizeConfiguredChatGPTRow(ctx.model));
       if (
         !(Array.isArray(model.input) && model.input.includes("image")) &&
         [ctx.modelId, model.name].some(

@@ -551,8 +551,6 @@ export function applyConfiguredProviderOverrides(params: {
       hasCatalogOwnedModel = true;
     }
   }
-  // A configured output limit doesn't identify the owner of runtime capabilities.
-  // Ask for the provider's own routes, without admitting configured relays as defaults.
   if (
     configuredModel &&
     params.preferDiscoveredModelMetadata &&
@@ -567,8 +565,6 @@ export function applyConfiguredProviderOverrides(params: {
       routes?.kind === "routes" &&
       routes.routes.some((route) => modelTransportRoutesPhysicallyMatch(route, discoveredModel))
     ) {
-      // Preserve the entire explicit block that a mismatched static route
-      // would otherwise return, filling only omitted fields from this route.
       catalogModel = {
         ...discoveredModel,
         compat: { ...discoveredModel.compat, ...metadataOverrideModel?.compat },

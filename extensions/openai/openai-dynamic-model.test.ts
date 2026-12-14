@@ -230,6 +230,10 @@ describe("OpenAI dynamic model capabilities", () => {
     { name: "an explicit cache policy", compat: { cachesInstructions: true } },
     { name: "explicit system role", compat: { supportsDeveloperRole: false } },
     {
+      name: "explicit opt-outs",
+      compat: { cachesInstructions: true, codeMode: "capable" as const },
+    },
+    {
       name: "the legacy ChatGPT URL",
       compat: { supportsDeveloperRole: false },
       baseUrl: "https://chatgpt.com/backend-api",
@@ -246,7 +250,7 @@ describe("OpenAI dynamic model capabilities", () => {
       api: "openai-chatgpt-responses",
       baseUrl: baseUrl ?? "https://chatgpt.com/backend-api/codex",
     } as const;
-    const row: ProviderRuntimeModel = {
+    const row = {
       ...route,
       provider: "openai",
       id,
@@ -258,7 +262,7 @@ describe("OpenAI dynamic model capabilities", () => {
       maxTokens: 512,
       maxTokensSource: "configured",
       compat,
-    };
+    } satisfies ProviderRuntimeModel;
     const provider = buildOpenAIProvider();
     const model = provider.resolveDynamicModel?.({
       provider: "openai",
@@ -267,14 +271,18 @@ describe("OpenAI dynamic model capabilities", () => {
       providerConfig: { ...route, models: [] },
       modelRegistry: modelRegistry([row]),
     });
-    // With discovery skipped, the configured URL reaches final normalization unchanged.
-    const results = [model];
-    if (baseUrl) {
-      results.push(
-        provider.normalizeResolvedModel?.({ provider: "openai", modelId: id, model: row }) ?? row,
-      );
-    }
-    for (const result of results) {
+    const providerUrl = relay
+      ? "https://chatgpt.com/backend-api/codex"
+      : "https://relay.example/backend-api";
+    const finalModel = provider.normalizeResolvedModel?.({
+      provider: "openai",
+      modelId: id,
+      config: {
+        models: { providers: { openai: { api: route.api, baseUrl: providerUrl, models: [row] } } },
+      },
+      model: row,
+    });
+    for (const result of [model, finalModel ?? row]) {
       expect(result).toMatchObject({
         api: route.api,
         baseUrl: relay ? route.baseUrl : "https://chatgpt.com/backend-api/codex",
