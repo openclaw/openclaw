@@ -16,6 +16,14 @@ export function isUnverifiedMcpName(name: string, identity?: string | null): boo
   return identity === undefined && name.includes(TOOL_NAME_SEPARATOR);
 }
 
+export function isLegacyNodeTool(definition: SessionToolDefinition): boolean {
+  return (
+    definition.mcpIdentity === undefined &&
+    definition.description?.includes(" (node: ") &&
+    definition.description.endsWith(")")
+  );
+}
+
 export function sessionToolMcpIdentity(tool: Pick<AnyAgentTool, "name">): string | null {
   const mcp = getPluginToolMeta(tool)?.mcp;
   const invocation = getAgentToolNodeInvocation(tool);

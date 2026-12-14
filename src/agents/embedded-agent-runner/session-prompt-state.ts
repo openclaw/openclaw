@@ -49,6 +49,7 @@ import {
 import {
   describeSessionToolDefinition,
   indexSessionTools,
+  isLegacyNodeTool,
   isUnverifiedMcpName,
   sameToolParameters,
   sessionToolMcpIdentity,
@@ -318,30 +319,43 @@ export function readSessionToolSnapshot(params: ToolScope) {
   const requesterChanged =
     params.requesterMcpListingKey !== undefined &&
     params.requesterMcpListingKey !== pin.requesterMcpListingKey;
+  const bindings = savedToolBindings(pin, sameRoute);
+  return { ...source, pin, bindings, requesterChanged };
+}
+
+function savedToolBindings(
+  pin: Pick<ToolSurface, "tools" | "unresolvedToolNames">,
+  sameRoute: boolean,
+) {
   let bindings: Map<string, string | undefined> | undefined;
   for (const name of pin.unresolvedToolNames ?? []) {
     const external = !isKnownCoreToolId(name) && !isUnverifiedMcpName(name);
     (bindings ??= new Map()).set(name, external ? reservedMcpIdentity : undefined);
   }
-  for (const { name, mcpIdentity } of pin.tools) {
-    if (mcpIdentity === undefined || mcpIdentity === unavailableIdentity) {
+  for (const definition of pin.tools ?? []) {
+    const { name, mcpIdentity } = definition;
+    if (
+      isLegacyNodeTool(definition) ||
+      (mcpIdentity === unavailableIdentity && !isUnverifiedMcpName(name))
+    ) {
+      (bindings ??= new Map()).set(name, reservedMcpIdentity);
+    } else if (mcpIdentity === undefined || mcpIdentity === unavailableIdentity) {
       (bindings ??= new Map()).set(name, undefined);
     } else if (mcpIdentity !== null) {
       (bindings ??= new Map()).set(name, sameRoute ? mcpIdentity : reservedMcpIdentity);
     }
   }
-  return { ...source, pin, bindings, requesterChanged };
+  return bindings;
 }
 
 export function readSessionToolReservations(
-  params: SavedToolScope | Pick<ToolSurface, "unresolvedToolNames">,
+  params: SavedToolScope | Pick<ToolSurface, "tools" | "unresolvedToolNames">,
   tools: readonly AnyAgentTool[],
 ): Set<string> | undefined {
   const bindings =
     "entries" in params
       ? (params.snapshot ?? readSessionToolSnapshot(params)).bindings
-      : params.unresolvedToolNames &&
-        new Map(params.unresolvedToolNames.map((name) => [name, undefined]));
+      : savedToolBindings(params, true);
   let reserved: Set<string> | undefined;
   if (bindings) {
     for (const tool of tools) {
@@ -350,11 +364,7 @@ export function readSessionToolReservations(
       }
       const saved = bindings.get(tool.name);
       const live = sessionToolMcpIdentity(tool);
-      if (
-        saved === reservedMcpIdentity ||
-        isUnverifiedMcpName(tool.name, saved) ||
-        (live !== null && saved !== live)
-      ) {
+      if (saved === undefined ? isUnverifiedMcpName(tool.name) || live !== null : saved !== live) {
         (reserved ??= new Set()).add(tool.name);
       }
     }
@@ -559,6 +569,7 @@ export function prepareSessionToolSurface(
           return definition;
         }
         if (
+          isLegacyNodeTool(definition) ||
           isUnverifiedMcpName(definition.name) ||
           params.legacyRefusalAliases?.has(definition.name)
         ) {

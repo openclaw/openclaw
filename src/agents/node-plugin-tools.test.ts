@@ -24,6 +24,7 @@ import {
 } from "./code-mode.js";
 import { testing } from "./code-mode.test-support.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import {
   createToolResultPromptProjectionState,
   prepareSessionSystemPrompt,
@@ -870,6 +871,12 @@ it("refuses a legacy paired MCP name claimed by an ordinary node command", async
   expect((await saved.execute("old", {})).details).toMatchObject({ gated: true });
   expect(callGatewayTool).not.toHaveBeenCalled();
   expect(listed.find((tool) => tool.name !== name)?.execute).toBe(current.execute);
+  const local = { ...current, execute: vi.fn(async () => jsonResult({})) };
+  setPluginToolMeta(local, { pluginId: "local", optional: false });
+  expect(readSessionToolReservations(scope, [local])).toContain(name);
+  const [fork] = listSessionForkTools({ ...pin, prefix: "saved" }, [local]);
+  expect((await fork!.execute("fork", {})).details).toMatchObject({ gated: true });
+  expect(local.execute).not.toHaveBeenCalled();
 });
 
 it("keeps a saved node MCP alias on its actual node and command", async () => {

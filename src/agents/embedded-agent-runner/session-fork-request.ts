@@ -10,6 +10,7 @@ import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
 import {
   indexSessionTools,
+  isLegacyNodeTool,
   isUnverifiedMcpName,
   sameToolParameters,
   sessionToolMcpIdentity,
@@ -202,10 +203,12 @@ export function listSessionForkTools(
   const unresolved = pin.unresolvedToolNames && new Set(pin.unresolvedToolNames);
   const pinned = new Set(pin.tools.flatMap(({ name, mcpIdentity }) => [name, mcpIdentity ?? name]));
   return [
-    ...pin.tools.map(({ name, description, parameters, mcpIdentity }) => {
+    ...pin.tools.map((definition) => {
+      const { name, description, parameters, mcpIdentity } = definition;
       const tool = built.get(mcpIdentity ?? name);
       if (
         !tool ||
+        isLegacyNodeTool(definition) ||
         isUnverifiedMcpName(name, mcpIdentity) ||
         (mcpIdentity ?? null) !== sessionToolMcpIdentity(tool)
       ) {
