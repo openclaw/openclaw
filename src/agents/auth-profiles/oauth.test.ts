@@ -218,3 +218,69 @@ it.each(["abort", "replacement", "nested", "other-store", "other-profile"] as co
     expect(store.profiles[profileId]).not.toHaveProperty("key");
   },
 );
+
+it("scopes multi-profile runtime credentials to one agentDir without unlocking setup replacements", async () => {
+  const {
+    withScopedSetupRuntimeCredentials: withScopedCredentials,
+    runOutsideSetupCredentialAccess: outsideSetup,
+  } = await import("./setup-access.js");
+  const profileId = "github-copilot:github";
+  const replacementProfileId = "github-copilot:replacement";
+  const agentDir = "/tmp/openclaw-prospective-agent";
+  const source = refToken("COPILOT_TOKEN");
+  const replacementSource = {
+    ...refToken("COPILOT_REPLACEMENT"),
+    setup: { replacement: true, modelRef: "github-copilot/test", configJson: "{}" },
+  };
+  const controller = new AbortController();
+  const resolve = (
+    credential: AuthProfileCredential,
+    targetDir = agentDir,
+    targetProfileId = profileId,
+  ) =>
+    resolveApiKeyForProfile({
+      cfg: cfgFor(targetProfileId, "github-copilot", "token"),
+      store: storeOf({ [targetProfileId]: credential }),
+      profileId: targetProfileId,
+      agentDir: targetDir,
+    });
+
+  await withScopedCredentials(
+    {
+      agentDir,
+      signal: controller.signal,
+      credentials: new Map([
+        [
+          profileId,
+          {
+            source,
+            materialized: { ...source, token: "synthetic-scoped-credential" },
+            credentialsRevision: snapshots.getRuntimeAuthProfileStoreCredentialsRevision(),
+          },
+        ],
+        [
+          replacementProfileId,
+          {
+            source: replacementSource,
+            materialized: { ...replacementSource, token: "synthetic-replacement" },
+            credentialsRevision: snapshots.getRuntimeAuthProfileStoreCredentialsRevision(),
+          },
+        ],
+      ]),
+    },
+    async () => {
+      await scoped(resolve(source));
+      // Overlaid shared credentials (legacy-main) still match persisted identity.
+      await scoped(resolve({ ...source, token: "overlaid-value" }));
+      await unavailable(resolve(source, "/tmp/openclaw-other-agent"));
+      await unavailable(resolve({ ...source, tokenRef: ref("OTHER_TOKEN") }));
+      await expect(resolve(replacementSource, agentDir, replacementProfileId)).resolves.toBeNull();
+      await outsideSetup(async () => {
+        await unavailable(resolve(source));
+      });
+      controller.abort();
+      await unavailable(resolve(source));
+    },
+  );
+  await unavailable(resolve(source));
+});

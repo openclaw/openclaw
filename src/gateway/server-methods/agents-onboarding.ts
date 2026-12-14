@@ -4,6 +4,19 @@ import type {
   AgentsCreateParams,
   AgentsCreateResult,
 } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import { resolveAgentDir } from "../../agents/agent-scope-config.js";
+import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
+import { serializeAuthProfileCredential } from "../../agents/auth-profiles/persisted-credential.js";
+import {
+  getRuntimeAuthProfileStoreCredentialsRevision,
+  listOwnedRuntimeAuthProfileStoreSnapshots,
+} from "../../agents/auth-profiles/runtime-snapshots.js";
+import {
+  withScopedSetupRuntimeCredentials,
+  type SetupRuntimeCredential,
+} from "../../agents/auth-profiles/setup-access.js";
+import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../../agents/auth-profiles/store-runtime.js";
+import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../../agents/stream-message-shared.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { applyAgentConfig } from "../../commands/agents.config.js";
@@ -19,9 +32,11 @@ import { readSessionCreationReceiptInWorker } from "../../config/sessions/sessio
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { parseSecretRef } from "../../config/types.secrets.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { prepareSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
 import { buildAgentOnboardingGreeting } from "../../shared/agent-onboarding.js";
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
 import { resolveNavigatorLocale } from "../../shared/control-ui-locale.js";
@@ -33,6 +48,7 @@ import { verifySetupInferenceConfig } from "../../system-agent/setup-inference-t
 import type { TemplateSetupReport } from "../../templates/conversation.js";
 import { TEMPLATE_AGENT_OPENING_MESSAGE } from "../../templates/conversation.js";
 import { buildTemplateDependencyMessage } from "../../templates/setup-prompt.js";
+import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { startSessionCreateDiagnostics } from "../session-create-diagnostics.js";
@@ -60,6 +76,132 @@ export type PreparedAgentOnboarding = {
   assertAuthorityCurrent: () => void;
   assertCurrent: () => void;
 };
+
+type SecretDefaults = NonNullable<OpenClawConfig["secrets"]>["defaults"];
+
+function canonicalPersistedCredential(
+  credential: AuthProfileCredential,
+  defaults: SecretDefaults,
+): AuthProfileCredential {
+  const persisted = serializeAuthProfileCredential(credential);
+  if (persisted.type === "api_key" && !persisted.keyRef) {
+    const ref = parseSecretRef(persisted.key, defaults);
+    if (ref) {
+      const { key: _key, ...rest } = persisted;
+      return { ...rest, keyRef: ref };
+    }
+  }
+  if (persisted.type === "token" && !persisted.tokenRef) {
+    const ref = parseSecretRef(persisted.token, defaults);
+    if (ref) {
+      const { token: _token, ...rest } = persisted;
+      return { ...rest, tokenRef: ref };
+    }
+  }
+  return persisted;
+}
+
+function hasStaticSecretRef(credential: AuthProfileCredential, defaults: SecretDefaults): boolean {
+  const field =
+    credential.type === "api_key"
+      ? (credential.keyRef ?? credential.key)
+      : credential.type === "token"
+        ? (credential.tokenRef ?? credential.token)
+        : undefined;
+  return Boolean(parseSecretRef(field, defaults));
+}
+
+function hasMaterializedStaticSecret(
+  credential: AuthProfileCredential,
+  defaults: SecretDefaults,
+): boolean {
+  const raw =
+    credential.type === "api_key"
+      ? credential.key
+      : credential.type === "token"
+        ? credential.token
+        : undefined;
+  return Boolean(normalizeOptionalSecretInput(raw) && !parseSecretRef(raw, defaults));
+}
+
+async function prepareSharedOnboardingRuntimeCredentials(params: {
+  sourceConfig: OpenClawConfig;
+  agentDir: string;
+  assertCurrent: () => void;
+}): Promise<Map<string, SetupRuntimeCredential>> {
+  const credentials = new Map<string, SetupRuntimeCredential>();
+  const credentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
+  const sharedStore = await loadAuthProfileStoreWithoutExternalProfilesAsync(undefined);
+  params.assertCurrent();
+  const defaults = params.sourceConfig.secrets?.defaults;
+  const refEntries = Object.entries(sharedStore.profiles).filter(
+    ([, credential]) => !credential.setup?.replacement && hasStaticSecretRef(credential, defaults),
+  );
+  if (refEntries.length === 0) {
+    return credentials;
+  }
+  const sharedDatabasePath = resolveSharedAuthStorePath();
+  const activeSnapshots = listOwnedRuntimeAuthProfileStoreSnapshots();
+  const uncoveredProfiles: Record<string, AuthProfileCredential> = {};
+  // Reuse active inherited materializations so degraded refs stay unavailable; only
+  // prepare shared refs shadowed locally by every active snapshot.
+  for (const [profileId, source] of refEntries) {
+    const expected = canonicalPersistedCredential(source, defaults);
+    let seenInActiveSnapshot = false;
+    let materialized: AuthProfileCredential | undefined;
+    for (const entry of activeSnapshots) {
+      const fromSharedOwner =
+        entry.databasePath === sharedDatabasePath ||
+        (entry.owner.kind === "resolved" &&
+          entry.owner.sharedDatabasePath === sharedDatabasePath &&
+          !entry.store.runtimeLocalProfileIds?.includes(profileId) &&
+          !entry.store.runtimeExternalProfileIds?.includes(profileId));
+      const candidate = fromSharedOwner ? entry.store.profiles[profileId] : undefined;
+      if (
+        !candidate ||
+        !isDeepStrictEqual(canonicalPersistedCredential(candidate, defaults), expected)
+      ) {
+        continue;
+      }
+      seenInActiveSnapshot = true;
+      if (hasMaterializedStaticSecret(candidate, defaults)) {
+        materialized = candidate;
+        break;
+      }
+    }
+    if (materialized) {
+      credentials.set(profileId, { source, materialized, credentialsRevision });
+    } else if (!seenInActiveSnapshot) {
+      uncoveredProfiles[profileId] = source;
+    }
+  }
+  if (Object.keys(uncoveredProfiles).length > 0) {
+    const prepared = await prepareSecretsRuntimeSnapshot({
+      config: params.sourceConfig,
+      agentDirs: [params.agentDir],
+      includeConfigRefs: false,
+      allowUnavailableSecretOwners: true,
+      loadAuthStore: () => ({
+        version: sharedStore.version,
+        profiles: structuredClone(uncoveredProfiles),
+      }),
+    });
+    params.assertCurrent();
+    if (
+      credentialsRevision === getRuntimeAuthProfileStoreCredentialsRevision() &&
+      prepared.authStoreCredentialsRevision === credentialsRevision
+    ) {
+      const preparedProfiles = prepared.authStores[0]?.store.profiles ?? {};
+      for (const [profileId, source] of Object.entries(uncoveredProfiles)) {
+        const materialized = preparedProfiles[profileId];
+        if (materialized && hasMaterializedStaticSecret(materialized, defaults)) {
+          credentials.set(profileId, { source, materialized, credentialsRevision });
+        }
+      }
+    }
+  }
+  return credentials;
+}
 
 export async function prepareAgentOnboarding(
   options: GatewayRequestHandlerOptions,
@@ -99,15 +241,25 @@ export async function prepareAgentOnboarding(
     ...(params.model ? { model: params.model } : {}),
     ...(params.workspace ? { workspace: params.workspace } : {}),
   });
-  const verification = await verifySetupInferenceConfig({
-    config: candidate,
-    agentId,
-    modelTarget: "primary",
-    requireExecutionOwner: false,
-    runtime: createSystemAgentGatewayRuntime(),
-    assertSourceCurrent: assertCurrent,
-    signal: options.signal,
+  const agentDir = resolveAgentDir(candidate, agentId);
+  const sharedRuntimeCredentials = await prepareSharedOnboardingRuntimeCredentials({
+    sourceConfig: snapshot.sourceConfig,
+    agentDir,
+    assertCurrent,
   });
+  const verification = await withScopedSetupRuntimeCredentials(
+    { agentDir, signal: options.signal, credentials: sharedRuntimeCredentials },
+    () =>
+      verifySetupInferenceConfig({
+        config: candidate,
+        agentId,
+        modelTarget: "primary",
+        requireExecutionOwner: false,
+        runtime: createSystemAgentGatewayRuntime(),
+        assertSourceCurrent: assertCurrent,
+        signal: options.signal,
+      }),
+  );
   assertCurrent();
   if (!verification.ok) {
     throw new Error(verification.error);
