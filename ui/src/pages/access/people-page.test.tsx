@@ -821,9 +821,8 @@ describe("Access page", () => {
     await vi.advanceTimersByTimeAsync(250);
     flush();
     const alert = harness.container.querySelector('[role="alert"]');
-    expect(alert?.querySelector("p")?.textContent).toBe(
-      "Could not load people. Refresh this page to try again.",
-    );
+    expect(alert?.querySelector("p")?.textContent).toBe("Could not update the list of people.");
+    expect(button(harness.container, "Update list")?.disabled).toBe(false);
     expect(alert?.querySelector("details")?.open).toBe(false);
     expect(alert?.querySelector("summary")?.textContent).toBe("Technical details");
     expect(alert?.querySelector("code")?.textContent).toBe("People unavailable");

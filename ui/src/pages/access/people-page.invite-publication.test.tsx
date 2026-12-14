@@ -210,6 +210,7 @@ it("keeps the saved Access invitation across pending and reconnect without expos
       failRefresh = true;
       throw Object.assign(new Error("Timed out"), { code: "CLIENT_TIMEOUT" });
     }
+    failRefresh = retries === 3;
     return { status: retries === 2 ? "pending" : "ready" };
   });
   await vi.waitFor(() => expect(button(container, "Create invite link")).toBeDefined());
@@ -252,6 +253,11 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   expect(authority[2]).toEqual(authority[3]);
   const url = container.querySelector(".ocid-access__url")!.textContent!;
   expect(parseInviteFragment(new URL(url).hash)?.invite_id).toBe(authority[1]!.inviteId);
+  expect(readAlert()?.querySelector("p")?.textContent).toBe("Could not update the list of people.");
+  button(container, "Update list")!.click();
+  await vi.waitFor(() => expect(readAlert()).toBeNull());
+  expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
+  expect(authority).toHaveLength(4);
   expect(authority.filter((call) => call.action === "register_invite")).toHaveLength(1);
   Object.assign(host.connection, { gatewayUrl: "wss://other.example.test" });
   connect(false);

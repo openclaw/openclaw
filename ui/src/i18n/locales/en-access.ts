@@ -4,6 +4,7 @@ import { en } from "./en.ts";
 const enAccess = {
   accessPage: {
     role: "Role",
+    updateList: "Update list",
     administrator: "Administrator access",
     noAdministrator: "No administrator access",
     invitedAccess: "Only sessions they’re invited to · Can be invited up to {level}",

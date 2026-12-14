@@ -126,7 +126,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       });
     } catch (failure) {
       if (isCurrent()) {
-        const action = latest(error)?.target === "invite" ? "loadAfterInvite" : "load";
+        const action = latest(state) ? "refresh" : "load";
         motion.update(() => setReadError(peopleError(failure, action, host.redact)));
       }
     }
@@ -300,7 +300,18 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           Gateway are in Settings → Devices.
         </p>
       </header>
-      <OperationError error={latest(readError)} />
+      <OperationError error={latest(readError)}>
+        <Show when={latest(state)}>
+          <button
+            type="button"
+            class="btn btn--sm"
+            disabled={!latest(connection).connected}
+            onClick={() => void observer?.refresh()}
+          >
+            {roleText("updateList")}
+          </button>
+        </Show>
+      </OperationError>
       <Show when={latest(state)}>
         {(current) => (
           <Show

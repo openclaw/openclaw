@@ -3,7 +3,7 @@ import type { InvitePublication } from "./types.ts";
 
 export type PeopleErrorAction =
   | "load"
-  | "loadAfterInvite"
+  | "refresh"
   | "update"
   | "approve"
   | { retryInvite: InvitePublication };
@@ -144,7 +144,7 @@ export function peopleError(
     };
   }
   const fallback =
-    action === "loadAfterInvite"
+    action === "refresh"
       ? "Could not update the list of people."
       : action === "load"
         ? "Could not load people. Refresh this page to try again."
