@@ -443,7 +443,7 @@ async function materialize(source, baseline, resolutions, manifestPath) {
   try {
     indexGit(["read-tree", baseline]);
     const conflicts = [];
-    for (const [index, plan] of plans.entries()) {
+    for (const [planIndex, plan] of plans.entries()) {
       const { path, base, source: candidate, baseline: main } = plan;
       if (plan.kind === "resolved") {
         setEntry(path, plan.resolved);
@@ -451,7 +451,7 @@ async function materialize(source, baseline, resolutions, manifestPath) {
       }
       let conflict = plan.kind === "conflict";
       if (plan.kind === "merge") {
-        const inputs = await readInputs(index);
+        const inputs = await readInputs(planIndex);
         let oid;
         // NUL-containing competing edits require an explicit blob resolution.
         conflict = inputs.some((bytes) => bytes.includes(0));
