@@ -103,9 +103,10 @@ proposal; it does not implicitly save a permission mode or standing grant. If th
 proposal explicitly changes `tools.openclaw.autoApproveChanges` or a per-agent
 override, approving it saves that standing policy for future permitted changes.
 
-Configuration approvals show the same complete proposed operation in the Control
-UI, CLI, and requesting chat, with credential values hidden. Environment and
-secret-store references keep their source, provider, and entry name visible.
+Configuration approvals show the same proposed operation in the Control UI,
+CLI, and requesting chat. Known credential fields and recognized credential
+arguments are hidden. Environment and secret-store references keep their source,
+provider, and entry name visible when authored.
 Environment templates also identify the variables they read, including when a
 variable is embedded in a value or has a default; sensitive literal and default
 text stays hidden. If an exact file or exec reference could itself contain
