@@ -395,6 +395,7 @@ function* createMessageToolSteps(
         decisions.recordVisibleTextSuppressed(suppressedVisiblePayloadReason);
         return jsonResult({
           status: "suppressed",
+          ...(run ? { post: "not_posted", session: "not_started" } : {}),
           reason: suppressedVisiblePayloadReason,
           message:
             suppressedVisiblePayloadReason === "inbound_metadata_echo"
@@ -671,6 +672,7 @@ function* createMessageToolSteps(
         decisions.recordPollVoteEchoSuppressed();
         return jsonResult({
           status: "suppressed",
+          ...(run ? { post: "not_posted", session: "not_started" } : {}),
           reason: "poll_vote_echo" satisfies VisibleTextSuppressionReason,
           message: "Suppressed outbound text because it only restated the poll vote just cast.",
         });

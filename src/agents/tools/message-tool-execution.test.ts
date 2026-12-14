@@ -5,6 +5,7 @@ import {
   GatewayErrorDetailCodes,
 } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import { withGroupThreadTurn } from "../../auto-reply/group-thread-context.js";
+import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
 import { resolveReactionMessageId } from "../../channels/plugins/actions/reaction-message-id.js";
 import type {
   ChannelMessageActionContext,
@@ -549,6 +550,23 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         } finally {
           resetGlobalHookRunner();
         }
+        const metadata = [
+          markInboundContextLabel("Conversation info:"),
+          "```json",
+          JSON.stringify({ chat_id: "group:test", sender_id: "test-sender" }),
+          "```",
+        ].join("\n");
+        const filtered = await tool.execute("early", { ...args, message: metadata, run: true });
+        expect(filtered.details).toMatchObject({
+          status: "suppressed",
+          reason: "inbound_metadata_echo",
+          post: "not_posted",
+          session: "not_started",
+        });
+        const plain = await tool.execute("early-plain", { ...args, message: metadata });
+        expect(plain.details).not.toHaveProperty("post");
+        expect(plain.details).not.toHaveProperty("session");
+        expect(sessionsSend).not.toHaveBeenCalled();
         expect(post).toHaveBeenCalledOnce();
         const result = await tool.execute("opt-in", {
           ...args,
