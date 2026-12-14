@@ -452,6 +452,41 @@ describe("createManagedOutgoingImageBlocks", () => {
     },
   );
 
+  it.each(["distinct", "matching", "scalar"] as const)(
+    "keeps authored media before tool images and preserves tool order (%s)",
+    async (scenario) => {
+      const includeExplicit = scenario === "scalar";
+      const root = path.join(stateDir, "workspace");
+      const blue = path.join(root, "blue.png");
+      const copy = path.join(root, "copy.png");
+      const generated = path.join(root, "generated.png");
+      const explicit = path.join(root, "explicit.png");
+      for (const file of [blue, copy, generated, explicit]) {
+        await writeSource(
+          file,
+          createSolidPngBuffer(2, 2, { r: file === blue ? 1 : 2, g: 3, b: 4 }),
+        );
+      }
+      const reply = mergeAttemptToolMediaPayloads({
+        payloads: includeExplicit ? [{ mediaUrl: explicit }] : [{ text: "Pictures" }],
+        toolMediaUrls: scenario === "distinct" ? [blue, generated] : [blue, copy, generated],
+        generatedImageUrls: [generated],
+        hostOwnedToolMediaUrls: [generated],
+        inspectedImageUrls: [blue, copy],
+      })?.[0];
+      expect.assert(reply);
+      const blocks = await createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        stateDir,
+        localRoots: [root],
+        items: prepareOutgoingMediaFromReplyPayload(reply),
+      });
+      expect(blocks.map((block) => block.alt)).toEqual(
+        includeExplicit ? ["explicit.png", "blue.png"] : ["blue.png", "generated.png"],
+      );
+    },
+  );
+
   it("checks local media access before comparing a generated path and inspection", async () => {
     const root = path.join(stateDir, "workspace");
     const generated = path.join(stateDir, "outside.png");

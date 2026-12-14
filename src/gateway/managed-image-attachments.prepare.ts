@@ -54,7 +54,19 @@ export function prepareOutgoingMediaFromReplyPayload(
   }
   const comparison = getReplyPayloadMetadata(metadataSource)?.imageComparison;
   const seen = new Set<string>();
-  const items = collectReplyMediaEntries(payload).flatMap<PreparedOutgoingMedia>((entry) => {
+  const entries = collectReplyMediaEntries(payload);
+  const scalar = metadataSource.mediaUrl;
+  if (
+    scalar &&
+    comparison?.explicit.size === 1 &&
+    comparison.explicit.has(scalar) &&
+    !metadataSource.mediaUrls?.includes(scalar)
+  ) {
+    const isAuthored = (entry: (typeof entries)[number]) =>
+      entry.url === scalar || entry.sourceUrls?.includes(scalar) === true;
+    entries.sort((a, b) => Number(isAuthored(b)) - Number(isAuthored(a)));
+  }
+  return entries.flatMap<PreparedOutgoingMedia>((entry) => {
     const key = entry.url.trim();
     if (!key || seen.has(key)) {
       return [];
@@ -85,13 +97,6 @@ export function prepareOutgoingMediaFromReplyPayload(
       },
     ];
   });
-
-  if (comparison) {
-    const priority = ({ imageOrigin }: PreparedOutgoingMedia) =>
-      imageOrigin === "explicit" ? 0 : imageOrigin === "inspection" ? 2 : 1;
-    items.sort((a, b) => priority(a) - priority(b));
-  }
-  return items;
 }
 
 export function createManagedMediaSourceLoader(params: {

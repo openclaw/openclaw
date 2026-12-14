@@ -991,17 +991,25 @@ export async function createManagedOutgoingMediaBlocks(params: {
     const stateDir = params.stateDir ?? resolveStateDir();
     const context = captureManagedImageContext(stateDir);
     const limits = resolveManagedImageAttachmentLimits(params.limits);
-    const blocks: ManagedMediaBlock[] = [];
+    const groups = items.map((item, index) => {
+      const blocks: ManagedMediaBlock[] = [];
+      const priority =
+        item.imageOrigin === "explicit" ? 0 : item.imageOrigin === "inspection" ? 2 : 1;
+      return { item, index, priority, blocks };
+    });
+    const orderedBlocks = () => groups.flatMap((group) => group.blocks);
     const discardBlocks = () =>
       removeManagedOutgoingMediaBlocks(
-        { blocks, messageId: params.messageId ?? null, stateDir },
+        { blocks: orderedBlocks(), messageId: params.messageId ?? null, stateDir },
         context,
       );
     const saveSource = createManagedMediaSourceLoader(params);
     let explicitImages: Map<string, readonly ManagedMediaBlock[]> | undefined;
     let generatedImages: Map<string, readonly ManagedMediaBlock[]> | undefined;
-    for (const [index, item] of items.entries()) {
-      const groupStart = blocks.length;
+    const preparationOrder = items.some((item) => item.imageOrigin)
+      ? groups.toSorted((a, b) => a.priority - b.priority)
+      : groups;
+    for (const { index, item, blocks } of preparationOrder) {
       const mediaUrl = item.url;
       const trimmedMediaUrl = mediaUrl.trim();
       const dataUrlKind = /^data:(image|audio|video)\//iu.exec(trimmedMediaUrl)?.[1];
@@ -1244,13 +1252,13 @@ export async function createManagedOutgoingMediaBlocks(params: {
             }),
           );
           params.onPrepareError?.(sanitizedError);
-          params.onPrepared?.(item, blocks.slice(groupStart));
+          params.onPrepared?.(item, blocks.slice());
           continue;
         }
         await discardBlocks();
         throw sanitizedError;
       }
-      const prepared = blocks.slice(groupStart);
+      const prepared = blocks.slice();
       if (imageDigest && item.imageOrigin === "explicit") {
         (explicitImages ??= new Map()).set(imageDigest, prepared);
       } else if (imageDigest && item.imageOrigin === "generated") {
@@ -1258,7 +1266,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
       }
       params.onPrepared?.(item, prepared);
     }
-    return blocks;
+    return orderedBlocks();
   });
 }
 
