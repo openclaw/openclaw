@@ -12,6 +12,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as commandRunner from "../../process/exec-runner.js";
+import { isPidAlive } from "../../shared/pid-alive.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -205,7 +206,7 @@ exec git-upload-pack "$1"
         const first = await service.create({ repoRoot: repo, name: "first" });
         const pid = Number(await fs.readFile(childPid, "utf8"));
         expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
-        expect(existsSync(`/proc/${pid}`)).toBe(false);
+        expect(isPidAlive(pid)).toBe(false);
         expect(await readPendingWorktrees(env)).toEqual([]);
         expect(await git(first.path, "rev-parse", "HEAD")).toBe(
           operation === "fetch" ? cached : proposed,
