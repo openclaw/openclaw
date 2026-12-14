@@ -159,9 +159,14 @@ function observeCiRun(run) {
   }
 }
 
-async function readCiEvidence(request) {
+async function readCiEvidence(request, expectedRun) {
   try {
-    return await request;
+    const current = await request;
+    if (expectedRun) {
+      ciRunState(current);
+      assertCiRunIdentity(current, expectedRun);
+    }
+    return current;
   } catch (error) {
     if (error instanceof GitHubRateLimitError || error instanceof ObsoleteReviewError) {
       throw error;
@@ -306,9 +311,10 @@ async function ciState(review) {
     ) {
       observeCiRun(candidate);
     }
-    const current = await readCiEvidence(api.request(`${root}/actions/runs/${candidate.id}`));
-    ciRunState(current);
-    assertCiRunIdentity(current, candidate);
+    const current = await readCiEvidence(
+      api.request(`${root}/actions/runs/${candidate.id}`),
+      candidate,
+    );
     observeCiRun(current);
     if (!isSkippedPrRun(current)) {
       run = current;
@@ -317,9 +323,7 @@ async function ciState(review) {
   }
   const observed = run && observedCiRuns.get(run.id);
   if (observed && run.run_attempt < observed.run_attempt) {
-    const current = await readCiEvidence(api.request(`${root}/actions/runs/${run.id}`));
-    ciRunState(current);
-    assertCiRunIdentity(current, run);
+    const current = await readCiEvidence(api.request(`${root}/actions/runs/${run.id}`), run);
     run = current;
   }
   observeCiRun(run);
@@ -401,12 +405,10 @@ async function ciState(review) {
         throw error;
       }
       try {
-        const current = await readCiEvidence(api.request(`${root}/actions/runs/${run.id}`));
-        const currentState = ciRunState(current);
-        assertCiRunIdentity(current, run);
+        const current = await readCiEvidence(api.request(`${root}/actions/runs/${run.id}`), run);
         observeCiRun(current);
         assertCompletedRunObserved(current);
-        if (currentState === "pending") {
+        if (current.status !== "completed") {
           return "pending";
         }
         if (current.run_attempt > run.run_attempt) {
@@ -429,12 +431,10 @@ async function ciState(review) {
         });
       }
     }
-    const current = await readCiEvidence(api.request(`${root}/actions/runs/${run.id}`));
-    const currentState = ciRunState(current);
-    assertCiRunIdentity(current, run);
+    const current = await readCiEvidence(api.request(`${root}/actions/runs/${run.id}`), run);
     observeCiRun(current);
     assertCompletedRunObserved(current);
-    if (currentState === "pending") {
+    if (current.status !== "completed") {
       return "pending";
     }
     if (current.run_attempt > run.run_attempt) {

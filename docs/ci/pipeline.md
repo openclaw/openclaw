@@ -844,7 +844,9 @@ or fallback evidence restart the complete evaluation within the existing
 three-restart budget. Once verified CI run observations exist, an unavailable,
 malformed, or overflowing workflow-run rediscovery also uses this recovery path.
 Initial discovery retains normal API error classification and validation failures.
-Exact-run identity validation remains unchanged. Exhaustion leaves the required gate pending
+Exact-run responses are validated before recording observations. Malformed identity
+or status fields and mismatched run bindings use the same pending recovery; the
+binding requirements themselves are unchanged. Exhaustion leaves the required gate pending
 and fails the evaluation job, so a scheduled pass does not advance the
 reconciliation anchor past unresolved evidence. For pull-request CI
 runs, later scheduled passes can retry within the existing twelve-hour completion

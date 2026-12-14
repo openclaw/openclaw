@@ -1352,14 +1352,16 @@ describe("combined security review entry point", () => {
     { field: "path", value: ".github/workflows/other.yml" },
     { field: "repository", value: { id: 2 } },
     { field: "event", value: "push" },
-  ])("rejects a changed $field when refreshing an unfinished run", ({ field, value }) => {
+  ])("keeps a changed $field pending when refreshing an unfinished run", ({ field, value }) => {
     const result = evaluate({
       ...listedRuns([{ ...run, status: "in_progress" }]),
       [`GET ${actions}/runs/10`]: { ...run, [field]: value },
     });
-    expect(result.status).toBe(1);
-    expect(result.combined).toEqual(["pending", "failure"]);
-    expect(result.requests.some((entry) => entry.path.endsWith("/jobs"))).toBe(false);
+    expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+    expect(
+      result.requests.some((entry) => entry.method === "GET" && entry.path.endsWith("/jobs")),
+    ).toBe(false);
   });
 
   const jobPage = (from: number, count: number, total: number) => ({
@@ -1776,35 +1778,100 @@ describe("combined security review entry point", () => {
 
   it.each(
     ["primary", "fallback"].flatMap((phase) =>
-      [true, false].map((recovers) => ({ phase, recovers })),
+      [
+        { name: "outage", response: { httpError: 503 }, repeats: 4 },
+        { name: "JSON null", response: null, repeats: 1 },
+        { name: "invalid identity", response: { ...run, run_number: undefined }, repeats: 1 },
+        { name: "invalid status", response: { ...run, status: "unknown" }, repeats: 1 },
+        { name: "unrelated run", response: { ...run, id: 11 }, repeats: 1 },
+      ].flatMap(({ name, response, repeats }) =>
+        [true, false].map((recovers) => ({ phase, name, response, repeats, recovers })),
+      ),
     ),
-  )("keeps the final $phase run-read outage non-red, recovery=$recovers", ({ phase, recovers }) => {
-    const outage = Array.from({ length: recovers ? 1 : 4 }, () => [
-      ...(phase === "fallback" ? [run] : []),
-      ...Array.from({ length: 4 }, () => ({ httpError: 503 })),
-    ]).flat();
-    const result = evaluate({
-      [jobsPath]: phase === "primary" ? jobs : { httpError: 400 },
-      [checksPath]: checks,
-      [gatePath]: gate,
-      [`GET ${actions}/runs/10`]: { responses: [...outage, ...(recovers ? [run] : [])] },
-    });
-    expectReview(
-      result,
-      recovers ? ["pending", "pending", "success"] : ["pending", "pending", "pending", "pending"],
-      recovers ? 0 : 1,
-    );
-    expect(requestsFor(result, runsPath)).toHaveLength(recovers ? 2 : 4);
-    expect(requestsFor(result, checksPath)).toHaveLength(
-      phase === "primary" ? 0 : recovers ? 2 : 4,
-    );
-    expect(result.waits).toHaveLength(recovers ? 4 : 15);
-    expect(result.waits.every((delay) => delay > 0 && delay <= 4_000)).toBe(true);
-    if (!recovers) {
-      expect(result.stderr).toContain("CI evidence recovery budget exhausted");
-      expect(result.output).not.toContain("completed=true");
-    }
-  });
+  )(
+    "keeps the final $phase run-read $name non-red, recovery=$recovers",
+    ({ phase, response, repeats, recovers }) => {
+      const outage = Array.from({ length: recovers ? 1 : 4 }, () => [
+        ...(phase === "fallback" ? [run] : []),
+        ...Array.from({ length: repeats }, () => response),
+      ]).flat();
+      const result = evaluate({
+        [jobsPath]: phase === "primary" ? jobs : { httpError: 400 },
+        [checksPath]: checks,
+        [gatePath]: gate,
+        [`GET ${actions}/runs/10`]: { responses: [...outage, ...(recovers ? [run] : [])] },
+      });
+      expectReview(
+        result,
+        recovers ? ["pending", "pending", "success"] : ["pending", "pending", "pending", "pending"],
+        recovers ? 0 : 1,
+      );
+      expect(requestsFor(result, runsPath)).toHaveLength(recovers ? 2 : 4);
+      expect(requestsFor(result, checksPath)).toHaveLength(
+        phase === "primary" ? 0 : recovers ? 2 : 4,
+      );
+      expect(result.waits).toHaveLength(repeats === 4 ? (recovers ? 4 : 15) : recovers ? 1 : 3);
+      expect(result.waits.every((delay) => delay > 0 && delay <= 4_000)).toBe(true);
+      if (!recovers) {
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        expect(result.output).not.toContain("completed=true");
+      }
+    },
+  );
+
+  it.each(
+    [
+      { name: "JSON null", response: null },
+      { name: "invalid identity", response: { ...run, run_attempt: 0 } },
+      { name: "invalid status", response: { ...run, status: "unknown" } },
+      { name: "unrelated run", response: { ...run, id: 11, run_attempt: 2 } },
+    ].flatMap(({ name, response }) =>
+      [false, true].map((recovers) => ({ name, response, recovers })),
+    ),
+  )(
+    "preserves the retained attempt floor through $name, recovery=$recovers",
+    ({ response, recovers }) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate(
+        {
+          [jobsPath]: { total_count: 2, jobs: [secondGate, gate] },
+          [`GET ${actions}/runs/10`]: { responses: [response, ...(recovers ? [current] : [])] },
+          [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+        },
+        "prepare",
+      );
+      expectReview(
+        result,
+        recovers
+          ? ["pending", "pending", "pending", "success"]
+          : ["pending", "pending", "pending", "pending"],
+        recovers ? 0 : 1,
+        recovers ? [1_000, 2_000] : [1_000, 2_000, 4_000],
+      );
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(
+        recovers ? 1 : 0,
+      );
+      if (recovers) {
+        expect(result.output).toContain("completed=true");
+        const verified = result.requests.findIndex(
+          (entry) => entry.path === `${actions}/runs/10/attempts/2/jobs`,
+        );
+        const success = result.requests.findIndex(
+          (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+        );
+        expect(success).toBeGreaterThan(verified);
+      } else {
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        expect(
+          result.output.split("\n").filter((line) => line.startsWith("ci_observations=")),
+        ).toEqual([
+          `ci_observations=${JSON.stringify({ head, runs: [{ id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false }] })}`,
+        ]);
+        expect(result.output).not.toContain("completed=true");
+      }
+    },
+  );
 
   it.each(
     ["Checks", "primary", "partial primary"].flatMap((source) =>
@@ -1952,14 +2019,23 @@ describe("combined security review entry point", () => {
     expect(requestsFor(result, jobsPath)).toHaveLength(1);
   });
 
-  it("keeps normal read retries before verifying the gate after all job page sizes fail", () => {
+  it.each([
+    {
+      name: "server errors at all page sizes",
+      failure: { httpError: 502 },
+      waits: [1_000, 2_000, 4_000],
+      reads: 6,
+    },
+    { name: "fetch deadline", failure: { requestTimeout: "fetch" }, waits: [], reads: 1 },
+    { name: "body deadline", failure: { requestTimeout: "body" }, waits: [], reads: 1 },
+  ])("verifies the native gate after job enumeration hits $name", ({ failure, waits, reads }) => {
     const result = evaluate({
-      [jobsPath]: { httpError: 502 },
+      [jobsPath]: failure,
       [checksPath]: checks,
       [gatePath]: gate,
     });
-    expectReview(result, ["pending", "success"], 0, [1_000, 2_000, 4_000]);
-    expect(requestsFor(result, jobsPath)).toHaveLength(6);
+    expectReview(result, ["pending", "success"], 0, waits);
+    expect(requestsFor(result, jobsPath)).toHaveLength(reads);
     expect(requestsFor(result, checksPath)).toHaveLength(1);
     expect(requestsFor(result, gatePath)).toHaveLength(1);
   });
@@ -2144,10 +2220,16 @@ describe("combined security review entry point", () => {
     ].flatMap(({ field, value }) => {
       const malformed = { ...run, [field]: value };
       return [
-        { name: `listed ${field}=${value}`, routes: listedRuns([malformed]), error: "" },
+        {
+          name: `listed ${field}=${value}`,
+          routes: listedRuns([malformed]),
+          pending: false,
+          error: "",
+        },
         {
           name: `live ${field}=${value}`,
           routes: { [`GET ${actions}/runs/10`]: malformed },
+          pending: true,
           error: "",
         },
       ];
@@ -2159,6 +2241,7 @@ describe("combined security review entry point", () => {
       { field: "status", value: "unknown" },
     ].map(({ field, value }) => ({
       name: `skipped ${field}`,
+      pending: true,
       routes: {
         ...skippedRunRoutes,
         ...listedRuns([skippedRun, run]),
@@ -2168,12 +2251,18 @@ describe("combined security review entry point", () => {
     })),
     ...[0, undefined].map((id) => ({
       name: `newer invalid ID ${id}`,
+      pending: false,
       routes: listedRuns([run, { ...run, id, status: "queued" }]),
       error: "invalid run identity",
     })),
-  ])("rejects malformed CI identity: $name", ({ routes, error }) => {
+  ])("rejects malformed CI identity: $name", ({ routes, pending, error }) => {
     const result = evaluate(routes);
-    expectReview(result, ["pending", "failure"], 1);
+    expectReview(
+      result,
+      pending ? ["pending", "pending", "pending", "pending"] : ["pending", "failure"],
+      1,
+      pending ? [1_000, 2_000, 4_000] : [],
+    );
     if (error) {
       expect(result.stderr).toContain(error);
     }
