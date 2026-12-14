@@ -45,6 +45,9 @@ data class GatewayTlsParams(
   val requireSystemTrust: Boolean = false,
 )
 
+internal const val GATEWAY_TLS_FINGERPRINT_MISMATCH = "TLS_FINGERPRINT_MISMATCH"
+internal const val GATEWAY_TLS_FINGERPRINT_MISMATCH_MESSAGE = "gateway TLS fingerprint mismatch"
+
 /** SSL primitives and configured route trust installed into OkHttp. */
 class GatewayTlsConfig internal constructor(
   val sslSocketFactory: SSLSocketFactory,
@@ -236,7 +239,7 @@ internal fun buildGatewayTlsConfig(
     if (expectedInput == null) return
     if (chain.isEmpty()) throw CertificateException("empty certificate chain")
     if (expected == null) throw CertificateException("invalid gateway TLS fingerprint")
-    if (chain[0].sha256Fingerprint() != expected) throw CertificateException("gateway TLS fingerprint mismatch")
+    if (chain[0].sha256Fingerprint() != expected) throw CertificateException(GATEWAY_TLS_FINGERPRINT_MISMATCH_MESSAGE)
   }
 
   @SuppressLint("CustomX509TrustManager")

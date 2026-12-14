@@ -185,6 +185,7 @@ class GatewaySessionCustomHeadersTest {
             assertEquals(scenario, expected, error?.code)
             assertEquals(scenario, expected != null, paused)
             if (expected == "PROXY_TLS_FAILURE") {
+              assertEquals("Could not verify this destination’s secure connection. Check its certificate and address.", error?.message)
               assertEquals(0, server.requestCount)
             } else {
               assertEquals("Basic YWxpY2U6c2VjcmV0".takeUnless { scenario == "missing" }, server.takeRequest().getHeader("Authorization"))

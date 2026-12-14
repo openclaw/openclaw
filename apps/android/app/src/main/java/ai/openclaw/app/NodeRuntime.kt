@@ -3529,17 +3529,24 @@ class NodeRuntime internal constructor(
         if (!intent()) return@connectGateway false
       }
       // Reject a failed proxy write before retiring paired auth, cached chats, or drafts.
-      val proxySaved =
+      val alreadyEstablished =
         synchronized(gatewayLifecycleIntentLock) {
-          operation() && (persistProxyAuth == null || persistGatewayConfigOrReportFailure(persistProxyAuth))
+          if (!operation()) return@connectGateway false
+          if (persistProxyAuth != null && !persistGatewayConfigOrReportFailure(persistProxyAuth)) return@connectGateway false
+          setupTlsFingerprint != null && prefs.hasEstablishedGateway(endpoint.stableId)
         }
-      if (!proxySaved) return@connectGateway false
       if (replaceAuth) {
         if (!resetGatewaySetupAuthLocked(endpoint.stableId, operation)) return@connectGateway false
         clearComposer()
       }
       synchronized(gatewayLifecycleIntentLock) {
         if (!operation()) return@synchronized false
+        if (setupTlsFingerprint != null && !alreadyEstablished && !prefs.hasEstablishedGateway(endpoint.stableId) &&
+          !prefs.saveGatewayTlsFingerprint(endpoint.stableId, setupTlsFingerprint, synchronously = true)
+        ) {
+          setStandaloneGatewayStatus(nativeString("Failed: couldn't save the Gateway certificate fingerprint. Try again."), operation = intent)
+          return@synchronized false
+        }
         if (!persistGatewayConfigOrReportFailure(persistConfig)) return@synchronized false
         resumeSecondaryProxyConnectionLocked(endpoint.stableId)
         true
@@ -4860,12 +4867,14 @@ class NodeRuntime internal constructor(
     connectAttemptId: Long,
   ) {
     _pendingGatewayTrust.value = null
-    if (acceptedConnectAttempt.value?.setupTlsFingerprint != null) {
+    val tls = connectionManager.resolveTlsParams(endpoint)
+    if (acceptedConnectAttempt.value?.setupTlsFingerprint != null ||
+      (tls?.expectedFingerprint != null && endpoint.stableId.startsWith("manual|") && !prefs.hasEstablishedGateway(endpoint.stableId))
+    ) {
       finishGatewayConnectionOperation(intent)
       connectAfterTlsCheckLocked(endpoint = endpoint, auth = auth, connectAttemptId = connectAttemptId)
       return
     }
-    val tls = connectionManager.resolveTlsParams(endpoint)
     // Basic auth requires platform trust, but an existing pin still needs explicit replacement.
     if (tls?.requireSystemTrust == true && tls.expectedFingerprint.isNullOrBlank()) {
       registerGateway(endpoint)

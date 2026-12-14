@@ -798,6 +798,10 @@ class GatewayBootstrapAuthTest {
     val fixture = gatewayFixture()
     val (app, prefs, runtime) = fixture
     val endpoint = gatewayEndpoint().copy(tlsEnabled = true)
+    val oldPin = tls.wrongFingerprint
+    val identity = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate()
+    assertTrue(DeviceAuthStore(prefs).saveToken(endpoint.stableId, identity.deviceId, "node", "previous-node-token", emptyList()))
+    prefs.saveGatewayTlsFingerprint(endpoint.stableId, oldPin)
     val savedPin = CompletableDeferred<String?>()
     val plainPrefs = app.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
     val listener =
@@ -811,7 +815,7 @@ class GatewayBootstrapAuthTest {
         assertEquals(endpoint.stableId, readField<GatewayEndpoint>(desired, "endpoint").stableId)
         assertEquals("setup-bootstrap-token", readField<String?>(desired, "bootstrapToken"))
         assertEquals(tls.fingerprint, readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
-        assertNull(prefs.loadGatewayTlsFingerprint(endpoint.stableId))
+        assertEquals(oldPin, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
         assertNull(runtime.pendingGatewayTrust.value)
 
         installControlPageGateway(authMethod = null)
@@ -841,6 +845,7 @@ class GatewayBootstrapAuthTest {
     val (_, prefs, runtime) = fixture
     val endpoint = gatewayEndpoint().copy(tlsEnabled = true)
     val savedPin = "aa".repeat(32)
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
     prefs.saveGatewayTlsFingerprint(endpoint.stableId, savedPin)
     val observations = Channel<GatewayTlsTestObservation>(Channel.UNLIMITED)
     val factory: (OkHttpClient, Request, WebSocketListener) -> WebSocket = { client, request, listener ->
@@ -856,6 +861,7 @@ class GatewayBootstrapAuthTest {
         withTimeout(8_000) {
           val mismatch = observations.receive().failure.await()
           assertTrue(mismatch.tlsTestCauses().any { it is CertificateException && it.message.orEmpty().contains("fingerprint mismatch") })
+          runtime.gatewayConnectionDisplay.first { it.problem?.code == "TLS_FINGERPRINT_MISMATCH" }
           assertEquals(savedPin, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
           assertNull(runtime.pendingGatewayTrust.value)
 
@@ -863,6 +869,12 @@ class GatewayBootstrapAuthTest {
           runtime.gatewayConnectionHandoff.first { !it.pending }
           val retryMismatch = observations.receive().failure.await()
           assertTrue(retryMismatch.tlsTestCauses().any { it is CertificateException && it.message.orEmpty().contains("fingerprint mismatch") })
+          val problem = runtime.gatewayConnectionDisplay.first { it.problem?.code == "TLS_FINGERPRINT_MISMATCH" }.problem
+          assertEquals(
+            "The Gateway’s certificate doesn’t match the setup code. Check that you’re on the right network and connecting to the correct Gateway, then get a fresh setup code.",
+            problem?.message,
+          )
+          assertTrue(problem?.pauseReconnect == true)
         }
       }
       assertSame(desired, desiredConnection(runtime, "nodeSession"))
@@ -872,6 +884,55 @@ class GatewayBootstrapAuthTest {
       assertEquals(0, probes.get())
       assertEquals(0, gatewayServer.requestCount)
     }
+  }
+
+  @Test
+  fun newSetupPinRejectsMismatchedCertificateAfterRelaunch() = assertSetupPinAfterRelaunch(alreadyPaired = false)
+
+  @Test
+  fun failedSetupForPairedGatewayKeepsItsPreviousPinAfterRelaunch() = assertSetupPinAfterRelaunch(alreadyPaired = true)
+
+  private fun assertSetupPinAfterRelaunch(alreadyPaired: Boolean) {
+    val tls = gatewayTlsTestFixture()
+    gatewayServer.useHttps(tls.socketFactory, false)
+    val app = RuntimeEnvironment.getApplication()
+    val securePrefs = app.getSharedPreferences("openclaw.node.secure.restart.${UUID.randomUUID()}", Context.MODE_PRIVATE)
+    val fixture = gatewayFixture(SecurePrefs(app, securePrefs))
+    val (_, prefs, runtime) = fixture
+    val endpoint = gatewayEndpoint().copy(tlsEnabled = true)
+    val expectedSavedPin = if (alreadyPaired) tls.fingerprint else tls.wrongFingerprint
+    if (alreadyPaired) {
+      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
+      prefs.saveGatewayTlsFingerprint(endpoint.stableId, tls.fingerprint)
+    }
+    withSetupCodeConnection(fixture, endpoint, tls.wrongFingerprint) {
+      drainWithMainLooper {
+        withTimeout(8_000) { runtime.gatewayConnectionDisplay.first { it.problem?.code == "TLS_FINGERPRINT_MISMATCH" } }
+      }
+      assertEquals(expectedSavedPin, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
+      assertNull(runtime.pendingGatewayTrust.value)
+    }
+    runtime.disconnect()
+    if (alreadyPaired) installControlPageGateway(authMethod = null)
+
+    val relaunchedPrefs = SecurePrefs(app, securePrefs)
+    val (_, _, relaunched) =
+      gatewayFixture(relaunchedPrefs) { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = tls.fingerprint) }
+    assertEquals(expectedSavedPin, relaunchedPrefs.loadGatewayTlsFingerprint(endpoint.stableId))
+
+    drainWithMainLooper {
+      withTimeout(8_000) {
+        if (alreadyPaired) {
+          relaunched.nodeConnected.first { it }
+        } else {
+          relaunched.gatewayConnectionDisplay.first { it.problem?.code == "TLS_FINGERPRINT_MISMATCH" }
+        }
+      }
+    }
+    assertEquals(alreadyPaired, relaunched.nodeConnected.value)
+    assertNull(relaunched.pendingGatewayTrust.value)
+    assertEquals(expectedSavedPin, relaunchedPrefs.loadGatewayTlsFingerprint(endpoint.stableId))
+    if (!alreadyPaired) assertEquals(0, gatewayServer.requestCount)
   }
 
   private fun withSetupCodeConnection(
@@ -946,7 +1007,7 @@ class GatewayBootstrapAuthTest {
       val oldFingerprint = "aa".repeat(32)
       val newFingerprint = "bb".repeat(32)
       neutralizeColdStartAutoConnect(runtime)
-      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
       prefs.saveGatewayTlsFingerprint(endpoint.stableId, oldFingerprint)
       if (basicProxy) {
         assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("alice", "secret")))
@@ -1065,7 +1126,7 @@ class GatewayBootstrapAuthTest {
       gatewayFixture { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = presentedFingerprint.get(), systemTrusted = true) }
     val endpoint = tlsGatewayEndpoint()
     neutralizeColdStartAutoConnect(runtime)
-    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
     prefs.saveGatewayCredentials(endpoint.stableId, token = "test-token-placeholder")
     prefs.saveGatewayTlsFingerprint(endpoint.stableId, oldFingerprint)
     assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("alice", "secret")))
@@ -1093,7 +1154,7 @@ class GatewayBootstrapAuthTest {
       gatewayFixture { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = newFingerprint, systemTrusted = true) }
     val endpoint = tlsGatewayEndpoint()
     neutralizeColdStartAutoConnect(runtime)
-    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
     prefs.saveGatewayTlsFingerprint(endpoint.stableId, oldFingerprint)
     if (basicProxy) {
       assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("alice", "secret")))
@@ -1133,6 +1194,7 @@ class GatewayBootstrapAuthTest {
         }
       val endpoint = tlsGatewayEndpoint()
       neutralizeColdStartAutoConnect(runtime)
+      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
       prefs.saveGatewayTlsFingerprint(endpoint.stableId, fingerprint)
       val runtimeScope = readField<CoroutineScope>(runtime, "scope")
       val existingJobs =
@@ -1255,7 +1317,7 @@ class GatewayBootstrapAuthTest {
       val nextEndpoint = GatewayEndpoint.manual(oldEndpoint.host, oldEndpoint.port, tlsEnabled = true, contextPath = "/replacement")
       neutralizeColdStartAutoConnect(runtime)
       for (endpoint in listOf(oldEndpoint, nextEndpoint)) {
-        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
         prefs.saveGatewayCredentials(endpoint.stableId, token = "shared-token")
         prefs.saveGatewayTlsFingerprint(endpoint.stableId, oldFingerprint)
       }
@@ -1328,7 +1390,7 @@ class GatewayBootstrapAuthTest {
       val nextEndpoint = GatewayEndpoint.manual("127.0.0.1", gatewayServer.port, tlsEnabled = true)
       neutralizeColdStartAutoConnect(runtime)
       for (endpoint in listOf(oldEndpoint, nextEndpoint)) {
-        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
         prefs.saveGatewayCredentials(endpoint.stableId, token = "shared-token")
       }
       prefs.saveGatewayTlsFingerprint(oldEndpoint.stableId, oldFingerprint)
@@ -1382,7 +1444,7 @@ class GatewayBootstrapAuthTest {
         }
       val endpoint = tlsGatewayEndpoint()
       neutralizeColdStartAutoConnect(runtime)
-      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(lastConnectedAtMs = 1L))
       prefs.saveGatewayCredentials(endpoint.stableId, token = "shared-token")
       prefs.saveGatewayTlsFingerprint(endpoint.stableId, fingerprint)
       try {
@@ -3161,10 +3223,10 @@ class GatewayBootstrapAuthTest {
   }
 
   private fun gatewayFixture(
+    prefs: SecurePrefs = testPrefs(RuntimeEnvironment.getApplication()),
     tlsFingerprintProbe: (suspend (String, Int) -> GatewayTlsProbeResult)? = null,
   ): GatewayFixture {
     val app: android.app.Application = RuntimeEnvironment.getApplication()
-    val prefs = testPrefs(app)
     val runtime =
       tlsFingerprintProbe?.let { NodeRuntime(app, prefs, tlsFingerprintProbe = it) }
         ?: NodeRuntime(app, prefs)
