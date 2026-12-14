@@ -68,6 +68,11 @@ describe("late command completion", () => {
   const fixture = useSubagentPersistenceFixture();
   beforeEach(() => fixture.allocateStateDir());
 
+  const isRegistryWrite = (
+    command: Parameters<Parameters<typeof withUnreadableReceipt>[4]>[0],
+  ): command is { type: "subagents.persistChanges"; input: SubagentRegistryWrite } =>
+    command.type === "subagents.persistChanges";
+
   async function setup(consumed = true) {
     const person = ensureGatewayOwnerProfile("Synthetic late-result requester");
     const context = createContext();
@@ -312,16 +317,52 @@ describe("late command completion", () => {
       }
       answer.mockClear().mockResolvedValue({ text: "Unrelated clean result" });
       consumed = true;
-      await f.deliver();
-      expect(answer).not.toHaveBeenCalled();
-      expect(messages[1]).toEqual(messages[0]);
-      expect(f.persisted().lateExecCompletion).toEqual({ runId: finalRunId, settled: true });
-      await f.bind("C4");
-      await f.deliver();
-      expect(dispatch).toHaveBeenCalledTimes(2);
-      expect(f.persisted().execution).toEqual(f.original.execution);
-      expect(f.persisted().delivery).toEqual(f.original.delivery);
-      expect(f.persisted().task).toBe(f.original.task);
+      const runWorker = stateWorker.runOpenClawStateWorkerOperation;
+      let receiptLost = false;
+      const receipt = restart
+        ? vi
+            .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+            .mockImplementation((context, operation, options) =>
+              withUnreadableReceipt(
+                runWorker,
+                context,
+                operation,
+                options,
+                (command) => {
+                  if (!isRegistryWrite(command) || receiptLost) {
+                    return false;
+                  }
+                  return command.input.values.some(
+                    (row) =>
+                      row.run_id === f.run.runId &&
+                      rowToSubagentRunRecord(row).lateExecCompletion?.settled === true,
+                  );
+                },
+                () => {
+                  receiptLost = true;
+                },
+              ),
+            )
+        : undefined;
+      try {
+        await f.deliver();
+        expect(receiptLost).toBe(restart);
+        expect(answer).not.toHaveBeenCalled();
+        expect(messages[1]).toEqual(messages[0]);
+        expect(f.current().lateExecCompletion).toEqual({ runId: finalRunId, settled: true });
+        expect(f.persisted().lateExecCompletion).toEqual(f.current().lateExecCompletion);
+        await f.bind("C4");
+        await f.deliver();
+        expect(dispatch).toHaveBeenCalledTimes(2);
+        expect(f.persisted().execution).toEqual(f.original.execution);
+        expect(f.persisted().delivery).toEqual(f.original.delivery);
+        expect(f.persisted().task).toBe(f.original.task);
+      } finally {
+        receipt?.mockRestore();
+        if (receiptLost) {
+          await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        }
+      }
     },
   );
 
@@ -501,10 +542,6 @@ describe("late command completion", () => {
       const payloads: string[] = [];
       const decoded: Array<ReturnType<typeof rowToSubagentRunRecord>> = [];
       let injected = false;
-      const isRegistryWrite = (
-        command: Parameters<Parameters<typeof withUnreadableReceipt>[4]>[0],
-      ): command is { type: "subagents.persistChanges"; input: SubagentRegistryWrite } =>
-        command.type === "subagents.persistChanges";
       const select: Parameters<typeof withUnreadableReceipt>[4] = (command) => {
         if (!isRegistryWrite(command)) {
           return false;

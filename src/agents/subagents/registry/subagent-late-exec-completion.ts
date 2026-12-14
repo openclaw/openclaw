@@ -343,12 +343,24 @@ export async function deliverLateExecCompletion(
       throw new Error("Late subagent completion owner is unavailable");
     }
   };
-  const settle = () =>
-    updateLateExecCompletion(
-      observed,
-      () => ({ runId: correction!.runId, settled: true }),
-      assertCurrent,
-    );
+  const settle = async () => {
+    try {
+      await updateLateExecCompletion(
+        observed,
+        () => ({ runId: correction!.runId, settled: true }),
+        assertCurrent,
+      );
+    } catch (error) {
+      if (!hasSqliteWorkerOutcomeUnknown(error)) {
+        throw error;
+      }
+      await restoreSubagentRunsFromDisk({
+        runs: subagentRuns,
+        context,
+        assertCurrent: () => assertSubagentRegistryWriteSourceCurrent(context),
+      });
+    }
+  };
   try {
     assertCurrent();
     const current = subagentRuns.get(observed.runId)!;
