@@ -246,7 +246,9 @@ it("scopes the Gateway chat type to sessions_spawn", async () => {
   const options = tools.mock.calls[0]?.[0];
   expect(options?.currentChatType).toBeUndefined();
   expect(options?.spawnRequesterChatType).toBe("direct");
-  expect(spawn.mock.calls[0]?.[0]?.currentChatType).toBe("direct");
+  const chatTypes = spawn.mock.calls.map(([opts]) => [opts?.independent, opts?.currentChatType]);
+  expect(chatTypes).toContainEqual([true, undefined]);
+  expect(chatTypes).toContainEqual([undefined, "direct"]);
 });
 
 it("keeps the parent room when spawning from a threaded CLI turn", async () => {
