@@ -256,16 +256,13 @@ backup.
 
 ## Older Linux user services for named profiles
 
-An updater containing this fix keeps `openclaw-work.service` when you run
-`openclaw --profile work update` and the saved name matches the installed
-service. Older updaters may reject
-`OPENCLAW_SYSTEMD_UNIT` before reading the new package. Unsetting it in your
-shell leaves the saved name unchanged.
+`openclaw --profile work update` keeps `openclaw-work.service` when the saved
+name matches. Older updaters may reject `OPENCLAW_SYSTEMD_UNIT` before reading
+the new package. Unsetting it in your shell leaves the saved name unchanged.
 
-If an older updater refuses a matching name on a standard single-user install,
+If that happens on a standard single-user install,
 [back up and reinstall the service](/install/updating/rollback-and-recovery#recover-an-older-linux-user-service)
-as `openclaw-gateway-work.service`, then retry the update.
-**Reinstalling briefly stops the Gateway.**
+as `openclaw-gateway-work.service`, then retry. **This briefly stops the Gateway.**
 
 ## Linux system service run by another account
 
