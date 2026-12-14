@@ -2581,9 +2581,11 @@ function Switch-OpenClawToGit {
     try {
         try {
             $previousCommand = Get-OpenClawCommandPath
-            if ($previousCommand -like "*.cmd" -and (Test-Path -LiteralPath $previousCommand -PathType Leaf)) {
+            if ($previousCommand -and (Test-Path -LiteralPath $previousCommand -PathType Leaf)) {
                 $bin = Split-Path -Parent $previousCommand
                 $packageRoot = Join-Path $bin "node_modules/openclaw"
+            }
+            if ($packageRoot -and $previousCommand -like "*.cmd") {
                 $shared = -not $newWrapper -and (Resolve-PhysicalDirectoryPath -Path $bin) -ieq (Resolve-PhysicalDirectoryPath -Path $gitBin)
                 $npmSelected = Test-NpmOpenClawCmdShim -Path $previousCommand -ExpectedLauncher (Join-Path $packageRoot "openclaw.mjs")
                 $retry = $false
