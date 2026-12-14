@@ -15,11 +15,16 @@ import {
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
-import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import { resolveCommandBody, resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
-import { isActiveRunSafeCommandTurn, resolveTextCommand } from "../commands-registry.js";
+import {
+  isActiveRunSafeCommandTurn,
+  normalizeCommandBody,
+  resolveTextCommand,
+} from "../commands-registry.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
+import { splitCommandAction } from "./commands-slash-parse.js";
 import {
   isModelIndependentDirectiveCommand,
   resolveReplyDirectiveCommand,
@@ -87,17 +92,24 @@ export async function prepareReplySourceInput(
     if (!commandTurn.authorized) {
       return false;
     }
-    const parsed = resolveTextCommand(commandTurn.body ?? "", cfg);
-    const args = parsed?.args ?? "";
+    const body = normalizeCommandBody(resolveCommandBody(ctx) ?? commandTurn.body ?? "", {
+      botUsername: ctx.BotUsername,
+      preserveArguments: true,
+    });
+    const parsed = resolveTextCommand(body, cfg);
     const directive =
       commandTurn.kind === "text-slash" && resolveReplyDirectiveCommand(parsed?.command.key);
-    if (directive && !isModelIndependentDirectiveCommand(directive, args)) {
+    if (
+      directive &&
+      !isModelIndependentDirectiveCommand(directive, splitCommandAction(body).args)
+    ) {
       return false;
     }
     if (isActiveRunSafeCommandTurn({ commandTurn, cfg, provider: ctx.Provider ?? ctx.Surface })) {
       return "concurrent";
     }
     const modelIndependent = parsed?.command.modelIndependent;
+    const args = parsed?.args ?? "";
     return directive ||
       modelIndependent === "always" ||
       (modelIndependent === "no-args" && !args) ||

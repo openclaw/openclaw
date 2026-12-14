@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { setImmediate } from "node:timers/promises";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
@@ -284,6 +283,10 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
   const deliveredIds: string[] = [];
   let beforeRewrite = order.beforeRewrite;
   const mtimeMs = order.artifactAt ?? 1010;
+  const artifactStat = () => ({
+    mtimeMs,
+    ctimeMs: beforeRewrite === undefined ? (order.artifactChangedAt ?? mtimeMs) : mtimeMs,
+  });
   const sessionListCalls: string[] = [];
   const hasContinued = () =>
     state.getSnapshot().messages.some((m) => m.direction === "inbound" && m.text === "continue");
@@ -358,11 +361,12 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
           }
           throw new Error("goal artifact has not been written");
         },
-        stat: async () => ({
-          mtimeMs,
-          ctimeMs: beforeRewrite === undefined ? (order.artifactChangedAt ?? mtimeMs) : mtimeMs,
-        }),
+        stat: async () => artifactStat(),
       },
+      readTextFileSnapshot: () => ({
+        contents: beforeRewrite ?? goalArtifactText,
+        stat: artifactStat(),
+      }),
       normalizeLowercaseStringOrEmpty,
       extractQaToolPayload,
       extractGatewayMessageText,
@@ -466,7 +470,7 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
               : [...completing, user, terminal("continue-run", order.continueReply ?? goalDone)],
         };
       },
-      waitForCompletedQaReply: async (
+      waitForCompletedQaReply: (
         _state: unknown,
         inbound: { id: string; text: string; timestamp: number },
       ) => {
@@ -487,10 +491,7 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
           }
         }
         if (continued) {
-          if (beforeRewrite !== undefined) {
-            await setImmediate();
-            beforeRewrite = undefined;
-          }
+          beforeRewrite = undefined;
           for (const edit of order.edits ?? []) {
             state.editMessage({
               accountId: "qa-channel",

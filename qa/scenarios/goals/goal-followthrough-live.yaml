@@ -134,10 +134,11 @@ flow:
               await (async () => {
                 const stop = state.observeOutbound((cursor, message) => {
                   if (!message.text.includes(config.doneMarker)) return;
-                  doneFiles.set(cursor, fs.readFile(artifactPath, "utf8").then(async (contents) => {
-                    const stat = await fs.stat(artifactPath);
-                    return { contents, stat };
-                  }).catch(() => null));
+                  try {
+                    doneFiles.set(cursor, readTextFileSnapshot(artifactPath));
+                  } catch {
+                    doneFiles.set(cursor, null);
+                  }
                 });
                 try {
                   return await waitForCompletedQaReply(state, continueInbound, liveTurnTimeoutMs(env, 90000));
@@ -287,7 +288,7 @@ flow:
             expr: Math.max(artifactStat.mtimeMs, artifactStat.ctimeMs)
         - set: firstDoneFile
           value:
-            expr: await doneFiles.get(deadlineMarker.cursor)
+            expr: doneFiles.get(deadlineMarker.cursor)
         - assert:
             expr: firstDoneFile === undefined || firstDoneFile?.contents === artifact
             message: goal artifact was missing or different at the first retained DONE

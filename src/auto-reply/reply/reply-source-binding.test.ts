@@ -66,6 +66,7 @@ it.each([
   ["/goal finish the checklist", true],
   ["/think high", false],
   ["/think high please write the checklist", true],
+  ["/think high\nExplain this code.", true],
   ["/verbose on please write the checklist", true],
 ] as const)("classifies %s when reserving the reply source", async (body, queued) => {
   const { input } = await prepare({ SessionKey: key, Body: body, CommandAuthorized: true });
