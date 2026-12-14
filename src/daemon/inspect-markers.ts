@@ -9,6 +9,7 @@ import {
 import { isEnvAssignmentToken, resolveCarrierCommandArgv } from "../infra/command-carriers.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
+import { readPackageName } from "../infra/package-json.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
@@ -139,7 +140,9 @@ export function areSystemdCommandsMaintenance(commands: readonly SystemdExecutio
   );
 }
 
-export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknown>): Marker | null {
+export async function detectLaunchdGatewayExecutionMarker(
+  plist: Record<string, unknown>,
+): Promise<Marker | null> {
   const args = plist.ProgramArguments;
   if (!Array.isArray(args) || !args.every((arg): arg is string => typeof arg === "string")) {
     return null;
@@ -156,8 +159,19 @@ export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknow
   if (!command?.runsGateway) {
     return null;
   }
-  const entry = normalizeLowercaseStringOrEmpty(command.args[command.entryIndex]);
-  const launcher = path.posix.basename(entry.replace(/\/dist\/(?:entry|index)\.m?js$/u, ""));
+  const script = command.args[command.entryIndex]!;
+  const entry = normalizeLowercaseStringOrEmpty(script);
+  if (path.isAbsolute(script) && /\/dist\/(?:entry|index)\.m?js$/u.test(entry)) {
+    const root = path.dirname(path.dirname(script));
+    const name = await readPackageName(root);
+    if (name === "openclaw" || name === "clawdbot") {
+      return name;
+    }
+    if (!name && root.endsWith("/node_modules/clawdbot")) {
+      return "clawdbot";
+    }
+  }
+  const launcher = path.posix.basename(entry);
   if (launcher === "clawdbot" || launcher === "clawdbot.mjs") {
     return "clawdbot";
   }

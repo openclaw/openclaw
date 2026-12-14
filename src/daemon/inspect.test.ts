@@ -67,7 +67,8 @@ const serviceMetadata = (kind: string) =>
 it.skipIf(process.platform !== "linux")("reports an orphaned legacy systemd backup", async () => {
   const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
   const systemdDir = path.join(tmpHome, ".config", "systemd", "user");
-  const backupPath = path.join(systemdDir, "clawdbot-gateway.service.bak");
+  const unitPath = path.join(systemdDir, "clawdbot-gateway.service");
+  const backupPath = `${unitPath}.bak`;
   await fs.mkdir(systemdDir, { recursive: true });
   await fs.writeFile(backupPath, CLAWDBOT_GATEWAY_CONTENTS);
 
@@ -83,6 +84,9 @@ it.skipIf(process.platform !== "linux")("reports an orphaned legacy systemd back
       legacy: true,
     },
   ]);
+
+  await fs.writeFile(unitPath, "[Service]\nExecStart=/usr/bin/true\n");
+  expect(await findExtraGatewayServices({ HOME: tmpHome })).toEqual({ services: [], errors: [] });
 });
 
 const originalPlatform = process.platform;
@@ -506,6 +510,15 @@ it("identifies old LaunchAgents by the Gateway they run, not the label or filena
     `<plist><dict><key>Label</key><string>${backup}</string><key>Program</key><string>/usr/bin/true</string></dict></plist>`,
   );
   await write(path.join(userDir, "clawdbot.plist"), plist("org.example.clawdbot.current"));
+  const checkout = path.join(home, "openclaw", "clawdbot");
+  const entry = path.join(checkout, "dist", "index.js");
+  await write(path.join(checkout, "package.json"), '{"name":"openclaw"}');
+  await write(entry, "");
+  const label = "ai.openclaw.gateway.dev";
+  await write(path.join(userDir, `${label}.plist`), plist(label, ["node", entry, "gateway"]));
+  expect((await listManagedOpenClawGatewayServices({ HOME: home })).services).toContainEqual(
+    expect.objectContaining({ label, legacy: false }),
+  );
   const legacy = "/Users/openclaw/lib/node_modules/clawdbot/dist/entry.js";
   const args = ["/usr/bin/other", "gateway", "run", "--config", "/Users/test/.clawdbot/other.json"];
   await write(path.join(userDir, "other.plist"), plist("other", args));

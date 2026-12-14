@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { findExistingAncestor } from "../infra/fs-safe.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -111,7 +111,7 @@ async function scanLaunchdDir(params: {
       continue;
     }
     const label = typeof plist.Label === "string" && plist.Label ? plist.Label : labelFromName;
-    const executionMarker = detectLaunchdGatewayExecutionMarker(plist);
+    const executionMarker = await detectLaunchdGatewayExecutionMarker(plist);
     const serviceMarker = hasGatewayServiceMarker(plist.EnvironmentVariables);
     const marker = label === params.managedLabel || serviceMarker ? "openclaw" : executionMarker;
     if (!marker) {
@@ -376,14 +376,15 @@ async function scanGatewayServices(
         if (userServices.some((service) => service.label === label)) {
           continue;
         }
-        const backupPath = path.join(userDir, `${name}.service.bak`);
+        const unitPath = path.join(userDir, label);
+        const backupPath = `${unitPath}.bak`;
         const backup = await fs.readFile(backupPath).catch((error: unknown) => {
           if (!hasErrnoCode(error, "ENOENT")) {
             errors.push({ source: backupPath, message: "Service path could not be inspected." });
           }
           return null;
         });
-        if (backup !== null) {
+        if (backup !== null && (await fs.lstat(unitPath).then(() => false, isMissingPathError))) {
           push({
             platform: "linux",
             label,
