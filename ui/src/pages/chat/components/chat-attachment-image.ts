@@ -24,7 +24,6 @@ export function dataImageClipboardFile(
   }
 }
 
-// Only PNG uploads opt into preparation. Other formats keep ordinary admission.
 export function canResizeChatAttachment(file: File): boolean {
   return file.type === "image/png";
 }
@@ -43,13 +42,9 @@ async function checkResizeSource(file: File, signal: AbortSignal): Promise<void>
   }
   const width = header.getUint32(16);
   const height = header.getUint32(20);
-  // Match the media processor's 25 MP decode budget, before asking the browser
-  // to allocate source pixels. The output canvas bound alone cannot do this.
   if (width === 0 || height === 0 || width * height > 25_000_000) {
     throw new Error("PNG dimensions exceed the resize budget");
   }
-  // PNG's animation control must precede IDAT. Skip metadata by declared length
-  // without buffering it; do not silently flatten an oversized APNG to frame 1.
   for (let offset = 33; offset + 12 <= file.size;) {
     signal.throwIfAborted();
     const chunk = new DataView(await file.slice(offset, offset + 8).arrayBuffer());
@@ -72,8 +67,6 @@ async function checkResizeSource(file: File, signal: AbortSignal): Promise<void>
 
 export type ChatAttachmentImageRequest = { file: File; maxBytes: number };
 
-// One decode at a time bounds pixel memory and avoids a batch of encoders
-// competing with typing. Each task owns its worker so abort stops native work.
 let preparationQueue = Promise.resolve();
 
 export async function resizeChatAttachmentImage(
@@ -84,7 +77,6 @@ export async function resizeChatAttachmentImage(
 ): Promise<File> {
   signal.throwIfAborted();
   await checkResizeSource(file, signal);
-  // Queue wait is not a stalled read. Each worker gets the full read watchdog.
   onProcessingChange(false);
   const prepared = preparationQueue.then(() => {
     signal.throwIfAborted();

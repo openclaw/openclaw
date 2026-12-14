@@ -125,7 +125,6 @@ function bundledArgs(
 const it = base.extend<{ state: OpenClawTestState; pins: ReturnType<typeof pinFixture> }>({
   state: async ({ task }, use) =>
     withOpenClawTestState({ label: task.name }, async (state) => {
-      // Create private files on the real host before spoofing Darwin.
       withDaemonRuntimePinStore(state.env, true, () => undefined);
       const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
       try {

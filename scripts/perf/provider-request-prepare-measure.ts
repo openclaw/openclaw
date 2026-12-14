@@ -52,7 +52,6 @@ const run = (value: unknown) =>
     ? prepareProviderPrompt({ payload: value, encode: true }).encoded!
     : serializeModelRequestBody(value);
 
-// Independent JSON goldens protect custom normalization and observable access order.
 function customPayload(events: string[]) {
   return {
     toJSON() {

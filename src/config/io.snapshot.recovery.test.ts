@@ -387,7 +387,6 @@ describe("prepared config recovery", () => {
       const { root, configPath, original, backup, databasePath, env, io } = fixture({
         pluginValidation,
       });
-      // No sidecars are excluded: a read must not create even an empty WAL.
       expect(fs.existsSync(`${databasePath}-wal`)).toBe(false);
       const before = manifest(root);
       const plan = await recovery(io);

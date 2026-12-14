@@ -77,7 +77,6 @@ it("shares singleton index buckets without coupling alias collisions or removals
   first.parents.add("logical:main\0agent:main:parent");
   indexSessionRow(first, indexes);
   const buckets = Object.values(indexes).flatMap((index) => Array.from(index.values()));
-  // One retained bucket per row, not one copy per lookup alias.
   expect(new Set(buckets).size).toBe(1);
   const singleton = buckets[0]!;
   const second = { ...first, key: "agent:main:other" };
@@ -241,7 +240,6 @@ it("keeps accepted facts and sharing revisions when database reads return equal 
     let next: records.Row | undefined;
     try {
       next = acquire(row, reread);
-      // One value comparison admits a fresh database snapshot; acquisition reuses that fact.
       expect(
         compare.mock.calls.filter(([left, right]) => left === reread || right === reread),
       ).toHaveLength(1);

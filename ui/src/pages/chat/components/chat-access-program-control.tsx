@@ -23,7 +23,6 @@ export function ChatAccessProgramControl(props: ChatAccessProgramControlProps) {
     setSaving(true);
     yield props.onSelect(...args);
   });
-  // Streamed snapshots must not reset native activation before the change event.
   const checked = createMemo(() => props.daybreak.checked);
   const disabled = createMemo(() => props.disabled || (props.daybreak.locked && checked()));
   const requiredHint = () =>

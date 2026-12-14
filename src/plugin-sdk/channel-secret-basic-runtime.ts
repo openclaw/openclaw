@@ -1,5 +1,3 @@
-// Narrow shared secret-contract exports for non-TTS channel/plugin secret surfaces.
-
 export {
   collectConditionalChannelFieldAssignments,
   collectNestedChannelFieldAssignments,

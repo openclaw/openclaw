@@ -135,7 +135,6 @@ export const TemplatesCatalogDetailSchema = closedObject({
   contents: Type.Optional(TemplatesCatalogContentsSchema),
   createdAtMs: Type.Optional(Type.Number({ minimum: 0 })),
   categories: Type.Optional(Type.Array(NonEmptyString)),
-  /** The exact release's ClawHub audit; absent when no report describes this release. */
   security: Type.Optional(
     closedObject({
       verdict: Type.Optional(NonEmptyString),
@@ -329,14 +328,10 @@ export const TemplatesAddReviewedApplyParamsSchema = closedObject({
 
 export const TemplatesAddApplyParamsSchema = Type.Union([
   TemplatesAddReviewedApplyParamsSchema,
-  // Chat-based Add has no reviewed plan: the Gateway creates the agent and the
-  // agent's own conversation continues setup. agentId is the preferred id; the
-  // Gateway answers with the unused id it chose.
   closedObject({
     mode: Type.Literal("chat"),
     source: TemplateCatalogCoordinateSchema,
     agentId: NonEmptyString,
-    // Retry targets this admitted agent, even if the setup receipt was consumed.
     resume: Type.Optional(Type.Literal(true)),
     acknowledgeClawHubRisk: Type.Optional(Type.Boolean()),
   }),
@@ -350,7 +345,6 @@ export const TemplatesAddStatusParamsSchema = closedObject({
 export const TemplatesAddApplyResultSchema = closedObject({
   agentId: NonEmptyString,
   workspace: Type.Optional(NonEmptyString),
-  // Operation receipts, not inferred from the proposed plan. Absent on early failure.
   outcomes: Type.Optional(
     closedObject({
       packages: Type.Array(
@@ -631,7 +625,6 @@ export const TemplateLifecyclePlanResultSchema = closedObject({
   ),
   trustWarning: Type.Optional(NonEmptyString),
   manifestDisclosure: Type.Optional(TemplateManifestDisclosureSchema),
-  // Local-source review text read from the same verified archive as this plan.
   reviewFiles: Type.Optional(
     Type.Array(
       closedObject({

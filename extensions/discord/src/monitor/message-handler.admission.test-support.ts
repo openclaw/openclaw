@@ -12,7 +12,6 @@ import {
   createThreadClient,
 } from "./message-handler.preflight.test-helpers.js";
 
-/** Real Discord preflight and ingress; only Discord's remote message/channel facts are fixtures. */
 export async function prepareDiscordQueuedAdmission(params: {
   runtime: PluginRuntime;
   cfg: OpenClawConfig;

@@ -42,7 +42,6 @@ function onCleanup(release: () => void) {
   }
 }
 function track<T>(promise: Promise<T>) {
-  // Keep the original rejection for the test; teardown joins already-observed failures.
   settlements.push(promise.catch(() => undefined));
   return promise;
 }
@@ -191,7 +190,6 @@ it("captures unbound Gateway work by its source owner, not the stack that wakes 
       adapter: { onSettled: cleanup.run },
     }),
   );
-  // Gateway A's completion wakes B's selected source before any operation exists.
   const second = withSessionTurn(
     { sessionKey: target.sessionKey, target, controllerInput: input },
     async (operation) => {
@@ -411,7 +409,6 @@ it.each(["wait", "preempt"] as const)(
     retire(input);
     const run = vi.fn(async () => {});
     const mutation = mutate({ target, ...waitOrPreempt(policy), run });
-    // The same mutation path in another physical store proves the scheduler progressed.
     await mutate({
       target: captureTarget({ ...target, storeScope: "foreign-source.sqlite" }),
       ...waitOrPreempt(policy),

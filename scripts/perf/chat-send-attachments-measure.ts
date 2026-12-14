@@ -1,28 +1,3 @@
-/**
- * Synthetic chat.send attachment-owner benchmark (no provider calls or live Gateway).
- * Run this identical script against base and candidate source, interleaving arms:
- * node --import ./scripts/tsx.mjs scripts/perf/chat-send-attachments-measure.ts \
- *   --state-dir "$PWD/.local/attachments-base-1" --output "$PWD/.local/base-1.json" \
- *   --iterations 1000
- * Repeat with --allocations for a separate main-thread sampled-allocation pass.
- * --owner-dir selects captured copies of chat-send-attachments.ts and
- * stage-sandbox-media.ts under their original src/ paths; imports keep their URL.
- * --workload image|pdf|zip|many|mixed selects a 1200x1200 PNG, 1 MiB PDF, a ZIP
- * containing twelve 4 KiB text files, twelve separate files, or their round-robin mix.
- * Every operation verifies byte preservation, including deferred managed originals.
- * --workload inline selects three 700x700 PNGs below the image offload threshold
- * and includes real transcript persistence in the measured preparation interval.
- * Run inline against actual base/candidate source: --owner-dir hooks do not reach
- * attachment-processor worker isolates and cannot compare their decode behavior.
- * Fresh synthetic state only; preparation is real, admission is a fixed test fixture.
- * Cold preparation is the first call in fresh state; warm samples follow two calls
- * per workload. Sandbox layout counts use the owner's existing diagnostic spans.
- * Latency/CPU cover preparation; allocation/GC cover the entire loop including
- * verification and deletion. Setup, warm-up and state teardown are excluded.
- * Acceptance: identical attachment bytes and fewer workspace preparations, lower
- * CPU/allocation without material latency/GC harm. Report host load and both maxima.
- * This does not measure end-to-end ACK latency or whole-Gateway concurrency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -62,7 +37,7 @@ const root = path.resolve(values["state-dir"]);
 const output = path.resolve(values.output);
 await fs.mkdir(path.dirname(output), { recursive: true });
 await fs.mkdir(path.dirname(root), { recursive: true });
-await fs.mkdir(root); // Refuse existing state rather than risk an operator's files.
+await fs.mkdir(root);
 process.env.TMPDIR = root;
 process.env.HOME = path.join(root, "home");
 process.env.OPENCLAW_HOME = process.env.HOME;
@@ -249,7 +224,6 @@ await withOpenClawTestState({ label: "attachment-measure" }, async (state) => {
     });
     assert(normalized.ok, "synthetic request normalization failed");
     const controller = new AbortController();
-    // A fixed admitted caller isolates attachment work; this is not authorization proof.
     const params = {
       request: normalized.value,
       session: {

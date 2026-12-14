@@ -1,10 +1,11 @@
 import { dynamic } from "@solidjs/web";
 import type { Component } from "solid-js";
-import { createMemo, createUniqueId, lazy, merge, Show } from "solid-js";
+import { createMemo, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
@@ -18,6 +19,7 @@ import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectPresentation } from "../../lib/reactive/presentation.ts";
 import { orderSessionPullRequests } from "../../lib/session-pull-request-presentation.ts";
 import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
+import { ContentPresentation } from "../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../plugins/control-ui-view.solid.tsx";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { hasTerminalRunStatus, isChatRunWorking } from "./chat-run-working.ts";
@@ -44,8 +46,9 @@ import { ChatComposer } from "./components/chat-composer.tsx";
 import { ChatConversationHistoryError } from "./components/chat-conversation-history-error.tsx";
 import { ChatConversationMobile } from "./components/chat-conversation-presentation.ts";
 import { isImageLightboxEvent, openInlineChatImage } from "./components/chat-image-lightbox.ts";
+import { ChatImportBoundary } from "./components/chat-import-boundary.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
-import { ChatPullRequests } from "./components/chat-pull-requests.tsx";
+import { hasChatPullRequests } from "./components/chat-pull-requests.ts";
 import { ChatSelectionAnnotations } from "./components/chat-selection-annotations.tsx";
 import "../../components/resizable-divider.ts";
 import {
@@ -61,6 +64,9 @@ export type { ChatProps } from "./chat-view-frame.ts";
 
 const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
   export: "ExecApprovalCard",
+});
+const ChatPullRequestsContent = lazy(() => import("./components/chat-pull-requests-content.tsx"), {
+  export: "ChatPullRequestsContent",
 });
 const ChatSessionSuggestions = lazy(
   () => import("./components/chat-session-suggestions.solid.tsx"),
@@ -86,6 +92,15 @@ function ChatFooterContent(
   },
 ) {
   const pendingInputs = () => input.frame.pendingInputs;
+  const parentPresented = useContext(ContentPresentation);
+  const pullRequestSessionKey = () =>
+    scopedSessionArtifactKey(input.props.sessionKey, input.props.currentAgentId ?? undefined);
+  const pullRequestRows = () => ({
+    pullRequests: input.activities?.pullRequests ? [] : (input.props.pullRequests ?? []),
+    branch: input.activities?.publication ? undefined : input.props.pullRequestsBranch,
+    branchDismissed: input.props.pullRequestsBranchDismissed,
+    publication: publicationOutsidePills(input.activities, input.props.githubPublication),
+  });
   return (
     <>
       <Show when={pendingInputs()?.error}>
@@ -120,24 +135,33 @@ function ChatFooterContent(
           </ChatLazyBoundary>
         </div>
       </Show>
-      <Show when={input.showComposerSessionCards}>
-        <ChatPullRequests
-          pullRequests={input.activities?.pullRequests ? [] : (input.props.pullRequests ?? [])}
-          gateway={input.props.pullRequestsGateway}
-          sessionId={input.props.pullRequestsSessionId}
-          sessionKey={scopedSessionArtifactKey(
-            input.props.sessionKey,
-            input.props.currentAgentId ?? undefined,
+      <Show when={input.showComposerSessionCards && hasChatPullRequests(pullRequestRows())}>
+        <ChatImportBoundary
+          identity={[
+            pullRequestSessionKey(),
+            input.props.pullRequestsSessionId,
+            input.props.pullRequestsGateway,
+          ]}
+          connected={() => input.presented && parentPresented()}
+          inline
+          fallback={() => (
+            <div class="chat-prs">
+              <PanelLoadingSkeleton variant="file-list" label={t("common.loading")} compact />
+            </div>
           )}
-          presented={input.props.presented ?? true}
-          branch={input.activities?.publication ? undefined : input.props.pullRequestsBranch}
-          branchDismissed={input.props.pullRequestsBranchDismissed}
-          status={input.props.pullRequestsStatus ?? "ready"}
-          onDismiss={(pullRequest) => input.props.onDismissPullRequest?.(pullRequest)}
-          onDismissBranch={input.props.onDismissPullRequestsBranch}
-          onOpenSessionDiff={input.props.onOpenSessionDiff}
-          publication={publicationOutsidePills(input.activities, input.props.githubPublication)}
-        />
+        >
+          <ChatPullRequestsContent
+            {...pullRequestRows()}
+            gateway={input.props.pullRequestsGateway}
+            sessionId={input.props.pullRequestsSessionId}
+            sessionKey={pullRequestSessionKey()}
+            presented={input.props.presented ?? true}
+            status={input.props.pullRequestsStatus ?? "ready"}
+            onDismiss={(pullRequest) => input.props.onDismissPullRequest?.(pullRequest)}
+            onDismissBranch={input.props.onDismissPullRequestsBranch}
+            onOpenSessionDiff={input.props.onOpenSessionDiff}
+          />
+        </ChatImportBoundary>
       </Show>
       <Show when={input.props.sessionSuggestions?.length}>
         <ChatLazyBoundary>
@@ -166,25 +190,25 @@ function ChatFooterContent(
 
 function ChatComposerView(input: ChatViewInput) {
   const activities = createMemo((): ChatActivityPillsProps | undefined => {
-    if (!input.props.mobileComposer) {
+    const destinations = input.props.mobileActivities;
+    if (!destinations) {
       return undefined;
     }
-    const destinations = input.props.mobileActivities;
     const goal = input.props.selectedSession?.goal;
     const card = input.props.progressCard;
     return {
       presented: input.presented,
+      navigate: !input.props.mobileComposer,
       approvalPending: Boolean(input.props.inlineApproval),
-      subagents: destinations?.onOpenSubagents
+      subagents: destinations.onOpenSubagents
         ? { activities: listSubagents(input.props), onOpen: destinations.onOpenSubagents }
         : undefined,
       goal:
-        goal && destinations?.goal
+        goal && destinations.goal
           ? { ...destinations.goal, value: goal, pending: input.props.goalPending }
           : undefined,
-      // The pane's chat projection already applies the single Show in chat preference.
       progress:
-        card && destinations?.onOpenProgress
+        card && destinations.onOpenProgress
           ? {
               card,
               pane: input.props,
@@ -193,7 +217,7 @@ function ChatComposerView(input: ChatViewInput) {
               onOpen: destinations.onOpenProgress,
             }
           : undefined,
-      pullRequests: destinations?.onOpenPullRequest
+      pullRequests: destinations.onOpenPullRequest
         ? {
             items: orderSessionPullRequests(input.props.pullRequests ?? []),
             status: input.props.pullRequestsStatus ?? "ready",
@@ -201,7 +225,7 @@ function ChatComposerView(input: ChatViewInput) {
           }
         : undefined,
       publication:
-        input.props.githubPublication && destinations?.publication?.eligible
+        input.props.githubPublication && destinations.publication?.eligible
           ? { view: input.props.githubPublication, onOpen: destinations.publication.onOpen }
           : undefined,
     };
@@ -299,7 +323,6 @@ function ChatComposerCompanion(input: ChatViewInput) {
   );
 }
 
-/** Plugin mountDefault creates a separate root; restore application and conversation context here. */
 function ChatSurfaceContent(input: { view: Component<ChatViewInput>; viewProps: ChatViewInput }) {
   const View = dynamic(() => input.view);
   const mobile = createMemo(() => input.viewProps.props.mobileComposer === true);
@@ -382,7 +405,6 @@ function ChatContent(input: {
   sessionChat?: ChatProps;
   questions: ComposerQuestions;
 }) {
-  // Composer sizing needs the viewport even before the virtualizer has rows.
   const { bind: bindTranscriptViewport, read: getTranscriptElement } =
     connectedElementRef<HTMLDivElement>();
   const { bind: bindScrollToLatestButton, read: getScrollToLatestElement } =
@@ -423,13 +445,11 @@ function ChatContent(input: {
         const composer = getChatComposerState(input.props.paneId).composerTextarea;
         const target =
           replacementElement || (composer && composerInputFocusElement(composer)) || footer;
-        // The fallback is a keyboard destination, not a pointer-focusable editor ancestor.
         if (target === footer) {
           footer?.setAttribute("tabindex", "-1");
         }
         target?.focus({ preventScroll: true });
       },
-      // This view mounts only while its pane's question source exists.
       input.questions.source()!.asyncQuestions,
       () => input.props,
     );
@@ -438,7 +458,6 @@ function ChatContent(input: {
     questions: input.questions,
     props: input.props,
     frame: frame(),
-    // Full chat owns these in Details; the assistant dock has no fallback cards.
     showComposerSessionCards: !input.props.detailsEnabled && !input.props.hideComposerSessionCards,
     presented: presented(),
     application,
@@ -490,7 +509,6 @@ function ChatContent(input: {
     };
     void read.then(settle, settle);
   };
-  // Keep cancellation outside the transcript's native scrolling path.
   const forwardWheel = (event: WheelEvent) =>
     forwardChatWheelToTranscript(event, input.props.transcript.scrollElement);
   const historyFailure = (inline: boolean) => (
@@ -523,7 +541,6 @@ function ChatContent(input: {
   return (
     <section
       class={["chat", { "chat--bubbles": input.props.chatBubbleMode }]}
-      // Person references resolve session-scoped people for callers without directory access.
       data-chat-session-key={input.props.sessionKey}
       style={
         input.props.chatMessageMaxWidth
@@ -656,7 +673,7 @@ function ChatContent(input: {
                         view={ChatTranscript}
                       />
                     </Show>
-                    {/* Keep the affordance mounted so showing it never changes transcript layout. */}
+                    {}
                     <Show when={input.props.onScrollToBottom}>
                       <div class="chat-scroll-to-bottom-wrap" onWheel={forwardWheel}>
                         <button

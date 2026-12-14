@@ -171,7 +171,6 @@ async function fixtureReadyBeforeSettlement(
   const recorded = async () => {
     expect(await readFile(readyPath, "utf8")).toBe("ready");
   };
-  // The fixture writes this record before replying; receipt and protocol pipes are unordered.
   const settled = Promise.resolve(operation).then(recorded, async (error: unknown) => {
     try {
       await recorded();
@@ -284,7 +283,6 @@ describe("Claude native stdio boundary", () => {
         };
       } else if (failure === "unconfirmed cleanup") {
         vi.spyOn(stdio, "createOwnedStdioProcess").mockRejectedValueOnce(reason);
-        // Harness teardown must not join this deliberately unconfirmed exit.
         register.mockImplementation(() => {});
       }
       const context = await createContext("normal", { liveSession });
@@ -362,8 +360,6 @@ describe("Claude native stdio boundary", () => {
       const context = await createContext(scenario);
       const first = await runDetail(context, { prompt: "first input" });
       expect(first.childLaunched).toBe(true);
-      // The child would resume its Agent during a later input and act with that input's
-      // tool and MCP authority, so the process cannot stay warm.
       expect(context.liveSession.current()).toBeUndefined();
       const next = await runDetail(context, { prompt: "next input", useResume: true });
       expect(next).toMatchObject({ childLaunched: true, turn: 1 });
@@ -372,9 +368,6 @@ describe("Claude native stdio boundary", () => {
   );
 
   it("retires the process after a failed turn instead of keeping it warm", async () => {
-    // A turn that ended in an error result (for example a usage
-    // limit) was kept warm for the 10-minute idle window like a successful one, so repeated
-    // failures piled up idle `claude` processes.
     const context = await createContext("foreground-error");
     const records = await collect(context);
     expect(records.at(-1)).toMatchObject({ type: "result", is_error: true });
@@ -424,7 +417,6 @@ describe("Claude native stdio boundary", () => {
         );
         await expectWarmResume(context, detail, { requestToolPermission: async () => denied() });
       }
-      // Host policy, not the stale-run guard, answered the notification turn's hook.
       expect(detail.notificationDecision).toMatchObject({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -483,7 +475,6 @@ describe("Claude native stdio boundary", () => {
       const context = await createContext(scenario, {
         requestToolPermission: allowInput,
       });
-      // Native sends nothing after this result; holding it would wait for the no-output watchdog.
       const records = await withinTest(collect(context), signal);
       expectFinalResults(records, 1);
       expect(records.at(-2)).toMatchObject({
@@ -708,7 +699,6 @@ describe("Claude native stdio boundary", () => {
       privateContext: "private prefix\n\nprivate suffix",
       permission: { behavior: "deny" },
     });
-    // OpenClaw's prompt replaces Claude Code's default prompt instead of extending it.
     expect(detail.initialize).not.toHaveProperty("appendSystemPrompt");
     expect(
       await expectWarmResume(context, detail, {
@@ -721,8 +711,6 @@ describe("Claude native stdio boundary", () => {
 
   it("keeps private context above Claude Code's hook limit readable", async () => {
     const framing = "completion framing";
-    // The encoded framing takes 22 units; the first segment has 9,845 payload units.
-    // This pair straddles that boundary; later cuts cross encoded \u003c escapes.
     const appendContext = `${"r".repeat(9_822)}🦞${"<".repeat(4_000)}CHILD-RESULT-TAIL`;
     const detail = await runDetail(
       await createContext("hook-context-limit", {

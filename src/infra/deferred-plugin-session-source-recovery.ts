@@ -40,7 +40,6 @@ import {
 } from "./state-migrations.deferred-session-import.js";
 import type { LegacyMigrationReceipt } from "./state-migrations.receipts.js";
 
-/** Rebuild derived evidence from proven original index values or verified canonical transcripts. */
 export async function rebuildDeferredPluginSessionSourceIndex(
   params: SessionImportSource & {
     verification?: SessionSourceVerification;
@@ -152,7 +151,6 @@ export async function rebuildDeferredPluginSessionSourceIndex(
             const indexPath =
               !isIndex &&
               verifiedIndex &&
-              // Recheck file identities after awaits, reusing only the archive mappings.
               resolveVerifiedSessionSource(verifiedIndex, target, params.env, new Map(), archives);
             if (isIndex) {
               const issues: Array<{ code: string; message: string }> = [];
@@ -205,14 +203,12 @@ export async function rebuildDeferredPluginSessionSourceIndex(
             ) {
               throw error;
             }
-            // An unreadable or aliased source remains protected with its recorded identity.
             failure = error;
           }
         }
         if (failure !== undefined) {
           params.onSourceConflict?.(source.path, undefined, failure);
         }
-        // Unverified content retains its old receipt until Doctor protects the current artifact.
         return source;
       })(),
     );

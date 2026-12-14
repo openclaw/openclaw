@@ -100,7 +100,6 @@ function createHarness(params?: {
   joinedMembersByRoom?: Record<string, string[]>;
   getJoinedRoomsError?: Error;
   memberStateByRoomUser?: Record<string, Record<string, { is_direct?: boolean }>>;
-  /** Homeserver m.room.name state; when set, the monitor gets the real room info resolver. */
   roomNameByRoom?: Map<string, string>;
   verifications?: VerificationFixture[];
   sasNoticeRetryDelayMs?: number;

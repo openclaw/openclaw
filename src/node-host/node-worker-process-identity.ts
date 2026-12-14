@@ -9,7 +9,6 @@ export function getNodeWorkerBootIdentity(): string | null {
       const boot = createManagedHandoffBootIdentityReader(process.env)();
       bootIdentity = `${boot.platform}:${boot.identity}`;
     } catch {
-      // Unavailable OS identity retains the existing conservative recovery contract.
       bootIdentity = null;
     }
   }

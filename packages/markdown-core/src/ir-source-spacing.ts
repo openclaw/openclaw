@@ -1,4 +1,3 @@
-/** Prepare the next mapped block start for each token in one reverse pass. */
 export function computeNextMappedBlockStarts(tokens: readonly { map?: [number, number] | null }[]) {
   const nextStarts: Array<number | undefined> = [];
   let nextStart: number | undefined;

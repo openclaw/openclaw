@@ -3,7 +3,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerChatSessionEnglish } from "./en-chat-session.ts";
 import { en } from "./en.ts";
 
-// Shared labels stay synchronous; these labels follow optional session surfaces.
 const catalog = {
   chat: {
     sessionDetails: {

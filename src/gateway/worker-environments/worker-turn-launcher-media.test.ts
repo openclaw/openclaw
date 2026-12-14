@@ -234,7 +234,6 @@ describe("cloud turn media boundary", () => {
       });
     });
     vi.mocked(rig.tunnel.reconcileWorkspace)
-      // Input refresh precedes the reply; only completed-turn cleanup removes its source.
       .mockImplementationOnce(reconcileUnchangedLocalWorkspace)
       .mockImplementationOnce(async (request) => {
         await fs.rm(remotePath);
@@ -435,7 +434,6 @@ describe("cloud turn media boundary", () => {
     await rig.execute(turn("plaintext-two"));
     expect(rig.launches).toHaveLength(3);
 
-    // Age the original only: the configured sweep does not own the worker's private copy.
     await fs.utimes(expired.path, 0, 0);
     await cleanOldMedia(60 * 60_000, { recursive: true, pruneEmptyDirs: true });
     await expect(fs.stat(expired.path)).rejects.toMatchObject({ code: "ENOENT" });

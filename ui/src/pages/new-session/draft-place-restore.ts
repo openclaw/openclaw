@@ -51,7 +51,6 @@ export function resolveDraftPlacePreferenceSelection(
   workspace: string,
   folder: string,
 ): NewSessionPreference {
-  // Remember selection intent, not temporary hosted or required-placement projections.
   const where = state.preferredWhereRestore ?? resolveNewSessionWhere(state);
   return {
     workspace,
@@ -236,8 +235,6 @@ export function restoreDraftPlacePreferences(params: {
   }
 
   if (preferredRemoteProject && !browser.canOpenRemoteProjects) {
-    // Remote repositories open through operator.write projectGitUrl; never restore
-    // a selection this caller cannot create from.
     state.preferredRemoteProjectRestore = null;
     changed = true;
   } else if (preferredRemoteProject) {

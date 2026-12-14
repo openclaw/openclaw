@@ -25,7 +25,6 @@ export async function readGatewayServiceLoadState(
   }
 }
 
-/** systemd reports enablement as loaded; a stopped, disabled unit still has an installed definition. */
 export async function isGatewayServiceInstalled(
   service: Pick<GatewayService, "isLoaded" | "hasInstalledDefinition">,
   args: GatewayServiceEnvArgs,

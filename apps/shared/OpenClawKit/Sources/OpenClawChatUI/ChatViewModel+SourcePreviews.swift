@@ -47,9 +47,9 @@ final class ChatSourcePreviewState {
         self.partLinks = self.partLinks.filter { self.previews[$0.value.messageID]?.isEmpty == false }
     }
 
-    func previews(for message: OpenClawChatMessage) -> [ChatSourcePreview] {
-        let previews = self.previews[message.id] ?? []
-        guard message.presentationBlockIndex != nil, !previews.isEmpty else { return previews }
+    func previews(for message: OpenClawChatMessage, isVisible: () -> Bool = { true }) -> [ChatSourcePreview] {
+        guard let previews = self.previews[message.id], isVisible() else { return [] }
+        guard message.presentationBlockIndex != nil else { return previews }
         let links: [URL]
         if let cached = self.partLinks[message.presentationID], cached.matches(message) {
             links = cached.links
@@ -98,9 +98,7 @@ extension OpenClawChatViewModel {
     }
 
     func sourcePreviews(for message: OpenClawChatMessage) -> [ChatSourcePreview] {
-        guard let runID = message.transcriptRunID,
-              !self.liveLocalRunIDs.contains(runID), !self.liveAdvertisedRunIDs.contains(runID)
-        else { return [] }
-        return self.sourcePreviewState.previews(for: message)
+        guard let runID = message.transcriptRunID else { return [] }
+        return self.sourcePreviewState.previews(for: message) { !self.ownsLiveTelemetryRun(runID) }
     }
 }

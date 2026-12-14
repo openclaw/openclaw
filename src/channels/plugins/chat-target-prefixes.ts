@@ -41,8 +41,6 @@ export function isAllowedParsedChatSender(
   const allowFrom = normalizeStringEntries(params.allowFrom);
   const senderNormalized = params.normalizeSender(params.sender);
   const allowConversationTargets = params.allowConversationTargets === true;
-  // Conversation ids are only considered when the channel opts in; otherwise
-  // allowlists stay sender-handle based for compatibility with older configs.
   const chatId = allowConversationTargets ? (params.chatId ?? undefined) : undefined;
   const chatGuid = allowConversationTargets ? normalizeOptionalString(params.chatGuid) : undefined;
   const chatIdentifier = allowConversationTargets
@@ -130,7 +128,6 @@ export function resolveServicePrefixedChatTarget<TService extends string, TTarge
   });
 }
 
-/** Reject malformed prefixed values instead of treating them as sender handles. */
 export function parseChatTargetPrefixesOrThrow(
   params: ChatTargetPrefixesParams,
 ): ParsedChatTarget | null {
@@ -221,14 +218,12 @@ export function createAllowedChatSenderMatcher(params: {
     });
 }
 
-/** Ignore malformed prefixes while checking allowlist entries. */
 export function parseChatAllowTargetPrefixes(
   params: ChatTargetPrefixesParams,
 ): ParsedChatTarget | null {
   return parseChatTargetPrefixes(params, false);
 }
 
-/** Remove one of the known provider prefixes from a free-form target string. */
 export function stripChannelTargetPrefix(raw: string, ...providers: string[]): string {
   const trimmed = raw.trim();
   for (const provider of providers) {
@@ -240,7 +235,6 @@ export function stripChannelTargetPrefix(raw: string, ...providers: string[]): s
   return trimmed;
 }
 
-/** Remove generic target-kind prefixes such as `user:` or `group:`. */
 export function stripTargetKindPrefix(raw: string): string {
   return raw.replace(/^(user|channel|group|conversation|room|dm):/i, "").trim();
 }

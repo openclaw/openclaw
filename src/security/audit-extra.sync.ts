@@ -165,7 +165,6 @@ function looksLikeNodeCommandPattern(value: string): boolean {
 }
 
 function suggestKnownNodeCommands(needle: string, known: Set<string>): string[] {
-  // Fast path: prefix-ish suggestions.
   const prefix = needle.includes(".") ? needle.split(".").slice(0, 2).join(".") : needle;
   const prefixHits = Array.from(known)
     .filter((cmd) => cmd.startsWith(prefix))
@@ -174,7 +173,6 @@ function suggestKnownNodeCommands(needle: string, known: Set<string>): string[] 
     return prefixHits;
   }
 
-  // Fuzzy: Levenshtein over a small-ish known set.
   const ranked = Array.from(known)
     .map((cmd) => ({ cmd, d: levenshteinDistance(needle, cmd) }))
     .toSorted((a, b) => a.d - b.d || a.cmd.localeCompare(b.cmd));

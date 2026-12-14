@@ -26,7 +26,6 @@ const createProvider = () =>
     validateSchema: true,
     duplicateIds: "reject",
   });
-/** Keep each dependency-owned Ajv namespace for that engine's module lifetime. */
 export const compileLobsterSchema: LobsterSchemaCompiler = (schema, options) => {
   let provider = options.addUsedSchema ? providers.get(options.scope) : undefined;
   if (!provider) {

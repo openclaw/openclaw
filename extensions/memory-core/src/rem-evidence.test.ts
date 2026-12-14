@@ -1,14 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterAll, describe, expect, it } from "vitest";
 import { previewGroundedRemMarkdown } from "./rem-evidence.js";
-import { createMemoryCoreTestHarness } from "./test-helpers.js";
 
-const harness = createMemoryCoreTestHarness();
+const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 
 describe("grounded REM evidence", () => {
   it("retains every reflection source while bounding displayed citations", async () => {
-    const workspaceDir = await harness.createTempWorkspace("rem-reflection-origins-");
+    const workspaceDir = tempDirs.make("rem-reflection-origins-");
     const inputPath = path.join(workspaceDir, "memory", "2026-02-01.md");
     await fs.mkdir(path.dirname(inputPath));
     await fs.writeFile(
