@@ -334,6 +334,12 @@ export function planRemember(
     let retained: LoadedRecord | null | undefined;
     const partialDate = isOccurrencePeriod(item.occurred_at);
     const excerpt = item.excerpt ?? input.excerpt;
+    const ambiguousOccurrence =
+      !datedImport &&
+      submitted?.occurred_at != null &&
+      item.kind === "event" &&
+      excerpt !== undefined &&
+      excerpt.split(item.text, 3).length > 2;
     let current: LoadedRecord | undefined;
     let otherAttribution: LoadedRecord | undefined;
     const submittedDigest =
@@ -347,6 +353,9 @@ export function planRemember(
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       const recorded = assertionKey(r.metadata, occurrence);
+      if (ambiguousOccurrence && recorded === undated) {
+        continue;
+      }
       if (
         datedImport &&
         recorded === undated &&

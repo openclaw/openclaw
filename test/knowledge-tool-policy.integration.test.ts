@@ -228,22 +228,28 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   });
 });
 
-it("keeps distinct source events when both proposed dates are unresolved", async () => {
-  const text = "The gallery opened.";
-  const items = ["2025-04-01", "2025-05-01"].map((occurred_at) => ({
-    kind: "event",
-    text,
-    occurred_at,
-  }));
-  const excerpt = items.map((item) => item.occurred_at + ": " + text).join("\n");
-  const { f, file } = await openImport(excerpt);
-  expect(
-    await f.tool(progress, { operation: "save", file, result: { excerpt, items } }),
-  ).toMatchObject({
-    saved: 2,
-    unresolvedDate: true,
-  });
-});
+it.each([false, true])(
+  "keeps distinct source events with unresolved dates (separate saves: %s)",
+  async (separate) => {
+    const text = "The gallery opened.";
+    const items = ["2025-04-01", "2025-05-01"].map((occurred_at) => ({
+      kind: "event",
+      text,
+      occurred_at,
+    }));
+    const excerpt = items.map((item) => item.occurred_at + ": " + text).join("\n");
+    const { f, file } = await openImport(excerpt);
+    for (const batch of separate ? items.map((item) => [item]) : [items]) {
+      expect(
+        await f.tool(progress, { operation: "save", file, result: { excerpt, items: batch } }),
+      ).toMatchObject({
+        saved: batch.length,
+        unresolvedDate: true,
+      });
+    }
+    expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(2);
+  },
+);
 
 it("keeps the date on the exact gallery entry only", async () => {
   const text = "Alice and Bob opened the gallery.";
