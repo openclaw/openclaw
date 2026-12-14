@@ -68,9 +68,13 @@ export function isAgentToolRunPolicyDenied(tool: object): boolean {
   return availabilityBindings.get(tool)?.runPolicyDenied === true;
 }
 
-export function gateAgentToolExecution<T extends AnyAgentTool>(tool: T, message: string): T {
+export function gateAgentToolExecution<T extends AnyAgentTool>(
+  tool: T,
+  message: string,
+  details?: Record<string, unknown>,
+): T {
   const execute: T["execute"] = async () =>
-    markToolExecutionRefused(textResult(message, { gated: true }), {
+    markToolExecutionRefused(textResult(message, { ...details, gated: true }), {
       kind: "gated",
       reason: message,
     });

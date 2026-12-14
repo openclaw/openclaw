@@ -129,7 +129,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         ],
       )
     : params.attempt.toolsAllow;
-  const bundleRuntimeAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
+  const bundleRuntimeAllow = fixedListing ? undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
   const bundleManifestRegistry =
     bundleMetadataSnapshot?.pluginIds === undefined

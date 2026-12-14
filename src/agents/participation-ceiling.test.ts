@@ -5,16 +5,18 @@ import type { SessionPermissionMode } from "../../packages/gateway-protocol/src/
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ExecMode } from "../infra/exec-approvals-core.js";
-import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   prepareSystemAgentRunAdmission,
   readAdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
+import { resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { projectConversationToolNames } from "./conversation-tool-policy-pipeline.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
+import { gateEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import {
   createEmbeddedRunPermissionChanges,
   withAuthorizedPermissionChange,
@@ -23,8 +25,12 @@ import { resolveExecDefaults } from "./exec-defaults.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
+  createParticipationToolGate,
   DEFAULT_PARTICIPATION_TOOLS,
   filterParticipationTools,
+  formatParticipationAccessNote,
+  gateParticipationTool,
+  isParticipationGatedTool,
   intersectParticipationCeilings,
   resolveParticipationTools,
   type ParticipationCeiling,
@@ -125,15 +131,96 @@ it("enforces admitted-only permission, filesystem and exact-ID tool policy", asy
     const write = createStubTool("write");
     write.execute = vi.fn();
     const catalogRef = createToolSearchCatalogRef();
-    registerHeadlessToolSearchCatalog({ catalogRef, tools: [read, write] });
+    const gate = createParticipationToolGate({ ...ceiling, tools: ["read"] }, getPluginToolMeta);
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: [read, write].map((tool) => gate(tool) ?? tool),
+    });
     const writeId = catalogRef.current!.entries.find((entry) => entry.name === "write")!.id;
     const runtime = new ToolSearchRuntime({ catalogRef, ...options }, resolveToolSearchConfig());
-    expect(runtime.all().map((entry) => entry.name)).toEqual(["read"]);
-    await expect(runtime.callExactId(writeId, {})).rejects.toThrow();
+    expect(runtime.all().map((entry) => entry.name)).toEqual(["read", "write"]);
+    const refused = await runtime.callExactId(writeId, {});
+    expect(JSON.stringify(refused)).toContain("requestable");
     expect(write.execute).not.toHaveBeenCalled();
   } finally {
     admission.close();
   }
+});
+
+it("refuses a gated participant call before preparation, naming whether it is grantable", async () => {
+  const prepare = vi.fn();
+  const execute = vi.fn();
+  const browser = { ...createStubTool("browser"), prepareArguments: prepare, execute };
+  const gate = createParticipationToolGate(ceiling, () => undefined);
+  expect(gate(createStubTool("read"))).toBeUndefined();
+  const gated = gate(browser)!;
+  expect(gated.prepareArguments).toBeUndefined();
+  expect((await gated.execute("call", { url: "https://example.com" })).details).toEqual({
+    gated: true,
+    participation: { status: "requestable", tool: "browser", sessionKey: ceiling.sessionKey },
+  });
+  expect(prepare).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalled();
+  const owner = gate({ ...createStubTool("openclaw"), execute })!;
+  expect((await owner.execute("call", {})).details).toMatchObject({
+    participation: { status: "not_grantable", tool: "openclaw" },
+  });
+  const allowsAll = createParticipationToolGate({ ...ceiling, tools: ["*"] }, () => undefined);
+  expect(allowsAll(createStubTool("browser"))).toBeUndefined();
+  expect(allowsAll(createStubTool("openclaw"))).toBeDefined();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("refuses as requestable only tools that every other turn policy admits", async () => {
+  const [read, browser, write, gateway] = ["read", "browser", "write", "gateway"].map(
+    createStubTool,
+  );
+  const { tools } = resolveTurnToolSurface({
+    turnTools: [read!],
+    sessionTools: [read!, browser!, write!, gateway!],
+    outsideTurnReason: (name) => `${name} is outside the tools this run allows.`,
+    ownerOnlyDenied: new Set(["gateway"]),
+    participation: {
+      toolsBeforeParticipation: [read!, browser!, gateway!],
+      gate: (tool) => gateParticipationTool(tool, ceiling),
+    },
+  });
+  const details = async (name: string) =>
+    (await tools.find((tool) => tool.name === name)!.execute("call", {})).details as Record<
+      string,
+      unknown
+    >;
+  expect(await details("browser")).toMatchObject({ participation: { status: "requestable" } });
+  for (const name of ["write", "gateway"]) {
+    expect(await details(name)).not.toHaveProperty("participation");
+  }
+  const [allowlisted] = gateEmbeddedAttemptToolsAllow(
+    [tools.find((tool) => tool.name === "browser")!],
+    ["read"],
+  );
+  expect(isParticipationGatedTool(allowlisted!)).toBe(false);
+  expect((await allowlisted!.execute("call", {})).details).not.toHaveProperty("participation");
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({
+    catalogRef,
+    tools: tools.filter((tool) => tool.name === "write"),
+  });
+  const runtime = new ToolSearchRuntime(
+    { catalogRef, ...prepareParticipationTestRun(ceiling) },
+    resolveToolSearchConfig(),
+  );
+  expect(JSON.stringify(await runtime.call("write", {}))).not.toContain("requestable");
+});
+
+it("names every retained tool list and the permission in the participant access note", () => {
+  const note = formatParticipationAccessNote({
+    ...ceiling,
+    tools: ["read", "ls"],
+    toolConstraints: [["read"]],
+    permission: "read-only",
+  });
+  expect(note).toContain("[read, ls]; [read]");
+  expect(note).toContain("permission is read-only");
 });
 
 describe("participation permission intersection", () => {
@@ -341,7 +428,7 @@ it.each([
     allowed: ["fixture__read", "knowledge_record"],
   },
 ])(
-  "filters discovery and exact-ID dispatch for $name without forbidden effects",
+  "lists discovery and refuses exact-ID dispatch for $name without forbidden effects",
   async (scenario) => {
     const tools = [
       "read",
@@ -377,20 +464,31 @@ it.each([
       tool.execute = vi.fn(async () => ({ content: [], details: {} }));
     }
     const catalogRef = createToolSearchCatalogRef();
-    registerHeadlessToolSearchCatalog({ catalogRef, tools });
+    const gate = createParticipationToolGate(
+      { ...ceiling, tools: scenario.tools },
+      getPluginToolMeta,
+    );
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: tools.map((tool) => gate(tool) ?? tool),
+    });
     const runtime = new ToolSearchRuntime(
       { catalogRef, ...prepareParticipationTestRun({ ...ceiling, tools: scenario.tools }) },
       resolveToolSearchConfig(),
     );
-    expect(runtime.all().map((entry) => entry.name)).toEqual(scenario.allowed);
-    expect(await runtime.search("message")).toEqual([]);
+    expect(runtime.all().map((entry) => entry.name)).toEqual(
+      expect.arrayContaining(tools.map((tool) => tool.name)),
+    );
+    expect((await runtime.search("message")).map((entry) => entry.name)).toContain("message");
     for (const entry of catalogRef.current!.entries) {
       if (scenario.allowed.includes(entry.name)) {
         await runtime.call(entry.name, {});
         await runtime.callExactId(entry.id, {});
       } else {
-        await expect(runtime.describe(entry.id)).rejects.toThrow();
-        await expect(runtime.callExactId(entry.id, {})).rejects.toThrow();
+        await runtime.describe(entry.id);
+        expect(JSON.stringify(await runtime.callExactId(entry.id, {}))).toContain(
+          entry.name === "openclaw" ? "not_grantable" : "requestable",
+        );
       }
     }
     for (const tool of tools) {
