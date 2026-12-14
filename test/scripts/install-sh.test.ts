@@ -3622,7 +3622,7 @@ CLI
       rm prepared "$prefix/releases/.trial"
       cp service-env.json matching-profile.json
       node -e 'const env=require("./service-env.json"); delete env.OPENCLAW_PROFILE; require("fs").writeFileSync("service-env.json",JSON.stringify(env))'
-      node -e 'const s=require("./status.json");s.service.runtime.status="unknown";require("fs").writeFileSync("unknown.json",JSON.stringify(s))'
+      node -e 'const s=require("./status.json");s.service.runtime.status="unknown";s.service.layout={entrypoint:s.service.command.programArguments[1]};require("fs").writeFileSync("unknown.json",JSON.stringify(s))'
       mv status.json stopped.json
       cp unknown.json status.json
       if gateway_status_before="$PWD/stopped.json" prepare_stopped_git_gateway node "$PWD/linked" > recheck.log 2>&1; then
