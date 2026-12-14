@@ -361,9 +361,7 @@ async function resolveBundledWebProviders(params: {
     params.kind === "search"
       ? providers.resolvePluginWebSearchProviders
       : providers.resolvePluginWebFetchProviders;
-  const scopedPluginIds =
-    onlyPluginIds ??
-    (params.declaredOwnerPluginIds?.length ? params.declaredOwnerPluginIds : undefined);
+  const scopedPluginIds = onlyPluginIds ?? params.declaredOwnerPluginIds;
   return resolve({
     config: params.sourceConfig,
     env,
@@ -485,21 +483,17 @@ export async function resolveRuntimeWebTools(params: {
       configuredBundledPluginId = await resolveManifestOwner();
       if (!configuredBundledPluginId && hasCustomPluginRisk) {
         const { resolveManifestContractOwnerPluginIds } = await loadRuntimeWebToolsManifest();
-        declaredOwnerPluginIds = resolveManifestContractOwnerPluginIds({
+        const ownerPluginIds = resolveManifestContractOwnerPluginIds({
           contract,
           value: rawProvider,
           config: params.sourceConfig,
           env: { ...process.env, ...params.context.env },
           manifestRecords: params.context.manifestRegistry?.plugins,
         });
+        declaredOwnerPluginIds = ownerPluginIds.length > 0 ? ownerPluginIds : undefined;
       }
     }
     let allProviders = await resolveProviders();
-    if (declaredOwnerPluginIds && !allProviders.some((provider) => provider.id === rawProvider)) {
-      // Disabled, sandboxed-out or failed owners leave auto-detection needing every candidate.
-      declaredOwnerPluginIds = undefined;
-      allProviders = await resolveProviders();
-    }
     if (
       rawProvider &&
       configuredBundledPluginIdHint &&
@@ -514,6 +508,8 @@ export async function resolveRuntimeWebTools(params: {
       !allProviders.some((provider) => provider.id === rawProvider)
     ) {
       configuredBundledPluginId = await resolveManifestOwner();
+      // Unavailable declared owners (disabled, sandboxed out, failed) still need auto-detection.
+      declaredOwnerPluginIds = undefined;
       allProviders = await resolveProviders();
     }
     const hasConfiguredSurface =

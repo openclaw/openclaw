@@ -528,6 +528,7 @@ describe("runtime web tools resolution", () => {
     expect(fallbackSearch).toHaveBeenLastCalledWith(
       expect.not.objectContaining({ onlyPluginIds: expect.anything() }),
     );
+    expect(fallbackSearch).toHaveBeenCalledTimes(2);
   });
 
   it("does not reuse a web credential after its plugin routing config changes", async () => {
