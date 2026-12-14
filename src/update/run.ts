@@ -346,7 +346,11 @@ export async function prepareUpdate(params: {
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
-      if (pin && params.requestedChannel) {
+      if (
+        pin &&
+        params.requestedChannel &&
+        params.requestedChannel !== params.gitPin?.previousChannel
+      ) {
         if (Date.now() >= deadline) {
           return await timedOut();
         }
