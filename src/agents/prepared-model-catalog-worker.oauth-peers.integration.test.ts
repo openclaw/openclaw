@@ -101,6 +101,12 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
   });
   const baseUrl = `http://127.0.0.1:${server.claim.port}/v1`;
   const registration = state.path("full-registration");
+  const descriptorReads = state.path("descriptor-reads");
+  const descriptorAlias = "fixture-descriptor-alias";
+  const freshAlias = "fixture-fresh-alias";
+  const renewAlias = "fixture-renew-alias";
+  const otherProvider = "fixture-unplanned-provider";
+  const otherRegistration = state.path("other-registration");
   const pluginDir = path.join(bundledRoot, PROVIDER_ID);
   fs.mkdirSync(pluginDir);
   writeFixtureFiles(pluginDir, {
@@ -111,29 +117,49 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
     },
     "openclaw.plugin.json": {
       id: PROVIDER_ID,
-      providers: [PROVIDER_ID],
+      providers: [PROVIDER_ID, descriptorAlias, freshAlias, renewAlias],
       providerCatalogEntry: "./discovery.cjs",
       providerEndpoints: [{ endpointClass: "fixture", hosts: ["127.0.0.1"] }],
       modelCatalog: { discovery: { [PROVIDER_ID]: "refreshable" } },
       configSchema: { type: "object", additionalProperties: false },
     },
     "discovery.cjs": `module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, label: "OAuth fixture",
-  hookAliases: ["fixture-hook-alias"],
+  hookAliases: ${JSON.stringify(["fixture-hook-alias", descriptorAlias, freshAlias, renewAlias])},
   auth: [{ id: "oauth", kind: "oauth", label: "OAuth", run: async () => ({ profiles: [] }) }],
-  catalog: { async run(ctx) {
-    const { discoveryApiKey } = ctx.resolveProviderAuth(${JSON.stringify(PROVIDER_ID)});
-    const response = await fetch(${JSON.stringify(baseUrl + "/models")}, {
-      headers: { authorization: "Bearer " + discoveryApiKey }
-    });
-    if (!response.ok) throw new Error("Catalog credential was rejected");
-    return { provider: { api: "openai-completions", baseUrl: ${JSON.stringify(baseUrl)}, models: await response.json() } };
-  } } };`,
+  get catalog() {
+    require("node:fs").appendFileSync(${JSON.stringify(descriptorReads)}, ".");
+    return { async run(ctx) {
+      const { discoveryApiKey } = ctx.resolveProviderAuth(${JSON.stringify(PROVIDER_ID)});
+      const response = await fetch(${JSON.stringify(baseUrl + "/models")}, {
+        headers: { authorization: "Bearer " + discoveryApiKey }
+      });
+      if (!response.ok) throw new Error("Catalog credential was rejected");
+      return { provider: { api: "openai-completions", baseUrl: ${JSON.stringify(baseUrl)}, models: await response.json() } };
+    } };
+  } };`,
     "index.cjs": `module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
   require("node:fs").writeFileSync(${JSON.stringify(registration)}, "registered");
   api.registerProvider({ ...require("./discovery.cjs"), async refreshOAuth(credential) {
     if (credential.refresh !== ${JSON.stringify(original.refresh)}) throw new Error("Unexpected grant");
     return ${JSON.stringify(rotated)};
   } });
+} };`,
+  });
+  const otherDir = path.join(bundledRoot, otherProvider);
+  fs.mkdirSync(otherDir);
+  writeFixtureFiles(otherDir, {
+    "package.json": {
+      name: otherProvider,
+      version: "1.0.0",
+      openclaw: { extensions: ["./index.cjs"] },
+    },
+    "openclaw.plugin.json": {
+      id: otherProvider,
+      providers: [otherProvider],
+      configSchema: { type: "object", additionalProperties: false },
+    },
+    "index.cjs": `module.exports = { id: ${JSON.stringify(otherProvider)}, register() {
+  require("node:fs").writeFileSync(${JSON.stringify(otherRegistration)}, "registered");
 } };`,
   });
   await prepareSharedAuthStoreOwnership(env);
@@ -143,7 +169,10 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
         mode === "replace"
           ? { mode }
           : { mode, providers: { [PROVIDER_ID]: { baseUrl: "   ", models: [] } } },
-      plugins: { allow: [PROVIDER_ID], entries: { [PROVIDER_ID]: { enabled: true } } },
+      plugins: {
+        allow: [PROVIDER_ID, otherProvider],
+        entries: { [PROVIDER_ID]: { enabled: true }, [otherProvider]: { enabled: true } },
+      },
     };
     const task = catalogTask(
       createPreparedModelCatalogWorkerInput({
@@ -192,8 +221,44 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
   expect
     .soft(fs.existsSync(registration), "only a live catalog needing renewal loads the plugin")
     .toBe(false);
-  await discover(task, profileId, Date.now() + 120_000, "rotated-oauth-model");
+  const readCount = () => fs.readFileSync(descriptorReads, "utf8").length;
+  const beforeRegistration = readCount();
+  await discover(
+    { ...task, request: { ...task.request, providerIds: [PROVIDER_ID, descriptorAlias] } },
+    profileId,
+    Date.now() + 120_000,
+    "rotated-oauth-model",
+  );
   expect(loadPersistedAuthProfileStore(agentDir)?.profiles[profileId]).toEqual(rotated);
+
+  const beforeFresh = readCount();
+  await discover(
+    { ...task, request: { ...task.request, providerIds: [PROVIDER_ID, freshAlias] } },
+    profileId,
+    original.expires,
+    "original-oauth-model",
+  );
+  const beforeRenew = readCount();
+  await discover(
+    { ...task, request: { ...task.request, providerIds: [PROVIDER_ID, renewAlias] } },
+    profileId,
+    Date.now() + 120_000,
+    "rotated-oauth-model",
+  );
+  expect(loadPersistedAuthProfileStore(agentDir)?.profiles[profileId]).toEqual(rotated);
+  const staticReads = beforeRenew - beforeFresh;
+  expect(beforeFresh - beforeRegistration, "descriptor-only renewal needs a plan").toBeGreaterThan(
+    staticReads,
+  );
+  expect(readCount() - beforeRenew, "registered renewal does not add a plan").toBe(staticReads);
+
+  expect(fs.existsSync(otherRegistration)).toBe(false);
+  await discover(
+    { ...task, request: { ...task.request, providerIds: [otherProvider] } },
+    keyId,
+    original.expires,
+  );
+  expect(fs.existsSync(otherRegistration)).toBe(true);
   expect(pool.getSnapshot().workersCreated).toBe(1);
 }, 60_000);
 

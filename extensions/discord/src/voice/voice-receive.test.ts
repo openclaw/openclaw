@@ -265,21 +265,40 @@ defineDiscordVoiceTests((h) => {
       channel_id: "1001",
     });
     const manager = h.createFollowManager({}, client, { guilds: { g1: {} } });
+    const following = h.getVoiceFollowing(manager);
+    const reconcileOnNextTick = async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await following["followUsersReconcileTask"];
+    };
 
     try {
       await manager.autoJoin();
+      const rejoined = createDeferred<Awaited<ReturnType<typeof manager.join>>>();
+      const join = manager.join.bind(manager);
+      vi.spyOn(manager, "join").mockImplementationOnce((...args) => {
+        const result = join(...args);
+        void result.then(rejoined.resolve, rejoined.reject);
+        return result;
+      });
       await h.emitWorkerReceiveFailure(manager);
-      await vi.waitFor(() => expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2));
+      expect(await rejoined.promise).toMatchObject({ ok: true });
+      expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2);
+      h.expectConnectedStatus(manager, "1001");
+
+      const leave = vi.spyOn(manager, "leave");
       await h.emitWorkerReceiveFailure(manager);
+      expect(leave).toHaveBeenCalledOnce();
+      await expect(leave.mock.results[0]?.value).resolves.toMatchObject({ ok: true });
       expect(manager.status()).toEqual([]);
 
-      await vi.advanceTimersByTimeAsync(10_000);
+      await reconcileOnNextTick();
 
       expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2);
-      const followedUsers = h.getVoiceFollowing(manager).followedUserChannels;
+      const followedUsers = following.followedUserChannels;
       expect(followedUsers.get("g1:u-owner")?.channelId).toBe("1001");
 
-      await vi.advanceTimersByTimeAsync(20_000);
+      await reconcileOnNextTick();
+      await reconcileOnNextTick();
 
       expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(3);
       h.expectConnectedStatus(manager, "1001");

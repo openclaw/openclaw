@@ -48,7 +48,10 @@ import {
   preparedProviderCatalogSource,
   prepareRetainedProviderCatalog,
 } from "./prepared-model-runtime.catalog-source.js";
-import { customContextProviderIds } from "./prepared-model-runtime.configured.js";
+import {
+  collectPreparedModelRuntimeProviderIds,
+  customContextProviderIds,
+} from "./prepared-model-runtime.configured.js";
 import * as retry from "./prepared-model-runtime.discovery-retry.js";
 import {
   assertPreparedModelRuntimeInputCurrent,
@@ -121,7 +124,13 @@ export function createPersistentModelCatalogAccess(
     attemptKey,
     nativeSource,
     pluginFingerprint,
-  } = prepareRetainedProviderCatalog(params, normalizeProvider, eligibleProviders, seedInventory);
+  } = prepareRetainedProviderCatalog(
+    params,
+    normalizeProvider,
+    eligibleProviders,
+    custom,
+    seedInventory,
+  );
   const currentAuth = { ...initialAuth, oauthRefreshProviders: retainedOAuthRefreshProviders };
   const attempt = createCatalogAttemptReporter(
     params.inventoryOwner,
@@ -247,6 +256,7 @@ export function createPersistentModelCatalogAccess(
   const acquireProviderCatalog = async (
     requestedProviderIds: readonly string[] | undefined,
     refresh: boolean,
+    changedOnly: boolean,
     onFailure: (error: unknown, providers: readonly string[]) => void,
   ): Promise<PreparedModelCatalogCandidate> => {
     const providerIds = requestedProviderIds
@@ -255,12 +265,20 @@ export function createPersistentModelCatalogAccess(
     return limitFullModelCatalogBuild(async () => {
       assertCurrent();
       const providers = providerIds ?? eligibleProviders;
+      let discoveryIds = providerIds;
+      if (changedOnly && refresh && custom.size > 0) {
+        const { input, credentials } = params.agentFacts;
+        const live = collectPreparedModelRuntimeProviderIds(input.config, credentials, true, []);
+        discoveryIds = (providerIds ?? [...new Set([...eligibleProviders, ...live])]).filter(
+          (id) => !custom.has(id),
+        );
+      }
       const {
         modelCatalog: workerCatalog,
         configuredRuntimeModels,
         runtimeModels,
         providerExpiries,
-      } = await worker.loadCatalog(providerIds, (error) => onFailure(error, providers), refresh);
+      } = await worker.loadCatalog(discoveryIds, (error) => onFailure(error, providers), refresh);
       assertCurrent();
       const scope = new Set(
         (
@@ -277,9 +295,9 @@ export function createPersistentModelCatalogAccess(
       }
       const retained = published.inventory;
       const skipped = new Set<string>();
-      if (!refresh && retained) {
+      if ((!refresh || changedOnly) && retained) {
         for (const provider of custom) {
-          if (retained.providers.has(provider) && scope.has(provider)) {
+          if (retained.providers.has(provider) && (!providerIds || scope.has(provider))) {
             skipped.add(provider);
             scope.delete(provider);
           }
@@ -312,6 +330,7 @@ export function createPersistentModelCatalogAccess(
               params.pluginGeneration,
               provider,
               normalizeProvider,
+              custom,
             );
           providerSources.set(provider, source);
           const expiresAt = providerExpiries.get(provider);
@@ -681,6 +700,7 @@ export function createPersistentModelCatalogAccess(
         const candidate = await acquireProviderCatalog(
           demand.providers,
           refreshResponses,
+          options.changedOnly === true,
           failProvider,
         ).catch((error: unknown) => {
           failProvider(error, providers);
