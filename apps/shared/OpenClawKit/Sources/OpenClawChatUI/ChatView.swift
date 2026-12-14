@@ -977,7 +977,7 @@ extension OpenClawChatView {
                 ChatTypingIndicatorBubble(
                     showsAssistantAvatar: self.showsAssistantAvatars,
                     status: self.viewModel.runWorkingLabel,
-                    isWriting: streaming == .response && self.viewModel.streamingAssistantRunID == run,
+                    isAnswering: streaming == .response && self.viewModel.streamingAssistantRunID == run,
                     toolLabel: pending?.stepTitle(chatName: name),
                     openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } })
                     .id(self.viewModel.workingIndicatorIdentity)

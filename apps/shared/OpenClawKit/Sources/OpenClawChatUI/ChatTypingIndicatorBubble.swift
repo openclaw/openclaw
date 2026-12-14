@@ -7,7 +7,7 @@ struct ChatTypingIndicatorBubble: View {
     let showsAssistantAvatar: Bool
     #if os(iOS)
     let status: String?
-    var isWriting = false
+    var isAnswering = false
     // Move the existing space below the live list cell inside its control, keeping the ink in place.
     static let inspectionPadding: CGFloat = 10
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -105,7 +105,7 @@ struct ChatTypingIndicatorBubble: View {
     }
 
     private var visibleStatus: String? {
-        self.hold.shown ?? (self.isWriting ? String(localized: "Writing") : nil)
+        self.hold.shown ?? (self.isAnswering ? String(localized: "Working") : nil)
     }
     #else
     private var ordinaryStatus: some View {
