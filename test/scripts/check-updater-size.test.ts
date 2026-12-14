@@ -35,7 +35,7 @@ function createRepo(runLines: number, budget = 6000) {
     output.length = 0;
     return main(["--base", "HEAD", ...args], root);
   };
-  return { git, write, check, output };
+  return { root, git, write, check, output };
 }
 
 it("allows the updater to reach the hard maximum and fails one line past it", () => {
@@ -101,7 +101,24 @@ it("reports renames inside the owner and flags logic moved out of it", () => {
   expect(output).toContain("  src/update/store.ts -> src/infra/state-store.ts +0 -0");
   expect(output).toContain("overall production source delta +0");
   expect(output).toContain(
-    "200 lines removed from src/update reappear elsewhere in production source; confirm the logic did not move to an uncounted module",
+    "src/update changed by -200 while other production source changed by +200; confirm updater logic did not move to an uncounted module",
+  );
+});
+
+it("reports independent deltas and ignores unrelated untracked entries", () => {
+  const { root, write, check, output } = createRepo(5000);
+  write("src/update/run.ts", lines(4900));
+  write("src/infra/feature.ts", lines(250));
+  fs.mkdirSync(path.join(root, "ui/src"), { recursive: true });
+  fs.symlinkSync(tempDirs.make("openclaw-updater-size-link-"), path.join(root, "ui/src/linked"));
+  fs.symlinkSync(
+    tempDirs.make("openclaw-updater-size-link-"),
+    path.join(root, "src/update/linked"),
+  );
+  expect(check()).toBe(4903);
+  expect(output).toContain("overall production source delta +150");
+  expect(output).toContain(
+    "src/update changed by -100 while other production source changed by +250; confirm updater logic did not move to an uncounted module",
   );
 });
 

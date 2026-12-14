@@ -40,6 +40,14 @@ function countLines(source: string) {
   return source === "" ? 0 : source.split("\n").length - (source.endsWith("\n") ? 1 : 0);
 }
 
+function isRegularFile(root: string, file: string) {
+  try {
+    return fs.lstatSync(path.join(root, file)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function git(root: string, args: string[]) {
   return execFileSync("git", args, { cwd: root, maxBuffer: 256 * 1024 * 1024 }).toString("utf8");
 }
@@ -85,7 +93,10 @@ function listChanges(root: string, base: string, staged: boolean) {
       ...PRODUCTION_ROOTS,
     ])
       .split("\0")
-      .filter(Boolean)) {
+      .filter(
+        (entry) =>
+          (isUpdaterPath(entry) || isProductionSourcePath(entry)) && isRegularFile(root, entry),
+      )) {
       changes.push({
         file,
         added: countLines(fs.readFileSync(path.join(root, file), "utf8")),
@@ -133,7 +144,7 @@ export function main(argv: string[] = process.argv.slice(2), root = process.cwd(
     UPDATER_ROOT,
   ])
     .split("\0")
-    .filter((file) => file && (staged || fs.existsSync(path.join(root, file))));
+    .filter((file) => file && (staged || isRegularFile(root, file)));
   const current = countSnapshot(root, currentFiles, staged ? "" : null);
   const base = countSnapshot(
     root,
@@ -158,9 +169,10 @@ export function main(argv: string[] = process.argv.slice(2), root = process.cwd(
     }
   }
   console.log(`overall production source delta ${signed(overallDelta)}`);
-  if (updaterDelta < 0 && overallDelta > updaterDelta) {
+  const outsideDelta = overallDelta - updaterDelta;
+  if (updaterDelta < 0 && outsideDelta > 0) {
     console.log(
-      `${overallDelta - updaterDelta} lines removed from ${UPDATER_ROOT} reappear elsewhere in production source; confirm the logic did not move to an uncounted module`,
+      `${UPDATER_ROOT} changed by ${updaterDelta} while other production source changed by ${signed(outsideDelta)}; confirm updater logic did not move to an uncounted module`,
     );
   }
   const recommended = Math.ceil((count + BUDGET_STEP) / BUDGET_STEP) * BUDGET_STEP;
