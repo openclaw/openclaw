@@ -204,6 +204,10 @@ describe("Gateway invites (spec section 6.3)", () => {
         code: "invite_used",
       });
       expect((await redeem(claw, invite)).result).toMatchObject({ ok: true });
+      expect(await service.retryInvitePublication(target, () => true)).toMatchObject({
+        ok: false,
+        code: "invite_used",
+      });
       expect(
         await service.submitStatement(
           "tunnel",

@@ -562,10 +562,10 @@ export function createOpenClawIdService(params: {
   };
 
   const registerMemberInvite = async (
+    owner: OpenClawIdAuthority,
     channel: Channel,
     input: InviteRegistration,
   ): Promise<InviteRegistrationResult> => {
-    const owner = await getAuthority();
     const result = await owner.registerInvite(input, channel);
     if (!result.ok) {
       return result;
@@ -610,7 +610,7 @@ export function createOpenClawIdService(params: {
       if (invite.cap.secret_hash !== target.secretHash) {
         return refusal("invite_unknown", "the saved invitation is no longer available");
       }
-      if (invite.status === "consumed") {
+      if (invite.status !== "open") {
         return refusal("invite_used", "the saved invitation has already been used");
       }
       if (invite.cap.expires_at <= Date.now() / 1000) {
@@ -622,10 +622,10 @@ export function createOpenClawIdService(params: {
   };
 
   const retryInvitePublication = async (
+    owner: OpenClawIdAuthority,
     target: InvitePublicationTarget,
     isOwner: () => boolean,
   ): Promise<InvitePublicationResult> => {
-    const owner = await getAuthority();
     if (!isOwner()) {
       return refusal("not_owner", "only an owner device can retry an invitation");
     }
@@ -649,8 +649,8 @@ export function createOpenClawIdService(params: {
       membership: async (key) => (await owner.memberView(key)) ?? (await owner.ownerView(key)),
       prepareOwnerCheck: (key) => owner.prepareOwnerPeerCheck(key),
       submit: async (statement) => applyResult(await owner.submit(statement, "tunnel")),
-      registerInvite: (input) => registerMemberInvite("tunnel", input),
-      retryInvitePublication,
+      registerInvite: (input) => registerMemberInvite(owner, "tunnel", input),
+      retryInvitePublication: (target, isOwner) => retryInvitePublication(owner, target, isOwner),
       seq: async () => (await owner.load())?.authority?.seq ?? 0,
       registerNodeInvite: async (input, isCallerOwner) => {
         const result = await owner.registerNodeInvite(input, "tunnel", isCallerOwner);
@@ -812,13 +812,15 @@ export function createOpenClawIdService(params: {
       return await applyResult(await (await getAuthority()).submit(input, channel));
     },
 
-    retryInvitePublication,
+    async retryInvitePublication(target: InvitePublicationTarget, isOwner: () => boolean) {
+      return await retryInvitePublication(await getAuthority(), target, isOwner);
+    },
 
     async registerInvite(channel: Channel | undefined, input: InviteRegistration) {
       if (!channel) {
         return refusal("not_direct", "invites are registered from an owner device on this claw");
       }
-      return await registerMemberInvite(channel, input);
+      return await registerMemberInvite(await getAuthority(), channel, input);
     },
 
     async registerNodeInvite(
