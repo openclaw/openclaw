@@ -370,8 +370,11 @@ function selectHandoff<T>(input: {
   /** Oldest first; each item a whole unit that never splits a tool call from its results. */
   items: readonly HandoffItem<T>[];
   summary?: HandoffItem<T>;
-  /** The compaction's own rewrite of the history, kept even over the cap. */
-  pinSummary: boolean;
+  /**
+   * The compaction's own rewrite of the history is kept even over the cap while it and the
+   * pointer fit this transcript limit; undefined packs it like any other item.
+   */
+  pinSummaryWithin?: number;
   /** `handoffMaxBytes`. */
   maxBytes: number;
   pointer: HandoffPointer;
@@ -402,7 +405,12 @@ function selectHandoff<T>(input: {
     return true;
   };
   const keepSummary =
-    summary !== undefined && (input.pinSummary ? ((bytes -= summary.bytes), true) : take(summary));
+    summary !== undefined &&
+    // With the pointer it must survive the transcript limit, or it would cut both.
+    (input.pinSummaryWithin !== undefined &&
+    summary.bytes + input.maxBytes - bytes <= input.pinSummaryWithin
+      ? ((bytes -= summary.bytes), true)
+      : take(summary));
   const selected = new Set<number>();
   const pins = [
     items.findIndex((item) => item.role === "user"),
@@ -840,10 +848,7 @@ export function selectSwitchView(params: {
     const selection = selectHandoff({
       items,
       summary,
-      pinSummary:
-        !replacing &&
-        summary !== undefined &&
-        summary.bytes <= (params.transcriptMaxBytes ?? Infinity),
+      pinSummaryWithin: replacing ? undefined : (params.transcriptMaxBytes ?? Infinity),
       maxBytes,
       pointer: { ...pointerFacts, historyTool, elided, previousModel },
     });

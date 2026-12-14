@@ -433,10 +433,13 @@ it("keeps a compaction summary larger than the cap in a switch view", () => {
   const view = viewOf(history, B)!;
   expect(view.omitted).toBeGreaterThan(0);
   expect(view.messages[1]).toBe(summary);
-  // Over the configured transcript limit no request can carry it: recent turns take its place.
+  // A summary that fits the configured transcript limit alone, but not with the pointer, would be
+  // cut with it: recent turns take its place.
+  const nearLimit = { ...summary, summary: `SUMMARY ${"s".repeat(19_800)}` };
+  const near = [nearLimit, ...history.slice(1)];
   const limited = selectSwitchView({
-    messages: history,
-    pendingStart: history.length,
+    messages: near,
+    pendingStart: near.length,
     route: B,
     maxBytes: 20_000,
     transcriptMaxBytes: 20_000,
@@ -445,8 +448,8 @@ it("keeps a compaction summary larger than the cap in a switch view", () => {
     pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
     entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
   })!;
-  expect(limited.messages).not.toContain(summary);
-  expect(limited.messages).toContain(history.at(-1));
+  expect(limited.messages).not.toContain(nearLimit);
+  expect(limited.messages).toContain(near.at(-1));
   expect(JSON.stringify(limited.messages[0])).toContain("compaction summary is omitted");
 });
 
