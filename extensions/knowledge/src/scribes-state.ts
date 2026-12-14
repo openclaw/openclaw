@@ -1,4 +1,5 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
+import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
 import {
@@ -76,6 +77,8 @@ export type ScribeJob = {
 };
 
 export type ScribeRun = {
+  report?: ScribeResult;
+  result?: { outcome: string };
   ts: number;
   runAtMs?: number;
   status?: "ok" | "error" | "skipped";
@@ -99,6 +102,8 @@ export type ScribeSnapshot = {
   scribe: ScribeDefinition;
   status: ScribeStatus;
   importRunId?: string;
+  runs?: ScribeRun[];
+  lastRun?: ScribeRun;
   session?: ScribeSession;
   job?: ScribeJob;
   jobs: ScribeJob[];
@@ -145,7 +150,7 @@ function messageText(message: unknown): string {
 const STATUS_LINE =
   /^scribe status\s*:\s*(on|done|failed|needs[ -]attention)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
 
-export function statusFromText(text: string): ScribeResult | undefined {
+function statusFromText(text: string): ScribeResult | undefined {
   for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
     const match = STATUS_LINE.exec(
       line
@@ -164,28 +169,56 @@ export function statusFromText(text: string): ScribeResult | undefined {
 
 function parseScribeResult(
   messages: readonly unknown[],
-  answers?: (sent: unknown, reply: unknown) => boolean,
+  options: {
+    answers?: (sent: unknown, reply: unknown) => boolean;
+    run?: { start: number; end: number; sharedJobId?: string };
+  } = {},
 ) {
+  const { answers, run } = options;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    const result =
-      isRecord(message) && message.role === "assistant"
-        ? statusFromText(messageText(message))
-        : undefined;
-    if (result) {
+    if (!isRecord(message) || message.role !== "assistant") {
+      continue;
+    }
+    const until = messageTime(message);
+    if (run && until !== undefined && (until < run.start || until > run.end)) {
+      continue;
+    }
+    const result = statusFromText(messageText(message));
+    const source = message.openclawAutomation;
+    if (run?.sharedJobId) {
+      if (
+        !isRecord(source) ||
+        source.kind !== "cron" ||
+        source.jobId !== run.sharedJobId ||
+        until === undefined
+      ) {
+        continue;
+      }
+      const turn = source.turn;
+      if (
+        isRecord(turn) &&
+        typeof turn.startedAtMs === "number" &&
+        typeof turn.endedAtMs === "number" &&
+        run.start <= turn.startedAtMs &&
+        turn.startedAtMs <= turn.endedAtMs &&
+        turn.endedAtMs <= until
+      ) {
+        return { result, index, since: turn.startedAtMs, until: turn.endedAtMs };
+      }
+    }
+    if (run) {
+      return { result, index, until };
+    }
+    if (result && !source) {
       const prompt = messages[lastSent(messages.slice(0, index))];
       if (!answers || answers(prompt, message)) {
         return { result, index, prompt, reply: message };
       }
     }
   }
-  return { result: undefined, index: -1, prompt: undefined, reply: undefined };
+  return { result: undefined, index: -1 };
 }
-
-const isRunMessage = (sent: unknown) =>
-  /^(?:\[cron:[^\]]*\]\s*)?Scheduled run of the Knowledge scribe/.test(
-    messageText(sent).trimStart(),
-  );
 
 const isUser = (message: unknown) => isRecord(message) && message.role === "user";
 const lastSent = (messages: readonly unknown[]) => messages.findLastIndex(isUser);
@@ -245,15 +278,24 @@ function memoryImportState(
   return { status: deriveStatus({ session, result, setupSent }) };
 }
 
+export const expectsReport = (run: ScribeRun) =>
+  run.status !== "skipped" && !(run.status === "ok" && run.result?.outcome === "no_change");
+
+export const schedulerFailed = (run: ScribeRun) =>
+  run.status === "error" || run.completionStatus === "failed";
+
+export const runFailed = (run: ScribeRun) => schedulerFailed(run) || run.report?.state === "failed";
+
 const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeout"]);
 
 function deriveStatus(input: {
+  latest?: ScribeRun;
   session?: ScribeSession;
   job?: ScribeJob;
   result?: ScribeResult;
   setupSent: boolean;
 }): ScribeStatus {
-  const { session, job, result, setupSent } = input;
+  const { session, job, result, setupSent, latest } = input;
   if (!session || session.archived) {
     return job ? "missing" : "available";
   }
@@ -267,7 +309,11 @@ function deriveStatus(input: {
     if (result?.state === "failed") {
       return "failing";
     }
-    if ((job.state.consecutiveErrors ?? 0) > 0 || job.state.lastRunStatus === "error") {
+    if (
+      latest
+        ? schedulerFailed(latest)
+        : (job.state.consecutiveErrors ?? 0) > 0 || job.state.lastRunStatus === "error"
+    ) {
       return "failing";
     }
     return result?.state === "needs-attention" ? "attention" : "on";
@@ -481,13 +527,14 @@ function selectMemoryReport(
       ? lastRun
       : undefined);
   let unconfirmed = false;
-  const answer = parseScribeResult(messages, (sent, reply) => {
+  const answers = (sent: unknown, reply: unknown) => {
     const belongs =
       reportOwner(reply)?.startsWith(key) ??
       (sent === undefined ? canReadOlder : isPrompt(sent, messageTime(reply)));
     unconfirmed ||= belongs === undefined;
     return belongs === true;
-  });
+  };
+  const answer = parseScribeResult(messages, { answers });
   const { index, result } = answer;
   if (!result) {
     return {
@@ -540,31 +587,6 @@ function selectMemoryReport(
 const messageTime = (message: unknown) =>
   isRecord(message) && typeof message.timestamp === "number" ? message.timestamp : undefined;
 
-async function latestRunResult(
-  host: ScribeReader,
-  job: ScribeJob,
-  conversationKey: string,
-  agentId: string,
-) {
-  if (job.sessionTarget !== SCRIBE_SESSION_TARGET || !job.state.lastRunAtMs) {
-    return undefined;
-  }
-  const [run] = await loadRuns(host, job, agentId, 1).catch(() => []);
-  if (!run?.runId || !run.sessionKey || run.sessionKey === conversationKey) {
-    return undefined;
-  }
-  const at = run.runAtMs ?? run.ts;
-  const summarized = run.summary ? statusFromText(run.summary) : undefined;
-  if (summarized) {
-    return { result: summarized, at, run };
-  }
-  const history = await host
-    .request<{ messages?: unknown[] }>("cron.history", { id: job.id, runId: run.runId, limit: 20 })
-    .catch(() => undefined);
-  const { result } = parseScribeResult(history?.messages ?? []);
-  return result && { result, at, run };
-}
-
 async function findSavedRecords(
   feature: Page["feature"],
   sessionKey: string | undefined,
@@ -598,11 +620,12 @@ async function findSavedRecords(
 export async function loadScribes(
   host: ScribeReader,
   agentId: string,
-  view?: Pick<Page, "s" | "feature">,
+  target?: Pick<Page, "s" | "feature"> | "count",
   previous?: readonly ScribeSnapshot[],
   supplied: readonly ScribeDefinition[] = [],
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
+  const view = target === "count" ? undefined : target;
   const scribes = [...SCRIBES, ...supplied];
   return Promise.all(
     [...scribes, ...unavailableScribes(jobs, scribes)].map(async (scribe) => {
@@ -612,44 +635,74 @@ export async function loadScribes(
         return unchanged;
       }
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
-      const chat = session ? await readHistory(host, session, agentId) : undefined;
+      const detail = view?.s.scribe === scribe.id;
+      const needsOutcome = target !== "count" && (!view?.s.scribe || detail);
+      const chat =
+        session && (!job || needsOutcome) ? await readHistory(host, session, agentId) : undefined;
       const messages = chat?.messages ?? [];
-      const feature =
-        view && (!view.s.scribe || view.s.scribe === scribe.id) ? view.feature : undefined;
+      const feature = needsOutcome ? view?.feature : undefined;
       const imported =
         scribe.id === "memory" && session && !session.archived && !job
           ? await memoryReport(host, session, agentId, chat ?? {}, Boolean(feature))
           : undefined;
-      const latest = imported ?? parseScribeResult(messages);
+      const answer = imported ?? parseScribeResult(messages);
       const sentIndex = lastSent(messages);
-      let current = latest.index > sentIndex ? latest.result : undefined;
-      const answer = job ? parseScribeResult(messages, isRunMessage) : latest;
-      let result = answer.result;
-      const run =
-        job && session ? await latestRunResult(host, job, session.key, agentId) : undefined;
-      if (run) {
-        result = run.result;
-        const sentAt = messageTime(messages[sentIndex]);
-        if (sentAt === undefined || run.at > sentAt) {
-          current = run.result;
-        }
+      let current = answer.index > sentIndex ? answer.result : undefined;
+      const settledAt = needsOutcome ? job?.state.lastRunAtMs : undefined;
+      const loaded =
+        job && (detail || (session && settledAt !== undefined))
+          ? await loadRuns(host, job, agentId, detail, session, messages).catch(() => undefined)
+          : undefined;
+      const { latest, runs } = loaded ?? {};
+      const skipped = (latest?.status ?? job?.state.lastRunStatus) === "skipped";
+      const duration = job?.state.lastDurationMs;
+      const fallback =
+        job && !latest && !skipped && settledAt !== undefined && duration !== undefined
+          ? parseScribeResult(messages, {
+              run: { start: settledAt, end: settledAt + duration, sharedJobId: job.id },
+            })
+          : undefined;
+      const result = job ? (latest?.report ?? fallback?.result) : answer.result;
+      const turn = loaded?.latestTurn ?? fallback;
+      const dedicated = isCronRunSessionKey(latest?.sessionKey);
+      if (settledAt !== undefined) {
+        const replyAt = messageTime(answer.reply);
+        const manualAt = replyAt ?? messageTime(answer.prompt);
+        const outcomeAt =
+          turn?.until ??
+          (replyAt === undefined && dedicated
+            ? settledAt
+            : (latest?.ts ?? settledAt + (duration ?? 0)));
+        const superseded =
+          manualAt === undefined
+            ? Boolean(skipped || latest || fallback?.result)
+            : manualAt <= outcomeAt;
+        current = superseded ? result : answer.result;
       }
       const snapshot: ScribeSnapshot = {
         scribe,
         ...(imported?.state ?? {
-          status: deriveStatus({ session, job, result: current, setupSent: sentIndex >= 0 }),
+          status: deriveStatus({
+            latest,
+            session,
+            job,
+            result: current,
+            setupSent: sentIndex >= 0,
+          }),
         }),
+        runs,
+        lastRun: latest,
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (feature && verifiesSaves(result)) {
-        const history = run?.run;
+        const bounds = dedicated ? { since: latest?.runAtMs, until: latest?.ts } : turn;
         snapshot.savedRecords = await findSavedRecords(
           feature,
-          history ? history.sessionKey : session?.key,
-          history ? history.sessionId : session?.sessionId,
-          history ? history.runAtMs : messageTime(answer.prompt),
-          history ? history.ts : messageTime(answer.reply),
+          latest ? latest.sessionKey : session?.key,
+          latest ? latest.sessionId : session?.sessionId,
+          job ? bounds?.since : messageTime(answer.prompt),
+          job ? bounds?.until : messageTime(answer.reply),
         );
       }
       if (job?.payload?.message !== undefined && !scribe.unavailable) {
@@ -677,16 +730,79 @@ export async function loadScribes(
   );
 }
 
-export async function loadRuns(host: ScribeReader, job: ScribeJob, agentId: string, limit = 10) {
+async function loadRuns(
+  host: ScribeReader,
+  job: ScribeJob,
+  agentId: string,
+  detail: boolean,
+  session: ScribeSession | undefined,
+  messages: readonly unknown[],
+) {
   const result = await host.request<{ entries?: ScribeRun[] }>("cron.runs", {
     agentId,
     scope: "job",
     id: job.id,
-    limit,
+    limit: 10,
     sortDir: "desc",
     view: "summary",
   });
-  return result?.entries ?? [];
+  const runs = result?.entries ?? [];
+  const at = job.state.lastRunAtMs;
+  const latest = at === undefined ? undefined : runs.find((run) => run.runAtMs === at);
+  if (latest && !latest.status) {
+    latest.status =
+      job.state.lastRunStatus ?? ((job.state.consecutiveErrors ?? 0) > 0 ? "error" : undefined);
+  }
+  let latestTurn: ReturnType<typeof parseScribeResult> | undefined;
+  await Promise.all(
+    (detail ? runs : latest ? [latest] : []).map(async (run) => {
+      if (!expectsReport(run)) {
+        return;
+      }
+      run.report = statusFromText(run.summary ?? "");
+      if (!run.sessionKey || run.runAtMs === undefined) {
+        return;
+      }
+      const execution = {
+        start: run.runAtMs,
+        end: run.ts,
+        sharedJobId: isCronRunSessionKey(run.sessionKey) ? undefined : job.id,
+      };
+      let turn =
+        run.sessionKey === session?.key
+          ? parseScribeResult(messages, { run: execution })
+          : undefined;
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      while (!turn || turn.index < 0) {
+        const page = await host
+          .request<{ messages?: unknown[]; nextCursor?: string }>("cron.history", {
+            id: job.id,
+            runId: run.runId,
+            runAtMs: run.runAtMs,
+            limit: 100,
+            ...(cursor && { cursor }),
+          })
+          .catch(() => undefined);
+        const retained = page?.messages ?? [];
+        turn = parseScribeResult(retained, { run: execution });
+        cursor = page?.nextCursor;
+        if (
+          !cursor ||
+          seen.has(cursor) ||
+          (messageTime(retained[0]) ?? Infinity) < execution.start
+        ) {
+          break;
+        }
+        seen.add(cursor);
+      }
+      run.report = turn.result ?? run.report;
+      if (run === latest) {
+        latestTurn = turn;
+      }
+    }),
+  );
+  return { runs, latest, latestTurn };
 }
 
 async function conversationCount(host: ScribeReader, agentId: string, archived: boolean) {

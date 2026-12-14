@@ -14,7 +14,7 @@ import {
   setupIdempotencyKey,
   setupPrompt,
 } from "./scribes-catalog.js";
-import { detectSources, loadScribes, statusFromText, type ScribeJob } from "./scribes-state.js";
+import { detectSources, loadScribes, type ScribeJob } from "./scribes-state.js";
 
 const job = (overrides: Partial<ScribeJob> = {}): ScribeJob => ({
   id: "job-review",
@@ -415,8 +415,10 @@ describe("scribes catalog", () => {
       ),
     ).toEqual({ state: "custom" });
   });
+});
 
-  it("reads a status line tolerantly", () => {
+describe("scribes state", () => {
+  it("reads a status line tolerantly", async () => {
     const cases: [string, string?, string?][] = [
       ["Filed.\nScribe status: on — 9 filed, 2 left", "on", "9 filed, 2 left"],
       [
@@ -434,12 +436,11 @@ describe("scribes catalog", () => {
       ["All done."],
     ];
     for (const [text, state, summary] of cases) {
-      expect(statusFromText(text), text).toEqual(state ? { state, summary } : undefined);
+      const snapshot = await conversationsScribe({ session, messages: [assistant(text)] });
+      expect(snapshot.result, text).toEqual(state ? { state, summary } : undefined);
     }
   });
-});
 
-describe("scribes state", () => {
   const label = "Scribe · Learn from conversations";
   type Conversation = { key: string; displayName: string; archived?: boolean; status?: string };
   async function conversationsScribe(world: {
@@ -621,18 +622,23 @@ describe("scribes state", () => {
   });
 
   it("reads a fresh-session job's status from its latest run unless a later turn answered", async () => {
+    const replies = [
+      { ...assistant("Scribe status: failed — store is read-only"), timestamp: 1_200 },
+    ];
     const load = (messages: unknown[]) =>
       conversationsScribe({
         session: { key: "s-owner", displayName: label },
         listed: null,
-        jobs: [job({ sessionTarget: "current", sessionKey: "s-owner" })],
+        jobs: [
+          job({ sessionTarget: "current", sessionKey: "s-owner", state: { lastRunAtMs: 1_000 } }),
+        ],
         messages,
         run: {
           ts: 2_000,
           runAtMs: 1_000,
           runId: "r1",
-          sessionKey: "s-run",
-          messages: [assistant("Scribe status: failed — store is read-only")],
+          sessionKey: "agent:main:cron:job-review:run:r1",
+          messages: replies,
         },
       });
     const setup = { ...user("Set up"), timestamp: 500 };
@@ -643,8 +649,12 @@ describe("scribes state", () => {
       "store is read-only",
     ]);
     const repair = { ...user("Repair the Knowledge scribe"), timestamp: 1_500 };
+    expect((await load([repair])).status).toBe("failing");
     const repaired = await load([repair, assistant("Scribe status: on — repaired")]);
     expect([repaired.status, repaired.result?.summary]).toEqual(["on", "store is read-only"]);
+    expect((await load([repair, { ...result("on"), timestamp: 1_600 }])).status).toBe("on");
+    replies.push({ ...assistant("Checked."), timestamp: 1_800 });
+    expect((await load([setup])).result).toBeUndefined();
   });
 
   it("detects conversation counts and MEMORY.md, omitting what it cannot read", async () => {

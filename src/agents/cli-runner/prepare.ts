@@ -1464,6 +1464,16 @@ async function prepareCliRunContextWithinReadFence(
       ? await loadCliSessionPromptContext({
           ...params,
           allowRawTranscriptReseed,
+          // Claude only; a context engine owns its own selection.
+          switchRoute:
+            isClaudeCli &&
+            (params.contextEngineLogicalTurnLease?.engine.info.id ??
+              runConfig.plugins?.slots?.contextEngine ??
+              "legacy") === "legacy"
+              ? `${params.provider}/${modelId}`
+              : undefined,
+          contextTokens: contextWindowInfo.tokens,
+          config: runConfig,
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
@@ -1683,8 +1693,12 @@ async function prepareCliRunContextWithinReadFence(
         fallbackReason: params.modelRoutingProvenance?.fallbackReason,
       });
     }
+    const contextHandoff = shouldPrepareOpenClawHistoryPrompt
+      ? sessionPromptContext?.contextHandoff
+      : undefined;
     const prepared: PreparedCliRunContext = {
       params: preparedParams,
+      ...(contextHandoff && { contextHandoff }),
       memoryScribe,
       bindQuestionAnswerAuthority,
       sessionEventSourcePolicy,
