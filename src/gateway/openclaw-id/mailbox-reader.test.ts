@@ -200,7 +200,7 @@ describe("mailbox reader callbacks", () => {
       const intended = await mail("invited");
       const sink = createMailboxSink(claw.authority, claw.clawId);
       const ids = other.from.email ? [other.message_id] : [];
-      const later = [intended];
+      const later: MailboxMessage[] = [intended];
       if (restart) {
         const second = await ownerInvite(claw, { email: "second@example.test", expiresIn: 10 });
         await claw.authority.registerInvite(
