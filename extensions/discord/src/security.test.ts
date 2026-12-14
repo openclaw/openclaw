@@ -4,7 +4,7 @@ import { resolveDiscordAccount } from "./accounts.js";
 import { discordSecurityAdapter } from "./security.js";
 
 describe("discordSecurityAdapter.resolveDmPolicy", () => {
-  it("normalizes numeric pk entries and classifies snowflake and tag entries", () => {
+  it("classifies snowflake entries verified and tag entries mutable", () => {
     const cfg = { channels: { discord: { token: "test-token" } } } as OpenClawConfig;
     const account = resolveDiscordAccount({ cfg, accountId: "default" });
     const policy = discordSecurityAdapter.resolveDmPolicy?.({
@@ -16,8 +16,6 @@ describe("discordSecurityAdapter.resolveDmPolicy", () => {
     expect(policy?.classifyEntryAuthentication?.("123456789012345678")).toBe("verified");
     expect(policy?.classifyEntryAuthentication?.("alice#0001")).toBe("mutable");
     expect(policy?.classifyEntryAuthentication?.("alice")).toBe("mutable");
-    expect(policy?.normalizeEntry?.("pk:123456789012345678")).toBe("123456789012345678");
-    expect(policy?.normalizeEntry?.("pk: 123456789012345678")).toBe("123456789012345678");
   });
 });
 

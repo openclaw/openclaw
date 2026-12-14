@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { DmScope } from "../config/types.base.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { collectChannelSecurityFindingsCore } from "./audit-channel.js";
 import { runSecurityAuditCore } from "./audit.js";
@@ -24,8 +23,7 @@ type Accounts = Record<string, { policy?: string; allowFrom: Array<string | numb
 function createDmPlugin(
   accounts: Accounts = { default: { policy: "allowlist", allowFrom: ["user-a", "user-b"] } },
   dmRouting?: NonNullable<ChannelPlugin["security"]>["dmRouting"],
-  id: "telegram" | "whatsapp" | "discord" = "whatsapp",
-  withEntryAuthentication = false,
+  id: "telegram" | "whatsapp" = "whatsapp",
 ) {
   const accountIds = Object.keys(accounts);
   const security: NonNullable<ChannelPlugin["security"]> = {
@@ -39,18 +37,6 @@ function createDmPlugin(
             policyPath: `channels.${id}.accounts.${resolvedAccountId}.dmPolicy`,
             allowFromPath: `channels.${id}.accounts.${resolvedAccountId}.`,
             approveHint: `approve ${resolvedAccountId}`,
-            ...(withEntryAuthentication
-              ? {
-                  classifyEntryAuthentication: (raw: string) => {
-                    const authentication = /^\d+$/.test(raw) ? "verified" : "mutable";
-                    return ["*", "chat:*", "pk:"].includes(raw) ? undefined : authentication;
-                  },
-                  normalizeEntry: (raw: string) => {
-                    const entry = raw.trim();
-                    return entry === "*" ? "" : entry.replace(/^chat:/, "");
-                  },
-                }
-              : {}),
           }
         : null;
     },
@@ -60,15 +46,14 @@ function createDmPlugin(
   return {
     ...createChannelTestPluginBase({
       id,
-      label: { telegram: "Telegram", whatsapp: "WhatsApp", discord: "Discord" }[id],
+      label: id === "telegram" ? "Telegram" : "WhatsApp",
       config: {
         listAccountIds: () => accountIds,
         defaultAccountId: () => accountIds[0] ?? "default",
-        inspectAccount: (cfg, accountId) => ({
+        inspectAccount: (_cfg, accountId) => ({
           accountId: accountId ?? "default",
           enabled: true,
           configured: true,
-          ...(withEntryAuthentication ? { config: cfg.channels?.[id] } : {}),
         }),
       },
     }),
@@ -265,151 +250,5 @@ describe("security audit channel dm policy", () => {
       "channels.whatsapp.dm.wildcard_routing_unverified.default",
     );
     expect(finding?.detail).toContain("resolveDmRoute returned no unknown-principal policy");
-  });
-});
-
-describe("security audit DM access groups", () => {
-  const owners = "accessGroup:owners";
-  const ghost = "accessGroup:ghost";
-  const audience = { type: "discord.channelAudience", guildId: "guild", channelId: "channel" };
-  const id1 = "111";
-  const id2 = "222";
-  const senders = (members: Record<string, unknown[]>) => ({ type: "message.senders", members });
-
-  it.each<{
-    name: string;
-    members?: unknown[];
-    accessGroups?: unknown;
-    allowFrom?: Array<string | number>;
-    names?: boolean;
-    classify?: boolean;
-    open?: boolean;
-    locked?: boolean;
-    collisions?: number;
-    inert?: boolean;
-    preview?: boolean;
-  }>([
-    { name: "numeric members", members: [id1, id2], collisions: 1 },
-    { name: "mutable members with matching off", members: ["alice", "bob"], locked: true },
-    {
-      name: "mutable members with name matching enabled",
-      members: ["alice", "bob"],
-      names: true,
-      collisions: 1,
-      preview: true,
-    },
-    { name: "direct mutable entries", allowFrom: ["alice", "bob"], collisions: 1, inert: true },
-    { name: "prefixed wildcard", members: ["chat:*", id1] },
-    { name: "bare wildcard", members: ["*"], collisions: 1 },
-    { name: "literal wildcard and missing group", allowFrom: ["*", ghost], collisions: 1 },
-    { name: "literal wildcard", allowFrom: ["*"], collisions: 1 },
-    {
-      name: "open DMs with a wildcard group and a missing or null group",
-      members: ["*"],
-      allowFrom: [owners, ghost],
-      open: true,
-      collisions: 1,
-    },
-    { name: "missing group", allowFrom: [ghost], locked: true },
-    { name: "prototype key", members: [id1], allowFrom: ["accessGroup:toString"], locked: true },
-    ...[id1, ghost].map((entry) => ({
-      name: `dynamic group with ${entry}`,
-      accessGroups: { aud: audience },
-      allowFrom: ["accessGroup:aud", entry],
-      collisions: 1,
-    })),
-    {
-      name: "shared and channel members",
-      accessGroups: { owners: senders({ "*": [id1], discord: [id2] }) },
-      collisions: 1,
-    },
-    { name: "duplicate group and direct ID", members: [id1], allowFrom: [owners, id1] },
-    { name: "other channel", accessGroups: { owners: senders({ telegram: [id1] }) }, locked: true },
-    { name: "wildcard and missing", members: ["*"], allowFrom: [owners, ghost], collisions: 1 },
-    { name: "unclassified Discord member", members: ["pk:"], locked: true },
-    { name: "unclassified members", members: ["user-a", "user-b"], classify: false, collisions: 1 },
-    {
-      name: "wildcard padded with spaces",
-      accessGroups: { team1: senders({ discord: [" * "] }) },
-      allowFrom: ["accessGroup:team1", id1],
-      collisions: 1,
-    },
-    { name: "normalized wildcard padded with a space", members: ["chat: *", id1], names: true },
-    { name: "malformed member", members: [{ toString: 1 }] },
-    {
-      name: "array of groups",
-      accessGroups: [senders({ discord: [id2] })],
-      allowFrom: ["accessGroup:0", id1],
-      collisions: 1,
-    },
-    { name: "null groups", accessGroups: null, locked: true },
-    { name: "number in a member list", members: [111, id2], collisions: 1 },
-  ])("audits $name", async (scenario) => {
-    const { members, allowFrom = [owners], names = false, classify = true, open } = scenario;
-    const { accessGroups = members && { owners: senders({ discord: members }) } } = scenario;
-    const cfg: OpenClawConfig = {
-      channels: { discord: { dangerouslyAllowNameMatching: names } },
-      session: { dmScope: "main" },
-    };
-    Object.assign(cfg, accessGroups === undefined ? {} : { accessGroups });
-    const plugin = createDmPlugin(
-      { default: { policy: open ? "open" : "allowlist", allowFrom } },
-      undefined,
-      "discord",
-      classify,
-    );
-    const findings = await collectChannelSecurityFindingsCore({ cfg, plugins: [plugin] });
-    const prefix = "channels.discord";
-    expect(getFinding(findings, `${prefix}.dm.locked`)?.severity).toBe(
-      scenario.locked ? "info" : undefined,
-    );
-    expect(collisionFindings(findings)).toHaveLength(scenario.collisions ?? 0);
-    if (open) {
-      const checkId = `${prefix}.dm.open_invalid`;
-      expect(getFinding(findings, checkId)).toBeUndefined();
-      Object.assign(cfg, { accessGroups: { ...cfg.accessGroups, ghost: null } });
-      const fallback = await collectChannelSecurityFindingsCore({ cfg, plugins: [plugin] });
-      expect(getFinding(fallback, checkId)?.severity).toBe("warn");
-    }
-    if (scenario.preview) {
-      expect(
-        getFinding(findings, `${prefix}.allowFrom.dangerous_name_matching_enabled`)?.detail,
-      ).toContain("0 of 1");
-    }
-    if (scenario.inert) {
-      expect(getFinding(findings, `${prefix}.allowFrom.mutable_entries_inert`)?.detail).toContain(
-        "2 of 2",
-      );
-    }
-  });
-});
-
-describe("security audit Telegram DM access groups", () => {
-  it.each([
-    { name: "non-numeric members", members: ["alice", "@bob", "-100123"], locked: "info" },
-    { name: "mixed members", members: ["111", "tg:alice"], locked: undefined },
-    { name: "blank members", members: [" ", "\t"], locked: undefined },
-  ])("audits $name", async ({ members, locked }) => {
-    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-      pluginId: "telegram",
-      artifactBasename: "api.js",
-    });
-    const findings = await collectChannelSecurityFindingsCore({
-      cfg: {
-        session: { dmScope: "main" },
-        accessGroups: { owners: { type: "message.senders", members: { telegram: members } } },
-        channels: {
-          telegram: {
-            enabled: true,
-            botToken: "123456:TEST-TOKEN",
-            dmPolicy: "allowlist",
-            allowFrom: ["accessGroup:owners"],
-          },
-        },
-      },
-      plugins: [telegramPlugin],
-    });
-    expect(getFinding(findings, "channels.telegram.dm.locked")?.severity).toBe(locked);
-    expect(collisionFindings(findings)).toHaveLength(0);
   });
 });

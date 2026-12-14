@@ -25,7 +25,6 @@ const resolveDiscordDmPolicy = createScopedDmSecurityResolver<ResolvedDiscordAcc
   normalizeEntry: (raw) =>
     raw
       .trim()
-      .replace(/^pk:\s*(\d+)$/, "$1")
       .replace(/^(discord|user):/i, "")
       .replace(/^<@!?(\d+)>$/, "$1"),
 });

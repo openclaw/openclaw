@@ -10,7 +10,6 @@ import {
 import { parseAccessGroupAllowFromEntry } from "../channels/allow-from.js";
 import { resolveDmAllowAuditState } from "../channels/message-access/dm-allow-state.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
-import type { ChannelSecurityDmPolicy } from "../channels/plugins/types.core.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { inspectReadOnlyChannelAccount } from "../channels/read-only-account-inspect.js";
@@ -194,8 +193,6 @@ export async function collectChannelSecurityFindingsCore(params: {
     allowFromPath: string;
     approveHint: string;
     normalizeEntry?: (raw: string) => string;
-    classifyEntryAuthentication?: ChannelSecurityDmPolicy["classifyEntryAuthentication"];
-    nameMatchingEnabled: boolean;
   }) => {
     const policyPath = input.policyPath ?? `${input.allowFromPath}policy`;
     const auditState = await resolveDmAllowAuditState({
@@ -204,11 +201,8 @@ export async function collectChannelSecurityFindingsCore(params: {
       allowFrom: input.allowFrom,
       dmPolicy: input.dmPolicy,
       normalizeEntry: input.normalizeEntry,
-      accessGroups: params.cfg.accessGroups,
-      classifyEntryAuthentication: input.classifyEntryAuthentication,
-      nameMatchingEnabled: input.nameMatchingEnabled,
     });
-    const { hasWildcard, groupWildcard, admittedPrincipals } = auditState;
+    const { hasWildcard } = auditState;
 
     if (input.dmPolicy === "open") {
       const allowFromKey = `${input.allowFromPath}allowFrom`;
@@ -219,7 +213,7 @@ export async function collectChannelSecurityFindingsCore(params: {
         detail: `${policyPath}="open" allows anyone to DM the bot.`,
         remediation: `Use pairing/allowlist; if you really need open DMs, check that ${allowFromKey} includes "*".`,
       });
-      if (!hasWildcard && !groupWildcard) {
+      if (!hasWildcard) {
         findings.push({
           checkId: `channels.${input.provider}.dm.open_invalid`,
           severity: "warn",
@@ -239,12 +233,7 @@ export async function collectChannelSecurityFindingsCore(params: {
       return auditState;
     }
 
-    if (
-      input.dmPolicy !== "open" &&
-      !hasWildcard &&
-      !groupWildcard &&
-      admittedPrincipals.length === 0
-    ) {
+    if (input.dmPolicy !== "open" && auditState.admittedPrincipals.length === 0) {
       findings.push({
         checkId: `channels.${input.provider}.dm.locked`,
         severity: "info",
@@ -358,15 +347,12 @@ export async function collectChannelSecurityFindingsCore(params: {
           allowFromPath: dmPolicy.allowFromPath,
           approveHint: dmPolicy.approveHint,
           normalizeEntry: dmPolicy.normalizeEntry,
-          classifyEntryAuthentication: dmPolicy.classifyEntryAuthentication,
-          nameMatchingEnabled,
         });
         if (dmPolicy.policy !== "disabled") {
           const dmRouting = plugin.security.dmRouting;
-          const hasWildcard = auditState.hasWildcard || auditState.groupWildcard;
           const admittedPrincipals = uniqueStrings([
             ...auditState.admittedPrincipals,
-            ...(hasWildcard
+            ...(auditState.hasWildcard
               ? listExactDirectMessageBindingPeerIds({
                   cfg: params.cfg,
                   channel: plugin.id,
@@ -374,7 +360,10 @@ export async function collectChannelSecurityFindingsCore(params: {
                 })
               : []),
           ]);
-          for (const principalId of [...admittedPrincipals, ...(hasWildcard ? [undefined] : [])]) {
+          for (const principalId of [
+            ...admittedPrincipals,
+            ...(auditState.hasWildcard ? [undefined] : []),
+          ]) {
             const principalContext = {
               cfg: params.cfg,
               accountId,

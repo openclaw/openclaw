@@ -421,7 +421,6 @@ describe("telegram doctor", () => {
       expect.stringMatching(/accessGroups\.owners\.members\.telegram .*\(e\.g\. alice\)/),
     ]);
     expect(warnings[2]).not.toContain("--fix");
-    expect(warnings.join("\n")).not.toContain("accessGroups.obj");
   });
 
   it("accepts numeric Telegram access group members", async () => {

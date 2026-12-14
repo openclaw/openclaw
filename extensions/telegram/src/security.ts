@@ -7,7 +7,6 @@ import {
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountId } from "./account-selection.js";
 import type { ResolvedTelegramAccount } from "./accounts.js";
-import { isNumericTelegramSenderUserId } from "./allow-from.js";
 import { resolveTelegramSecurityDmRoute } from "./dm-session-key.js";
 import {
   resolveTelegramDirectToolPolicy,
@@ -21,10 +20,6 @@ const resolveTelegramDmPolicy = createScopedDmSecurityResolver<ResolvedTelegramA
   resolveAllowFrom: (account) => account.config.allowFrom,
   policyPathSuffix: "dmPolicy",
   normalizeEntry: (raw) => raw.replace(/^(telegram|tg):/i, ""),
-  classifyEntryAuthentication: (raw) =>
-    isNumericTelegramSenderUserId(raw.trim().replace(/^(telegram|tg):/i, ""))
-      ? "verified"
-      : undefined,
 });
 
 const collectTelegramSecurityWarnings =
