@@ -2169,6 +2169,10 @@ final class NodeAppModel {
 
     func refreshGatewayOverviewIfConnected() async {
         guard self.operatorConnected else { return }
+        let generation = self.foregroundGatewayResumeGeneration
+        func isCurrent() -> Bool {
+            self.foregroundGatewayResumeGeneration == generation && self.operatorConnected && !Task.isCancelled
+        }
         if let check = self.foregroundGatewayResumeCheckTask {
             GatewayDiagnostics.log("gateway overview refresh deferred reason=foreground_resume_check")
             let ready = try? await AsyncTimeout.withTimeout(
@@ -2178,10 +2182,11 @@ final class NodeAppModel {
                     await check.value
                     return !check.isCancelled
                 })
-            guard ready == true, self.operatorConnected, self.foregroundGatewayResumeCheckTask == nil else { return }
+            guard ready == true, self.foregroundGatewayResumeCheckTask == nil, isCurrent() else { return }
         }
-        await self.refreshBrandingFromGateway()
-        await self.refreshAgentsFromGateway()
+        await self.refreshBrandingFromGateway(shouldApply: isCurrent)
+        guard isCurrent() else { return }
+        await self.refreshAgentsFromGateway(shouldApply: isCurrent)
     }
 
     func retireSelectedAgentIfRemoved(from agents: [AgentSummary]) {
