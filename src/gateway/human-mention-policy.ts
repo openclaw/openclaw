@@ -524,13 +524,17 @@ export function createHumanMentionPolicy(params: {
       }
       const key = JSON.stringify([
         profileVersion,
+        input.profileId,
         target,
         canInvite,
         target.membership && [...target.membership].toSorted(),
         cfg.gateway?.roles,
       ]);
       if (eligibleDirectory?.key !== key) {
-        const users = directory.profiles.flatMap(({ id, logins }) => {
+        const profiles = input.profileId
+          ? [{ id: input.profileId, logins: [] }]
+          : directory.profiles;
+        const users = profiles.flatMap(({ id, logins }) => {
           const candidate = recipientProfile(id, target, cfg, canInvite);
           const policy = candidate && resolveOperatorRolePolicyForProfile(candidate.profileId, cfg);
           const ceiling = policy?.sessions.maxInvitedAccess;
@@ -554,7 +558,7 @@ export function createHumanMentionPolicy(params: {
               ]
             : [];
         });
-        eligibleDirectory = { key, users, truncated: directory.truncated };
+        eligibleDirectory = { key, users, truncated: !input.profileId && directory.truncated };
       }
       const query = foldSearchCase(input.query?.trim().toLocaleLowerCase() ?? "");
       const users = eligibleDirectory.users.filter(

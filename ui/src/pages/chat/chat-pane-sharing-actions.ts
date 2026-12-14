@@ -218,7 +218,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       inviteAccessAvailable:
         isGatewayMethodAdvertised(this.context.gateway.snapshot, "session.members.setAccess") ===
         true,
-      inviteNew: canInviteNewFromMentions(this.context),
+      inviteNew: canInviteNewFromMentions(this.context) ? this.context.gateway : undefined,
       members: this.state
         ? this.collaboration.sharingStates.get(this.sessionSharingCacheKey(this.state.sessionKey))
             ?.result?.members

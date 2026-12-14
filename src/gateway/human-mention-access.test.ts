@@ -2,10 +2,62 @@ import { expect, it } from "vitest";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ensureOpenClawIdInvitePlaceholder } from "../state/user-profile-openclaw-id.worker.js";
-import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import {
+  mergeProfiles,
+  setDisplayName,
+  setUserProfileRole,
+} from "../state/user-profile-writes.worker.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createHumanMentionPolicy } from "./human-mention-policy.js";
 import { pageNotification } from "./mention-inbox-input.js";
 import { SESSION_KEY, mentionRoles, withMentionInbox } from "./mention-inbox.test-support.js";
+
+it("resolves an exact recipient beyond search limits and through a profile merge", () =>
+  withMentionInbox(
+    async (f) => {
+      f.clients.splice(0, f.clients.length, f.aliceClient);
+      setDisplayName(f.bob.id, "Z Dana  Smith");
+      setDisplayName(f.carol.id, "Z Dana  Smith");
+      for (let i = 0; i < 101; i++) {
+        setDisplayName(
+          ensureProfileForEmail(`person-${i}@mentions.example.test`).id,
+          "A Dana Smith",
+        );
+      }
+      expect(
+        await f.call(
+          "users.mentionable",
+          { sessionKey: SESSION_KEY, query: "Dana" },
+          f.aliceClient,
+        ),
+      ).toMatchObject({ ok: true, payload: { truncated: true } });
+      const lookup = (profileId: string, scope: object = { sessionKey: SESSION_KEY }) =>
+        f.call("users.mentionable", { ...scope, profileId }, f.aliceClient);
+      const recipient = (profileId: string) => ({
+        ok: true,
+        payload: {
+          users: [expect.objectContaining({ profileId, displayName: "Z Dana Smith" })],
+          truncated: false,
+        },
+      });
+      expect(await lookup(f.bob.id)).toMatchObject(recipient(f.bob.id));
+      mergeProfiles(f.bob.id, f.carol.id);
+      expect(await lookup(f.bob.id)).toMatchObject(recipient(f.carol.id));
+      expect(await lookup(f.bob.id, { agentId: "main" })).toMatchObject(recipient(f.carol.id));
+      setUserProfileRole(f.carol.id, "blocked");
+      expect(await lookup(f.bob.id)).toMatchObject({
+        ok: true,
+        payload: { users: [], truncated: false },
+      });
+      expect(await lookup("missing-person")).toMatchObject({
+        ok: true,
+        payload: { users: [], truncated: false },
+      });
+    },
+    mentionRoles({
+      blocked: { agents: "*", scopes: ["operator.read"], sessions: { others: "none" } },
+    }),
+  ));
 
 it("validates per-recipient mention grants while preserving legacy recipient eligibility", () => {
   const cfg = mentionRoles({

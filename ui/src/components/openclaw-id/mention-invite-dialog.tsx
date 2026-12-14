@@ -28,6 +28,7 @@ export function showMentionInviteDialog(params: {
   client: GatewayBrowserClient;
   email: string;
   resolvePerson: (email: string, profileId: string) => Promise<MentionPerson | undefined>;
+  onPeopleChanged: (listener: () => void) => () => void;
 }): Promise<MentionPerson | undefined> {
   const lifetime = { signal: openClawIdFeatureSignal(), value: undefined };
   return withPromiseModalHost<MentionPerson | undefined>(lifetime, (modal) => {
@@ -43,8 +44,11 @@ export function showMentionInviteDialog(params: {
       const [created, setCreated] = createSignal<{
         url: string;
         email: string;
+        profileId: string;
         person: MentionPerson | undefined;
       }>();
+      let recipientRead = 0;
+      let mentionRequested = false;
       let emailInput: HTMLInputElement | undefined;
       const roles = () => sessionRoles(link()?.roles ?? []);
       const role = () =>
@@ -53,6 +57,37 @@ export function showMentionInviteDialog(params: {
         roles()[0];
       const request = <T,>(method: string, body: Record<string, unknown> = {}) =>
         params.client.request<T>(method, body);
+      const refreshRecipient = async (mention = false) => {
+        const made = created();
+        if (!made) {
+          return;
+        }
+        const read = ++recipientRead;
+        mentionRequested ||= mention;
+        setBusy(true);
+        setError(null);
+        try {
+          const person = await params.resolvePerson(made.email, made.profileId);
+          if (!modal.settled && read === recipientRead) {
+            const finish = mentionRequested;
+            mentionRequested = false;
+            setCreated({ ...made, person });
+            if (finish && person) {
+              modal.finish(person);
+            }
+          }
+        } catch (failure) {
+          if (!modal.settled && read === recipientRead) {
+            mentionRequested = false;
+            setError(peopleError(failure, "load", (text) => text).message);
+          }
+        } finally {
+          if (!modal.settled && read === recipientRead) {
+            setBusy(false);
+          }
+        }
+      };
+      const handlePeopleChanged = () => void refreshRecipient();
       onSettled(() => {
         void request<{ link: Link }>("openclawId.people").then(
           async ({ link: next }) => {
@@ -62,6 +97,7 @@ export function showMentionInviteDialog(params: {
           },
           (failure: unknown) => setError(peopleError(failure, "load", (text) => text).message),
         );
+        return params.onPeopleChanged(handlePeopleChanged);
       });
       const existingMember = () => {
         const address = email().trim().toLowerCase();
@@ -92,7 +128,7 @@ export function showMentionInviteDialog(params: {
             throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
           }
           const person = await params.resolvePerson(address, made.profileId).catch(() => undefined);
-          setCreated({ url: made.url, email: address, person });
+          setCreated({ url: made.url, email: address, profileId: made.profileId, person });
         } catch (failure) {
           if (failure instanceof RoleClassificationChangedError) {
             setConfirmAdmin(true);
@@ -205,6 +241,13 @@ export function showMentionInviteDialog(params: {
                     <CopyButton text={made().url} idleLabel={t("chat.mentions.inviteCopy")} />
                   </div>
                   <p class="ocid-access__hint">{t("chat.mentions.inviteShare")}</p>
+                  <Show when={error()}>
+                    {(message) => (
+                      <p class="ocid-access__role-notice" role="alert">
+                        {message()}
+                      </p>
+                    )}
+                  </Show>
                   <Show when={!made().person}>
                     <p class="ocid-access__role-notice" role="alert">
                       {t("chat.mentions.inviteNotMentionable")}
@@ -214,7 +257,15 @@ export function showMentionInviteDialog(params: {
                     <button
                       type="button"
                       class="btn primary"
-                      onClick={() => modal.finish(made().person)}
+                      disabled={busy()}
+                      aria-busy={latest(busy) ? "true" : undefined}
+                      onClick={() => {
+                        if (made().person) {
+                          void refreshRecipient(true);
+                        } else {
+                          modal.finish(undefined);
+                        }
+                      }}
                     >
                       {made().person ? t("chat.mentions.inviteMention") : t("common.close")}
                     </button>

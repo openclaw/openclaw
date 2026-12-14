@@ -268,16 +268,31 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
   function inviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
     const target = draft.target;
     const source = owner.directory;
-    if (!target || !source?.inviteNew) {
+    const invitations = source?.inviteNew;
+    if (!target || !source || !invitations) {
       return;
     }
     owner.close(draft);
     const resolvePerson = async (email: string, profileId: string) => {
       results.delete(email);
-      const result = await requestPeople(email, source);
-      return result.users.find((user) => user.profileId === profileId);
+      const result = await source.client.request<UsersMentionableResult>(
+        "users.mentionable",
+        { ...source.params, profileId },
+        { timeoutMs: MENTION_REQUEST_TIMEOUT_MS },
+      );
+      return result.users[0];
     };
-    void openMentionInviteDialog({ client: source.client, email: target.query, resolvePerson })
+    void openMentionInviteDialog({
+      client: source.client,
+      email: target.query,
+      resolvePerson,
+      onPeopleChanged: (listener) =>
+        invitations.subscribeEvents((event) => {
+          if (event.event === "openclawId.people.changed") {
+            listener();
+          }
+        }),
+    })
       .then((person) => {
         const textarea = host.getTextarea();
         if (!person || owner.directory !== source || !textarea) {
