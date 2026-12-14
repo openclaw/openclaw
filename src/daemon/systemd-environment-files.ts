@@ -219,11 +219,7 @@ export async function resolveSystemdEnvironmentFiles(
       try {
         const file = await readSystemdEnvironmentFile(filePath);
         if (file.hasUnresolvedValues) {
-          failIfUnavailable(
-            new Error("Systemd environment file has unresolved multiline values"),
-            optional,
-          );
-          continue;
+          params.onUnavailable?.();
         }
         Object.assign(resolved, file.environment);
       } catch (error) {

@@ -2066,7 +2066,7 @@ describe("uninstallLegacySystemdUnits", () => {
     versionFixture.useLegacyStateResponse = true;
     await expect(
       uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
-    ).rejects.toThrow("unresolved multiline values");
+    ).rejects.toThrow("retry uninstall before deleting Gateway data");
     await expectFiles({ [unitPath]: definition, [`${unitPath}.bak`]: definition });
     expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
   });
