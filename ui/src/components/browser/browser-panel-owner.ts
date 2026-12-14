@@ -217,20 +217,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         await retry();
         return;
       }
-      const epoch = operations.epoch;
-      await panel.refreshAll();
-      if (
-        recovery &&
-        panel.closeRecovery === recovery &&
-        !recovery.offerStart &&
-        operations.isLive(epoch)
-      ) {
-        recovery.offerStart = true;
-        notify();
-      }
+      await panel.refreshAll(recovery);
     },
 
-    async refreshAll(): Promise<void> {
+    async refreshAll(retry?: TabClose | null): Promise<void> {
       const recovery = panel.closeRecovery;
       native.presentation.update();
       const client = operations.captureClient();
@@ -238,6 +228,14 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       const invocation = operations.beginSnapshot(client);
+      const isCurrentSnapshot = () =>
+        invocation.isCurrent() && !operations.isSupersededSnapshot(invocation);
+      const offerStart = () => {
+        if (retry && panel.closeRecovery === retry && !retry.offerStart && isCurrentSnapshot()) {
+          retry.offerStart = true;
+          notify();
+        }
+      };
       const closes = recovery ? [...pendingCloses, recovery] : pendingCloses;
       if (!actionError) {
         panel.setState("errorText", null);
@@ -247,6 +245,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       try {
         const snapshot = await snapshots.listTabs(client);
+        if ((recovery || panel.closeRecovery) && !snapshot.running) {
+          offerStart();
+          return;
+        }
         if (closes.some((close) => close.resolvedEpoch === operations.epoch)) {
           invocation.epoch = operations.epoch;
         }
@@ -257,7 +259,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           selected ?? snapshot.tabs.find((tab) => !tab.urlUnavailableReason) ?? snapshot.tabs[0];
         if (
           (panel.closeRecovery && !closes.includes(panel.closeRecovery)) ||
-          ((recovery || panel.closeRecovery) && !snapshot.running) ||
           !operations.acceptSnapshot(invocation, panel.activeTargetId, active?.id ?? null)
         ) {
           return;
@@ -301,12 +302,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("view", null);
         }
       } catch (error) {
-        if (
-          invocation.isCurrent() &&
-          !operations.isSupersededSnapshot(invocation) &&
-          !recovery &&
-          !actionError
-        ) {
+        if (recovery) {
+          offerStart();
+        } else if (!actionError && isCurrentSnapshot()) {
           panel.reportError(error);
         }
       } finally {

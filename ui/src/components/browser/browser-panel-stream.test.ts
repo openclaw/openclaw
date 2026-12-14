@@ -444,6 +444,36 @@ describe("Browser panel streaming", () => {
     expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
   });
 
+  it.each(["running", "stopped", "error"])(
+    "does not offer a restart when navigation supersedes a manual tab check (%s)",
+    async (result) => {
+      const navigation = createDeferred();
+      const manual = createDeferred<unknown>();
+      const lists = [both, manual.promise, remaining];
+      const { controller } = setupFailedClose(({ path }) => {
+        if (path === "/tabs") {
+          return lists.shift();
+        }
+        return path === "/navigate" ? navigation.promise : path === "/screencast" ? {} : undefined;
+      });
+      await controller.refreshAll();
+      const navigating = controller.openUrl(NEXT_URL, { newTab: false });
+      await flush();
+      await controller.closeTab("tab-b");
+      const refresh = controller.retryEmptyError();
+      navigation.resolve();
+      await navigating;
+      if (result === "error") {
+        manual.reject(new Error("Late failure"));
+      } else {
+        manual.resolve(result === "running" ? both : { running: false, tabs: [] });
+      }
+      await refresh;
+      expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+      expect(controller.closeRecovery?.offerStart).toBe(false);
+    },
+  );
+
   it("keeps the second close warning when a refresh started between failures", async () => {
     const closing = createDeferred();
     const list = createDeferred<unknown>();
