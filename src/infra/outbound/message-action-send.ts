@@ -667,6 +667,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     handledBy: send.handledBy,
     payload: send.payload,
     ...(send.deliveredText ? { deliveredText: send.deliveredText } : {}),
+    ...(send.deliveredPayloads?.length ? { deliveredPayloads: send.deliveredPayloads } : {}),
     toolResult: send.toolResult,
     sendResult: send.sendResult,
     dryRun,

@@ -714,7 +714,11 @@ function parseCommandInvocation(helpText: string, commandArgs: string[]) {
 }
 
 function commandProvider(commandArgsInput: string[]) {
-  return optionValue(commandArgsInput, "--provider");
+  return (
+    parseCommandInvocation(help.text, commandArgsInput).optionEntries.findLast(
+      ({ name }) => name === "provider",
+    )?.value ?? ""
+  );
 }
 
 function selectedProvider(commandArgs: string[], advertisedProviders: string[] = []) {
@@ -3895,6 +3899,28 @@ let normalizedArgs = ensureAwsMacOnDemandMarket(
 );
 normalizedArgs = ensureAwsBuildMemoryFloor(normalizedArgs, providerSelection);
 
+if (canonicalProvider === "aws" && ["run", "warmup"].includes(normalizedArgs[0] ?? "")) {
+  const { optionEntries } = parseCommandInvocation(help.text, normalizedArgs);
+  const retentionFlag = ["keep", "keep-on-failure"].find((name) => {
+    const option = optionEntries.findLast((entry) => entry.name === name);
+    return option && !/^(?:0|f|F|false|FALSE|False)$/u.test(option.value);
+  });
+  const stopAfter = optionEntries
+    .findLast(({ name }) => name === "stop-after")
+    ?.value.trim()
+    .toLowerCase();
+  const leavesNewLease =
+    normalizedArgs[0] === "run" &&
+    !optionEntries.findLast(({ name }) => name === "id")?.value.trim() &&
+    (stopAfter === "never" || stopAfter === "success" || stopAfter === "failure");
+  if (retentionFlag || leavesNewLease) {
+    console.error(
+      `[crabbox] AWS orchestration disallows retention via --${retentionFlag ?? "stop-after"}. Use a one-shot run with automatic cleanup. Where the workload permits reuse, use a bounded warmup --ttl and then run --id.`,
+    );
+    process.exit(2);
+  }
+}
+
 console.error(
   `[crabbox] bin=${displayBinary} version=${version} provider=${provider || "unknown"} providers=${providers.join(",") || "unknown"}`,
 );
@@ -4028,7 +4054,7 @@ let capturedLeaseId = "";
 let scriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 let wsl2ScriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 const preparationAbort = new AbortController();
-const childKillGraceMs = resolveChildKillGraceMs(process.env);
+const childKillGraceMs = resolveChildCleanupTimeoutMs(process.env, 5_000);
 let runningChild: ChildProcess | undefined;
 let childTreeSettled = true;
 let childTreeShutdownStarted = false;
@@ -4362,6 +4388,7 @@ if (sourceStaging?.recorded) {
         },
         captureLeaseTimingJSON,
         childKillGraceMs,
+        resolveChildCleanupTimeoutMs(process.env, 120_000),
       );
     } catch (error) {
       console.error("[crabbox] staging writer owner could not start: " + (error as Error).message);
@@ -4475,7 +4502,10 @@ async function finishChildExit(code: number | null, signal: Signal | null) {
     }
   }
   const cleaned = cleanupOnce();
-  const finalExitCode = (exitCode ?? 1) || (settled && fullCheckoutAvailable && cleaned ? 0 : 1);
+  const finalExitCode =
+    (exitCode ?? 1) ||
+    Number(process.exitCode) ||
+    (settled && fullCheckoutAvailable && cleaned ? 0 : 1);
   if (testboxLeaseFreshness) {
     console.error(
       JSON.stringify({
@@ -4588,7 +4618,9 @@ async function exitAfterChildTreeTermination(
   signal: Signal,
   exitCode: number,
 ) {
+  process.exitCode ||= exitCode;
   if (childTreeShutdownStarted) {
+    ownedStagingWriter?.cancel(signal);
     return;
   }
   childTreeShutdownStarted = true;
@@ -4597,12 +4629,12 @@ async function exitAfterChildTreeTermination(
   process.exit(exitCode);
 }
 
-function resolveChildKillGraceMs(env: ProcessEnv) {
+function resolveChildCleanupTimeoutMs(env: ProcessEnv, fallbackMs: number) {
   if (!env.VITEST || !env.OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS) {
-    return 5_000;
+    return fallbackMs;
   }
   const value = Number.parseInt(env.OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS, 10);
-  return Number.isFinite(value) && value >= 0 ? value : 5_000;
+  return Number.isFinite(value) && value >= 0 ? value : fallbackMs;
 }
 
 function resolveMetadataProbeTimeoutMs(env: ProcessEnv) {

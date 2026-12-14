@@ -13,6 +13,7 @@ import {
   withWorktreeMutationLease,
   type WorktreeAllocationGuard,
 } from "./allocation.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import type { WorktreeGcProgress } from "./gc-progress.js";
 import { worktreePathExists } from "./git.js";
 import {
@@ -83,6 +84,7 @@ export async function collectRetiredWorktreeArtifacts({
   orphanFailures,
   guard: callerGuard,
   beforeRemoval = () => {},
+  automatic,
 }: {
   env: NodeJS.ProcessEnv;
   getConfig?: () => OpenClawConfig;
@@ -94,6 +96,7 @@ export async function collectRetiredWorktreeArtifacts({
   orphanFailures: WorktreeOrphanFailures;
   guard: WorktreeMutationGuard;
   beforeRemoval?: () => void;
+  automatic?: boolean;
 }): Promise<{ orphansDeleted: number; snapshotsPruned: number }> {
   const context = captureWorktreeRunEndContext(env);
   let orphansDeleted = 0;
@@ -124,10 +127,24 @@ export async function collectRetiredWorktreeArtifacts({
     orphanFailures.clear();
   }
   const branchOwners = [...records, ...pending.map(({ record }) => record)];
+  const retiringRepositories = new Set(expired.map((record) => record.repoRoot));
+  for (const record of records) {
+    if (record.removedAt === undefined || record.removedAt >= expiresBefore) {
+      retiringRepositories.delete(record.repoRoot);
+    }
+  }
   const repositories = new Set<string>();
   for (const repoRoot of new Set(branchOwners.map((record) => record.repoRoot))) {
     try {
       if (!(await worktreePathExists(repoRoot))) {
+        continue;
+      }
+      if (
+        automatic &&
+        getConfig &&
+        !retiringRepositories.has(repoRoot) &&
+        (await isSandboxWritableWorktreeSource({ repoRoot }, getConfig(), env))
+      ) {
         continue;
       }
       if (

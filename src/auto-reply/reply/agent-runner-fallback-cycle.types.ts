@@ -43,7 +43,7 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
     provider: string;
     model: string;
     candidateThinkLevel?: ThinkLevel;
-    preparedModelProfile: PreparedCandidateModelProfile;
+    preparedModelProfile?: PreparedCandidateModelProfile;
     candidateFastMode: Pick<RunEmbeddedAgentParams, "fastMode" | "fastModeAutoOnSeconds">;
     runLane: RunEmbeddedAgentParams["lane"];
     suppressQueuedUserPersistenceForCandidate: boolean;

@@ -159,7 +159,7 @@ export function enqueueSessionEventForHost(
   const { promise: settled, resolve } = createDeferredCore<SessionEventOutcome>();
   const acceptance = createDeferredCore<Awaited<SessionEventReceipt["accepted"]>>();
   let accepted = false;
-  let started = false;
+  let startedAtMs: number | undefined;
   let admissionStarted = false;
   let deferred = false;
   let waitingProvider: string | undefined;
@@ -253,11 +253,13 @@ export function enqueueSessionEventForHost(
       target?.deliveryContext?.channel,
     ]);
   });
-  const accept = () => {
+  const accept = (source?: "cli") => {
     if (accepted || settlement === "finished") {
       return;
     }
-    assertCurrent();
+    if (source !== "cli") {
+      assertCurrent();
+    }
     accepted = true;
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
@@ -289,20 +291,57 @@ export function enqueueSessionEventForHost(
     }
     assertCurrent();
   };
-  const start = () => {
-    assertCurrent();
-    if (started) {
+  let stopRestartTyping: (() => void) | undefined;
+  const start = (runId?: string, source?: "cli") => {
+    if (startedAtMs !== undefined) {
       return;
     }
-    options.scheduledAutomation?.onStarted?.();
-    input.claim.ownership.start();
+    if (source === "cli") {
+      options.scheduledAutomation?.onStarted?.("cli");
+      input.claim.ownership.settleStarted();
+    } else {
+      assertCurrent();
+      options.scheduledAutomation?.onStarted?.();
+      input.claim.ownership.start();
+    }
     input.configPolicy.start();
-    started = true;
-    accept();
+    startedAtMs = Date.now();
+    accept(source);
+    const progress = options.restartProgress;
+    if (!progress || options.source !== "restart" || !runId) {
+      return;
+    }
+    const progressRoute = delivery.channelRoute;
+    if (!progressRoute?.channel || !progressRoute.to) {
+      return;
+    }
+    const { channel, to, accountId, threadId } = progressRoute;
+    const isCurrent = () => {
+      if (settlement) {
+        return false;
+      }
+      assertEffectCurrent();
+      return true;
+    };
+    const destination = { channel, to, accountId, threadId, isCurrent };
+    try {
+      assertEffectCurrent();
+      void progress
+        .sendNotice({
+          ...destination,
+          replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
+          text: "Resumed after gateway restart.",
+          idempotencyKey: `restart-resume:${runId}`,
+        })
+        .catch(() => log.warn("Could not deliver restart progress notice"));
+      stopRestartTyping = progress.startTyping?.({ ...destination, agentId, runId });
+    } catch {
+      log.warn("Restart progress unavailable; continuing the resumed turn");
+    }
   };
   const prepareStart = async (runId?: string) => {
     await prepareCurrent();
-    if (started) {
+    if (startedAtMs !== undefined) {
       return;
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
@@ -320,6 +359,7 @@ export function enqueueSessionEventForHost(
       return;
     }
     settlement = "settling";
+    stopRestartTyping?.();
     const complete = async () => {
       let inputSettled = true;
       try {
@@ -359,7 +399,7 @@ export function enqueueSessionEventForHost(
           inputSettled,
           accepted,
           adopted,
-          started,
+          started: startedAtMs !== undefined,
           conversationResultCommitted,
           previouslyCommitted,
           delivery,
@@ -403,7 +443,7 @@ export function enqueueSessionEventForHost(
       const { status } = terminal;
       resolve({
         status,
-        executionStarted: started,
+        executionStarted: startedAtMs !== undefined,
         previouslyCommitted,
         terminalOutcome,
         errorReason: status === "failed" ? errorReason : undefined,
@@ -414,9 +454,10 @@ export function enqueueSessionEventForHost(
         deliveryAmbiguous: delivery.deliveryAmbiguous,
         deliveryError: delivery.deliveryError,
         deliverySuppressionReason,
-        admissionDeferredReason: !started ? automationAdmission.admissionDeferredReason : undefined,
+        admissionDeferredReason:
+          startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
         admissionDeferred:
-          !started &&
+          startedAtMs === undefined &&
           (automationAdmission.admissionDeferred ||
             (operation?.result?.kind === "aborted" &&
               operation.result.code === "aborted_for_supersession")),
@@ -426,7 +467,7 @@ export function enqueueSessionEventForHost(
         automationResult,
         ...(failure ? { error: String(failure) } : {}),
         ...(failure instanceof SessionWorkStartError ? { retryable: failure.retryable } : {}),
-        ...(!started && !signal.aborted && isOperatorAuthorityUnavailable(failure)
+        ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
       });
@@ -687,7 +728,9 @@ export function enqueueSessionEventForHost(
             }
           },
           beforeStart: () => prepareStart(),
-          ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
+          ...(options.scheduledAutomation
+            ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
+            : {}),
           onStarted: start,
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
@@ -712,6 +755,7 @@ export function enqueueSessionEventForHost(
               sessionKey,
               binding: preparedBinding ?? target,
               runStartedAt: input.claim.occurrence.ts,
+              turnStartedAtMs: startedAtMs,
               signal,
               assertCurrent: assertEffectCurrent,
               onFailure: (error, generic) => {
@@ -739,7 +783,7 @@ export function enqueueSessionEventForHost(
               options.scheduledAutomation?.onReplyCommitted?.({
                 ...automationResult,
                 status: "ok",
-                executionStarted: started,
+                executionStarted: startedAtMs !== undefined,
                 sessionId: preparedBinding?.sessionId ?? target?.sessionId,
                 sessionKey,
                 summary: delivery.summary,
@@ -810,7 +854,7 @@ export function enqueueSessionEventForHost(
     if (result.deferredToActiveRun) {
       accept();
     } else {
-      if (!started && waitingProvider === undefined) {
+      if (startedAtMs === undefined && waitingProvider === undefined) {
         genericFailure ??= result.sessionEventFinalDispatchRefusal
           ? `Session event was not admitted. Final reply dispatch was ${result.sessionEventFinalDispatchRefusal}. Retry against the current session.`
           : "Session event was not admitted; retry against the current session";
@@ -844,7 +888,7 @@ export function enqueueSessionEventForHost(
       if (readmittedReceipt) {
         return readmittedReceipt.cancel();
       }
-      if (options.preserveOccurrenceOnRejection && !adopted && !started) {
+      if (options.preserveOccurrenceOnRejection && !adopted && startedAtMs === undefined) {
         if (settlement === "finished" || signal.aborted) {
           return false;
         }

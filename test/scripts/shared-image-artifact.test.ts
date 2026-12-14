@@ -29,7 +29,6 @@ function imageId(ref: string): string {
   return `sha256:${createHash("sha256").update(ref).digest("hex")}`;
 }
 
-// Docker config IDs are fixture data; the production archive digest stays independently checked.
 const imageIds = Object.fromEntries(
   [...IMAGE_REFS, CRON_REQUESTER_IMAGE]
     .flatMap((ref) => [ref, `mismatch:${ref}`])
@@ -406,7 +405,6 @@ describe("shared Docker image artifacts", () => {
       workflow.match(/ {10}artifact_expiry\(\) \{[\s\S]*?\n {10}\}/)?.[0],
       "release artifact expiry function",
     );
-    // The workflow captures this function's stdout; that disables Bash's implicit errexit.
     const result = spawnSync(
       "bash",
       [
@@ -532,8 +530,6 @@ describe("shared Docker image artifacts", () => {
     const manifest = JSON.parse(
       readFileSync(join(fixture.artifactDir, "shared-image-artifact.json"), "utf8"),
     );
-    // Loading validates the full manifest, archive bytes, refs and config IDs.
-    // These producer values need an independent expectation, not manifest-derived input.
     expect(manifest).toMatchObject({ runAttempt: 2, runId: 123456 });
 
     writeFileSync(fixture.dockerLog, "");

@@ -445,8 +445,6 @@ describe("plugin-clawhub-publish.sh", () => {
       const markerPath = join(repoDir, "clawhub-invoked");
       const outputDir = join(repoDir, "clawhub-artifacts");
       writeClawHubPackStub(binDir, markerPath);
-      // Release jobs run trusted tooling from an older candidate; its tsconfig
-      // paths must not redirect tooling workspace imports to candidate source.
       writeFileSync(join(repoDir, "stale-record-coerce.ts"), "export {};\n");
       writeJsonFile(join(repoDir, "tsconfig.json"), {
         compilerOptions: {
@@ -690,7 +688,6 @@ function createClawHubPlanFetch(
         body: { trustedPublisher: state === "available" ? trustedPublisher : null },
       });
     }
-    // The legacy probe stays absent even when publication detail says pending/failed.
     routes.set(`${resource}/versions/2026.4.1`, { status: 404 });
     routes.set(
       `${resource}/versions/2026.4.1/publication`,

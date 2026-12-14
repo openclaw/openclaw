@@ -11,7 +11,10 @@ import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
 import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
-import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import type {
+  GatewayContextResolver,
+  GatewayRequestContext,
+} from "../gateway/server-methods/types.js";
 import { prepareSessionPrincipalRunAuthority } from "../gateway/session-sharing-authorization-async.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
@@ -24,7 +27,10 @@ import {
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
 import { logWarn } from "../logger.js";
-import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  bindGatewayContextResolver,
+  getInProcessGatewayRequestContext,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
@@ -73,8 +79,9 @@ export function prepareExecExitNotification(
   if (!owner) {
     return undefined;
   }
+  const { operatorAuthority, gatewayContextResolver } = getGatewayToolCallerIdentity() ?? {};
   return captureSessionEventTarget(owner, targetKey, {
-    operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+    operatorAuthority,
     retainScheduledOrigin: true,
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     retainRequesterOwner: true,
@@ -83,6 +90,7 @@ export function prepareExecExitNotification(
       if (oneShot && sessionsYieldAvailable) {
         session.exitWakeAfterYield = true;
       }
+      bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
     },
     (error: unknown) => {
@@ -238,13 +246,14 @@ export async function maybeNotifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
+  resolveGatewayContext: GatewayContextResolver = getInProcessGatewayRequestContext,
 ) {
   const chat = processChat(session);
   clearTimeout(execStallDeadlines.get(session));
   execStallDeadlines.delete(session);
   const resume = chat ? execYieldResumes.get(chat) : undefined;
   if (!resume?.awaited.has(session)) {
-    return notifyOnExit(session, status, subagentSession);
+    return notifyOnExit(session, status, subagentSession, resolveGatewayContext);
   }
   try {
     const eventText = prepareExecExitWake(session, status);
@@ -352,6 +361,7 @@ export async function captureOwedRequesterTarget(
     assertCurrent,
   });
   assertAuthorized = authorized.assertCurrent;
+  bindGatewayContextResolver(target, context.resolveGatewayContext);
   return { target, release: authorized.release };
 }
 
@@ -424,6 +434,7 @@ async function notifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
+  resolveGatewayContext: GatewayContextResolver,
 ) {
   const eventText = prepareExecExitWake(session, status);
   const sessionKey = session.sessionKey?.trim();
@@ -490,7 +501,7 @@ async function notifyOnExit(
               admitted = await captureOwedRequesterTarget(
                 owed.to,
                 session.operatorSource,
-                getInProcessGatewayRequestContext(),
+                resolveGatewayContext(),
                 () => target.assertCurrent?.(),
               );
             } catch (error) {
@@ -513,7 +524,10 @@ async function notifyOnExit(
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : undefined,
             () => markExitNoticeAdopted(session),
-          ).finally(() => release?.());
+          ).finally(() => {
+            delete session.notifyOnExitRemoval;
+            release?.();
+          });
         }),
       );
     } catch (error) {

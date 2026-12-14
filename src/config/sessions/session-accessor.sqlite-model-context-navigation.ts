@@ -85,10 +85,15 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
+  options?: { includeObservedSeqs?: boolean; throughEntryId?: string },
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-      if (projection.hasUnindexedPrefix) {
+      if (
+        projection.hasUnindexedPrefix ||
+        (options?.throughEntryId !== undefined &&
+          projection.state.leafEventId !== options.throughEntryId)
+      ) {
         return undefined;
       }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context");
@@ -269,13 +274,16 @@ export function readCompactedModelContextNavigation(
       return {
         rows,
         entries,
-        observedSeqs: readCompactedModelContextPageSequences(
-          database,
-          sessionId,
-          start,
-          projection.state.indexedSeq,
-          window,
-        ),
+        observedSeqs:
+          options?.includeObservedSeqs === false
+            ? []
+            : readCompactedModelContextPageSequences(
+                database,
+                sessionId,
+                start,
+                projection.state.indexedSeq,
+                window,
+              ),
       };
     });
     return result.kind === "value" ? result.value : undefined;

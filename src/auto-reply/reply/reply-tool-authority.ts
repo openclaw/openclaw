@@ -637,11 +637,21 @@ export function prepareReplyToolAuthority(
       prepare: async () => {
         const projected = projectInput(caller, continuationKind !== undefined);
         const policyInputs = projected === snapshot ? [snapshot] : [snapshot, projected];
+        const callerModelPolicy =
+          caller && "kind" in caller && !continuationKind
+            ? caller.caller.operatorAuthority?.modelPolicy
+            : undefined;
         const assertCallerCurrent = () => {
           assertCurrent();
           const participant = caller && "kind" in caller ? caller.caller : caller;
           if (participant && !("requesterOrigin" in participant)) {
             assertIssuedOperatorAuthority(participant.operatorAuthority);
+          }
+          if (callerModelPolicy && (!route || !callerModelPolicy.allows(route))) {
+            throw new MessageInjectionPolicyMismatchError(
+              "tool_authority_mismatch",
+              "The caller's model policy does not allow the active route",
+            );
           }
         };
         const grant = await readGrant();

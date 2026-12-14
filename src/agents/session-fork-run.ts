@@ -1,9 +1,10 @@
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
 import { CHARS_PER_TOKEN_ESTIMATE } from "@openclaw/normalization-core/cjk-chars";
-import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
+import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
 import { retainPreparedSessionEntryPredicate } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
@@ -20,6 +21,7 @@ import { prepareSessionTranscriptHydration } from "../config/sessions/session-tr
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../config/sessions/session-transcript-read-source.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import type { SessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
@@ -42,6 +44,7 @@ import {
   normalizeInputProvenance,
   SESSION_FORK_SOURCE_TOOL,
 } from "../sessions/input-provenance.js";
+import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import {
   createOperationalRunInstanceRef,
@@ -56,6 +59,7 @@ import {
   type SessionForkPin,
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
+import { parseToolSurfaceCheckpoint } from "./embedded-agent-runner/session-tool-checkpoint.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
@@ -89,6 +93,7 @@ type SessionForkRunParams = {
   timeoutMs: number;
   maxTokens?: number;
   cachePrewarm?: true;
+  sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
   abortSignal?: AbortSignal;
   assertCallerCurrent?: () => void;
@@ -106,11 +111,6 @@ type SessionForkTurn = {
   requester?: SessionForkRequester;
   model?: { provider: string; model: string };
 };
-
-export function isSteeredTurnInput(message: object): boolean {
-  const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
-  return typeof meta?.steerTargetRunId === "string";
-}
 
 export async function readSessionForkTurn(
   source: TranscriptEntryAnchor,
@@ -287,25 +287,27 @@ export async function readSessionForkPin(
     includeEntry: true,
   });
   reader.assertCurrent();
-  const data = isIndexedSessionEntry(event) && event.type === "custom" ? event.data : undefined;
-  const route = isRecord(data) ? parseSystemPromptRouteKey(data.routeKey) : undefined;
+  const data =
+    isIndexedSessionEntry(event) && event.type === "custom"
+      ? parseToolSurfaceCheckpoint(event.data)
+      : undefined;
+  const route = parseSystemPromptRouteKey(data?.routeKey);
   const historyId =
     entries.findLast((entry) => entry.type === "compaction" || entry.type === "reset")?.id ?? null;
   if (
-    !isRecord(data) ||
+    !data ||
     typeof data.prefix !== "string" ||
-    !Array.isArray(data.tools) ||
     data.historyId !== historyId ||
     route?.provider !== model.provider ||
     route.model !== model.model
   ) {
     return undefined;
   }
-  // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
-  const tools = data.tools as SessionForkPin["tools"];
   return {
     prefix: data.prefix,
-    tools,
+    tools: data.tools,
+    unresolvedToolNames: data.unresolvedToolNames,
+    reservedNodeNames: data.reservedNodeNames,
     ...(typeof route.personalProfile === "string"
       ? { personalProfile: route.personalProfile }
       : {}),
@@ -690,6 +692,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   });
   try {
     abortSignal.throwIfAborted();
+    // The source conversation's peer: a fork reads the history window its turns read.
+    const routePeerId = (await resolveCurrentSessionPrimaryConversation(source))?.routeContext
+      ?.peerId;
+    abortSignal.throwIfAborted();
     const { runEmbeddedAgent } = await import("./embedded-agent.js");
     const result = await runEmbeddedAgent({
       agentId,
@@ -701,6 +707,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       sandboxSessionKey: sessionKey,
       sandboxAgentId: agentId,
       ...sessionConversationFacts(entry),
+      ...(routePeerId ? { conversationRoutePeerId: routePeerId } : {}),
       ...params.requester,
       ...(params.runtimePluginToolGrant
         ? { runtimePluginToolGrant: params.runtimePluginToolGrant }
@@ -745,6 +752,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
+        ...(params.cachePrewarm && params.sourceTarget
+          ? { sourceTarget: params.sourceTarget }
+          : {}),
         ...(params.cachedReply ? { cachedReply: true as const } : {}),
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),

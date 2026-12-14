@@ -188,7 +188,7 @@ This does not link identities or identify the human behind a shared credential. 
 
 Authorized cross-transport continuation also retains the active execution's task-suggestion tools and delivery setting. Steering from another transport neither adds nor removes those tools. A queued new execution uses its submitting transport's setting.
 
-This continuation rule applies to ordinary human guidance. It does not change questions, approvals, cancellation, or explicit cross-session `sessions_send` authorization. It does not bypass access revocation or authorize a new execution configuration. Explicit execution-setting changes, including a different workspace, execution policy, or selected model, can require a followup.
+This continuation rule applies to ordinary human guidance. It does not change questions, approvals, cancellation, or explicit cross-session `sessions_send` authorization. It does not bypass access revocation or authorize a new execution configuration. A different workspace, execution policy, or explicitly selected account can still require a followup.
 
 This also applies when a subagent completion or visible same-session system wake (such as a background command completion or tool handoff) resumes the conversation: compatible guidance from the same person joins that turn without changing its capabilities, rather than waiting for a separate turn. The turn's own requester can guide it from the channel that turn answers on, including Telegram and Discord. Other participants, other channels, private completions or silent wakes, cron or scheduled turns, post-restart recoveries without original requester custody, subagent completions with a restricted tool list, and wakes from a turn that had a narrower tool list than the conversation (such as a group or sender restriction, a run or plugin tool limit, or delegated tools) still wait for a followup turn, which runs with that person's own tools.
 
@@ -207,10 +207,12 @@ Configured permissions are resolved when each new execution is admitted and rema
 
 Inter-session messages from `sessions_send` carry no authority: a message that joins an active run is labelled data under that run's owner. When a steering send cannot join the active run, it starts a separate turn under the sender's own authority and reports `targetDisposition: "queued"`.
 
-Automatic credential rotation and model fallback also retain the active turn.
-New input can steer that turn while the selected model remains unchanged, fallback
-is still allowed, and the applicable steering policy permits it. Selecting or locking a model
-or pinning a different account can require a followup turn. Answers to a pending question still go to the question's original owner.
+Automatic credential rotation and model fallback retain the active turn.
+When the Gateway admits guidance as a continuation, it uses the active reply's model, including a fallback.
+Changing or locking the saved model alone does not block this continuation.
+Steering does not switch the active model or change the selection for a new turn.
+Legacy steering paths still check whether the incoming model selection is compatible.
+Answers to a pending question still go to the question's original owner.
 
 [Personal `USER.md` context](/concepts/user-model#personal-user-files-on-a-shared-gateway)
 follows the session's assigned human owner, otherwise its authenticated human

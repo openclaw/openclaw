@@ -211,7 +211,7 @@ it.each([
       await expect(preflight).rejects.toThrow("requires Full access");
       return;
     }
-    await expect(preflight).resolves.toBe(expected);
+    await expect(preflight).resolves.toMatchObject({ consented: expected });
     const restriction = resolveAgentHarnessSessionExecutionRestriction({
       harness,
       cfg: config,

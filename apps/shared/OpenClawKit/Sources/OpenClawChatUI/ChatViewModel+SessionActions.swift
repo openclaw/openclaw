@@ -15,10 +15,12 @@ extension OpenClawChatViewModel {
         self.errorText = text
     }
 
-    /// A lost connection keeps its own wording, which the first-connection notice recognizes.
+    /// A lost connection keeps its own wording, which the first-connection notice recognizes. Any other
+    /// failure is recorded with its reason before the error is reduced to plain words.
     func reportChatLoadFailure(_ error: any Error) {
         let errorDescription = error.localizedDescription
         chatUILogger.error("chat load failed: \(errorDescription, privacy: .public)")
+        self.chatLoadFailure = nil
         // The Gateway preserves the native domain and code when a pending read loses its socket.
         let native = error as NSError
         if (native.domain == NSPOSIXErrorDomain && native.code == Int(POSIXErrorCode.ECONNRESET.rawValue)) ||
@@ -27,8 +29,13 @@ extension OpenClawChatViewModel {
             self.errorText = "not connected"
             return
         }
-        self.errorText = chatErrorIsDisconnected(errorDescription)
-            ? errorDescription : String(localized: "Couldn’t load this chat.")
+        if chatErrorIsDisconnected(errorDescription) {
+            self.errorText = errorDescription
+            return
+        }
+        let text = String(localized: "Couldn’t load this chat.")
+        self.errorText = text
+        self.chatLoadFailure = ChatLoadFailure(errorText: text, error: error)
     }
 
     public func deleteSession(_ sessionKey: String, agentID: String? = nil) {
