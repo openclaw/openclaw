@@ -616,14 +616,18 @@ describe("cron trigger evaluation", () => {
   const editedCron = { kind: "cron", expr: "*/2 * * * * *", tz: "UTC", staggerMs: 0 } as const;
   const originalCron = { ...editedCron, expr: "* * * * * *" };
   const messageEdit = { payload: { kind: "agentTurn", message: "replacement" } } as const;
+  function queueCompletion(pending: Awaited<ReturnType<typeof pendingWatcher>>) {
+    return async () => {
+      const editing = pending.h.state.op;
+      pending.complete();
+      await vi.waitFor(() => expect(pending.h.state.op).not.toBe(editing));
+    };
+  }
+
   it("disarms when completion queues behind the first cron edit", async () => {
     const pending = await pendingWatcher({ schedule: originalCron });
     const { h, jobId } = pending;
-    await h.cron.updateWithPrecondition(jobId, { schedule: editedCron }, async () => {
-      const editing = h.state.op;
-      pending.complete();
-      await vi.waitFor(() => expect(h.state.op).not.toBe(editing));
-    });
+    await h.cron.updateWithPrecondition(jobId, { schedule: editedCron }, queueCompletion(pending));
     await finishWatcherRun({ ...pending, recover: false });
     expect(h.cron.getJob(jobId)).toMatchObject({ schedule: editedCron, enabled: false });
     expect(h.cron.getJob(jobId)?.state.nextRunAtMs).toBeUndefined();
@@ -644,11 +648,7 @@ describe("cron trigger evaluation", () => {
     const { h, jobId } = pending;
     await h.cron.update(jobId, first);
     if (second) {
-      await h.cron.updateWithPrecondition(jobId, second, async () => {
-        const editing = h.state.op;
-        pending.complete();
-        await vi.waitFor(() => expect(h.state.op).not.toBe(editing));
-      });
+      await h.cron.updateWithPrecondition(jobId, second, queueCompletion(pending));
     }
     await finishWatcherRun({ ...pending, recover: false });
     expect(h.cron.getJob(jobId)).toMatchObject({
@@ -664,6 +664,7 @@ describe("cron trigger evaluation", () => {
     { client: "browser", profile: "owner", schedule: editedCron, armed: false },
     { client: "retained", profile: "owner", schedule: editedCron, armed: false },
     { client: "retained", profile: "other", schedule: editedCron, armed: true },
+    { client: "retained", profile: "other", schedule: undefined, armed: true },
     { client: "cli", profile: "other", schedule: editedCron, armed: true },
     { client: "cli", profile: "other", schedule: undefined, armed: true },
     { client: "inherited", profile: "owner", schedule: editedCron, armed: true },
@@ -695,6 +696,21 @@ describe("cron trigger evaluation", () => {
     const { h, jobId } = pending;
     const current = h.cron.getJob(jobId)!;
     const retained = client === "retained";
+    const operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision({
+      ...current,
+      schedule: retained || schedule ? editedCron : originalCron,
+    });
+    if (retained && !schedule) {
+      await h.cron.update(
+        jobId,
+        { schedule: editedCron },
+        {
+          operatorSource,
+          operatorSourceExecutionRevision,
+          editorProfileId: "owner",
+        },
+      );
+    }
     await h.cron.update(jobId, schedule ? { schedule } : { enabled: true }, {
       editorProfileId: retained ? profile : undefined,
       directGatewayCapture: direct ? true : undefined,
@@ -705,10 +721,7 @@ describe("cron trigger evaluation", () => {
           ? operatorRecoverySnapshotFixture(profile, "browser", { sourceIngress: "control-ui" })
           : snapshot,
       },
-      operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-        ...current,
-        schedule: schedule ?? originalCron,
-      }),
+      operatorSourceExecutionRevision,
     });
     await finishWatcherRun({ ...pending, recover: false });
     const saved = h.cron.getJob(jobId)!;
@@ -797,6 +810,25 @@ describe("cron trigger evaluation", () => {
     },
   );
 
+  it("advances a quiet check when only the payload is replaced", async () => {
+    const h = await createHarness({
+      evaluateCronTrigger: async ({ job }) => {
+        await h.cron.update(job.id, messageEdit);
+        return evaluated(false);
+      },
+    });
+    const job = await h.cron.add(watcher({ trigger: { script: "fire", once: true } }));
+    vi.setSystemTime(job.state.nextRunAtMs!);
+    await onTimer(h.state);
+    await onTimer(h.state);
+    expect(h.cron.getJob(job.id)).toMatchObject({
+      ...messageEdit,
+      enabled: true,
+      state: { triggerEvalCount: 1, nextRunAtMs: Date.now() + 30_000 },
+    });
+    expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
+  });
+
   it("advances the completed interval after an automatic task replacement", async () => {
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
@@ -820,6 +852,60 @@ describe("cron trigger evaluation", () => {
     });
     await onTimer(h.state);
     expect(h.events.filter((event) => event.action === "finished")).toHaveLength(1);
+  });
+
+  it.each(["ok", "unknown", "error"] as const)("legacy delivery edit on %s", async (status) => {
+    const reset = Date.now() + 3_600_000;
+    const operatorSource = {
+      version: 1,
+      kind: "gateway",
+      agentId: "main",
+      sourceRunId: "create",
+      snapshot: operatorRecoverySnapshotFixture("owner", "device"),
+    } as const;
+    const h = await createHarness({
+      evaluateCronTrigger: async () => evaluated(true),
+      runIsolatedAgentJob: async ({ job }) => {
+        const delivery = { mode: "announce", channel: "matrix", to: "new-room" } as const;
+        await h.cron.update(
+          job.id,
+          { delivery },
+          {
+            directGatewayCapture: true,
+            operatorSource: { ...operatorSource, sourceRunId: "save" },
+            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+              ...h.cron.getJob(job.id)!,
+              delivery,
+            }),
+          },
+        );
+        if (status === "error") {
+          return { status, error: "429", rateLimitResetAt: reset };
+        }
+        return { status: "ok", delivered: status === "ok" ? true : undefined };
+      },
+    });
+    const job = await h.cron.add(
+      watcher({
+        trigger: { script: "fire", once: true },
+        delivery: { mode: "announce", channel: "matrix", to: "old-room" },
+      }),
+      { operatorSource },
+    );
+    await runWhenDue(h.cron, job.id);
+    const saved = h.cron.getJob(job.id)!;
+    expect(saved.delivery?.to).toBe("new-room");
+    expect(saved.state.lastRunStatus).toBe(status === "error" ? "error" : "ok");
+    expect(saved.enabled).toBe(status !== "ok");
+    if (status === "error") {
+      expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
+    } else if (status === "unknown") {
+      expect(readHistory(h.storePath, job.id)[0]?.completionStatus).toBe("unknown");
+      expect(saved.state.nextRunAtMs).toBeTypeOf("number");
+    } else {
+      expect(readHistory(h.storePath, job.id)[0]?.completionStatus).toBe("succeeded");
+      expect(saved.state.nextRunAtMs).toBeUndefined();
+    }
   });
 
   it.each(["delivery", "provider", "early", "timer", "repeat"])("reset on %s", async (edit) => {

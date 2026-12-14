@@ -163,21 +163,25 @@ export async function persistUpdatedJob(params: {
         const runProfileId = oldSource?.snapshot.profileId ?? previousJob.ownerProfileId;
         const sameEditor =
           !params.editorProfileId || !runProfileId || params.editorProfileId === runProfileId;
+        const deliveryChanged = !isDeepStrictEqual(previousJob.delivery, committedJob.delivery);
         const sameDirectOperator =
           committedJob.operatorSource?.directGatewayCapture &&
           newSource &&
           isIndependentOperator(newSource) &&
           (oldSource
-            ? previousJob.operatorSource?.directGatewayCapture &&
-              isIndependentOperator(oldSource) &&
+            ? isIndependentOperator(oldSource) &&
               oldSource.snapshot.profileId === newSource.snapshot.profileId &&
-              oldSource.agentId === newSource.agentId
+              oldSource.agentId === newSource.agentId &&
+              (previousJob.operatorSource?.directGatewayCapture ||
+                (!scheduleChanged &&
+                  deliveryChanged &&
+                  isDeepStrictEqual(oldSource.snapshot, newSource.snapshot)))
             : cadenceEdit);
-        const deliveryChanged = !isDeepStrictEqual(previousJob.delivery, committedJob.delivery);
         const sameTask =
           runningOnce &&
           !ownerChanged &&
-          (!scheduleChanged || (cadenceEdit && sameEditor)) &&
+          sameEditor &&
+          (!scheduleChanged || cadenceEdit) &&
           (sameDirectOperator || isDeepStrictEqual(oldSource, newSource)) &&
           resolveCronJobRunRevision({
             ...committedJob,

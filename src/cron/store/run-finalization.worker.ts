@@ -197,11 +197,17 @@ export function finalizeCronRunsInWorker(
               job.state.nextRunAtMs <= completed.startedAt &&
               job.state.nextRunAtMs === completed.job.state.nextRunAtMs &&
               cronSchedulingInputsEqual(completed.job, job);
+            const checkedCurrentTrigger =
+              quietTrigger &&
+              completedSlot &&
+              !triggerStateRetired &&
+              !completed.activeJobMarker?.triggerMutated;
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
               {
                 ...completed,
+                activeJobMarker: checkedCurrentTrigger ? undefined : completed.activeJobMarker,
                 interruptedByRestart: retryAfterRestart,
               },
               {
