@@ -1,6 +1,9 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   installMockGateway,
   type ControlUiMockGatewayScenario,
@@ -69,6 +72,81 @@ async function expectInViewport(page: Page, locator: Locator) {
 }
 
 suite.define(() => {
+  it.each([
+    [390, 160],
+    [390, 17_000],
+    [820, 17_000],
+    [1280, 17_000],
+  ])("keeps exact approval text readable at %i px with %i characters", async (width, length) => {
+    await suite.withPage({ ...phone, viewport: { width, height: 844 } }, async ({ page }) => {
+      const question = `Apply this operation: set messages.responsePrefix to A  B\n${"x".repeat(length)}?`;
+      const gateway = await install(page, {
+        methodResponses: {
+          "openclaw.chat": {
+            sessionId: "custodian-exact-approval",
+            reply: "Review the complete value before applying it.",
+            action: "none",
+            question: {
+              id: "operation-approval",
+              header: "Apply change?",
+              question,
+              options: [
+                { label: "Yes", reply: "yes" },
+                { label: "No", reply: "no" },
+              ],
+            },
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "custodian");
+      const card = page.locator(".custodian__option-card");
+      const text = card.locator(".option-card__question");
+      await text.waitFor();
+      if (length === 160) {
+        const chip = card.locator(".option-card__chip");
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          page.locator(".custodian-surface"),
+          [chip],
+          { scrollTo: chip, animations: "disabled" },
+        );
+        await writeFile(path.join(suite.artifactDir, "approval-value-phone.png"), frame.png);
+      }
+      expect(await text.innerText()).toBe(question);
+      expect(
+        await text.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          const ink = document.createRange();
+          ink.selectNodeContents(element);
+          const fragments = Array.from(ink.getClientRects());
+          return (
+            fragments.length > 0 &&
+            fragments.every(
+              (fragment) => fragment.left >= bounds.left - 1 && fragment.right <= bounds.right + 1,
+            ) &&
+            bounds.left >= 0 &&
+            bounds.right <= window.innerWidth &&
+            document.documentElement.scrollWidth <= window.innerWidth
+          );
+        }),
+      ).toBe(true);
+      const yes = card.getByRole("radio", { name: "Yes", exact: true });
+      const no = card.getByRole("radio", { name: "No", exact: true });
+      await no.scrollIntoViewIfNeeded();
+      await expectInViewport(page, yes);
+      await expectInViewport(page, no);
+      const prior = (await gateway.getRequests("openclaw.chat")).length;
+      await no.click();
+      await expect
+        .poll(async () => (await gateway.getRequests("openclaw.chat")).length)
+        .toBe(prior + 1);
+      expect((await gateway.getRequests("openclaw.chat")).at(-1)?.params).toMatchObject({
+        message: "no",
+        sessionId: "custodian-exact-approval",
+      });
+    });
+  });
+
   it("reveals the completed New agent welcome above the composer after loading history", async () => {
     await suite.withPage(phone, async ({ page }) => {
       const gateway = await install(page, {
