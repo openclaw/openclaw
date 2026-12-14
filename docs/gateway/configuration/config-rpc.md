@@ -81,6 +81,9 @@ before acknowledgment in either mode.
 Both `config.apply` and `config.patch` accept `raw`, `baseHash`, `sessionKey`,
 `note`, and `restartDelayMs`. `baseHash` is required for both methods once a
 config file already exists (a first write with no existing config skips the check).
+A `note` adds text to the restart receipt. It does not request a message in the
+main conversation. To request a restart notice in a conversation, pass its
+`sessionKey`. Delivery still follows the channel's policy.
 
 For hot-applied changes, these RPCs wait until the active Gateway applies the
 exact write. Channel or plugin reloads may defer for unrelated active work.

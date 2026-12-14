@@ -241,7 +241,6 @@ async function loadRestartSentinelStartupTask(params: {
     if (!routedSessionKey) {
       const controlPlaneOnlyAcknowledgement =
         (payload.kind === "config-patch" || payload.kind === "config-apply") &&
-        (typeof payload.message !== "string" || payload.message.trim().length === 0) &&
         !payload.deliveryContext &&
         payload.threadId == null;
       if (controlPlaneOnlyAcknowledgement) {
