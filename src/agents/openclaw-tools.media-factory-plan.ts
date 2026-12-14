@@ -19,6 +19,7 @@ import {
   expandShippedCoreToolPolicyNames,
   readToolAllowlistIntersection,
 } from "./tool-policy.js";
+import { resolveCatalogVisionDefaultModel } from "./tools/image-tool.helpers.js";
 import {
   hasSnapshotCapabilityAvailability,
   hasSnapshotCapabilityProviderAvailability,
@@ -103,7 +104,8 @@ export function resolveImageToolFactoryAvailable(
   }
   if (
     params.modelHasVision ||
-    hasExplicitToolModelConfig(params.config?.agents?.defaults?.imageModel)
+    hasExplicitToolModelConfig(params.config?.agents?.defaults?.imageModel) ||
+    resolveCatalogVisionDefaultModel(params.config, params.preparedModelRuntime)
   ) {
     return true;
   }
