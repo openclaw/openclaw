@@ -240,7 +240,7 @@ export function createBrowserPanelPresentation(
     consumedPreferredRevision = revision;
     const tab = readBrowserTabTarget(preferred.tab);
     if (tab) {
-      void browser.selectTab(tab.targetId, tab, { focusBrowserTab: false });
+      void browser.selectTab(tab.targetId, tab, { focusBrowserTab: false, passive: true });
     }
     return true;
   }
