@@ -1,13 +1,29 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelIngressQueue } from "../../channels/message/ingress-queue.js";
+import { getLoadedChannelPlugin } from "../../channels/plugins/index.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
+import { resolveDiscoverableScopedChannelPluginIds } from "../../plugins/channel-plugin-ids.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { defaultRuntime } from "../../runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { loadChannelSetupPluginRegistrySnapshotForChannel } from "../channel-setup/plugin-install.js";
 import { createTestRuntime } from "../test-runtime-config-helpers.js";
 import {
   channelsDeadLettersListCommand,
   channelsDeadLettersResubmitCommand,
 } from "./dead-letters.js";
+
+vi.mock("../../channels/plugins/index.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../channels/plugins/index.js")>()),
+  getLoadedChannelPlugin: vi.fn(),
+}));
+vi.mock("../../plugins/channel-plugin-ids.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/channel-plugin-ids.js")>()),
+  resolveDiscoverableScopedChannelPluginIds: vi.fn(() => []),
+}));
+vi.mock("../channel-setup/plugin-install.js", () => ({
+  loadChannelSetupPluginRegistrySnapshotForChannel: vi.fn(),
+}));
 
 const stateOptions = { layout: "state-only", prefix: "openclaw-channel-dead-letters-" } as const;
 
@@ -28,6 +44,9 @@ async function withFailedEvent(
 describe("channel dead-letter commands", () => {
   const runtime = createTestRuntime();
   beforeEach(() => {
+    vi.mocked(getLoadedChannelPlugin).mockReset();
+    vi.mocked(resolveDiscoverableScopedChannelPluginIds).mockReset().mockReturnValue([]);
+    vi.mocked(loadChannelSetupPluginRegistrySnapshotForChannel).mockReset();
     runtime.log.mockClear();
     vi.spyOn(defaultRuntime, "log").mockImplementation(runtime.log);
     vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
@@ -111,6 +130,77 @@ describe("channel dead-letter commands", () => {
         } finally {
           clock.mockRestore();
         }
+      });
+    },
+  );
+
+  it.each(["loaded", "installed-setup"] as const)(
+    "refreshes the envelope from a %s plugin across the worker boundary",
+    async (source) => {
+      await withOpenClawTestState(stateOptions, async () => {
+        const channelId = "external-ingress";
+        const descriptor = new Proxy({ version: 1, rawField: "rawTransport" }, {});
+        const plugin = {
+          id: channelId,
+          meta: {
+            id: channelId,
+            label: "External ingress",
+            selectionLabel: "External ingress",
+            docsPath: "/channels/external",
+            blurb: "fixture",
+          },
+          capabilities: { chatTypes: ["direct" as const] },
+          config: { listAccountIds: () => ["default"], resolveAccount: () => ({}) },
+          ingressReceiptTimeSource: descriptor,
+        };
+        const registry = createEmptyPluginRegistry();
+        if (source === "loaded") {
+          vi.mocked(getLoadedChannelPlugin).mockReturnValue(plugin);
+        } else {
+          vi.mocked(resolveDiscoverableScopedChannelPluginIds).mockReturnValue(["external-owner"]);
+          registry.channelSetups.push({
+            pluginId: "external-owner",
+            plugin,
+            source: "fixture",
+            enabled: true,
+          });
+          vi.mocked(loadChannelSetupPluginRegistrySnapshotForChannel).mockResolvedValue(registry);
+        }
+        const queue = createChannelIngressQueue({ channelId });
+        const payload = { version: 1, receivedAt: 10, rawTransport: '{"id":"event"}' };
+        await queue.enqueue("event", payload, { receivedAt: 11, laneKey: "lane" });
+        await queue.fail("event", { reason: "transport-unavailable" });
+        await channelsDeadLettersResubmitCommand("event", { channel: channelId, json: true });
+        const [record] = await queue.listPending();
+        expect(record).toMatchObject({ id: "event", laneKey: "lane", attempts: 0 });
+        expect(record?.payload).toEqual({ ...payload, receivedAt: record?.receivedAt });
+        expect(record?.receivedAt).toBeGreaterThan(11);
+        if (source === "installed-setup") {
+          expect(resolveDiscoverableScopedChannelPluginIds).toHaveBeenCalledWith(
+            expect.objectContaining({ channelIds: [channelId] }),
+          );
+          expect(loadChannelSetupPluginRegistrySnapshotForChannel).toHaveBeenCalledWith(
+            expect.objectContaining({
+              channel: channelId,
+              pluginId: "external-owner",
+              forceSetupOnlyChannelPlugins: true,
+            }),
+          );
+        } else {
+          expect(loadChannelSetupPluginRegistrySnapshotForChannel).not.toHaveBeenCalled();
+        }
+      });
+    },
+  );
+
+  it.each([{ owners: [] }, { owners: ["first-owner", "second-owner"] }])(
+    "keeps opaque payloads unchanged when the selected owner is not unique: %j",
+    async ({ owners }) => {
+      vi.mocked(resolveDiscoverableScopedChannelPluginIds).mockReturnValue(owners);
+      await withFailedEvent({ channelId: "opaque-channel" }, async (queue) => {
+        await channelsDeadLettersResubmitCommand("event-1", { channel: "opaque-channel" });
+        expect((await queue.listPending())[0]?.payload).toEqual({ text: "recover me" });
+        expect(loadChannelSetupPluginRegistrySnapshotForChannel).not.toHaveBeenCalled();
       });
     },
   );

@@ -1,6 +1,7 @@
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { createChannelIngressQueue } from "../../channels/message/ingress-queue.js";
+import type { ChannelIngressReceiptTimeSource } from "../../channels/message/ingress-receipt.js";
 import { getBundledChannelSetupPlugin } from "../../channels/plugins/bundled.js";
 import { getLoadedChannelPlugin } from "../../channels/plugins/index.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
@@ -25,6 +26,45 @@ function resolveScope(options: ChannelsDeadLettersOptions) {
     throwExpectedCliError("--account must not be blank");
   }
   return { channelId, accountId };
+}
+
+function projectReceiptTimeSource(source: ChannelIngressReceiptTimeSource | undefined) {
+  return source ? { version: source.version, rawField: source.rawField } : undefined;
+}
+
+async function resolveReceiptTimeSource(channelId: string) {
+  const loaded = getLoadedChannelPlugin(channelId) ?? getBundledChannelSetupPlugin(channelId);
+  if (loaded) {
+    return projectReceiptTimeSource(loaded.ingressReceiptTimeSource);
+  }
+  const { captureRuntimeConfigAsyncReader } = await import("../../config/config.js");
+  const config = await captureRuntimeConfigAsyncReader()();
+  const { resolveDiscoverableScopedChannelPluginIds } =
+    await import("../../plugins/channel-plugin-ids.js");
+  const owners = resolveDiscoverableScopedChannelPluginIds({
+    config,
+    channelIds: [channelId],
+    env: process.env,
+  });
+  if (owners.length !== 1) {
+    return undefined;
+  }
+  const { loadChannelSetupPluginRegistrySnapshotForChannel } =
+    await import("../channel-setup/plugin-install.js");
+  const { disposePluginRegistryInstances } = await import("../../plugins/runtime.js");
+  const registry = await loadChannelSetupPluginRegistrySnapshotForChannel({
+    cfg: config,
+    runtime: defaultRuntime,
+    channel: channelId,
+    pluginId: owners[0],
+    forceSetupOnlyChannelPlugins: true,
+  });
+  try {
+    const plugin = registry.channelSetups.find((entry) => entry.plugin.id === channelId)?.plugin;
+    return projectReceiptTimeSource(plugin?.ingressReceiptTimeSource);
+  } finally {
+    await disposePluginRegistryInstances(registry);
+  }
 }
 
 export async function channelsDeadLettersListCommand(
@@ -63,11 +103,11 @@ export async function channelsDeadLettersResubmitCommand(
   options: ChannelsDeadLettersOptions,
 ): Promise<void> {
   const { channelId, accountId } = resolveScope(options);
-  const plugin = getLoadedChannelPlugin(channelId) ?? getBundledChannelSetupPlugin(channelId);
+  const receiptTimeSource = await resolveReceiptTimeSource(channelId);
   const queue = createChannelIngressQueue({
     channelId,
     accountId,
-    receiptTimeSource: plugin?.ingressReceiptTimeSource,
+    receiptTimeSource,
   });
   if (!queue.resubmit) {
     throw new Error("This runtime does not support channel ingress dead-letter resubmission.");
