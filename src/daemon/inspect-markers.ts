@@ -76,9 +76,10 @@ function classifyGatewayCommand(
   }
   const entry = args[entryIndex]!;
   return {
-    entry: workingDirectory
-      ? (resolveServiceEntrypoint({ programArguments: args, workingDirectory }) ?? entry)
-      : entry,
+    entry:
+      workingDirectory && !path.isAbsolute(entry)
+        ? (resolveServiceEntrypoint({ programArguments: args, workingDirectory }) ?? entry)
+        : entry,
   };
 }
 
@@ -124,6 +125,7 @@ function detectGatewayCommandMarker(
   args: string[],
   environment?: unknown,
   cwd?: string,
+  hint?: string,
 ): Marker | null {
   const command = classifyGatewayCommand(args, cwd);
   if (typeof command === "string") {
@@ -133,7 +135,7 @@ function detectGatewayCommandMarker(
   if (identity) {
     return identity;
   }
-  const text = normalizeLowercaseStringOrEmpty(args.join("\n"));
+  const text = normalizeLowercaseStringOrEmpty(hint ?? args.join("\n"));
   return EXTRA_MARKERS.find((marker) => text.includes(marker)) ?? null;
 }
 
@@ -157,7 +159,8 @@ export function detectMarkerLineWithGateway(
     const marker = detectGatewayCommandMarker(
       parseSystemdExecStart(match[1]!.trim()).map(expand),
       environment,
-      cwd && expand(cwd),
+      cwd ? expand(cwd) : (userHome ?? "/"),
+      match[1],
     );
     if (marker) {
       return marker;

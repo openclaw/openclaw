@@ -215,7 +215,7 @@ it.skipIf(originalPlatform === "win32").each(["", ".bak"])(
 );
 
 it("resets inline metadata for an unbranded systemd command", async () => {
-  const { home, write } = nativeFixture("linux", "managed-systemd-metadata-");
+  const { home, write } = nativeFixture("linux");
   for (const unitPath of [
     path.join(home, ".config/systemd/user/custom.service"),
     "/etc/systemd/system/custom.service",
@@ -224,7 +224,7 @@ it("resets inline metadata for an unbranded systemd command", async () => {
       unitPath,
       [
         "[Service]",
-        "ExecStart = /usr/bin/node /srv/worker/dist/entry.js gateway run",
+        "ExecStart = /usr/bin/node %h/worker/dist/entry.js gateway run",
         "Environment=OPENCLAW_SERVICE_MARKER=openclaw OPENCLAW_SERVICE_KIND=gateway",
         "Environment = ",
         "",
@@ -304,7 +304,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
   }
   await writeCommand(
     "runtime-options",
-    `/usr/bin/node -C development --import /opt/bootstrap.mjs "${home}/openclaw/dist/entry.js" --profile rescue gateway run\n` +
+    "/usr/bin/node -C development --import /opt/bootstrap.mjs ./openclaw/dist/entry.js --profile rescue gateway run\n" +
       "Environment=CLAWDBOT_SERVICE_MARKER=clawdbot CLAWDBOT_SERVICE_KIND=gateway",
   );
   await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
