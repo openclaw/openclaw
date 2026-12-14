@@ -48,7 +48,11 @@ import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider
 import { resolveMiniMaxRefreshRegion } from "./oauth-region.js";
 import type { MiniMaxRegion } from "./oauth.js";
 import { applyMinimaxApiConfig, applyMinimaxApiConfigCn } from "./onboard.js";
-import { buildMinimaxProvider, resolveMinimaxCatalogBaseUrl } from "./provider-catalog.js";
+import {
+  buildMinimaxProvider,
+  buildMinimaxStaticProvider,
+  resolveMinimaxCatalogBaseUrl,
+} from "./provider-catalog.js";
 import {
   createMinimaxPortalProvider,
   createMinimaxProvider,
@@ -372,7 +376,9 @@ export default definePluginEntry({
       },
       staticCatalog: {
         order: "simple",
-        run: async (ctx) => ({ providers: { [API_PROVIDER_ID]: buildMinimaxProvider(ctx.env) } }),
+        run: async (ctx) => ({
+          providers: { [API_PROVIDER_ID]: buildMinimaxStaticProvider(ctx.env) },
+        }),
       },
       resolveUsageAuth: async (ctx) => {
         const portalOauth = await ctx.resolveOAuthToken({ provider: PORTAL_PROVIDER_ID });
@@ -402,7 +408,7 @@ export default definePluginEntry({
       },
       staticCatalog: {
         run: async (ctx) => ({
-          providers: { [PORTAL_PROVIDER_ID]: buildMinimaxProvider(ctx.env) },
+          providers: { [PORTAL_PROVIDER_ID]: buildMinimaxStaticProvider(ctx.env) },
         }),
       },
       auth: [createMinimaxOAuthMethod("global"), createMinimaxOAuthMethod("cn")],

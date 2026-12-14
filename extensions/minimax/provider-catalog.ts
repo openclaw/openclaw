@@ -1,6 +1,7 @@
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { MINIMAX_API_BASE_URL, buildMinimaxApiModelDefinition } from "./model-definitions.js";
 import { MINIMAX_TEXT_MODEL_ORDER } from "./provider-models.js";
+import { DEEPSEEK_FLASH_MODEL_ID } from "./thinking.js";
 
 export function resolveMinimaxCatalogBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   const url = URL.parse(env.MINIMAX_API_HOST?.trim() ?? "");
@@ -20,5 +21,14 @@ export function buildMinimaxProvider(env?: NodeJS.ProcessEnv): ModelProviderConf
     api: "anthropic-messages",
     authHeader: true,
     models: MINIMAX_TEXT_MODEL_ORDER.map(buildMinimaxApiModelDefinition),
+  };
+}
+
+// Plan-only rows stay out of the stock roster; live discovery supplies their metadata.
+export function buildMinimaxStaticProvider(env?: NodeJS.ProcessEnv): ModelProviderConfig {
+  const provider = buildMinimaxProvider(env);
+  return {
+    ...provider,
+    models: provider.models.filter((model) => model.id !== DEEPSEEK_FLASH_MODEL_ID),
   };
 }
