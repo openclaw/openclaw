@@ -219,13 +219,13 @@ export type ReplyBackendMessageInjectionV2 = {
   /** @deprecated Use claimPendingUserInputAnswerAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   claimPendingUserInputAnswer?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     assertCurrent: () => void,
     authorityKind: "run" | "source-bound",
   ): Promise<boolean>;
   claimPendingUserInputAnswerAsync?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     preparation: ReplyToolAuthorityPreparation,
     authorityKind: "run" | "source-bound",
   ): Promise<boolean>;
