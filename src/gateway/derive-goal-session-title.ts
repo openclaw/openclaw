@@ -75,8 +75,10 @@ function toSentenceCase(text: string): string {
   return `${first.toUpperCase()}${text.slice(1)}`;
 }
 
+const SENTENCE_BOUNDARY = /(?<=[.!?])\s+/;
+
 function pickGoalSentence(normalized: string): string {
-  const sentences = normalized.split(/(?<=[.!?])\s+/);
+  const sentences = normalized.split(SENTENCE_BOUNDARY);
   for (const sentence of sentences) {
     const words = sentence.replace(/^["'`([{]+/, "").split(/\s+/);
     const lead = words[0]?.toLowerCase();
@@ -87,17 +89,20 @@ function pickGoalSentence(normalized: string): string {
   return normalized;
 }
 
+function sessionTitleText(message?: string | null): string | undefined {
+  if (!message) {
+    return undefined;
+  }
+  const text = resolveSessionTitleSource(message)?.replace(/\s+/g, " ").trim();
+  return text && !isHostEnvelope(text) ? text : undefined;
+}
+
+export function deriveTaskSessionTitle(task: string): string | undefined {
+  const opening = sessionTitleText(task)?.split(SENTENCE_BOUNDARY, 1)[0];
+  return opening ? truncateTitle(opening) : undefined;
+}
+
 export function deriveGoalSessionTitle(firstUserMessage?: string | null): string | undefined {
-  if (!firstUserMessage) {
-    return undefined;
-  }
-  const stripped = resolveSessionTitleSource(firstUserMessage)?.replace(/\s+/g, " ").trim();
-  if (!stripped || isHostEnvelope(stripped)) {
-    return undefined;
-  }
-  const goal = pickGoalSentence(stripped);
-  if (!goal) {
-    return undefined;
-  }
-  return truncateTitle(toSentenceCase(goal));
+  const text = sessionTitleText(firstUserMessage);
+  return text ? truncateTitle(toSentenceCase(pickGoalSentence(text))) : undefined;
 }
