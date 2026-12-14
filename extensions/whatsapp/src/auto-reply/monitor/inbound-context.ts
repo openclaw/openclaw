@@ -263,8 +263,6 @@ export function resolveVisibleWhatsAppGroupHistory(
 ) {
   const needsSender = !isWhatsAppGroupHistorySenderVisible(params, []);
   return params.history.flatMap((entry) => {
-    // Open groups already captured their native sender at ingress. Do not read a LID
-    // mapping file for every visible row just in case the queue later overflows.
     const senderIds = getComparableIdentityValues(
       entry.senderJid
         ? { jid: entry.senderJid, e164: needsSender ? undefined : entry.senderE164 }

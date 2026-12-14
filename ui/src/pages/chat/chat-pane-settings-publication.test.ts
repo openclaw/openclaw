@@ -158,8 +158,6 @@ it.each(["qualified", "global"] as const)(
       const panes = [mount(target.key, "research"), mount(target.key, "research")];
       await Promise.all([main, ...panes].map(refreshPane));
       if (scope === "qualified") {
-        // Finish history's primary projection before a shared publication projects
-        // the independently observed qualified descriptor back into each pane.
         await sessions.refresh({ agentId: "main", force: true });
       }
       expect(sessions.state.agentId).toBe("main");

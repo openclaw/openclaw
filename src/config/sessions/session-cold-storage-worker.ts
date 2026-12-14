@@ -5,6 +5,7 @@ import {
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import {
+  readSqliteDatabaseScopedWriteTokenForPath,
   readSqliteDatabaseWriteTokenForPath,
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
@@ -45,7 +46,11 @@ import {
 } from "./session-cold-storage-detach.worker.js";
 import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
-import { retainSessionColdNavigationInTransaction } from "./session-cold-storage-navigation.js";
+import {
+  prepareSessionColdNavigationSlice,
+  retainSessionColdNavigationInTransaction,
+  type PreparedColdNavigationSlice,
+} from "./session-cold-storage-navigation.js";
 import {
   writeSessionColdRecordsInTransaction,
   type SessionColdWriteRecord,
@@ -225,6 +230,7 @@ export async function prepareSessionColdRestoreInWorker(
 export function sweepSessionColdInTransaction(
   database: OpenClawAgentDatabase,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
+  preparedNavigation?: PreparedColdNavigationSlice,
 ): { rows: number; afterSeq?: number; phaseComplete?: true } {
   if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
     return { rows: 0 };
@@ -239,6 +245,7 @@ export function sweepSessionColdInTransaction(
           input.sessionId,
           input.afterSeq,
           input.maxRows,
+          preparedNavigation,
         );
       }
       const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, {
@@ -341,6 +348,58 @@ export function prepareColdBatchCommit(plan: ColdBatch, assertCurrent?: () => vo
   };
 }
 
+export function prepareColdSweepNavigationInDatabase(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  input: { sessionId: string; afterSeq?: number; maxRows: number },
+  assertCurrent?: () => void,
+): ((current: OpenClawAgentDatabase) => PreparedColdNavigationSlice | undefined) | undefined {
+  assertCurrent?.();
+  if (input.afterSeq === undefined) {
+    return undefined;
+  }
+  const scope = [sqliteSessionIdWriteScope(input.sessionId)];
+  const token = readSqliteDatabaseScopedWriteTokenForPath(database.path, scope);
+  if (token === undefined) {
+    return undefined;
+  }
+  const prepared = runSqliteReadSnapshotSync(
+    database.db,
+    () => {
+      if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
+        return undefined;
+      }
+      return prepareSessionColdNavigationSlice(
+        database,
+        input.sessionId,
+        input.afterSeq!,
+        input.maxRows,
+        assertCurrent,
+      );
+    },
+    { databaseLabel: database.path, operationLabel: "cold navigation preparation" },
+  );
+  if (!prepared) {
+    return undefined;
+  }
+  return (current: OpenClawAgentDatabase) =>
+    token === readSqliteDatabaseScopedWriteTokenForPath(current.path, scope) ? prepared : undefined;
+}
+
+export function prepareColdSweepNavigation(
+  plan: Extract<SessionColdMutationPlan, { kind: "cold-sweep" }>,
+  assertCurrent?: () => void,
+): ((database: OpenClawAgentDatabase) => PreparedColdNavigationSlice | undefined) | undefined {
+  assertCurrent?.();
+  if (plan.afterSeq === undefined) {
+    return undefined;
+  }
+  const opened = withOpenClawAgentDatabaseReadOnly(
+    (database) => prepareColdSweepNavigationInDatabase(database, plan, assertCurrent),
+    plan.databaseOptions,
+  );
+  return opened.found ? opened.value : undefined;
+}
+
 export function mutateSessionColdTranscriptInWorker(
   plan: SessionColdMutationPlan,
   restore:
@@ -351,7 +410,12 @@ export function mutateSessionColdTranscriptInWorker(
   sourceGuard?: ReturnType<typeof prepareSessionColdSourceGuard>,
   preparedDetach?: PreparedColdDetachment,
   batch = plan.kind === "cold-batch" ? prepareColdBatchCommit(plan) : undefined,
+  assertCurrent?: () => void,
+  preparedSweep = plan.kind === "cold-sweep" && plan.afterSeq !== undefined
+    ? prepareColdSweepNavigation(plan, assertCurrent)
+    : undefined,
 ): SessionColdMutationResult {
+  assertCurrent?.();
   const startedAt = performance.now();
   const completed = runOpenClawAgentWriteTransaction(
     (database) => {
@@ -374,13 +438,14 @@ export function mutateSessionColdTranscriptInWorker(
             plan.candidate,
             preparedDetach,
             () => onCommit(database),
+            assertCurrent,
           ),
         );
         return result;
       }
       if (plan.kind === "cold-sweep") {
         result.sweep = {
-          ...sweepSessionColdInTransaction(database, plan),
+          ...sweepSessionColdInTransaction(database, plan, preparedSweep?.(database)),
           elapsedMs: 0,
         };
         onCommit(database);
@@ -392,6 +457,7 @@ export function mutateSessionColdTranscriptInWorker(
         }
         const protectedIds = batch(database);
         for (const prepared of plan.prepared) {
+          assertCurrent?.();
           const { sessionId, snapshot } = prepared.plan;
           const fresh = readSessionStateDeleteSnapshot(database.db, sessionId);
           if (
@@ -410,6 +476,7 @@ export function mutateSessionColdTranscriptInWorker(
               db.insertInto("session_transcript_cold_archives").values(prepared.archive),
             );
             for (const chunk of prepared.chunks) {
+              assertCurrent?.();
               executeSqliteQuerySync(
                 database.db,
                 db
@@ -424,6 +491,7 @@ export function mutateSessionColdTranscriptInWorker(
           result.archivedTranscripts++;
         }
         for (const { archive } of plan.externalizations) {
+          assertCurrent?.();
           const current = readSessionColdTranscript(database.db, archive.session_id);
           if (
             !current ||

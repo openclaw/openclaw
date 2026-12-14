@@ -1,4 +1,3 @@
-// Slack tests cover outbound adapter plugin behavior.
 import {
   presentationToInteractiveControlsReply,
   renderPresentationForDelivery,

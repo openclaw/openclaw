@@ -1,11 +1,4 @@
 import { spawn } from "node:child_process";
-// Live prompt probe for Anthropic setup-token and Claude CLI prompt-path debugging.
-// Usage:
-// OPENCLAW_PROMPT_TRANSPORT=direct|gateway
-// OPENCLAW_PROMPT_MODE=extra
-// OPENCLAW_PROMPT_TEXT='...'
-// OPENCLAW_PROMPT_CAPTURE=1
-// pnpm probe:anthropic:prompt
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -396,9 +389,6 @@ async function startAnthropicProxy(params: {
             responseHeaders[key] = value;
           }
           res.writeHead(upstreamRes.status, responseHeaders);
-          // Commit the upstream status before reading its body. If that read stalls or
-          // terminates early, destroying the chunked response must remain visible to
-          // downstream clients as a truncated transfer instead of a valid empty body.
           res.flushHeaders();
           let responseBodyBytes = 0;
           if (upstreamRes.body) {
@@ -426,8 +416,6 @@ async function startAnthropicProxy(params: {
           await guardedFetch?.release();
         }
       } catch (error) {
-        // Once upstream headers are forwarded, a synthetic 502 is invalid.
-        // Close the downstream body so its reader fails instead of hanging.
         if (res.headersSent) {
           res.destroy();
           return;
@@ -697,8 +685,6 @@ async function stopGatewayPromptChild(
   return exited;
 }
 
-// Arm before spawn so a parent signal is retained until child cleanup can attach.
-// The first signal owns the exit code; later signals only escalate cleanup.
 function createPromptProbeParentSignalController(
   onComplete: (exitCode: number) => void = (exitCode) => process.exit(exitCode),
 ) {

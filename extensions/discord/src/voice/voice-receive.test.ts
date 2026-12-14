@@ -265,21 +265,40 @@ defineDiscordVoiceTests((h) => {
       channel_id: "1001",
     });
     const manager = h.createFollowManager({}, client, { guilds: { g1: {} } });
+    const following = h.getVoiceFollowing(manager);
+    const reconcileOnNextTick = async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await following["followUsersReconcileTask"];
+    };
 
     try {
       await manager.autoJoin();
+      const rejoined = createDeferred<Awaited<ReturnType<typeof manager.join>>>();
+      const join = manager.join.bind(manager);
+      vi.spyOn(manager, "join").mockImplementationOnce((...args) => {
+        const result = join(...args);
+        void result.then(rejoined.resolve, rejoined.reject);
+        return result;
+      });
       await h.emitWorkerReceiveFailure(manager);
-      await vi.waitFor(() => expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2));
+      expect(await rejoined.promise).toMatchObject({ ok: true });
+      expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2);
+      h.expectConnectedStatus(manager, "1001");
+
+      const leave = vi.spyOn(manager, "leave");
       await h.emitWorkerReceiveFailure(manager);
+      expect(leave).toHaveBeenCalledOnce();
+      await expect(leave.mock.results[0]?.value).resolves.toMatchObject({ ok: true });
       expect(manager.status()).toEqual([]);
 
-      await vi.advanceTimersByTimeAsync(10_000);
+      await reconcileOnNextTick();
 
       expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2);
-      const followedUsers = h.getVoiceFollowing(manager).followedUserChannels;
+      const followedUsers = following.followedUserChannels;
       expect(followedUsers.get("g1:u-owner")?.channelId).toBe("1001");
 
-      await vi.advanceTimersByTimeAsync(20_000);
+      await reconcileOnNextTick();
+      await reconcileOnNextTick();
 
       expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(3);
       h.expectConnectedStatus(manager, "1001");
@@ -395,15 +414,12 @@ defineDiscordVoiceTests((h) => {
       };
       const failOtherSpeaker = async () => {
         const other = await openStream("u-failing");
-        // The native receiver destroys the speaker's subscription when decryption fails.
         other.stream.destroy(new Error("DecryptionFailed(InvalidCiphertext)"));
         await other.receiving;
       };
       const writePacket = async (stream: PassThrough, marker: number) => {
         consumed = createDeferred<void>();
         stream.write(Buffer.from([marker]));
-        // Decoder completion only posts IPC. The credit acknowledges that the
-        // parent consumed this frame and finished the recovery-state update.
         await consumed.promise;
       };
       const openHealthyStream = async () => {
@@ -428,7 +444,6 @@ defineDiscordVoiceTests((h) => {
       first.stream.end();
       await first.receiving;
       await entry.processingQueue;
-      // A fresh stream on the same entry still gets its own successful-audio reset.
       const healthy = await openHealthyStream();
       try {
         for (let failure = 1; failure <= 3; failure++) {

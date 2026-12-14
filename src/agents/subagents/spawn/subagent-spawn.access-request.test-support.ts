@@ -406,8 +406,6 @@ export function registerAccessRequestSpawnCases(
         .mockImplementation(async (params, extraParams) => {
           capturedAttempt = params;
           if (outcome === "revoked") {
-            // Start from a discovered account so removal invalidates its actual
-            // catalog lease rather than leaving an already-cold cache unchanged.
             const profileId = expectDefined(params.authProfileId, "request auth profile");
             await expectDefined(
               params.preparedModelRuntime?.accountCatalog,
@@ -422,8 +420,6 @@ export function registerAccessRequestSpawnCases(
               load: async () => snapshot.providerOutcomes,
             });
           }
-          // Observe the real request owner so an async provider hook can revoke
-          // its account between the initial Access check and physical submission.
           return originalGuard(params, extraParams);
         });
       onTestFinished(() => guardSpy.mockRestore());
@@ -504,7 +500,6 @@ export function registerAccessRequestSpawnCases(
               config: bound.cfg,
               agentSessionKey: options.parentSessionKey,
             });
-            // Bind the real tool to the admitted parent; never replace the native spawn owner.
             spawn.execute = async (_id, input) =>
               createBoundSpawnInvocation(
                 bound,

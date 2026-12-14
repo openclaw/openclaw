@@ -195,7 +195,6 @@ defineDiscordVoiceTests(
           f.speaking.onPacket("guest");
           expect(f.connection.receiver.subscribe).toHaveBeenCalledTimes(stage === "ready" ? 0 : 1);
           if (overlap === "before") {
-            // Roster publication follows listener installation and session-map publication.
             enqueueSystemEventMock.mockImplementationOnce(() => {
               f.speaking.emit("start", "guest");
               return true;
@@ -210,7 +209,6 @@ defineDiscordVoiceTests(
             "guest",
             expect.anything(),
           );
-          // Continuous packets refresh the native timeout without another start event.
           f.speaking.onPacket("guest");
           expect(starts).toHaveBeenCalledTimes(overlap === "before" ? 2 : 1);
           if (overlap === "after") {
@@ -292,7 +290,6 @@ defineDiscordVoiceTests(
               getLastAudioPlayer().state.status = "playing";
             }
           }
-          // Native speaking state knows about packets that had no subscriber yet.
           f.speaking.onPacket("owner");
           if (origin === "native") {
             await subscribed.promise;
@@ -314,14 +311,11 @@ defineDiscordVoiceTests(
           const entry = getSessionEntry(f.manager);
           const conversations = vi.spyOn(entry.conversations, "enqueue");
           writeSpeech(f.stream, 2);
-          // A native restart inside OpenClaw's grace retains this same owned receive stream.
           await vi.advanceTimersByTimeAsync(SpeakingMap.DELAY + 400);
           f.speaking.onPacket("owner");
           writeSpeech(f.stream, 3);
           expect(f.connection.receiver.subscribe).toHaveBeenCalledOnce();
           await vi.advanceTimersByTimeAsync(SpeakingMap.DELAY + 2_000);
-          // Worker decoding yields independently of the silence timer; drive the
-          // fake clock until the parent has published the completed recording.
           await vi.waitFor(() => expect(f.sink).toHaveBeenCalledOnce());
           await f.received.promise;
           await entry.processingQueue;

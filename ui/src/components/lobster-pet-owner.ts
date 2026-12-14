@@ -25,7 +25,6 @@ type ResidentTimer =
   | "shellTimer"
   | "vigilTimer";
 
-/** Synchronous animation owner; Solid only observes committed scene snapshots. */
 export class LobsterPetOwner {
   private act: plans.LobsterPetAct | null = null;
   private spotPct = 80;
@@ -56,7 +55,6 @@ export class LobsterPetOwner {
   private movingDayChecked = false;
   private anniversary = false;
   private sailorDay = false;
-  // Identity and familiarity remain load-start snapshots.
   private identity: plans.LobsterLoadIdentity | null = null;
   private entranceRng: () => number = lobsterLook.mulberry32(0);
   private readonly traffic = new LobsterLedgeTraffic(() => this.refresh(), {
@@ -72,7 +70,6 @@ export class LobsterPetOwner {
       this.passerHops =
         this.passerAnchor === "floor" && plan.hops && this.geometry.scene.passage !== null;
     },
-    // Scuttle owns facing while walking; other acts can watch passing traffic.
     onPasserFacing: (facing) => {
       if (this.presence === "in" && this.act !== "scuttle" && !this.vigil) {
         this.facing = facing;
@@ -233,7 +230,6 @@ export class LobsterPetOwner {
       this.look = this.identity.look;
       this.spotPct = this.look.spotPct;
       this.facing = this.look.facing;
-      // Reset the act loop before publishing the new load snapshot.
       this.clearActTimers();
       this.act = null;
       this.dismissed = false;
@@ -250,8 +246,6 @@ export class LobsterPetOwner {
       this.greetedThisLoad = false;
       this.scheduleVisits();
       this.traffic.reset(this.inputs.seed);
-      // The first update takes this branch, so the mode-change branch below
-      // never sees the initial mode: arm the vigil tracker here as well.
       this.vigil = false;
       this.outcomePresenceOwner = null;
       this.trackVigil();
@@ -304,13 +298,10 @@ export class LobsterPetOwner {
       this.traffic.replanPasser(this.inputs.seed);
       this.geometry.scheduleMeasure();
     }
-    // A theme without the resident leaves its upgrade marker for a later visit.
     if (this.inputs.residentEnabled && !this.movingDayChecked && this.inputs.gatewayVersion) {
       this.movingDayChecked = true;
       this.movingDay = plans.detectLobsterMovingDay(this.inputs.gatewayVersion);
     }
-    // The completed-Lobsterdex trim lives on the host so it survives the pet
-    // being out; the visits setting and dismissals silence it too.
     this.host.toggleAttribute(
       "data-dex-complete",
       (this.identity?.dexComplete ?? false) &&
@@ -318,8 +309,6 @@ export class LobsterPetOwner {
         this.inputs.residentEnabled &&
         !this.dismissed,
     );
-    // Losing an empty floor is immediate: never animate back through newly
-    // entered text, an attachment, or a newly widened footer control.
     if (
       ((!this.inputs.floorEnabled || !this.geometry.scene.floor) && this.anchor === "floor") ||
       (this.travel && this.travelScene !== this.geometry.scene)
@@ -352,7 +341,6 @@ export class LobsterPetOwner {
     this.scheduleNextAct();
   }
 
-  // Reconcile in the update pass to avoid chaining post-update state changes.
   private reconcilePresence() {
     const visible = this.wantsVisible();
     if (visible && this.presence !== "in") {
@@ -361,12 +349,8 @@ export class LobsterPetOwner {
         this.anchor = "top";
         this.spotPct = Math.round(lobsterLook.randomBetween(this.visitRng, 12, 88));
         this.facing = this.visitRng() < 0.5 ? 1 : -1;
-        // Entrance rolls burn once per arrival on their own stream, aligned
-        // across scheduled visits and offline summons.
         this.entrance = plans.pickLobsterEntrance(this.entranceRng());
         if (this.look) {
-          // Anniversary check reads the dex before this arrival records into
-          // it: a first-ever visit today must not celebrate itself.
           this.anniversary = dex.isLobsterFirstVisitAnniversary(
             dex.getLobsterdexEntries().get(this.look.palette.id)?.firstSeenAt ?? null,
             new Date(),
@@ -462,7 +446,6 @@ export class LobsterPetOwner {
     if (!this.inputs.visitsEnabled || !this.inputs.residentEnabled) {
       return;
     }
-    // A shy share of loads never visits on their own; offline still summons.
     if (this.visitRng() < plans.VISIT_SHY_CHANCE) {
       return;
     }
@@ -499,8 +482,6 @@ export class LobsterPetOwner {
   }
 
   private scheduleNextAct() {
-    // Guard here, not just at activation: the visibilitychange resume path
-    // must also stay inert for reduced-motion users and departed pets.
     if (
       !this.active ||
       !this.inputs.visitsEnabled ||
@@ -525,8 +506,6 @@ export class LobsterPetOwner {
         this.inputs.mode,
         this.look?.personality ?? null,
       );
-      // A crossing pauses the fidget loop: the pet is busy watching. The
-      // traffic controller's passer-end hook restarts scheduling.
       if (
         !nextProfile ||
         document.hidden ||
@@ -548,8 +527,6 @@ export class LobsterPetOwner {
       return;
     }
     this.clearActTimers();
-    // The active outcome chain carries its sole presence owner across linked
-    // acts; overrides, forced departures, and the terminal act release it.
     this.outcomePresenceOwner = presenceOwner;
     this.entering = false;
     if (act === "hop") {
@@ -567,8 +544,6 @@ export class LobsterPetOwner {
       if (act === "molt") {
         this.molted = true;
         if (this.look) {
-          // The shed shell keeps the true pre-molt size; a max-tier pet sheds a
-          // max-tier shell.
           this.shellScale = this.look.scale;
           this.look = {
             ...this.look,
@@ -623,7 +598,6 @@ export class LobsterPetOwner {
       return null;
     }
     const identity = this.identity;
-    // Extra "· <flavor>" tooltip suffix (elder lore, old-friend returns).
     const flavor = identity?.elder
       ? "old as the tides"
       : identity?.oldFriend

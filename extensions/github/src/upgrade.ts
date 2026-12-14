@@ -1,4 +1,3 @@
-/** Explain the core-preview cutover without changing an operator's trust policy. */
 export function collectGitHubUpgradeWarnings(policy: {
   enabled: boolean;
   allow: readonly string[];

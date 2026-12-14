@@ -61,14 +61,12 @@ it("settles child delivery and records its result during the requester turn", ({
         policy: "wait",
         run: async () => {},
       });
-    // Observe rejection immediately, but preserve it for the owning assertion below.
     void turn.catch(() => {});
     const send = vi.mocked(sendMessage).mockImplementation(async (params) => {
       await params.onPlatformSendDispatch?.();
       params.assertDirectAdapterHandoff?.();
       const payload = { text: params.content, mediaUrls: [] };
       params.onDeliveredPayload?.(payload);
-      // Record as outbound delivery does, twice with one identity, without another send.
       const record = () =>
         commitConfirmedVisibleMessage({
           config: params.cfg ?? cfg,
@@ -133,7 +131,6 @@ it("settles child delivery and records its result during the requester turn", ({
       const messages = (await loadTranscriptEvents(target)).flatMap((entry) =>
         isRecord(entry) && entry.type === "message" ? [entry.message] : [],
       );
-      // The result is recorded once during the turn and does not consume its wake input.
       expect(messages).toHaveLength(3);
       expect(
         messages.filter((message) => isRecord(message) && message.role === "user"),

@@ -30,6 +30,11 @@ defaults; Node 26 remains recommended and Node 24 remains the CI runtime.
 
 The Bun opt-in runtime requires **Bun 1.4.4+** or the pinned OpenClaw fork; see [Bun compatibility](/install/bun-compatibility).
 
+The foreground Gateway enables V8's global external-memory accounting on Node
+with V8 13.6 or 14.6. V8 then considers external allocations such as Buffers
+alongside the JavaScript heap when scheduling major collections. Explicit V8
+startup options can override this behavior.
+
 ## How the gate decides
 
 Startup, doctor, Gateway runtime selection, update preflight, and installer runtime validation check the actual `node:sqlite` binding: it must be present, load a WAL-safe SQLite library, and preserve embedded and trailing NULs through TEXT, BLOB, and JSON round trips. The check uses an in-memory database and caches the current process result; checks of another executable run the same check in that executable with a bounded timeout. A build within the supported version table is refused if the check fails.

@@ -1,4 +1,3 @@
-// Package OpenClaw For Docker tests cover QA Lab package artifact evidence.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -49,8 +48,6 @@ import { createDeferred, withinTest } from "../../../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 
 const skipBundledAiRuntime = async (): Promise<() => Promise<void>> => async () => {};
-// Fake-tarball tests write placeholder bytes that the real mode normalizer
-// could not parse as a gzip archive.
 const skipTarballModeNormalization = { normalizeTarballModes: async (): Promise<void> => {} };
 const skipDocsMapLifecycle = {
   prepareDocsMap: async (): Promise<void> => {},
@@ -72,13 +69,10 @@ function createPackageSourceFixture(prefix: string) {
     path.join(sourceDir, "package.json"),
     '{"name":"openclaw","version":"2026.8.1","type":"module"}\n',
   );
-  // The inventory child runs from this fixture; inherit its source owner's workspace aliases.
   fs.writeFileSync(
     path.join(sourceDir, "tsconfig.json"),
     JSON.stringify({ extends: path.resolve("tsconfig.json") }),
   );
-  // Run the canonical inventory producer against this fixture's files.
-  // Only tsx is linked; AI staging must retain its own writable node_modules tree.
   const inventoryUrl = pathToFileURL(path.resolve("scripts/lib/package-dist-inventory.ts")).href;
   fs.writeFileSync(
     path.join(sourceDir, "scripts/write-package-dist-inventory.ts"),
@@ -98,8 +92,6 @@ function installFixtureManifestLifecycle(sourceDir: string) {
     path.join(sourceDir, "scripts/package-manifest.mjs"),
   );
   const graphOwner = pathToFileURL(path.resolve("scripts/generate-npm-package-lock.mts")).href;
-  // These synthetic bundles have no platform optionals. Supply registry metadata
-  // at that external boundary; run the real collector and manifest preparation.
   fs.writeFileSync(
     path.join(sourceDir, "scripts/generate-npm-package-lock.mts"),
     `export { collectNpmPlatformOptionalDependencies } from ${JSON.stringify(graphOwner)};\n` +
@@ -205,8 +197,6 @@ async function expectCommandTimeoutAfterReady(
       deadline();
     }
   };
-  // Hold only the command deadline until the real child has installed its handlers.
-  // Restore scheduling before readiness polling and all real termination/grace work.
   const timerSpy = vi
     .spyOn(globalThis, "setTimeout")
     .mockImplementation((callback, milliseconds, ...args) => {
@@ -232,7 +222,6 @@ async function expectCommandTimeoutAfterReady(
       () => commandEnded.abort(new Error("Command exited before readiness")),
       (error: unknown) => commandEnded.abort(error),
     );
-    // Observe rejection before the first await, and join both outcomes before cleanup.
     const results = await Promise.allSettled([
       expect(runPromise).rejects.toThrow(`timed out after ${timeoutMs}ms`),
       (async () => {
@@ -254,8 +243,6 @@ async function expectCommandTimeoutAfterReady(
   }
 }
 
-// Product termination joins its direct child and gives the group a bounded reap allowance,
-// but descendants have no retained handle here. Observe extinction until the test is aborted.
 async function waitForDead(pid: number, signal: AbortSignal): Promise<void> {
   await withinTest(
     (async () => {
@@ -380,7 +367,6 @@ describe("package-openclaw-for-docker", () => {
       fs.symlinkSync(codecRoot, codecLink, "junction");
       fs.symlinkSync(supportRoot, path.join(pluginRoot, "node_modules/codec-support"), "junction");
       if (rootDecoy) {
-        // An ordinary root dependency must not replace the plugin's patched bytes.
         const decoy = path.join(sourceDir, "node_modules/fixture-codec");
         fs.mkdirSync(decoy);
         fs.writeFileSync(
@@ -474,7 +460,6 @@ describe("package-openclaw-for-docker", () => {
         fs.readFileSync(path.join(sourceDir, "dist/extensions/demo/package.json"), "utf8"),
       ).toBe(files["dist/extensions/demo/package.json"]);
     } finally {
-      // Windows requires worker and native SQLite handles closed before directory cleanup.
       await closeOpenClawStateDatabaseByPathAsync(
         resolveInstalledPluginIndexStorePath({ stateDir }),
       );
@@ -576,8 +561,6 @@ describe("package-openclaw-for-docker", () => {
       fs.mkdirSync(bin);
       fs.mkdirSync(path.dirname(inherited));
       fs.symlinkSync(process.execPath, inherited);
-      // Reuse the running interpreter instead of executing a newly created script.
-      // Its input filename records the Corepack prefix as part of the actual argv.
       fs.symlinkSync(process.execPath, path.join(bin, tool));
       for (const entry of ["pnpm", "probe"]) {
         fs.writeFileSync(
@@ -1135,7 +1118,6 @@ describe("package-openclaw-for-docker", () => {
       fs.writeFileSync(path.join(sourceDir, file), "export {};\n");
     }
 
-    // Reuse prepared outputs, as --skip-build does; npm owns the root files policy.
     const tarball = await packOpenClawPackageForDocker(sourceDir, outputDir, {
       ...skipMetadataLifecycle,
     });
@@ -1252,8 +1234,6 @@ describe("package-openclaw-for-docker", () => {
       const sourceDir = createPackageSourceFixture("openclaw-package-modes-source-");
       const outputDir = tempDirs.make("openclaw-package-modes-output-");
       const distDir = path.join(sourceDir, "dist");
-      // A restrictive-umask build host leaves owner-only sources on disk;
-      // npm pack copies these modes verbatim into the tarball.
       fs.mkdirSync(distDir, { mode: 0o700 });
       fs.writeFileSync(path.join(distDir, "index.js"), "export {};\n", { mode: 0o600 });
       fs.writeFileSync(path.join(sourceDir, "openclaw.mjs"), "#!/usr/bin/env node\n", {
@@ -1276,8 +1256,6 @@ describe("package-openclaw-for-docker", () => {
         {
           npm_config_cache: callerNpmCache,
           npm_config_json: "true",
-          // Keep each real packaging child inside this test's budget, so a stalled
-          // child fails through the owner's timeout and process-group teardown.
           OPENCLAW_DOCKER_PACKAGE_INVENTORY_TIMEOUT_MS: "20000",
           OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS: "20000",
         },
@@ -1309,9 +1287,6 @@ describe("package-openclaw-for-docker", () => {
       const entryModes = new Map<string, number>();
       const files: Array<{ path: string; size: number; mode: number }> = [];
       const bytes = fs.readFileSync(tarball);
-      // ReadEntry drops unknown PAX fields, so inspect the raw header keys. Scan
-      // the same streaming decompression pass that feeds the tar walk instead of
-      // materializing a second full-size decompressed copy.
       const extendedAttributeHeaders = new Set<string>();
       const xattrScanCarry = 4096;
       let xattrCarry = "";
@@ -1379,7 +1354,6 @@ describe("package-openclaw-for-docker", () => {
       ]);
       expect(receipt[0].files).toHaveLength(files.length);
       expect(fs.readdirSync(outputDir).toSorted()).toEqual(["openclaw-current.tgz", "pack.json"]);
-      // Inspecting the final archive must not copy it into the caller's npm cache.
       const cachedArtifactCopies = listDirectoryTreeStrictSync(callerNpmCache)
         .map((walkEntry) => walkEntry.relativePath)
         .map((entry) => path.join(callerNpmCache, entry))
@@ -2095,7 +2069,6 @@ describe("package-openclaw-for-docker", () => {
       for (const [name, content] of Object.entries(excludedBundleFiles)) {
         fs.writeFileSync(path.join(storeDir, name), content);
       }
-      // Match pnpm's installed MCP bin mode; archive normalization restores read bits.
       fs.writeFileSync(path.join(storeDir, "cli.js"), bundleCli, { mode: 0o711 });
       fs.symlinkSync(storeDir, linkedBundle, "junction");
       fs.symlinkSync(storeDir, unrelatedLink, "junction");
@@ -2109,8 +2082,6 @@ describe("package-openclaw-for-docker", () => {
         process.platform === "win32" ? "tar.exe" : "decoy-bin",
       );
       const gzipMarkerPath = path.join(outputDir, "gzip-invoked");
-      // System tar and GNU tar's gzip child must resolve commands from the caller,
-      // not from the directory containing the archive.
       if (process.platform === "win32") {
         fs.copyFileSync(process.execPath, archiveDecoyPath);
       } else {
@@ -2775,8 +2746,6 @@ try {
       await waitForDead(childPid, signal);
     } finally {
       try {
-        // The command owns a detached group. Keep its identity before waiting for
-        // descendant readiness, which can fail before childPid is assigned.
         if (!parentPid && fs.existsSync(parentPidPath)) {
           parentPid = Number(fs.readFileSync(parentPidPath, "utf8"));
         }
@@ -2786,7 +2755,6 @@ try {
       } finally {
         if (runner && runner.exitCode === null && runner.signalCode === null) {
           const closed = once(runner, "close");
-          // Preserve forwarding when startup failed before the group was recorded.
           runner.kill(parentPid ? "SIGKILL" : "SIGTERM");
           await withinTest(closed, AbortSignal.timeout(2_000));
         }

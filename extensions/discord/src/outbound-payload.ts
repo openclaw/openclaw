@@ -192,7 +192,6 @@ function createDiscordUnknownPayloadResult(target: string) {
 }
 
 export const DISCORD_TEXT_CHUNK_LIMIT = 2000;
-// Shared planning owns explicit per-send limits; Discord's sender resolves account config/defaults.
 const DISCORD_PRECHUNK_MAX_LINES = Number.MAX_SAFE_INTEGER;
 const DISCORD_VIDEO_MEDIA_EXTENSIONS = [".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"];
 const log = createSubsystemLogger("discord/outbound");
@@ -243,7 +242,6 @@ const createDiscordOutbound = (
       await ctx.onDeliveryResult?.(result);
       const threadId = result.receipt?.threadId;
       if (threadId && payloadContext.threadId == null) {
-        // A forum starter owns the thread used by every later payload delivery.
         payloadContext.threadId = threadId;
         sendContext.target = `channel:${threadId}`;
         createdThreadId = threadId;
@@ -271,7 +269,6 @@ const createDiscordOutbound = (
       attachChannelToResult("discord", toDiscordOutboundDeliveryResult(completeResult(result)));
 
     if (payload.audioAsVoice && mediaUrls.length > 0) {
-      // Defer voice failure until independent remainder sends finish while preserving progress.
       const voiceReply = sendContext.resolveReply();
       let voiceFailure: { error: unknown } | undefined;
       let lastResult = createDiscordUnknownPayloadResult(sendContext.target);
@@ -283,7 +280,6 @@ const createDiscordOutbound = (
           sendContext.voiceOptions(voiceReply),
         );
       } catch (err) {
-        // A lost create response can hide a committed voice; a text retry has a different nonce.
         if (hasDiscordMessageCreateAmbiguity(err)) {
           throw err;
         }
@@ -323,8 +319,6 @@ const createDiscordOutbound = (
           if (!voiceFailure) {
             throw err;
           }
-          // Keep the requested voice failure as the durable outcome while allowing the
-          // remaining media loop to finish; later errors must not hide the primary failure.
           payloadLog.warn("discord remaining media send failed after voice failure", {
             error: err,
           });
@@ -402,7 +396,6 @@ const createDiscordOutbound = (
   ...createAttachedChannelResultAdapter({
     channel: "discord",
     sendText: async (ctx) => {
-      // Execute Webhook cannot create native replies; use the bot message endpoint.
       if (!ctx.silent && !resolveDiscordReplyReference(ctx)) {
         try {
           const threadId = normalizeOptionalStringifiedId(ctx.threadId) ?? "";
@@ -443,9 +436,6 @@ const createDiscordOutbound = (
           if (!canFallbackDiscordWebhookSend(error)) {
             throw error;
           }
-          // Falling back to the plain bot send is intended (persona delivery is
-          // best-effort), but the failure must stay operator-visible: a broken
-          // webhook binding otherwise degrades every reply silently.
           log.warn("discord webhook persona send failed; falling back to bot send", { error });
         }
       }
@@ -471,19 +461,15 @@ const createDiscordOutbound = (
         try {
           const { pathname } = new URL(trimmed);
           path = pathname.slice(pathname.lastIndexOf("/") + 1);
-          // Decode only the filename; malformed escapes in earlier path segments are irrelevant.
           try {
             path = decodeURIComponent(path);
-          } catch {
-            // A malformed escape leaves the original filename available for extension detection.
-          }
+          } catch {}
         } catch {
           path = trimmed.split(/[?#]/, 1)[0] ?? trimmed;
         }
         const normalized = normalizeLowercaseStringOrEmpty(path);
         if (DISCORD_VIDEO_MEDIA_EXTENSIONS.some((ext) => normalized.endsWith(ext))) {
           const captionResult = await send(target, ctx.text, options);
-          // Forum sends create their thread on the first message; the video belongs in that thread.
           const mediaTarget = captionResult.receipt?.threadId
             ? `channel:${captionResult.receipt.threadId}`
             : target;
@@ -572,8 +558,6 @@ const createDiscordOutbound = (
               ...componentSpec,
               blocks: [
                 ...(componentSpec.blocks ?? []).filter((block) => block.type !== "actions"),
-                // Same markdown-inert display escaping approvals use; raw
-                // option labels must not become live Discord markup/mentions.
                 { type: "text", text: `-# ${formatDiscordApprovalDisplayValue(statusLine)}` },
               ],
               modal: undefined,

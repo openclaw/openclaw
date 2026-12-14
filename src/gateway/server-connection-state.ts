@@ -6,6 +6,7 @@ import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createChannelNotificationDestination } from "./channel-notification-destination.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
+import { createIosCompletionDestination } from "./ios-completion-push.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
@@ -113,6 +114,10 @@ export function createGatewayConnectionState(params: {
         isViewedByProfile: isSessionViewedByProfile,
         getSessionRowProjection: () => sessionRowProjection,
       }),
+      createIosCompletionDestination(
+        loadRuntimeConfig,
+        (deviceId, sessionKey) => sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
+      ),
       createWebPushNotificationDestination(
         loadRuntimeConfig,
         {

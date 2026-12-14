@@ -264,7 +264,6 @@ export async function executeBraveSearch(
     "plugins.entries.brave.config.webSearch.baseUrl",
   );
   const braveBaseUrl = configuredBraveBaseUrl?.replace(/\/+$/u, "") || DEFAULT_BRAVE_BASE_URL;
-  // One deadline owns classification, transport, response consumption, and cache publication.
   const { signal, cleanup } = buildTimeoutAbortSignal({
     timeoutMs: resolveSearchTimeoutSeconds(searchConfig) * 1_000,
     signal: options?.signal,
@@ -463,8 +462,6 @@ export async function executeBraveSearch(
                 .filter((snippet) => typeof snippet === "string" && snippet.length > 0)
                 .map((snippet) => wrapWebContent(snippet, "web_search")),
               siteName: resolveSiteName(entry.url) || undefined,
-              // Brave's fixed age slots contain timestamp (3), date (1), and relative age (2).
-              // Only the absolute forms belong in published; never infer a date from recency.
               published:
                 data.sources?.[entry.url]?.age?.[3] ||
                 data.sources?.[entry.url]?.age?.[1] ||
@@ -480,7 +477,6 @@ export async function executeBraveSearch(
         };
       },
     );
-    // A completed upstream response must not write cache state after its caller aborts.
     signal?.throwIfAborted();
     const results = response.results;
     const payload = {

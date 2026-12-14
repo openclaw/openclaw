@@ -168,7 +168,6 @@ async function startCopilotServer(handle: {
   const requests: CopilotServer["requests"] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
-      // Drain the request body so keep-alive sockets close cleanly.
       const body = await new Promise<string>((resolve) => {
         const chunks: Buffer[] = [];
         req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -216,9 +215,6 @@ function createRemote(
   return create({ config, remote, model });
 }
 
-// Points the global logging-config reader at an on-disk config with sensitive
-// redaction turned off, so the test proves the error paths force masking rather
-// than inheriting the operator's `logging.redactSensitive` preference.
 function withRedactionDisabledConfig(): () => void {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "copilot-redact-off-"));
   const configPath = path.join(dir, "openclaw.json");
@@ -259,8 +255,6 @@ describe("adapter real transport", () => {
         models: (response) => {
           const trickle =
             phase === "trickling body" ? setInterval(() => response.write(" "), 100) : undefined;
-          // Finish successfully beyond the deadline so a missing timeout fails
-          // the assertion without leaving a hanging request in the test process.
           const finish = setTimeout(() => response.end(DISCOVERY_MODELS_BODY), 15_000);
           response.on("close", () => {
             connectionClosed = true;
@@ -278,8 +272,6 @@ describe("adapter real transport", () => {
       };
       bodyChannel.subscribe(onBody);
       const realSetTimeout = globalThis.setTimeout;
-      // Scale long deadlines together, leaving Undici's retained sub-second
-      // timer pump and the real body trickle untouched across later requests.
       const timeoutSpy = vi
         .spyOn(globalThis, "setTimeout")
         .mockImplementation((callback, delay, ...args) =>

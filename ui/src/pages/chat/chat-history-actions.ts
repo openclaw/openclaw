@@ -178,8 +178,6 @@ export async function rewindChatHistory(
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
     const editorText = result.editorText ?? "";
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");
-    // The restored prompt is the user's next action, so every exit refills the
-    // composer first and reloads the transcript after.
     const reload = async () => {
       if (!viewMatches()) {
         return;
@@ -193,8 +191,6 @@ export async function rewindChatHistory(
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
       await Promise.all([loadChatHistory(state), loadChatBranches(state)]);
     };
-    // Rewind commits history independently; only its unchanged composer package
-    // receives the restored prompt.
     if (!connectionIsCurrent() || !ownsComposer() || readComposer() !== composerSignature) {
       await reload();
       return null;
@@ -217,7 +213,6 @@ export async function rewindChatHistory(
     const restored = restoreChatEditorDraft(result, state.chatAttachments);
     state.chatAttachments = restored.attachments;
     state.handleChatDraftChange(restored.draft, []);
-    // Publish the complete restored draft before cancellation notifies the pane.
     if (attachmentReads.readSignal === attachmentReadSignal) {
       attachmentReads.abortReads();
     }

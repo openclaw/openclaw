@@ -1065,6 +1065,15 @@ collection at idle task boundaries. Other warm task workers still collect releas
 pressure, cancellation, rotation, and shutdown retain their existing cleanup
 paths. No configuration setting is needed.
 
+## Linux worker thread names
+
+On Linux with Node.js, OpenClaw's worker hosts name known worker threads by role.
+Use `top -H -p <pid>` or read `/proc/<pid>/task/<tid>/comm` to identify threads
+such as `sqlite-store`, `sess-transcript`, `git-operation`, and `state-read`.
+The generated names contain up to 15 ASCII bytes and come from registered
+worker entry points. Explicit worker names are preserved. Runtime helper
+threads and workers started by dependencies keep the names their owners give them.
+
 ## Garbage collection metrics
 
 The [GC histogram](/gateway/prometheus#garbage-collection-duration) separates minor
@@ -1073,12 +1082,11 @@ processing. Counts and elapsed durations are grouped by main thread or bounded
 worker script kind, without per-GC log lines. Instrumented workers use their
 existing memory telemetry port and observe GC only while an exporter is interested.
 One native `GCProfiler` per isolate supplies batches on a one-second timer on both
-main and worker threads, shared with the Code Mode thrash guard. Worker drains no
-longer restart Node's native profiler every 100 milliseconds. Orderly retirement
-explicitly flushes pending collections without waiting for the timer. It does not schedule JavaScript after each GC:
-per-collection `PerformanceObserver` delivery can keep an idle worker collecting.
-Native counts and durations remain exact; callback flags are unavailable, so the
-`reason` label is `other`.
+main and worker threads, shared with the Code Mode thrash guard. Orderly retirement
+flushes pending worker collections without waiting for the timer. On the main thread,
+matched major GC samples with Node's external-memory callback flag use
+`reason="all_external_memory"`. Other samples use `reason="other"`. Workers avoid
+per-collection `PerformanceObserver` delivery, which can keep an idle worker collecting.
 Worker GC batches ride the next heap sample (normally every 30 seconds), with a
 flush after 256 pending samples or on orderly worker shutdown. Individual collection counts and durations
 are preserved; worker histogram updates can lag by one sampling interval.

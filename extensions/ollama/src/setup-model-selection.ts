@@ -174,10 +174,6 @@ export async function inspectOllamaModelsForSetup(
           return mergeOllamaModelShowInfo(model, showInfo);
         } catch (error) {
           signal?.throwIfAborted();
-          // A failed inspection must not inherit the optimistic tools default
-          // reserved for models that were never inspected. Keep the failure
-          // distinct from authoritative empty capabilities so name-based
-          // reasoning detection still applies.
           inspectionFailures.push(`${model.name}: ${formatErrorMessage(error)}`);
           return mergeOllamaModelShowInfo(model, { showInspectionFailed: true });
         }

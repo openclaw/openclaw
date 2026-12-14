@@ -67,10 +67,7 @@ async function requestChutesTokenGrant(params: {
     }),
   );
   try {
-    // Login keeps its bounded, redacted HTTP diagnostic; refresh needs structured
-    // protocol facts before presentation can discard token-consumption evidence.
     if (params.responseLabel === "Chutes token exchange") {
-      // RFC 6749 section 5.2: 400 is a rejected grant, 401 a rejected client.
       await assertOkOrThrowProviderError(response, `${params.responseLabel} failed`).catch(
         (error: unknown) => {
           if (!(error instanceof ProviderHttpError)) {
@@ -161,7 +158,6 @@ async function fetchChutesUserInfo(params: {
   }
 }
 
-/** Refreshes a stored Chutes OAuth credential through the provider token endpoint. */
 export async function refreshChutesOAuthCredential(
   credential: OAuthCredential,
 ): Promise<OAuthCredential> {
@@ -196,19 +192,16 @@ export async function refreshChutesOAuthCredential(
   return {
     ...credential,
     access: token.access,
-    // RFC 6749 section 6 makes replacement refresh tokens optional.
     refresh: token.refresh ?? refreshToken,
     expires: token.expires,
     clientId,
   };
 }
 
-/** Runs Chutes OAuth and returns refreshable stored credentials. */
 export async function loginChutes(params: {
   app: ChutesOAuthAppConfig;
   onAuth: (event: { url: string }) => Promise<void>;
   onPrompt: (prompt: OAuthPrompt, signal?: AbortSignal) => Promise<string>;
-  /** `reason` names a refusal or busy callback port while the sign-in stays open. */
   onProgress?: (message: string, reason?: ProviderAuthFailureReason) => void;
   signal?: AbortSignal;
 }): Promise<ChutesStoredOAuth> {
@@ -227,9 +220,6 @@ export async function loginChutes(params: {
   const redirectUri = params.app.redirectUri;
   const redirect = new URL(redirectUri);
   const linkShown = createDeferred();
-  // The listener binds before the link is shown; the paste step opens once it is. The paste
-  // keeps its field open until the answer fits this sign-in. A redirect that is not a loopback
-  // address leaves only the paste.
   const callback = waitForLocalOAuthCallback({
     expectedState: state,
     timeoutMs: 3 * 60 * 1000,
@@ -245,7 +235,6 @@ export async function loginChutes(params: {
       return await params.onPrompt({ message: "Paste the redirect URL" }, pasteSignal);
     },
   });
-  // A failed link step also ends the paste wait and the listener; its error is reported below.
   void linkShown.promise.catch(() => undefined);
   void callback.catch(() => undefined);
   await params.onAuth({ url }).then(linkShown.resolve, (error: unknown) => {
@@ -289,8 +278,6 @@ export async function loginChutes(params: {
     if (signal?.aborted) {
       throw error;
     }
-    // Token exchange completes authentication; optional profile enrichment must
-    // not discard issued credentials when userinfo is unavailable or times out.
   }
   return {
     access: token.access,

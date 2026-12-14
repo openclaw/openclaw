@@ -33,8 +33,6 @@ const snapshot =
     2,
   ) + "\n";
 
-// Substitute only the process entrypoint; stdin, byte caps, cancellation and
-// exit handling use the production SDK's subprocess runner on every platform.
 async function fixture(body: string) {
   const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/process-runtime")>(
     "openclaw/plugin-sdk/process-runtime",

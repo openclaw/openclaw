@@ -207,7 +207,6 @@ describe("buildPromptSection", () => {
     if (tools[0] === "memory_get") {
       expect(result[1]).not.toContain("run memory_search");
     }
-    // The disclosure limit stays in the prompt, where Code Mode cannot defer it.
     expect(result.join("\n").includes("Citations are disabled")).toBe(citationsMode === "off");
     expect(result.at(-1)).toBe("");
   });
@@ -349,7 +348,6 @@ describe("memory-core plugin runtime registration", () => {
     expect(ownerTool.parameters).toHaveProperty("properties.senderScope.default", "sender");
   });
 
-  // Runs before any case below marks process-wide indexing live.
   it("leaves cold-start indexing demand-driven until a manager has run", async () => {
     const config = indexConfig("memory-core");
     const {
@@ -362,7 +360,6 @@ describe("memory-core plugin runtime registration", () => {
     expect(backgroundTasks).toEqual([]);
     expect(getMemorySearchManagerMock).not.toHaveBeenCalled();
 
-    // A watched manager opened by a search or turn makes later restarts restore it.
     markMemoryIndexingLive("main");
     markMemoryIndexingLive("research");
     await service.stop?.(context);
@@ -410,7 +407,6 @@ describe("memory-core plugin runtime registration", () => {
       if (cleanupFails) {
         closeAllMemorySearchManagersMock.mockRejectedValueOnce(cleanupFailure);
       }
-      // Forced retirement can reject the tracked call after its callback acquired managers.
       function runInBackgroundContext<T>(run: () => T): T;
       function runInBackgroundContext(run: () => unknown) {
         const result = run();
@@ -471,7 +467,6 @@ describe("memory-core plugin runtime registration", () => {
     assert(service?.stop, "Expected memory index cleanup owner");
     await service.start(context);
     createMemoryRuntimeMock.mockClear();
-    // Gateway shutdown can run after an update replaced the provider's chunk on disk.
     await service.stop(context);
     expect(closeAllMemorySearchManagersMock).toHaveBeenCalledOnce();
     expect(createMemoryRuntimeMock).not.toHaveBeenCalled();

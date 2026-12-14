@@ -14,13 +14,8 @@ import type { ChannelAccountSnapshot, RuntimeEnv } from "./runtime-api.js";
 
 export type MattermostEventPayload = z.infer<typeof MattermostEventPayloadSchema>;
 
-// Mattermost events can include double-encoded post props plus server/plugin metadata.
-// Keep channel-compatible headroom while bounding ws's 100 MiB default before parsing.
 const MATTERMOST_WEBSOCKET_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
-// A TCP peer can accept without completing the HTTP upgrade; ws has no default deadline.
 const MATTERMOST_WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 30_000;
-// After the challenge the server contract is reply-OK or close; this bounds a
-// peer that does neither so the channel cannot sit unauthenticated forever.
 const MATTERMOST_WEBSOCKET_AUTH_TIMEOUT_MS = 30_000;
 const MATTERMOST_WEBSOCKET_HEALTH_CHECK_INTERVAL_MS = 30_000;
 const MATTERMOST_WEBSOCKET_PING_INTERVAL_MS = 30_000;
@@ -31,7 +26,6 @@ const MattermostEventPayloadSchema = z.object({
   seq_reply: z.number().optional(),
   data: z
     .object({
-      // Durable ingress validates the post only after claiming the raw envelope.
       post: z.unknown().optional(),
       reaction: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
       channel_id: z.string().optional(),
@@ -71,13 +65,6 @@ type CreateMattermostConnectOnceOpts = {
   nextSeq: () => number;
   onPosted: (rawEvent: string) => Promise<void>;
   onReaction: (payload: MattermostEventPayload) => Promise<void>;
-  /**
-   * Called periodically to check whether the bot account has been modified
-   * (e.g. disabled then re-enabled) since the WebSocket was opened.
-   * Returns the bot's current `update_at` timestamp.  When it differs from
-   * the value recorded at connect time, the connection is terminated so the
-   * reconnect loop can establish a fresh one.
-   */
   getBotUpdateAt: () => Promise<number>;
 };
 
@@ -89,7 +76,6 @@ export function createMattermostConnectOnce(
     const captureEvent = (
       event: Omit<Parameters<typeof captureWsEventAsync>[0], "url" | "flowId">,
     ) => {
-      // Capture finalization owns failures; observe this connection's asynchronous writes.
       void captureWsEventAsync({
         ...event,
         url: opts.wsUrl,
@@ -231,11 +217,6 @@ export function createMattermostConnectOnce(
           }, MATTERMOST_WEBSOCKET_AUTH_TIMEOUT_MS);
           scheduleProtocolPing();
 
-          // Periodically check if the bot account was modified (e.g. disable/enable).
-          // After such a cycle the WebSocket silently stops delivering events even
-          // though the connection itself stays alive.  Comparing update_at detects
-          // this reliably regardless of how quickly the cycle happens.
-          // Use a recursive timeout so only one REST poll can be in flight at a time.
           void runHealthCheck();
         });
 
@@ -280,10 +261,6 @@ export function createMattermostConnectOnce(
           try {
             await opts.onPosted(raw);
           } catch (err) {
-            // Durable admission failed after retries: this post is lost and the
-            // websocket cannot nack or replay. Tear the connection down loudly
-            // so the outage is operator-visible instead of silently dropping
-            // every subsequent post against a broken store.
             opts.runtime.error?.(
               `mattermost durable admission failed; terminating websocket: ${String(err)}`,
             );
@@ -316,8 +293,6 @@ export function createMattermostConnectOnce(
             resolve();
             return;
           }
-          // A rejected token and a transient drop share the pre-auth close shape.
-          // Reject either phase so reconnect backoff and visible failure reporting apply.
           const error = new Error(
             opened
               ? `websocket closed before authentication completed (code ${code}) — either the bot token was rejected or the connection dropped (server restart, proxy reset); check the Mattermost bot token if this repeats`
@@ -348,9 +323,7 @@ export function createMattermostConnectOnce(
           });
           try {
             ws.close();
-          } catch {
-            // The transport error is already reported; closing a broken socket is best effort.
-          }
+          } catch {}
         });
       });
     } finally {

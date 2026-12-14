@@ -74,8 +74,6 @@ function resolveMiseDataDir(params: { homeDir: string; platform: NodeJS.Platform
     return miseDataDir;
   }
 
-  // Match mise's override/XDG/platform order; candidate validation and PATH
-  // placement remain owned by the existing bootstrap policy below.
   const xdgDataHome = process.env.XDG_DATA_HOME;
   if (xdgDataHome !== undefined) {
     return path.join(xdgDataHome, "mise");
@@ -99,20 +97,15 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
   const prepend: string[] = [];
   const append: string[] = [];
 
-  // Keep the active runtime directory ahead of PATH hardening so shebang-based
-  // subprocesses keep using the same Node/Bun the current OpenClaw process is on.
   const execDir = path.dirname(execPath);
   if (canAccessSync(execPath, fs.constants.X_OK)) {
     prepend.push(execDir);
   }
 
-  // Bundled macOS app: `openclaw` lives next to the executable (process.execPath).
   if (canAccessSync(path.join(execDir, "openclaw"), fs.constants.X_OK)) {
     prepend.push(execDir);
   }
 
-  // Project-local installs are a common repo-based attack vector (bin hijacking). Keep this
-  // disabled by default; if an operator explicitly enables it, only append (never prepend).
   if (isTruthyEnvValue(process.env.OPENCLAW_ALLOW_PROJECT_LOCAL_BIN) && cwd) {
     const localBinDir = path.join(cwd, "node_modules", ".bin");
     if (canAccessSync(path.join(localBinDir, "openclaw"), fs.constants.X_OK)) {
@@ -120,14 +113,8 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
     }
   }
 
-  // Only immutable OS directories go in prepend so they take priority over
-  // user-writable locations, preventing PATH hijack of system binaries.
   prepend.push("/usr/bin", "/bin");
 
-  // User-writable / package-manager directories are appended so they never
-  // shadow trusted OS binaries.
-  // This includes Brew/Homebrew dirs, which are useful for finding `openclaw`
-  // in launchd/minimal environments but must not be treated as trusted.
   append.push(
     ...resolveBrewPathDirs({ homeDir }).filter(
       (candidate) =>
@@ -152,7 +139,6 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
   if (npmPrefix) {
     append.push(path.join(npmPrefix, "bin"));
   }
-  // Validate the complete candidate so significant spaces in the data root survive.
   const miseShims = normalizeTrustedPackageManagerRoot({
     value: path.join(resolveMiseDataDir({ homeDir, platform }), "shims"),
     cwd,
@@ -193,22 +179,15 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
     prepend: prepend.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
     append: [
       ...append.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
-      // Keep the managed destination searchable before the first skill install creates it.
       ...(managedNpmBin ? [managedNpmBin] : []),
     ],
   };
 }
 
-/**
- * Best-effort PATH bootstrap so skills that require the `openclaw` CLI can run
- * under launchd/minimal environments (and inside the macOS app bundle).
- */
 export function ensureOpenClawCliOnPath() {
   if (isTruthyEnvValue(process.env.OPENCLAW_PATH_BOOTSTRAPPED)) {
     return;
   }
-  // Mark before filesystem probing so repeated calls from nested bootstraps do
-  // not keep reshuffling PATH.
   process.env.OPENCLAW_PATH_BOOTSTRAPPED = "1";
 
   const existing = process.env.PATH ?? "";

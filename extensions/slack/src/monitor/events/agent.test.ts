@@ -337,7 +337,6 @@ describe("Slack agent lifecycle events", () => {
       );
       expect(session.stopped).toBe(false);
       expect(markSlackStreamsStopped).not.toHaveBeenCalled();
-      // A server-side halt must surface to normal fallback delivery, not discard the tail.
       await expect(
         appendSlackStream({ session, text: "Remaining reply", chunks: [] }),
       ).rejects.toBe(appendError);
@@ -421,7 +420,6 @@ describe("Slack agent lifecycle events", () => {
       await harness.recordSession({ sessionKey: "agent:main:main", peerId: "U123" });
       harness.ctx.isSlackAgentView = async () => !assistant;
       if (assistant) {
-        // Slack excludes a message equal to oldest unless the request is inclusive.
         harness.readThread.mockImplementation(async ({ oldest, inclusive }) => ({
           ok: true,
           messages:
@@ -457,7 +455,6 @@ describe("Slack agent lifecycle events", () => {
     await harness.recordSession({ sessionKey, peerId: "G123", threadId: threadTs, updatedAt });
     let hostQueries: string[] | undefined;
     prepareSessionEntryPatch.mockImplementationOnce(async (params) => {
-      // Routing captured its real source; only the competing row changes before the writer.
       await harness.recordSession({
         sessionKey: competitor,
         peerId: "G123",

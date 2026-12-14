@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
@@ -16,6 +18,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
+import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -132,6 +135,166 @@ test("list search keeps resident assistant names without reading an all-archive 
       expect(allArchiveRowsRead).toBe(0);
     } finally {
       projection.dispose();
+      release();
+    }
+  });
+});
+
+test("profile reads reuse roster facets and select only associated rows after metadata churn", async () => {
+  await withStateDirEnv("openclaw-list-profile-work-", async () => {
+    const cfg = initialize();
+    const reader = viewer("reader");
+    const selected = viewer("selected").authenticatedUserProfile!.profileId;
+    const unrelated = viewer("unrelated").authenticatedUserProfile!.profileId;
+    const now = 1_800_000_000_000;
+    using _ = vi.spyOn(Date, "now").mockReturnValue(now);
+    let random = 3034;
+    const next = (size: number) => {
+      random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+      return (random >>> 8) % size;
+    };
+    const store: Record<string, SessionEntry> = Object.fromEntries(
+      Array.from(Array(1024).keys(), (index) => {
+        const sessionId = `activity-${index}`;
+        const updatedAt = now - next(20) * 60_000;
+        return [
+          `agent:main:${sessionId}`,
+          {
+            sessionId,
+            updatedAt,
+            lastActivityAt: updatedAt,
+            label: next(3) === 0 ? "match" : "elsewhere",
+            archivedAt: next(5) < 3 ? updatedAt : undefined,
+            visibility: next(5) === 0 ? "draft" : "shared",
+            createdActor: profileActor(next(12) === 0 ? selected : unrelated),
+          },
+        ];
+      }),
+    );
+    writeResidentEntries(store);
+    const release = retainSessionListForegroundWork();
+    const create = rowSelection.createSessionRowSelection;
+    let indexed = false;
+    let rosterRows = 0;
+    let candidateRows = 0;
+    using selectionSpy = vi
+      .spyOn(rowSelection, "createSessionRowSelection")
+      .mockImplementation((...args) => {
+        const scope = create(...args);
+        const read = scope.read.bind(scope);
+        scope.read = (...readArgs) => {
+          const selection = read(...readArgs);
+          const entries = selection.entries;
+          const index = selection.profileIndex;
+          return {
+            ...selection,
+            entries(archived) {
+              const pairs = entries(archived);
+              rosterRows += pairs.length;
+              return pairs;
+            },
+            profileIndex:
+              indexed && index
+                ? {
+                    activityFacetRevision: index.activityFacetRevision,
+                    references: (reference) => index.references(reference),
+                    *entries(profileId) {
+                      for (const pair of index.entries(profileId)) {
+                        candidateRows++;
+                        yield pair;
+                      }
+                    },
+                  }
+                : undefined,
+          };
+        };
+        return scope;
+      });
+    const before = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    const after = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    const opts = {
+      source: "activity",
+      archived: "all",
+      rowMode: "compact",
+      involvingProfileId: selected,
+      includePeople: true,
+      activeMinutes: 15,
+      limit: 12,
+      sortBy: "activity",
+    } as const;
+    const common = { client: reader, opts };
+    const digest = ({ sessions, ...result }: Awaited<ReturnType<typeof listProjectedSessions>>) =>
+      createHash("sha256")
+        .update(JSON.stringify({ ...result, sessions: sessions.map(({ sessionId }) => sessionId) }))
+        .digest("hex");
+    try {
+      for (const query of [
+        opts,
+        { ...opts, archived: true, limit: 8, offset: 3 } as const,
+        { ...opts, archived: false, activeMinutes: 7, search: "match" } as const,
+        { ...opts, involvingProfileId: selected.replaceAll("-", "").slice(0, 12) },
+      ]) {
+        indexed = false;
+        const baseline = await listProjectedSessions({
+          projection: before,
+          client: reader,
+          opts: query,
+        });
+        const baselineVisits = rosterRows;
+        expect(baseline.totalCount).toBeGreaterThan(0);
+        expect(baseline.sessions.every((row) => row.visibility !== "draft")).toBe(true);
+        indexed = true;
+        candidateRows = 0;
+        const current = await listProjectedSessions({
+          projection: after,
+          client: reader,
+          opts: query,
+        });
+        expect(digest(current)).toBe(digest(baseline));
+        if (!("search" in query)) {
+          expect(rosterRows - baselineVisits).toBe(0);
+        }
+        expect(candidateRows).toBeLessThan(256);
+      }
+      const partitionMisses = () =>
+        getSessionRowSelectionMetrics().partitions.reduce((sum, part) => sum + part.misses, 0);
+      const misses = partitionMisses();
+      const selectionBuilds = selectionSpy.mock.calls.length;
+      patchEntry(store, "agent:main:activity-20", { label: "Renamed" });
+      candidateRows = 0;
+      await listProjectedSessions({ projection: after, ...common });
+      expect(partitionMisses()).toBe(misses);
+      expect(selectionSpy).toHaveBeenCalledTimes(selectionBuilds);
+      expect(candidateRows).toBe(0);
+
+      const changed = "agent:main:activity-new";
+      const newEntry = {
+        sessionId: "activity-new",
+        createdActor: profileActor(selected),
+        visibility: "shared",
+        updatedAt: now + 1,
+        lastActivityAt: now + 1,
+      } satisfies SessionEntry;
+      writeListEntry(changed, newEntry);
+      indexed = false;
+      const expected = await listProjectedSessions({ projection: before, ...common });
+      expect(expected.sessions[0]?.key).toBe(changed);
+      indexed = true;
+      rosterRows = 0;
+      candidateRows = 0;
+      const current = await listProjectedSessions({ projection: after, ...common });
+      expect(digest(current)).toBe(digest(expected));
+      expect(rosterRows).toBe(0);
+      expect(candidateRows).toBeLessThan(256);
+
+      writeListEntry(changed, { ...newEntry, visibility: "draft" });
+      const revoked = await listProjectedSessions({ projection: after, ...common });
+      expect(revoked.sessions.some(({ key }) => key === changed)).toBe(false);
+      assert(current.totalCount !== undefined);
+      expect(revoked.totalCount).toBe(current.totalCount - 1);
+    } finally {
+      before.dispose();
+      after.dispose();
       release();
     }
   });
@@ -513,6 +676,11 @@ test.each([true, false])("shares unchanged list selection (wire=%s)", async (wir
       expect(
         renamed.owners?.find((actor) => actor.id === alice.authenticatedUserProfile!.profileId)
           ?.label,
+      ).toBe("Renamed Alice");
+      expect(
+        (await people()).people?.find(
+          (person) => person.identity.id === alice.authenticatedUserProfile!.profileId,
+        )?.label,
       ).toBe("Renamed Alice");
     } finally {
       projection.dispose();

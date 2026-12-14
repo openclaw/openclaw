@@ -207,7 +207,6 @@ describe("managed local embedding setup health check", () => {
       writer
         .prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)")
         .run("memory_index_meta_v1", JSON.stringify({ model, vectorDims: 768 }));
-      // Ordinary SQLite readers may update read marks in the shared-memory sidecar.
       const familyPaths = ["", "-wal"].map((suffix) => `${databasePath}${suffix}`);
       const before = await Promise.all(familyPaths.map(async (file) => await fs.readFile(file)));
       const check = captureCheck(async (params) => ({
@@ -230,7 +229,6 @@ describe("managed local embedding setup health check", () => {
     const databasePath = agentDatabasePath(stateDir);
     const seed = openNodeSqliteDatabase(databasePath);
     try {
-      // A 64 MiB main file makes a raw copy overlap many real WAL commits.
       seed.exec(`
         CREATE TABLE payloads (value BLOB NOT NULL) STRICT;
         WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM rows WHERE n < 1024)
@@ -242,7 +240,6 @@ describe("managed local embedding setup health check", () => {
       seed.close();
     }
 
-    // A separate process keeps committing even when a synchronous inspector blocks Node.
     const writer = spawn(
       process.execPath,
       [

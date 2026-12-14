@@ -70,7 +70,6 @@ export async function prepareAcpSessionMutation(
                   ? { kind: "clear" }
                   : { kind: "set", meta: next };
             assertCurrent();
-            // Reject uncloneable metadata before any canonical entry mutation.
             structuredClone(decision);
             phase = "commit";
           } else {
@@ -136,11 +135,8 @@ export async function commitAcpSessionMutation(
       try {
         assertCurrent();
       } catch {
-        // Commit stays acknowledged, but a retired physical source cannot certify its successor.
         superseded = true;
       }
-      // The broker drains committed facts before dispatching the next writer command.
-      // A native publication may still supersede this command before its receipt arrives.
       let facts: Extract<SessionRowFacts, { kind: "acp" }> | undefined;
       if (!superseded && isRecord(receipt.facts) && receipt.facts.kind === "acp") {
         // SAFETY: The nonce-bound private worker commit returns this typed ACP postimage.

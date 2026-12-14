@@ -154,7 +154,6 @@ describe("scanSource", () => {
   });
 
   it("reports every aliased child_process call on a line", () => {
-    // Per-occurrence regression: do not collapse alias calls to the first match.
     const source =
       '\nconst { exec: run } = require("child_process");\nrun("node a.js"); run("node b.js");\n';
     const findings = scanSource(source, "plugin.ts").filter(

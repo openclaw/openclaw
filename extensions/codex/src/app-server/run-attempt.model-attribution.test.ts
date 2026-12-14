@@ -66,10 +66,8 @@ const modelEvent = (model: string) => ({
 });
 
 it("attributes completed models and refreshes their selection on warm reuse", async () => {
-  // Protocol events own completion; host load must not spend the attempt watchdog.
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   const params = createTestParams();
-  // Supervision replaces the helper model; this fixture supplies no host tools.
   params.hostCapabilities = Object.freeze({
     ...params.hostCapabilities,
     createToolSurfaceAsync: async () => [],
@@ -269,7 +267,6 @@ it("attributes completed models and refreshes their selection on warm reuse", as
     expect(
       events.filter((event) => event.stream === "lifecycle").map((event) => event.data.phase),
     ).toEqual(["start", "model", "model", "end"]);
-    // The cold resume renders the base for Codex's current model, not the stored binding's.
     expect(requests.find(({ method }) => method === "thread/resume")?.params).toMatchObject({
       baseInstructions: expect.stringContaining("<execution_policy>"),
     });
@@ -305,7 +302,6 @@ it("attributes completed models and refreshes their selection on warm reuse", as
     expect(bindingStore.read(sessionBindingIdentity(params))).toMatchObject({
       model: nativeModel,
     });
-    // The switched model's base differs, so warm reuse yields to a cold resume that sends it.
     const resumes = requests.filter(({ method }) => method === "thread/resume");
     expect(resumes).toHaveLength(2);
     expect(resumes[1]!.params).toMatchObject({
@@ -320,7 +316,6 @@ it("attributes completed models and refreshes their selection on warm reuse", as
   } finally {
     abort.abort("test cleanup");
     try {
-      // Restoring clocks first discards the pending relay-replacement listener-close timer.
       await vi.runOnlyPendingTimersAsync();
     } finally {
       vi.useRealTimers();

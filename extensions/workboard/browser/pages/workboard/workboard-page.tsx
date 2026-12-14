@@ -99,7 +99,6 @@ export function createWorkboardPage(
     let metadataGeneration = 0;
     let navigationGeneration = 0;
     let metadataLoad: Promise<void> | null = null;
-    // Card reloads cannot clear an unresolved agent/session metadata failure.
     let metadataError: string | null = null;
     let observedScope: string | null | undefined;
     let lastLinkedCard: string | undefined;
@@ -114,7 +113,6 @@ export function createWorkboardPage(
       });
     const state = workboard.state;
     const runtime = getWorkboardRuntime(workboard);
-    // Announce at the page lifetime, not at each modal that renders the same outcome.
     type ControlUiToast = Parameters<typeof host.ui.showToast>[0];
     const notice = (
       placement: ControlUiToast["placement"],
@@ -168,7 +166,6 @@ export function createWorkboardPage(
       ) {
         return loaded;
       }
-      // Keep failed reads pending; settle successful reads once so closing details stays final.
       pendingLinkedCard = undefined;
       linkedCardUnavailable = !openLinkedCardDetails(
         state,
@@ -190,7 +187,6 @@ export function createWorkboardPage(
         }),
       );
     const stop = () => {
-      // A paused page no longer owns shared loads started by session actions.
       if (!refreshActive) {
         return;
       }
@@ -382,7 +378,6 @@ export function createWorkboardPage(
           result ?? undefined,
         );
       }
-      // Use only the window the host already holds. Session boards bring their own rows.
       const nextRoster =
         connected && selectedBoard?.kind !== "sessions" ? host.sessions.rows : undefined;
       if (nextRoster !== roster) {
@@ -470,7 +465,6 @@ export function createWorkboardPage(
     };
     function PageHeading() {
       const board = () => presentation()?.selectedBoard;
-      // The open board's read carries the newest saved scope; the board list may lag it.
       const boardScope = () => {
         void presentation()?.revision;
         const selected = board();
@@ -619,7 +613,7 @@ export function createWorkboardPage(
                   />
                 </Match>
               </Switch>
-              {/* Keyed: one draft object lives for one dialog, so closing never reads a cleared draft. */}
+              {}
               <Show when={current().unavailableTarget !== "board" && current().boardDraft} keyed>
                 {(draft) => (
                   <BoardModal
