@@ -244,14 +244,20 @@ struct AutomationDetail: View {
                 AutomationGateway.RunResult.self,
                 "cron.run",
                 ["id": .init(job.id), "mode": .init("force")])
-            if result.enqueued == true {
-                self.message = String(localized: "Run queued.")
+            let feedback = if result.enqueued == true {
+                String(localized: "Run queued.")
             } else if result.ran == true {
-                self.message = String(localized: "Run started.")
+                String(localized: "Run started.")
+            } else if result.reason == "already-running" {
+                String(localized: "This automation is already running.")
             } else {
-                self.message = result
-                    .reason == "already-running" ? String(localized: "This automation is already running.") :
-                    String(localized: "Run didn’t start.")
+                String(localized: "Run didn’t start.")
+            }
+            self.message = feedback
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                guard self.message == feedback else { return }
+                self.reload()
             }
         }
     }
