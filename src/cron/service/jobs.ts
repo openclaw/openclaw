@@ -74,9 +74,6 @@ function normalizeJobSchedule(
   context: ScheduleNormalizationContext,
 ): CronSchedule {
   if (schedule.kind === "every") {
-    if (context.kind === "patch") {
-      return schedule;
-    }
     if (context.kind === "create") {
       return {
         ...schedule,
@@ -86,13 +83,14 @@ function normalizeJobSchedule(
     if (schedule.anchorMs !== undefined) {
       return schedule;
     }
-    const anchorMs =
-      context.previous.kind === "every" && context.previous.everyMs === schedule.everyMs
-        ? resolveEveryAnchorMs({
-            schedule: context.previous,
-            fallbackAnchorMs: context.fallbackAnchorMs,
-          })
-        : context.nowMs;
+    const previous = context.previous;
+    const sameInterval = previous.kind === "every" && previous.everyMs === schedule.everyMs;
+    if (context.kind === "patch") {
+      return sameInterval ? previous : schedule;
+    }
+    const anchorMs = sameInterval
+      ? resolveEveryAnchorMs({ schedule: previous, fallbackAnchorMs: context.fallbackAnchorMs })
+      : context.nowMs;
     return {
       ...schedule,
       anchorMs,

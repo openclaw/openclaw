@@ -83,17 +83,9 @@ export function finalizeUpdatedJob(params: {
   if (params.scheduleChanged && nextJob.schedule.kind === "every") {
     const anchor = nextJob.schedule.anchorMs;
     if (typeof anchor !== "number" || !Number.isFinite(anchor)) {
-      const previousAnchorMs =
-        job.schedule.kind === "every" &&
-        job.schedule.everyMs === nextJob.schedule.everyMs &&
-        typeof job.schedule.anchorMs === "number" &&
-        Number.isFinite(job.schedule.anchorMs)
-          ? job.schedule.anchorMs
-          : undefined;
-      const fallbackAnchorMs = previousAnchorMs ?? now;
       nextJob.schedule = {
         ...nextJob.schedule,
-        anchorMs: Math.max(0, Math.floor(fallbackAnchorMs)),
+        anchorMs: Math.max(0, Math.floor(now)),
       };
     }
   }

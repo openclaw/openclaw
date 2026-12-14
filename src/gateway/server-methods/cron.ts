@@ -521,6 +521,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       const renewScriptCopy =
         authenticatedSave &&
         currentJob.requiresOperatorSource &&
+        (!sealed || operatorSourceExecutionRevision === currentRevision) &&
         currentJob.createdActor?.type === "human" &&
         currentJob.createdActor.source === "profile" &&
         currentJob.createdActor.id === client?.authenticatedUserProfile?.profileId &&

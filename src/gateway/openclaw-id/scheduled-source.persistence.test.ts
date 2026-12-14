@@ -1154,12 +1154,24 @@ it.each(["agentTurn", "script", "parent"] as const)(
           expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
           const reviewed = await update({ description: "Notes only" });
           expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
-          await update(
-            kind === "script"
-              ? { name: job.name, sessionTarget: job.sessionTarget, wakeMode: job.wakeMode }
-              : { name: job.name, payload },
-            reviewed.configRevision,
-          );
+          if (kind === "script") {
+            const settings = {
+              name: job.name,
+              sessionTarget: job.sessionTarget,
+              wakeMode: job.wakeMode,
+              schedule: { kind: "every", everyMs: 7_200_000 },
+            } as const;
+            const rescheduled = await update(settings, reviewed.configRevision);
+            const pausedCopy = expectDefined(await cron.readJob(job.id), "rescheduled copy");
+            expect(pausedCopy.schedule).toMatchObject(settings.schedule);
+            expect(pausedCopy.operatorSource?.source).toEqual(job.operatorSource?.source);
+            await expect(update({ enabled: true })).rejects.toMatchObject({
+              details: { code: "automation-edit-sign-in" },
+            });
+            await update(settings, rescheduled.configRevision);
+          } else {
+            await update({ name: job.name, payload }, reviewed.configRevision);
+          }
         } finally {
           capture.release();
         }
