@@ -13,6 +13,11 @@ import {
 import { SessionManager } from "../../sessions/session-manager.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import {
+  persistSessionSystemPrompt,
+  prepareSessionSystemPrompt,
+  retainEmbeddedSessionPromptState,
+} from "../session-prompt-state.js";
 import { withInterruptedTurn, withReplaySession } from "./attempt-session-replay.test-support.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
@@ -176,7 +181,7 @@ it.each([false, true])(
       async (fixture) => {
         await withReplaySession(
           fixture,
-          async (session, submit) => {
+          async (session, submit, manager) => {
             await submit();
             expect(session.messages).toContainEqual(
               expect.objectContaining({
@@ -185,11 +190,24 @@ it.each([false, true])(
                 errorMessage: expect.stringContaining("401"),
               }),
             );
+            using series = retainEmbeddedSessionPromptState(`${fixture.target.sessionId}:series`);
+            const prepareSeries = () =>
+              prepareSessionSystemPrompt({
+                state: series.state,
+                routeKey: "fixture",
+                systemPrompt: "Pinned system prompt",
+                entries: manager.getBranch(),
+              });
+            prepareSeries().commit();
+            await persistSessionSystemPrompt(series.state, (kind, data) =>
+              manager.appendCustomEntryAsync(kind, data),
+            );
             fixture.attempt.replayCurrentTranscript = "with_tool_failure_instruction";
             await submit();
             expect(session.getLastAssistantText()).toBe(
               succeeds ? "Write completed." : "Write failed.",
             );
+            expect(prepareSeries().restart, "system prompt series after recovery").toBe(false);
           },
           { withoutPendingInput: true, customTools: [write] },
         );
