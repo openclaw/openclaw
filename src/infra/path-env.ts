@@ -6,6 +6,7 @@ import {
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import { isGatewayServiceEnv } from "../daemon/constants.js";
+import { resolveServiceTmpDir } from "../daemon/service-tmp-dir.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import { resolveBrewPathDirs } from "./brew.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -98,7 +99,10 @@ function isolateGatewayCli(existingPathParts: ReadonlySet<string>, execDir: stri
     if (!cli || path.dirname(cli) === execDir) {
       return undefined;
     }
-    const tmp = os.tmpdir();
+    const configured = os.tmpdir();
+    const tmp = path.isAbsolute(configured)
+      ? configured
+      : resolveServiceTmpDir(process.env, "darwin");
     if (!path.isAbsolute(tmp) || tmp.includes(path.delimiter)) {
       throw new Error("The temporary directory cannot be used on PATH.");
     }
@@ -109,10 +113,12 @@ function isolateGatewayCli(existingPathParts: ReadonlySet<string>, execDir: stri
       fs.rmSync(shim, { force: true });
       fs.rmdirSync(directory);
     });
-    fs.writeFileSync(shim, `#!/bin/sh\nexec ${shellEscape(cli)} "$@"\n`, {
-      flag: "wx",
-      mode: 0o500,
-    });
+    const script = `#!/bin/sh
+cli=${shellEscape(cli)}
+[ -f "$cli" ] && [ -x "$cli" ] || cli=${shellEscape(path.join(execDir, "openclaw"))}
+exec "$cli" "$@"
+`;
+    fs.writeFileSync(shim, script, { flag: "wx", mode: 0o500 });
     fs.chmodSync(directory, 0o500);
     return directory;
   } catch (error) {
@@ -243,7 +249,7 @@ export function ensureOpenClawCliOnPath() {
   }
 
   const merged = uniqueStrings([
-    ...normalizeStringEntries(prepend),
+    ...(macGateway ? prepend : normalizeStringEntries(prepend)),
     ...existingPathParts,
     ...normalizeStringEntries(append),
   ]).join(path.delimiter);

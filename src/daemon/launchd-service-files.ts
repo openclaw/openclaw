@@ -661,7 +661,6 @@ export async function stageLaunchAgentBunRuntime({
       : activeRoot,
     env: effectiveEnv,
     command,
-    platform: "darwin",
   });
   const pathUpdate = servicePath !== command.environment?.PATH ? servicePath : undefined;
   const pathInFile =
@@ -834,7 +833,6 @@ export async function rewriteLaunchAgentPlistForRestart({
         root: layout?.packageRootReal ?? null,
         env: mergeGatewayServiceEnv(env, existing),
         command: existing,
-        platform: "darwin",
       });
       if (servicePath !== undefined) {
         canonicalEnvironment.PATH = servicePath;

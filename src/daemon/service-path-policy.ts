@@ -94,8 +94,8 @@ export function mergeServicePath(
       return;
     }
     for (const segment of value.split(path.delimiter)) {
-      const trimmed = segment.trim();
-      const candidate = options?.preserve ? normalizePreservedPathSegment(trimmed) : trimmed;
+      const dir = platform === "darwin" ? segment : segment.trim();
+      const candidate = options?.preserve ? normalizePreservedPathSegment(dir) : dir;
       if (!candidate || seen.has(candidate)) {
         continue;
       }
@@ -117,7 +117,7 @@ export function mergeServicePath(
   if (platform === "darwin") {
     const rank = new Map<string, number>();
     for (const segment of existingPath?.split(path.delimiter) ?? []) {
-      const key = normalizeOrderEntry(segment.trim());
+      const key = normalizeOrderEntry(segment);
       if (!rank.has(key)) {
         rank.set(key, rank.size);
       }

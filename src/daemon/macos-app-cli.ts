@@ -12,16 +12,47 @@ import { resolveGatewayStateDir } from "./paths.js";
 import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
 import type { GatewayServiceCommandSnapshot } from "./service-types.js";
 
+export function macosAppCliScripts(state: string, profile: string) {
+  const current = path.join(state, "runtime/current");
+  const packageRoot = path.join(current, "lib/node_modules/openclaw");
+  const serviceBun = path.join(state, "runtime/service/bun");
+  const library = quote(path.join(current, "lib/libsqlite3.dylib"));
+  const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
+  const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
+  const releaseLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
+  const signature = "#!/bin/sh\n# OpenClaw.app managed CLI (bundled runtime)\n";
+  const profileLine = `export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"\n`;
+  const terminal = `export OPENCLAW_SQLITE_LIBRARY=${library}
+exec ${quote(path.join(current, "bin/bun"))} ${quote(path.join(packageRoot, "openclaw.mjs"))} "$@"
+`;
+  const service = `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ -x ${quote(serviceBun)} ] && [ -f ${quote(releaseLauncher)} ]; then
+  if [ -z "\${OPENCLAW_SQLITE_LIBRARY:-}" ]; then
+    export OPENCLAW_SQLITE_LIBRARY=${library}
+  fi
+  for entry in ${quote(selected)} ${quote(legacy)}; do
+    if [ -f "$entry" ]; then
+      OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${quote(serviceBun)} "$entry" "$@"
+    fi
+  done
+fi
+`;
+  const legacyProfile = profile === "default" ? "" : `export OPENCLAW_PROFILE=${quote(profile)}\n`;
+  return {
+    packageRoot,
+    serviceBun,
+    releaseLauncher,
+    selected,
+    legacy,
+    script: signature + profileLine + service + terminal,
+    previous: [signature + profileLine + terminal, signature + legacyProfile + terminal],
+  };
+}
+
 export async function resolveMacosAppCliBinDir(params: {
   root: string | null;
   env: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
 }): Promise<string | undefined> {
-  if (
-    (params.platform ?? process.platform) !== "darwin" ||
-    !params.root ||
-    (await readInstallOwner(params.root))?.owner !== "macos-app"
-  ) {
+  if (!params.root || (await readInstallOwner(params.root))?.owner !== "macos-app") {
     return undefined;
   }
   try {
@@ -40,11 +71,11 @@ export async function resolveMacosAppCliBinDir(params: {
     ) {
       return undefined;
     }
-    const current = path.join(state, "runtime/current");
-    const packageRoot = path.join(current, "lib/node_modules/openclaw");
+    const profile = normalizeProfileName(params.env.OPENCLAW_PROFILE) ?? "default";
+    const cli = macosAppCliScripts(state, profile);
     const launcher = path.join(state, "bin/openclaw");
     if (
-      (await readInstallOwner(packageRoot))?.owner !== "macos-app" ||
+      (await readInstallOwner(cli.packageRoot))?.owner !== "macos-app" ||
       !isExecutableFile(launcher) ||
       isDisposableInstallPath(fs.realpathSync.native(path.dirname(launcher)))
     ) {
@@ -53,54 +84,26 @@ export async function resolveMacosAppCliBinDir(params: {
     const text = (await readRegularFile({ filePath: launcher, maxBytes: 16_384 })).buffer.toString(
       "utf8",
     );
-    const profile = normalizeProfileName(params.env.OPENCLAW_PROFILE) ?? "default";
-    const serviceBun = path.join(state, "runtime/service/bun");
-    const library = quote(path.join(current, "lib/libsqlite3.dylib"));
-    const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
-    const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
-    const releaseLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
-    const signature = "#!/bin/sh\n# OpenClaw.app managed CLI (bundled runtime)\n";
-    const profileLine = `export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"\n`;
-    const terminal = `export OPENCLAW_SQLITE_LIBRARY=${library}
-exec ${quote(path.join(current, "bin/bun"))} ${quote(path.join(packageRoot, "openclaw.mjs"))} "$@"
-`;
-    const service = `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "\${OPENCLAW_LAUNCHER_IPC:-}" = 1 ] && [ -x ${quote(serviceBun)} ] && [ -f ${quote(releaseLauncher)} ]; then
-  if [ -z "\${OPENCLAW_SQLITE_LIBRARY:-}" ]; then
-    export OPENCLAW_SQLITE_LIBRARY=${library}
-  fi
-  for entry in ${quote(selected)} ${quote(legacy)}; do
-    if [ -f "$entry" ]; then
-      OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${quote(serviceBun)} "$entry" "$@"
-    fi
-  done
-fi
-`;
-    const releaseAware = text === signature + profileLine + service + terminal;
-    if (fs.existsSync(releaseLauncher)) {
-      if (!releaseAware || !isExecutableFile(serviceBun)) {
+    if (fs.existsSync(cli.releaseLauncher)) {
+      if (text !== cli.script || !isExecutableFile(cli.serviceBun)) {
         return undefined;
       }
       const { isManagedReleaseLauncher } = await import("../update/launcher.js");
       const selectedRoot = fs.realpathSync.native(slot);
+      const entry = fs.existsSync(cli.selected) ? cli.selected : cli.legacy;
       if (
-        !(await isManagedReleaseLauncher(releaseLauncher, params.env)) ||
+        !(await isManagedReleaseLauncher(cli.releaseLauncher, params.env)) ||
         (await readInstallOwner(selectedRoot))?.owner !== "macos-app" ||
-        fs.realpathSync.native(fs.existsSync(selected) ? selected : legacy) !==
+        fs.realpathSync.native(entry) !==
           fs.realpathSync.native(path.join(selectedRoot, "openclaw.mjs"))
       ) {
         return undefined;
       }
-    } else {
-      const legacyProfile =
-        profile === "default" ? "" : `export OPENCLAW_PROFILE=${quote(profile)}\n`;
-      if (
-        fs.realpathSync.native(packageRoot) !== root ||
-        (!releaseAware &&
-          text !== signature + profileLine + terminal &&
-          text !== signature + legacyProfile + terminal)
-      ) {
-        return undefined;
-      }
+    } else if (
+      fs.realpathSync.native(cli.packageRoot) !== root ||
+      (text !== cli.script && !cli.previous.includes(text))
+    ) {
+      return undefined;
     }
     return path.dirname(launcher);
   } catch {

@@ -210,7 +210,7 @@ describe("resolveDaemonServicePathDirs", () => {
     async (profile) => {
       const state = path.join(root, `.openclaw${profile === "default" ? "" : `-${profile}`}`);
       const { packageRoot, active, bin, launcher, shim } = createMacosAppCliFixture(state, profile);
-      const runtimeBin = path.join(root, "global-bin");
+      const runtimeBin = path.join(root, profile === "work" ? "global-bin " : "global-bin");
       fs.mkdirSync(runtimeBin);
       const pinned = path.join(runtimeBin, "node");
       fs.symlinkSync(resolveTestNodeExecPath(), pinned);
@@ -226,13 +226,8 @@ describe("resolveDaemonServicePathDirs", () => {
           serviceCli: { executable: pinned, entrypoint: selectedEntry },
         });
       const { environment } = await plan();
-      const child = spawnSync("openclaw", [], { env: environment, encoding: "utf8" });
-      expect({ error: child.error, status: child.status, stdout: child.stdout }).toEqual({
-        error: undefined,
-        status: 0,
-        stdout: profile,
-      });
-      fs.writeFileSync(path.join(runtimeBin, "openclaw"), "#!/bin/sh\necho wrong-install\n", {
+      expect(environment.PATH?.split(":").slice(0, 2)).toEqual([bin, runtimeBin]);
+      fs.writeFileSync(path.join(runtimeBin, "openclaw"), "#!/bin/sh\necho runtime-sibling\n", {
         mode: 0o755,
       });
       const saved = (await plan()).environment;
@@ -255,12 +250,16 @@ describe("resolveDaemonServicePathDirs", () => {
           const script = '#!/bin/sh\ncat "$(dirname "$0")/$1"\n';
           const dir = path.join(root, "operator ");
           fs.mkdirSync(dir);
-          fs.writeFileSync(path.join(dir, "openclaw"), script, { mode: 0o755 });
+          const preferred = path.join(dir, "openclaw");
+          fs.writeFileSync(preferred, script, { mode: 0o755 });
           fs.writeFileSync(path.join(dir, "cli label"), "custom");
-          withEnv({ PATH: `${dir}:${saved.PATH}`, OPENCLAW_PATH_BOOTSTRAPPED: undefined }, () => {
+          const PATH = `${dir}:${runtimeBin}:/usr/bin:/bin`;
+          withEnv({ PATH, OPENCLAW_PATH_BOOTSTRAPPED: undefined }, () => {
             ensureOpenClawCliOnPath();
-            const result = spawnSync("openclaw", ["cli label"], { encoding: "utf8" });
-            expect(result.stdout, result.stderr).toBe("custom");
+            const run = () => spawnSync("openclaw", ["cli label"], { encoding: "utf8" }).stdout;
+            expect(run()).toBe("custom");
+            fs.unlinkSync(preferred);
+            expect(run()).toBe("runtime-sibling\n");
           });
         },
       );
@@ -293,7 +292,7 @@ describe("resolveDaemonServicePathDirs", () => {
       expect((await plan("other")).environment.PATH?.split(":")).not.toContain(bin);
       for (const edited of [
         shim.replace("if [", "if false && ["),
-        shim.replace("OPENCLAW_LAUNCHER_IPC", "OTHER"),
+        shim.replace("OPENCLAW_SERVICE_MARKER", "OTHER"),
         shim.replace("OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 ", ""),
         shim.replace("git-install/openclaw/", "runtime/current/lib/node_modules/openclaw/"),
         shim.replace("# OpenClaw.app managed CLI (bundled runtime)", "# operator CLI"),

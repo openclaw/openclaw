@@ -162,7 +162,8 @@ on `PATH` so plugins can run `openclaw`. Restarting or refreshing the saved serv
 keeps any working `openclaw` command already on its `PATH`. The app adds its
 launcher only if the service cannot find the command. If the pinned runtime has
 another `openclaw` beside it, the Gateway uses a temporary launcher to run the
-selected command by its original path. Other commands keep their usual search order.
+selected command by its original path. If you remove that command, the copy
+beside the runtime takes over. Other commands keep their usual search order.
 
 To refresh an older default-profile service, run `~/.openclaw/bin/openclaw --profile default gateway install --force`.
 For a named profile, use its own launcher and matching profile, for example

@@ -676,7 +676,6 @@ export async function buildGatewayInstallPlan(params: {
             (await summarizeGatewayServiceLayout({ programArguments, workingDirectory }))
               ?.packageRootReal ?? null,
           env: serviceInputEnv,
-          platform,
         });
   const serviceEnvironment = buildServiceEnvironment({
     env: serviceInputEnv,
@@ -690,9 +689,7 @@ export async function buildGatewayInstallPlan(params: {
         ? resolveGatewayLaunchAgentLabel(serviceInputEnv.OPENCLAW_PROFILE)
         : undefined,
     platform,
-    extraPathDirs: appBinDir
-      ? [appBinDir, ...(servicePathDirs ?? []).filter((dir) => dir !== appBinDir)]
-      : servicePathDirs,
+    extraPathDirs: appBinDir ? [appBinDir, ...(servicePathDirs ?? [])] : servicePathDirs,
   });
 
   const { environment, environmentValueSources } = await buildGatewayInstallEnvironment({
