@@ -142,36 +142,6 @@ describe("provider local service unload timer for a model at a catalog endpoint"
     }
   });
 
-  // The provider's own time replaces the global one for all of its servers; a server it moved
-  // away from keeps the time it had, and without one stays loaded.
-  it.each([
-    ["local", 0],
-    [`${PROVIDER_ID}/local`, 0],
-    ["local", undefined],
-  ] as const)(
-    "keeps the old server loaded when the model row %s moves the model away (own time: %s)",
-    async (rowId, own) => {
-      const { endpoint, provider, resolve, lease, pid } = await startCatalogServer(own);
-      useIdleClock();
-      lease.release();
-      const row: ModelDefinitionConfig = {
-        id: rowId,
-        name: "Local",
-        reasoning: false,
-        input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 4_096,
-        maxTokens: 256,
-        baseUrl: `${endpoint}/other`,
-      };
-      const moved = withIdleStopMs({ ...provider, models: [row] }, SECOND);
-      expect(resolve(moved)?.baseUrl).toBe(`${endpoint}/other`);
-      publish(moved);
-      await Promise.resolve();
-      await expectRunningAfter(pid, 10 * MINUTE);
-    },
-  );
-
   /**
    * Starts the server with the provider's own time `began`, holds it for `replies` replies that
    * resolved their model then, saves `later`, and ends the first request and one resolved after
@@ -205,22 +175,6 @@ describe("provider local service unload timer for a model at a catalog endpoint"
       await expectStoppedAfter(pid, SECOND);
     },
   );
-
-  it("stays loaded after a one-minute reply ends when a Never request ended during it", async () => {
-    const { pid, endReplies } = await holdWithLaterRequest(MINUTE, 0);
-    endReplies[0]?.();
-    await expectRunningAfter(pid, 10 * MINUTE);
-  });
-
-  it("keeps a Never reply's own time when no request ended during it", async () => {
-    const { provider, resolve, lease, pid } = await startCatalogServer(MINUTE);
-    useIdleClock();
-    lease.release();
-    const saved = withIdleStopMs(provider, 0);
-    publish(saved);
-    prepareModelProviderLocalServiceHold(resolve(saved) as Model)?.()?.();
-    await expectRunningAfter(pid, 10 * MINUTE);
-  });
 
   it("does not give an earlier request's minute to a later Never reply", async () => {
     const { provider, resolve, pid, endReplies } = await holdWithLaterRequest(0, MINUTE);

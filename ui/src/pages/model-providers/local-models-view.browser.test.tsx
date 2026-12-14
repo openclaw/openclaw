@@ -8,17 +8,13 @@ import { LocalModels } from "./local-models-view.tsx";
 
 afterEach(() => document.body.replaceChildren());
 
-const box = (element: Element) => element.getBoundingClientRect();
-
 it.each([320, 360, 1280])(
   "keeps each power control under its own column heading at %i pixels",
   async (width) => {
     await page.viewport(width, 800);
     const { container } = mountSolid(() => (
       <LocalModels
-        settings={{
-          unloadAfterMs: { pluggedIn: 0, onBattery: 0 },
-        }}
+        settings={{ unloadAfterMs: { pluggedIn: 0, onBattery: 0 } }}
         saving={null}
         pending={false}
         disabled={false}
@@ -28,19 +24,15 @@ it.each([320, 360, 1280])(
       />
     ));
     await updatePickers(container);
-    const headings = [
-      ...container.querySelectorAll(".model-providers__local-columns .model-providers__local-cell"),
-    ];
-    const rows = [...container.querySelectorAll(".settings-row")];
+    const boxes = (selector: string) =>
+      [...container.querySelectorAll(selector)].map((cell) => cell.getBoundingClientRect());
+    const headings = boxes(".model-providers__local-columns .model-providers__local-cell");
+    const cells = boxes(".settings-row .model-providers__local-cell");
     expect(headings).toHaveLength(2);
-    expect(rows).toHaveLength(1);
-    for (const row of rows) {
-      const cells = [...row.querySelectorAll(".model-providers__local-cell")].map(box);
-      expect(cells.map((cell) => Math.round(cell.right))).toEqual(
-        headings.map((heading) => Math.round(box(heading).right)),
-      );
-      expect(Math.round(cells[0]!.top)).toBe(Math.round(cells[1]!.top));
-      expect(cells[0]!.left).toBeGreaterThanOrEqual(0);
-    }
+    expect(cells.map((cell) => Math.round(cell.right))).toEqual(
+      headings.map((heading) => Math.round(heading.right)),
+    );
+    expect(Math.round(cells[0]!.top)).toBe(Math.round(cells[1]!.top));
+    expect(cells[0]!.left).toBeGreaterThanOrEqual(0);
   },
 );

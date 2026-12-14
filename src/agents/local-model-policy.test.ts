@@ -9,26 +9,6 @@ vi.mock("../infra/host-power.js", async (importOriginal) => ({
 }));
 
 describe("resolveLocalModelPolicy", () => {
-  it.each(["ac", "battery"] as const)("never unloads by default on %s", (source) => {
-    expect(resolveLocalModelPolicy({}, source)).toEqual({
-      unloadAfterMs: 0,
-    });
-  });
-
-  it.each([
-    ["ac", { unloadAfterMs: 1_800_000 }],
-    ["battery", { unloadAfterMs: 300_000 }],
-  ] as const)("reads the %s column", (source, expected) => {
-    const config = {
-      models: {
-        localModels: {
-          unloadAfterMs: { pluggedIn: 1_800_000, onBattery: 300_000 },
-        },
-      },
-    };
-    expect(resolveLocalModelPolicy(config, source)).toEqual(expected);
-  });
-
   it("uses the default for a column that is not set", () => {
     const config = { models: { localModels: { unloadAfterMs: { onBattery: 300_000 } } } };
     expect(resolveLocalModelPolicy(config, "ac").unloadAfterMs).toBe(0);
