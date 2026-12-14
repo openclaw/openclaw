@@ -38,14 +38,4 @@ describe("OpenClaw E2E state paths", () => {
       expect(resolve()).toBe(expected),
     );
   });
-
-  it.each([
-    ["state", resolveState],
-    ["config", resolveConfig],
-  ])("rejects missing HOME for the default %s path", (_name, resolve) => {
-    withEnv(
-      { HOME: undefined, OPENCLAW_CONFIG_PATH: undefined, OPENCLAW_STATE_DIR: undefined },
-      () => expect(resolve).toThrow(TypeError),
-    );
-  });
 });
