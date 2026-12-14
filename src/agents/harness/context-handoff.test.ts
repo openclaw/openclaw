@@ -1,0 +1,363 @@
+import { expect, it } from "vitest";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
+import { handoffMaxBytes, selectSwitchView } from "./context-handoff.js";
+
+it("scales the handoff cap with the target window, narrowed by the configured limit", () => {
+  expect(handoffMaxBytes(200_000)).toBe(64_000);
+  expect(handoffMaxBytes(1_000_000)).toBe(64_000);
+  expect(handoffMaxBytes(2_000_000)).toBe(64_000);
+  expect(handoffMaxBytes(32_000)).toBe(10_240);
+  expect(handoffMaxBytes(200_000, 5_000)).toBe(5_000);
+});
+
+let clock = 1_000;
+const userTurn = (text: string): AgentMessage => makeUserMessage(text, clock++);
+const reply = (route: string, text: string, toolCall?: string): AgentMessage => {
+  const [provider, model] = route.split("/") as [string, string];
+  return makeAssistantMessageFixture({
+    provider,
+    model,
+    stopReason: toolCall ? "toolUse" : "stop",
+    errorMessage: undefined,
+    timestamp: clock++,
+    content: [
+      { type: "text", text },
+      ...(toolCall
+        ? [{ type: "toolCall" as const, id: toolCall, name: "exec", arguments: { command: "ls" } }]
+        : []),
+    ],
+  });
+};
+const toolResult = (toolCallId: string, text: string): AgentMessage => ({
+  role: "toolResult",
+  toolCallId,
+  toolName: "exec",
+  isError: false,
+  content: [{ type: "text", text }],
+  timestamp: clock++,
+});
+const exchange = (route: string, index: number, size = 3_000): AgentMessage[] => [
+  userTurn(`question ${index}`),
+  reply(route, `answer ${index} ${"a".repeat(size)}`),
+];
+// Synthetic replies write no cache tier, so the test policy defaults to 5 minutes.
+const lifetime = (history: readonly AgentMessage[]) =>
+  (Reflect.get(history.at(-1)!, "usage")?.cacheWrite1h ?? 0) > 0 ? 60 * 60_000 : 5 * 60_000;
+const viewOf = (
+  messages: AgentMessage[],
+  route: string,
+  pendingStart = messages.length,
+  cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined = lifetime,
+) =>
+  selectSwitchView({
+    messages,
+    pendingStart,
+    route,
+    maxBytes: 20_000,
+    now: clock,
+    cacheLifetimeMs,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+  });
+const A = "anthropic/opus";
+const B = "openai/gpt";
+
+it("replays a small history whole after a switch", () => {
+  expect(viewOf([...exchange(A, 0), ...exchange(A, 1)], B)).toBeUndefined();
+});
+
+it("keeps one bounded, byte-stable prefix on the switched model's later turns", () => {
+  const history = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat(),
+  ];
+  const first = viewOf(history, B)!;
+  expect(first.switched).toBe(true);
+  expect(first.omitted).toBeGreaterThan(0);
+  const head = first.messages[0]!;
+  expect(JSON.stringify(head)).toContain(`Previous: ${A}.`);
+  expect(JSON.stringify(first.messages[1])).toContain("GOAL: ship the handoff");
+  const next = [...history, ...exchange(B, 100), ...exchange(B, 101)];
+  const later = viewOf(next, B)!;
+  expect(later.switched).toBe(false);
+  expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
+  expect(later.messages.slice(first.messages.length)).toEqual(next.slice(history.length));
+});
+
+it("keeps a fallback's pending turn and completed tool call verbatim and stable", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  // A ran a tool for the pending request, then failed; B takes the turn.
+  const pending = [
+    userTurn("PENDING: deploy once"),
+    reply(A, "deploying", "call-1"),
+    toolResult("call-1", "deployed"),
+  ];
+  const fallback = viewOf([...history, ...pending], B, history.length)!;
+  expect(fallback.messages.slice(-3)).toEqual(pending);
+  const pendingCopies = fallback.messages.filter((message) =>
+    JSON.stringify(message).includes("PENDING: deploy once"),
+  ).length;
+  expect(pendingCopies).toBe(1);
+  const sticky = viewOf([...history, ...pending, reply(B, "done"), ...exchange(B, 50)], B)!;
+  expect(sticky.messages.slice(0, fallback.messages.length)).toEqual(fallback.messages);
+});
+
+it("keeps a fallback turn whole on later turns when the user steered after a tool result", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  // The user steers while A's tool runs; A then fails and B takes the admitted turn.
+  const pending = [
+    userTurn("PENDING: audit the logs"),
+    reply(A, "reading", "call-1"),
+    toolResult("call-1", "log line ".repeat(1_000)),
+    Object.assign(userTurn("STEER: only errors"), {
+      __openclaw: { steerTargetRunId: "run-a" },
+    }),
+  ];
+  const fallback = viewOf([...history, ...pending], B, history.length)!;
+  expect(fallback.messages.slice(-4)).toEqual(pending);
+  const next = [...history, ...pending, reply(B, "two errors"), userTurn("thanks")];
+  const sticky = viewOf(next, B, next.length - 1)!;
+  expect(sticky.messages.slice(0, fallback.messages.length)).toEqual(fallback.messages);
+  expect(sticky.messages.slice(fallback.messages.length)).toEqual(next.slice(-2));
+});
+
+it("keeps a late attachment in its admitted turn on the switched model's later turns", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  // The attachment resolves after admission and is recorded as its own user row.
+  const pending: AgentMessage[] = [
+    Object.assign(userTurn(`PENDING: review this ${"spec ".repeat(5_000)}`), {
+      idempotencyKey: "k-1",
+    }),
+    Object.assign(userTurn("[attachment]"), {
+      idempotencyKey: "k-1:late-media",
+      __openclaw: { lateMedia: true },
+    }),
+  ];
+  const first = viewOf([...history, ...pending], B, history.length)!;
+  expect(first.messages.slice(-2)).toEqual(pending);
+  const next = [...history, ...pending, reply(B, "reviewed"), userTurn("thanks")];
+  const later = viewOf(next, B, next.length - 1)!;
+  expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
+  expect(later.messages.slice(first.messages.length)).toEqual(next.slice(-2));
+  // On a cold switch after that request completed, the caption and attachment stay one unit.
+  const cold = viewOf(next, "google/gemini", next.length - 1)!;
+  const kept = cold.messages.filter((message) => pending.includes(message));
+  expect(kept).toEqual(kept.length ? pending : []);
+});
+
+it("prices every switch view from what it sends, after a held summary is gone too", () => {
+  // Each reply measured a request far larger than any view sends.
+  const measured = (text: string) => {
+    const message = reply(B, text);
+    return Object.assign(message, {
+      usage: {
+        ...Reflect.get(message, "usage"),
+        contextUsage: { state: "available", promptTokens: 900_000, totalTokens: 900_010 },
+      },
+    });
+  };
+  const transcript = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index, 1_000)).flat(),
+  ];
+  const firstKeptEntryId = `id-${Reflect.get(transcript[41]!, "timestamp")}`;
+  const route = { provider: "openai", id: "gpt" };
+  let previous: AgentMessage[] | undefined;
+  const seen = { repacked: false, appended: false, summaryGone: false };
+  for (let turn = 0; turn < 12; turn++) {
+    const pending = userTurn(`follow-up ${turn}`);
+    // A held summary served the first turns, then went away (a restart, or idle summaries off).
+    const held = turn < 3;
+    const sent = selectSwitchView({
+      messages: [...transcript, pending],
+      pendingStart: transcript.length,
+      route: B,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+      checkpoint: () =>
+        held ? { summary: "HELD SUMMARY", firstKeptEntryId, tokensBefore: 30_000 } : undefined,
+    })!.messages;
+    const pressure = estimateLlmBoundaryTokenPressure({ messages: sent, prompt: "", route });
+    const stable =
+      previous !== undefined &&
+      JSON.stringify(sent.slice(0, previous.length)) === JSON.stringify(previous);
+    seen.repacked ||= previous !== undefined && !stable;
+    seen.appended ||= stable;
+    seen.summaryGone ||= turn === 3 && JSON.stringify(previous).includes("HELD SUMMARY");
+    expect(JSON.stringify(sent).includes("HELD SUMMARY")).toBe(held);
+    expect(pressure).toBeLessThan(100_000);
+    previous = sent;
+    transcript.push(pending, measured(`reply ${turn} ${"b".repeat(5_000)}`));
+  }
+  expect(seen).toEqual({ repacked: true, appended: true, summaryGone: true });
+});
+
+it("never splits a tool call from its result", () => {
+  const history = Array.from({ length: 12 }, (_, index) => [
+    userTurn(`run ${index}`),
+    reply(A, `calling ${index}`, `call-${index}`),
+    toolResult(`call-${index}`, "r".repeat(2_500)),
+    reply(A, `done ${index}`),
+  ]).flat();
+  const view = viewOf(history, B)!;
+  const calls = new Set<string>();
+  for (const message of view.messages) {
+    if (message.role === "assistant") {
+      for (const part of message.content) {
+        if (part.type === "toolCall") {
+          calls.add(part.id);
+        }
+      }
+    }
+    if (message.role === "toolResult") {
+      expect(calls.has(message.toolCallId)).toBe(true);
+      calls.delete(message.toolCallId);
+    }
+  }
+  expect(calls.size).toBe(0);
+});
+
+it("reuses a returning model's prefix when the missed turns fit, and re-anchors when not", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  const onB = [...history, ...exchange(B, 40), ...exchange(B, 41)];
+  const bView = viewOf(onB, B)!;
+  const backOnA = [...onB, ...exchange(A, 42)];
+  // A read the whole context from its start, so its return replays it with B's turns.
+  expect(viewOf(onB, A)).toBeUndefined();
+  const onC = [...backOnA, ...exchange(B, 43)];
+  // B's earlier run was followed by one A turn: B keeps its earlier prefix.
+  expect(viewOf(onC, B)!.messages.slice(0, bView.messages.length)).toEqual(bView.messages);
+  const longAway = [
+    ...onB,
+    ...Array.from({ length: 10 }, (_, index) => exchange(A, 60 + index)).flat(),
+  ];
+  const cold = viewOf(longAway, B)!;
+  expect(cold.switched).toBe(true);
+  expect(cold.messages[0]).not.toEqual(bView.messages[0]);
+});
+
+it("bounds a return after the returning model's cache expired, stable on its later turns", () => {
+  const onA = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  const onB = [...onA, ...exchange(B, 40)];
+  clock += 10 * 60_000;
+  // Ten minutes on B: A's 5-minute cache is gone, so A does not replay the whole context.
+  const cold = viewOf(onB, A)!;
+  expect(cold.switched).toBe(true);
+  expect(cold.omitted).toBeGreaterThan(0);
+  const returned = [...onB, ...exchange(A, 41)];
+  const later = viewOf([...returned, ...exchange(A, 42)], A)!;
+  expect(later.switched).toBe(false);
+  expect(later.messages.slice(0, cold.messages.length)).toEqual(cold.messages);
+
+  // A 1h cache written by A's last reply is still alive after the same ten minutes.
+  const lastA = onA.at(-1)!;
+  const hourCache = [
+    ...onA.slice(0, -1),
+    { ...lastA, usage: { ...Reflect.get(lastA, "usage"), cacheWrite1h: 1_000 } } as AgentMessage,
+    ...onB.slice(onA.length),
+  ];
+  expect(viewOf(hourCache, A)).toBeUndefined();
+  clock += 2 * 60 * 60_000;
+  expect(viewOf(hourCache, A)?.switched).toBe(true);
+});
+
+it.each([400_000, 800_000])("bounds a %d-token transcript on switch and cold return", (tokens) => {
+  const maxBytes = handoffMaxBytes(1_000_000);
+  // About 4 bytes per token, in 20 KB tool-heavy turns. Serialized bytes include message
+  // metadata the cap does not charge.
+  const history = Array.from({ length: Math.ceil((tokens * 4) / 20_000) }, (_, index) => [
+    userTurn(`step ${index}`),
+    reply(A, `running ${index}`, `call-${index}`),
+    toolResult(`call-${index}`, "r".repeat(20_000)),
+    reply(A, `done ${index}`),
+  ]).flat();
+  const view = (messages: AgentMessage[], route: string) =>
+    selectSwitchView({
+      messages,
+      pendingStart: messages.length,
+      route,
+      maxBytes,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    });
+  const sentBytes = (messages: AgentMessage[]) => Buffer.byteLength(JSON.stringify(messages));
+  expect(sentBytes(history)).toBeGreaterThan(tokens * 4);
+  const switched = view(history, B)!;
+  expect(sentBytes(switched.messages)).toBeLessThan(maxBytes * 1.5);
+  const onB = [...history, ...exchange(B, 1)];
+  // Warm return replays A's own context; a cold one stays bounded.
+  expect(view(onB, A)).toBeUndefined();
+  clock += 10 * 60_000;
+  expect(sentBytes(view(onB, A)!.messages)).toBeLessThan(maxBytes * 1.5);
+});
+
+it("reads a ready checkpoint and its kept turns instead of the history it summarized", () => {
+  const history = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat(),
+  ];
+  const keptStart = history.length - 6;
+  const checkpoint = {
+    summary: "CHECKPOINT: the middle decided on the blue rollout.",
+    firstKeptEntryId: `id-${Reflect.get(history[keptStart]!, "timestamp")}`,
+    tokensBefore: 30_000,
+  };
+  const view = (messages: AgentMessage[]) =>
+    selectSwitchView({
+      messages,
+      pendingStart: messages.length,
+      route: B,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+      checkpoint: () => checkpoint,
+    })!;
+  const first = view(history);
+  expect(first.messages[1]).toMatchObject({
+    role: "compactionSummary",
+    summary: checkpoint.summary,
+  });
+  expect(first.messages.slice(2)).toEqual(history.slice(keptStart));
+  expect(JSON.stringify(first.messages)).not.toContain("GOAL: ship the handoff");
+  // Later turns on the switched model keep the same prefix.
+  const next = [...history, ...exchange(B, 100)];
+  expect(view(next).messages.slice(0, first.messages.length)).toEqual(first.messages);
+  // A summary that no longer names a turn in this history is not used.
+  const unrelated = selectSwitchView({
+    messages: history,
+    pendingStart: history.length,
+    route: B,
+    maxBytes: 20_000,
+    now: clock,
+    cacheLifetimeMs: lifetime,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    checkpoint: () => ({ ...checkpoint, firstKeptEntryId: "missing" }),
+  })!;
+  expect(JSON.stringify(unrelated.messages)).not.toContain("CHECKPOINT");
+  // A summary too large for the view would drop both itself and the history it covers: the
+  // view selects from the history instead, and the goal survives.
+  const oversized = selectSwitchView({
+    messages: history,
+    pendingStart: history.length,
+    route: B,
+    maxBytes: 20_000,
+    now: clock,
+    cacheLifetimeMs: lifetime,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    checkpoint: () => ({ ...checkpoint, summary: `CHECKPOINT ${"x".repeat(24_000)}` }),
+  })!;
+  expect(JSON.stringify(oversized.messages)).not.toContain("CHECKPOINT");
+  expect(JSON.stringify(oversized.messages)).toContain("GOAL: ship the handoff");
+});

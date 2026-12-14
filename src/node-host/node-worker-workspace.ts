@@ -678,8 +678,11 @@ export class NodeWorkerWorkspaceRuntime {
           ) {
             throw new Error("INVALID_REQUEST: workspace inspection root is unavailable");
           }
-          const stdout = await inspectSessionWorkspace(workspaceDir, input.input, () =>
-            signal?.throwIfAborted(),
+          const stdout = await inspectSessionWorkspace(
+            workspaceDir,
+            input.input,
+            () => signal?.throwIfAborted(),
+            { deviceFolder: Boolean(deviceFolder) },
           );
           return projectWorkspaceOperationResult(workspaceDir, stdout, input.argv);
         }

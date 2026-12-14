@@ -18,7 +18,7 @@ const fallbackLogger = createSubsystemLogger("telegram/api");
 
 export const TELEGRAM_SKIPPED_UPDATE_SUFFIX = "; replaceable update not sent)";
 
-function isTelegramSkippedUpdateError(err: unknown): boolean {
+export function isTelegramSkippedUpdateError(err: unknown): boolean {
   return (
     err instanceof GrammyError &&
     err.error_code === 429 &&

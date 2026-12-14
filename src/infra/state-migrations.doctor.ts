@@ -85,7 +85,10 @@ import {
   detectLegacyDebugProxyCaptureSidecar,
   migrateLegacyDebugProxyCaptureSidecar,
 } from "./state-migrations.debug-proxy.js";
-import { detectLegacyDeviceAuth, migrateLegacyDeviceAuth } from "./state-migrations.device-auth.js";
+import {
+  detectPendingLegacyDeviceAuth,
+  migrateLegacyDeviceAuth,
+} from "./state-migrations.device-auth.js";
 import {
   detectLegacyDeviceIdentity,
   migrateLegacyDeviceIdentity,
@@ -98,6 +101,7 @@ import {
 import type { AutoMigrateLegacyStateParams } from "./state-migrations.doctor.types.js";
 import {
   detectLegacyExecApprovals,
+  detectStartupLegacyExecApprovals,
   migrateLegacyExecApprovals,
 } from "./state-migrations.exec-approvals.js";
 import { readSessionStoreJson5 } from "./state-migrations.fs.js";
@@ -232,6 +236,7 @@ type LegacyStateDetectionParams = {
   pluginSessionStoreAgentIds?: readonly string[];
   sessionStoreOwnership?: SessionStoreOwnership;
   doctorOnlyStateMigrations?: boolean;
+  invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   pluginPlanning?: "enabled" | "deferred";
   artifactPreservingReadOnly?: boolean;
   legacySessionSurfaces: PreparedLegacySessionSurfaces;
@@ -440,7 +445,11 @@ async function detectLegacyStateMigrationsInReadSnapshot(
   const auditLogs = detectDoctorOwnedState(detectLegacyAuditLogs);
   const managedOutgoingImages = detectDoctorOwnedState(detectLegacyManagedOutgoingImages);
   const apns = detectDoctorOwnedState(detectLegacyApnsRegistrations);
-  const deviceAuth = detectDoctorOwnedState(detectLegacyDeviceAuth);
+  const deviceAuth = detectPendingLegacyDeviceAuth({
+    stateDir,
+    env,
+    doctorOnlyStateMigrations: params.doctorOnlyStateMigrations,
+  });
   const sharedAuthStore = await detectSharedAuthStoreMigration({
     stateDir,
     env,
@@ -454,7 +463,10 @@ async function detectLegacyStateMigrationsInReadSnapshot(
     env,
     doctorOnlyStateMigrations: params.doctorOnlyStateMigrations,
   });
-  const execApprovals = detectDoctorOwnedState(detectLegacyExecApprovals);
+  const execApprovals =
+    params.doctorOnlyStateMigrations && params.invocationPurpose === "startup"
+      ? await detectStartupLegacyExecApprovals({ stateDir, env })
+      : detectDoctorOwnedState(detectLegacyExecApprovals);
   const mcpOauth = detectDoctorOwnedState(detectLegacyMcpOAuthStores);
   const meetingTranscripts = await detectLegacyMeetingTranscripts({
     stateDir,
@@ -699,6 +711,9 @@ async function detectLegacyStateMigrationsInReadSnapshot(
       sources: legacyAgentSources,
       targetDir: targetAgentDir,
       hasLegacy: agentDirHasLegacy,
+      hasInspectionFailures: legacyAgentInspections.some(
+        ({ inspection }) => inspection.status === "failed",
+      ),
     },
     pluginPlans: {
       hasLegacy: pluginPlans.length > 0,
@@ -2317,6 +2332,7 @@ async function executeLegacyStateMigrations(
           cfg: params.cfg,
           sourceConfigBeforeMigrations: params.sourceConfigBeforeMigrations,
           mode,
+          invocationPurpose,
           pluginDoctorConfig: params.pluginDoctorConfig,
           ...(mode === "doctor" ? { pluginSessionStoreAgentIds } : {}),
           sessionStoreOwnership,
@@ -2430,7 +2446,7 @@ async function executeLegacyStateMigrations(
   let stateSchemaStep = createStateSchemaMigrationStep({
     stateDir,
     env,
-    mode,
+    mode: invocationPurpose === "startup" ? "automatic" : mode,
     requiredness: "conditional",
     integrityCheck: params.integrityCheck,
   });
@@ -2550,7 +2566,10 @@ async function executeLegacyStateMigrations(
       env,
     });
   }
-  const preparationPreludeSteps = [configMachineStateStep, agentTargetDiscoveryStep];
+  const preparationPreludeSteps =
+    mode === "doctor" && invocationPurpose === "startup"
+      ? [configMachineStateStep]
+      : [configMachineStateStep, agentTargetDiscoveryStep];
   const preparationPreludeSources: MigrationMessages[] = [];
   const preludeReceipts: LegacyStateMigrationStepReceipt[] = [];
   for (const [index, step] of preparationPreludeSteps.entries()) {

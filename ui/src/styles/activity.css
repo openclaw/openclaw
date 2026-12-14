@@ -405,40 +405,6 @@ openclaw-activity-page {
   transform: rotate(90deg);
 }
 
-.activity-feed__session-row:has(.activity-feed__inspect-run) .activity-feed__session {
-  padding-right: 118px;
-}
-
-.activity-feed__inspect-run {
-  position: absolute;
-  top: 50%;
-  right: var(--space-4);
-  z-index: 1;
-  padding: 4px 7px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  opacity: 0;
-  color: var(--muted);
-  background: var(--bg-elevated);
-  font-size: var(--control-ui-text-xs);
-  line-height: 1;
-  pointer-events: none;
-  translate: 0 -50%;
-  transition: opacity var(--duration-fast) ease;
-}
-
-.activity-feed__session-row:hover .activity-feed__inspect-run,
-.activity-feed__session-row:focus-within .activity-feed__inspect-run {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.activity-feed__inspect-run:hover,
-.activity-feed__inspect-run:focus-visible {
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
 .activity-feed__session-source {
   white-space: nowrap;
 }
@@ -525,13 +491,6 @@ openclaw-activity-page {
   }
 }
 
-@media (pointer: coarse) {
-  .activity-feed__inspect-run {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   main.content--activity-page {
     overflow-y: auto;
@@ -594,10 +553,6 @@ openclaw-activity-page {
     align-items: center;
   }
 
-  .activity-feed__session-row:has(.activity-feed__inspect-run) .activity-feed__session {
-    padding-right: var(--space-4);
-  }
-
   .activity-feed__session-headline {
     color: var(--muted);
     font-size: var(--control-ui-text-sm);
@@ -613,15 +568,6 @@ openclaw-activity-page {
 
   .activity-feed__recap-text {
     min-width: 0;
-  }
-
-  .activity-feed__inspect-run {
-    position: static;
-    flex: none;
-    margin-inline-start: auto;
-    opacity: 1;
-    pointer-events: auto;
-    translate: none;
   }
 }
 
@@ -1284,10 +1230,6 @@ openclaw-activity-page {
     width: 64px;
     height: 44px;
   }
-}
-
-.activity-feed .activity-feed__inspect-run {
-  right: 0;
 }
 
 .activity-feed__session-viewing {

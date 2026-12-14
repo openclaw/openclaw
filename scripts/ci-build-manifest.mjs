@@ -410,7 +410,22 @@ const runMacos =
   !docsOnly &&
   isCanonicalRepository &&
   !releaseFastLane;
+const hasMacosNodePartitions = [1, 2].every((part) => hasPackageScript(`test:macos:ci:${part}`));
+const runMacosCleanup =
+  ordinaryPullRequest &&
+  !nativeGeneratedOnly &&
+  !docsOnly &&
+  isCanonicalRepository &&
+  !releaseFastLane &&
+  hasMacosNodePartitions &&
+  hasPackageScript("test:macos:ci:3") &&
+  changedPaths?.some((file) =>
+    /^src\/commands\/(?:cleanup-(?:path-dependencies|live-state|(?:workspace-)?plan|utils)|uninstall|reset)(?:\.test)?\.ts$/u.test(
+      file,
+    ),
+  );
 const runMacosNode =
+  runMacosCleanup ||
   runMacos ||
   (!ordinaryPullRequest &&
     !nativeGeneratedOnly &&
@@ -1413,7 +1428,15 @@ const plannedUiRealGatewayShards =
   uiTestGroups &&
   (!frozenTarget || releaseGate) &&
   typeof uiTestPlan.createUiRealGatewayTestShards === "function"
-    ? uiTestPlan.createUiRealGatewayTestShards(uiTestGroups.e2e)
+    ? uiTestPlan.createUiRealGatewayTestShards(
+        uiTestGroups.e2e,
+        process.env,
+        releaseGate ||
+          (workflowEventName === "workflow_dispatch" &&
+            process.env.OPENCLAW_CI_TARGET_CONTEXT_TARGET === "true")
+          ? 3
+          : 2,
+      )
     : selectedTestTargets
       ? []
       : [{ shard: 1, shard_count: 1, run_desktop: true, groups: uiTestGroups?.e2e }];
@@ -2097,12 +2120,14 @@ const manifest = {
   run_macos_node: runMacosNode,
   macos_node_matrix: createMatrix(
     runMacosNode
-      ? [1, 2].every((part) => hasPackageScript(`test:macos:ci:${part}`))
-        ? (hasPackageScript("test:macos:ci:3") ? [1, 2, 3] : [1, 2]).map((part) => ({
-            check_name: `macos-node-${part}`,
-            runtime: "node",
-            task: `test-${part}`,
-          }))
+      ? hasMacosNodePartitions
+        ? (runMacosCleanup ? [3] : hasPackageScript("test:macos:ci:3") ? [1, 2, 3] : [1, 2]).map(
+            (part) => ({
+              check_name: `macos-node-${part}`,
+              runtime: "node",
+              task: `test-${part}`,
+            }),
+          )
         : [{ check_name: "macos-node", runtime: "node", task: "test" }]
       : [],
   ),

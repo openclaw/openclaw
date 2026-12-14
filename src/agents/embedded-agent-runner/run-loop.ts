@@ -389,14 +389,13 @@ export async function runPreparedEmbeddedLoop(
         providerReview.failure(error);
         if (
           error instanceof PreparedModelRuntimeSupersededBeforeRequestError &&
-          runRetryBudget.attemptsDispatched === 1 &&
           transcriptContinuation === undefined &&
           params.pluginRuntimeRefreshContinuation !== true &&
           refresh.supersededRuntimeRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES
         ) {
           input.laneController.throwIfAborted();
           log.warn(
-            `prepared model runtime publication superseded before the first request; refreshing runtime generation ` +
+            `prepared model runtime publication superseded before the attempt request; refreshing runtime generation ` +
               `(${refresh.supersededRuntimeRetries + 1}/${MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES}) ` +
               `runId=${params.runId} sessionId=${params.sessionId}`,
           );
@@ -411,7 +410,16 @@ export async function runPreparedEmbeddedLoop(
               },
               assertAdmittedActive,
               turnTaintState.isTainted,
-              { continueFromTranscript: false },
+              {
+                continueFromTranscript:
+                  runRetryBudget.attemptsDispatched > 1 &&
+                  sessionPromptState.activePrompt.persisted &&
+                  params.modelRun !== true &&
+                  params.promptMode !== "none",
+                includeToolFailureInstruction:
+                  sessionPromptState.activePrompt.includeToolFailureInstruction,
+                prompt: sessionPromptState.activePrompt.override,
+              },
             ),
           );
         }
