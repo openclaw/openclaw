@@ -13,6 +13,7 @@ import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import * as durability from "../infra/directory-durability.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
@@ -843,6 +844,7 @@ describe("preparing the selected Git release", () => {
       const legacySlot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
       const canonicalSlot = path.join(fixture.prefix, "openclaw");
       let previousOnRetry: string | undefined;
+      const receiptSync = vi.fn();
       const writeFile = fs.writeFile;
       const marker = path.join(fixture.checkout, ".git", "openclaw-launcher");
       const denyForwarding = () =>
@@ -925,7 +927,24 @@ describe("preparing the selected Git release", () => {
         expect(await readTrial()).toBeNull();
         previousOnRetry = await fs.realpath(canonicalSlot);
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
-        writeReceipt.mockImplementationOnce(failAfterWrite);
+        const sync = durability.syncDirectoryIfSupported;
+        writeReceipt.mockImplementationOnce(async (...args) => {
+          const releases = path.join(fixture.prefix, "releases");
+          const directorySync = vi.spyOn(durability, "syncDirectoryIfSupported");
+          directorySync.mockImplementationOnce(async (directory) => {
+            expect(directory).toBe(releases);
+            expect(await readTrial()).toMatchObject({ runId: args[0].runId, phase: "pending" });
+            throw Object.assign(new Error("Receipt directory sync failed"), { code: "EIO" });
+          });
+          try {
+            return await publish(...args);
+          } finally {
+            directorySync.mockImplementation(async (directory) => {
+              if (directory === releases) receiptSync();
+              return sync(directory);
+            });
+          }
+        });
       }
       if (nested) {
         const denied = invoker === "nested receipt" ? denyForwarding() : undefined;
@@ -943,6 +962,7 @@ describe("preparing the selected Git release", () => {
           "activating",
         );
         if (denied) {
+          expect(receiptSync).toHaveBeenCalledOnce();
           expect(record?.steps).toContainEqual(
             expect.objectContaining({
               step: "checkout-forwarding",

@@ -85,6 +85,7 @@ import {
   readTrial,
   resolvePrefix,
   switchLink,
+  syncTrial,
 } from "./store.js";
 import {
   gitTargetIsCurrent,
@@ -724,15 +725,17 @@ export async function prepareUpdate(params: {
         );
       } catch (error) {
         const receipt = firstSwitch || legacyPin ? await readTrial(prefix) : null;
-        if (receipt?.runId !== params.runId || receipt.target !== publishedTarget) {
-          if (!fallback) {
-            throw error;
+        if (receipt?.runId === params.runId && receipt.target === publishedTarget) {
+          if (legacyPin && (await syncTrial(prefix).catch(() => null))?.status !== "synced") {
+            const message =
+              "The receipt remains present but its durability could not be confirmed. No restart was requested. Check update status.";
+            return await fail("update-failed", message);
           }
-          return await fail(
-            "update-failed",
-            "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.",
-            formatUncaughtError(error),
-          );
+        } else {
+          if (!fallback) throw error;
+          const message =
+            "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.";
+          return await fail("update-failed", message, formatUncaughtError(error));
         }
       }
       undoPinChannel = undefined;
@@ -758,10 +761,8 @@ export async function prepareUpdate(params: {
       }
       throw error;
     } finally {
-      if (
-        candidateRoot &&
-        (!publishedTarget || (await readTrial(prefix))?.target !== publishedTarget)
-      ) {
+      const retained = publishedTarget && (await readTrial(prefix))?.target === publishedTarget;
+      if (candidateRoot && !retained) {
         await discardBuild(candidateRoot);
       }
       if (rollbackRoot && serving) {
