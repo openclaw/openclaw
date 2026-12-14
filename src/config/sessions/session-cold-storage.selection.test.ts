@@ -41,6 +41,7 @@ import {
   setTranscriptActivity,
 } from "./session-cold-storage.test-support.js";
 import { readPreparedSessionCompactionInWorker } from "./session-compaction-prepared.js";
+import { prepareColdTranscriptPayload } from "./transcript-payload.js";
 
 let state: OpenClawTestState;
 let fixture: Awaited<ReturnType<typeof createSessionColdStorageFixture>>;
@@ -680,6 +681,50 @@ it("records a verdict only after a complete clean scan from the first row", asyn
     cleanupSessionIds: [],
     cleanupMarkVerdicts: [],
     installCleanupMarks: true,
+  });
+});
+
+it("records a verdict for a clean archive that ends exactly at the row budget", async () => {
+  const { store, db, archive } = await archiveCleanHistory("budget-marks");
+  const message = '{"type":"message","message":{"role":"user","content":"stripped"}}';
+  const navigation = prepareColdTranscriptPayload(db, message).navigation_json!;
+  const rows = Number(
+    db
+      .prepare("SELECT count(*) AS count FROM transcript_events WHERE session_id = ?")
+      .get(historicalId)?.count,
+  );
+  const insert = db.prepare(
+    "INSERT INTO transcript_events(session_id,seq,event_json,event_zstd,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,NULL,NULL,?,?,1)",
+  );
+  const lastSeq = 65_536 + 1_000;
+  db.exec("BEGIN");
+  for (let seq = lastSeq - (65_536 - rows) + 1; seq <= lastSeq; seq++) {
+    insert.run(historicalId, seq, Buffer.byteLength(message), navigation);
+  }
+  db.exec("COMMIT");
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupCursor: { sessionId: historicalId, afterSeq: lastSeq },
+    cleanupMarkVerdicts: [
+      {
+        sessionId: historicalId,
+        archiveSha256: archive.archive_sha256,
+        archivedAt: archive.archived_at,
+        maxSeq: lastSeq,
+        observedEpoch: null,
+      },
+    ],
+  });
+});
+
+it("does not install the mark table on a store without file archives", async () => {
+  const store = await createSessionColdStorageFixture(state.statePath("quiet-marks.sqlite"));
+  store.database().exec("DROP TABLE session_transcript_cold_cleanup_marks");
+  await closeOpenClawAgentDatabasesAsync();
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+    installCleanupMarks: false,
   });
 });
 

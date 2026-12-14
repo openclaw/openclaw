@@ -361,7 +361,7 @@ function selectSessionColdCleanupSessions(
   let partialSpan: ReturnType<typeof prepareSpan> | undefined;
   const pending: string[] = [];
   const cleanupMarkVerdicts: SessionColdCleanupMarkVerdict[] = [];
-  const installCleanupMarks = !postgres && !marks;
+  let installCleanupMarks = false;
   let remainingRows = 65_536;
   let cleanupCursor: SessionColdCleanupCursor | undefined;
   let archives = 0;
@@ -481,14 +481,24 @@ function selectSessionColdCleanupSessions(
         }
       }
       remainingRows -= scannedRows;
-      if (marks && afterSeq === -1 && !needsCleanup && remainingRows > 0) {
-        cleanupMarkVerdicts.push({
-          sessionId,
-          archiveSha256: cold.archive_sha256,
-          archivedAt: cold.archived_at,
-          maxSeq: cleanupCursor.afterSeq ?? -1,
-          observedEpoch: cold.markEpoch ?? null,
-        });
+      const scannedMaxSeq = cleanupCursor.afterSeq ?? -1;
+      if (
+        !postgres &&
+        afterSeq === -1 &&
+        !needsCleanup &&
+        (remainingRows > 0 || scannedMaxSeq === readSessionColdMaxSeq(database, sessionId))
+      ) {
+        if (marks) {
+          cleanupMarkVerdicts.push({
+            sessionId,
+            archiveSha256: cold.archive_sha256,
+            archivedAt: cold.archived_at,
+            maxSeq: scannedMaxSeq,
+            observedEpoch: cold.markEpoch ?? null,
+          });
+        } else {
+          installCleanupMarks = true;
+        }
       }
     }
     if (needsCleanup) {
