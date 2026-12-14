@@ -179,7 +179,7 @@ private actor VoiceWakeCommandBarrier {
         #expect(deliveries == ["how do I update OpenClaw"])
     }
 
-    @Test @MainActor func `a pause command settles its utterance and re-arms before delivery`() async throws {
+    @Test @MainActor func `a pause command settles its utterance and re-arms, and timed sessions skip it`() async throws {
         let manager = VoiceWakeManager._test_withoutRestartDelays()
         defer { manager.stop() }
         manager.triggerWords = ["claude"]
@@ -192,8 +192,6 @@ private actor VoiceWakeCommandBarrier {
             if deliveries.count == 1 { await barrier.suspend() }
         }
 
-        receive(manager, "Claude turn off the lights", gap: 0.1)
-        try await Task.sleep(for: .milliseconds(200))
         let spokenGeneration = manager._test_recognitionGeneration()
         receive(manager, "Claude turn on the lights")
         await barrier.waitUntilEntered()
@@ -206,6 +204,9 @@ private actor VoiceWakeCommandBarrier {
         for _ in 0..<100 where manager.statusText != "Listening" {
             await Task.yield()
         }
+        receive(manager, "OpenClaw turn off the lights", gap: 0.1)
+        receive(manager, "OpenClaw turn off the lights")
+        try await Task.sleep(for: .milliseconds(200))
 
         #expect(deliveries == ["turn on the lights"])
         #expect(manager.statusText == "Listening")
