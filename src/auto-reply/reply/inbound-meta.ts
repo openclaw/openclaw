@@ -613,7 +613,7 @@ export function buildInboundUserContext(
             is_reply_target: captionInQuote,
           },
           envelope,
-          Boolean(pendingGroupHistory?.retainQueuedRows),
+          Boolean(pendingGroupHistory?.retainQueuedRows && pending?.replyTarget?.entry === entry),
         );
         if (!line || !entry.structuredContext?.length) {
           return line;

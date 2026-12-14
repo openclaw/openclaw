@@ -26,6 +26,38 @@ import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
+it.each([false, true])(
+  "omits empty history rows that are not the pending reply target (target metadata=%s)",
+  (withOtherTarget) => {
+    const entry = { messageId: "900", sender: "Ada", body: " \n " };
+    const context = buildInboundUserContext(
+      {
+        Provider: withOtherTarget ? "discord" : "whatsapp",
+        ChatType: "group",
+        InboundHistory: [entry],
+        ...(withOtherTarget && { ReplyToId: "900", ReplyToSender: "Ada", ReplyToBody: "Thursday" }),
+      },
+      undefined,
+      undefined,
+      {
+        owner: Symbol("empty-history"),
+        key: "empty-history",
+        limit: 1,
+        rowCount: 1,
+        senders: new WeakMap([[entry, [entry.sender]]]),
+        includesSender: () => false,
+        retainQueuedRows: () => (row) => row.body,
+        ...(withOtherTarget && {
+          replyTarget: { entry: { ...entry }, readNewerCaption: () => undefined },
+        }),
+      },
+    );
+    expect(context.hasHistory).toBe(false);
+    expect(context.text).not.toContain("#900");
+    expect(context.pendingGroupHistory?.own).toEqual([]);
+  },
+);
+
 it.each([
   "rendered",
   "unchanged",
