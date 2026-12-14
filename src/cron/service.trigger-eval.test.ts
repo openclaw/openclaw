@@ -671,6 +671,7 @@ describe("cron trigger evaluation", () => {
     ...gatewaySource,
     snapshot: operatorRecoverySnapshotFixture("owner", "current", {
       device: firstDevice,
+      sharedGeneration: "original",
       scopes: ["operator.admin"],
     }),
   };
@@ -678,6 +679,7 @@ describe("cron trigger evaluation", () => {
     { label: "new device", direct: true, armed: false },
     { label: "reduced scopes", direct: true, armed: true },
     { label: "new generation", direct: true, armed: true },
+    { label: "rotated credential", direct: true, armed: true },
     { label: "legacy grant", direct: undefined, armed: false },
     { label: "inherited", direct: false, armed: true },
   ] as const;
@@ -690,6 +692,7 @@ describe("cron trigger evaluation", () => {
     const snapshot = direct
       ? operatorRecoverySnapshotFixture("owner", label === "new generation" ? "new" : "current", {
           device: label === "new device" ? secondDevice : firstDevice,
+          sharedGeneration: label === "rotated credential" ? "rotated" : "original",
           scopes: [label === "reduced scopes" ? "operator.write" : "operator.admin"],
         })
       : operatorSource.snapshot;
@@ -798,6 +801,28 @@ describe("cron trigger evaluation", () => {
       await h.cron.updateWithPrecondition(jobId, second, queueCompletion(pending));
     }
     expect(await expectWatcherCompletion(pending, true)).toMatchObject({ ...first, ...second });
+  });
+
+  it.each(["before", "after"])("keeps a scope reduction %s a cron edit armed", async (order) => {
+    const pending = await pendingWatcher(
+      { schedule: originalCron },
+      { operatorSource: directSource, directGatewayCapture: true },
+    );
+    const reduced = { ...directSource.snapshot, scopes: ["operator.write"] };
+    const reduceFirst = order === "before";
+    await saveWatcherSource(pending, reduceFirst ? undefined : editedCron, {
+      directGatewayCapture: true,
+      operatorSource: {
+        ...directSource,
+        sourceRunId: "first",
+        snapshot: reduceFirst ? reduced : directSource.snapshot,
+      },
+    });
+    await saveWatcherSource(pending, reduceFirst ? editedCron : undefined, {
+      directGatewayCapture: true,
+      operatorSource: { ...directSource, sourceRunId: "second", snapshot: reduced },
+    });
+    expect((await expectWatcherCompletion(pending, true)).schedule).toEqual(editedCron);
   });
 
   it.each([

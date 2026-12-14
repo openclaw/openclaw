@@ -56,6 +56,22 @@ function watcherGrantGeneration({ snapshot }: WatcherSource) {
     : policy?.grantGeneration;
 }
 
+function watcherGrantChanged(previous: CronStoredJob, saved: CronStoredJob) {
+  const before = previous.operatorSource?.source;
+  const after = saved.operatorSource?.source;
+  if (!before || !after || before === after) {
+    return false;
+  }
+  const oldScopes = before.snapshot.scopes;
+  const newScopes = after.snapshot.scopes;
+  return (
+    before.snapshot.sharedGeneration !== after.snapshot.sharedGeneration ||
+    watcherGrantGeneration(before) !== watcherGrantGeneration(after) ||
+    resolveMissingOperatorScope(oldScopes, newScopes) !== null ||
+    resolveMissingOperatorScope(newScopes, oldScopes) !== null
+  );
+}
+
 function isIndependentOperator(source: WatcherSource) {
   const { snapshot } = source;
   return (
@@ -107,16 +123,8 @@ function resolveWatcherSourceMatch(
   if (directRefresh && deliveryOnly && sameGrant && before.source.snapshot.grant) {
     return "retry-only";
   }
-  if (cadenceEdit) {
-    const oldScopes = before.source.snapshot.scopes;
-    const newScopes = after.source.snapshot.scopes;
-    if (
-      watcherGrantGeneration(before.source) !== watcherGrantGeneration(after.source) ||
-      resolveMissingOperatorScope(oldScopes, newScopes) !== null ||
-      resolveMissingOperatorScope(newScopes, oldScopes) !== null
-    ) {
-      return "replacement";
-    }
+  if (cadenceEdit && watcherGrantChanged(previous, saved)) {
+    return "replacement";
   }
   return after.directGatewayCapture &&
     isIndependentOperator(before.source) &&
@@ -294,6 +302,8 @@ export async function persistUpdatedJob(params: {
           );
         } else if (
           deliveryChanged ||
+          (previousJob.schedule.kind === "cron" &&
+            watcherGrantChanged(previousJob, committedJob)) ||
           (otherEditor &&
             edit.enabled === true &&
             previousJob.state.runningScheduleChangeId !== undefined)
