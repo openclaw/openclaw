@@ -3382,7 +3382,6 @@ PROBE
       cd "$HOME"
       git init -q checkout
       mkdir git-install
-      touch git-install/openclaw-launcher.mjs
       ln -s "$PWD/checkout" git-install/openclaw
       gateway_status_before="$PWD/status.json"
       printf '{"service":{"layout":{"entrypoint":"%s/git-install/openclaw-launcher.mjs"}}}' "$PWD" > status.json
@@ -3513,6 +3512,25 @@ CLI
       ensure_node() { :; }; ensure_pnpm() { :; }
       run_pnpm() { if [[ "$3" == build ]]; then ln -sfn "$release" "$GIT_DIR"; fi; }
       cp "$wrapper" original-wrapper
+      echo "$prefix/openclaw-launcher.mjs" > source/.git/openclaw-launcher
+      echo '{"phase":"committed"}' > "$prefix/releases/.trial"
+      cp "$prefix/releases/.trial" before-sibling
+      (gateway_status_before="$PWD/status.json" git_gateway_release_seen=true prepare_stopped_git_gateway node "$PWD/linked") > sibling.log
+      if [[ -e prepared ]] || ! cmp -s before-sibling "$prefix/releases/.trial"; then echo "sibling changed saved selection"; fi
+      cp source/.git/openclaw-launcher linked/.openclaw-launcher
+      if gateway_status_before="$PWD/status.json" git_gateway_release_seen=true activate_git_checkout_cli node "$PWD/linked" prepare_stopped_git_gateway > ambiguous.log 2>&1; then
+        echo "ambiguous owner accepted"
+      fi
+      cmp source/.git/openclaw-launcher linked/.openclaw-launcher
+      rm source/.git/openclaw-launcher
+      rm -f prepared "$prefix/releases/.trial"
+      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
+      mv saved/node saved/away
+      touch linked/local-edit
+      (gateway_status_before="$PWD/status.json" git_gateway_release_seen=true activate_git_checkout_cli node "$PWD/linked" prepare_stopped_git_gateway)
+      rm linked/local-edit
+      mv saved/away saved/node
+      test ! -e prepared && test ! -e linked/.openclaw-launcher || exit 1
       set +e
       cp service-env.json explicit-service-env.json
       node -e 'const fs=require("fs"), env=require("./service-env.json"); delete env.OPENCLAW_CONFIG_PATH; fs.writeFileSync("service-env.json", JSON.stringify(env))'
@@ -3545,7 +3563,9 @@ CLI
       ln -sfn "$PWD/linked" "$GIT_DIR"
       node -e 'const fs=require("fs"), s=require("./status.json");s.service.loaded=true;s.service.runtime={status:"stopped"};fs.writeFileSync("status.json",JSON.stringify(s))'
       git -C linked rm -q src/update/git-reinstall.ts src/update/launcher.ts
-      echo 'export function writeLauncher() {}' > linked/src/update/launcher.ts
+      echo 'export { writeLauncher } from "../../launcher-writer.ts";' > linked/src/update/launcher.ts
+      ln -s "$project/src/update/launcher.ts" linked/launcher-writer.ts
+      git -C linked add launcher-writer.ts
       git -C linked add src/update/launcher.ts
       git -C linked -c user.name=test -c user.email=test@example.invalid commit -qm older
       OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)"
@@ -3556,10 +3576,14 @@ CLI
       ln -s "$HOME/settings/gateway.json" config-alias
       node -e 'const fs=require("fs"), f=process.argv[1], t=JSON.parse(fs.readFileSync(f));t.config=process.cwd()+"/config-alias";fs.writeFileSync(f,JSON.stringify(t))' "$prefix/releases/.trial"
       gateway_status_before="$PWD/status.json" git_gateway_release_seen=true
-      mv prepared saved-prepared
+      rm prepared
       prepare_stopped_git_gateway node "$PWD/linked"
       test ! -e prepared || { echo "rebuilt matching aliased trial"; exit 1; }
-      mv saved-prepared prepared
+      test ! -e linked/.openclaw-launcher
+      git -C linked -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m repeat
+      OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)"
+      prepare_stopped_git_gateway node "$PWD/linked"
+      test "$(cat prepared)" = "$OPENCLAW_VERSION" || { echo "repeat kept first revision"; exit 1; }
       ln -sfn "$PWD/linked" "$GIT_DIR"
       ln -sfn "$PWD/linked" "$slot"
       original_head="$(git -C "$release" rev-parse HEAD)"
@@ -3652,11 +3676,16 @@ CLI
       cp resident.mjs "$prefix/openclaw-launcher.mjs"
       prepare_stopped_git_gateway node "$PWD/linked"
       mv "$release/src/update/launcher.ts" saved-launcher.ts
+      ln -s "$project/src/update/launcher.ts" "$release/launcher-writer.ts"
       cp linked/src/update/launcher.ts "$release/src/update/launcher.ts"
+      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
+      if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted format header alone"; exit 1; fi
+      cp resident.mjs "$prefix/openclaw-launcher.mjs"
       prepare_stopped_git_gateway node "$PWD/linked"
       cp git-launcher.mjs "$prefix/openclaw-launcher.mjs"
       if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted incompatible pending trial"; fi
       mv saved-launcher.ts "$release/src/update/launcher.ts"
+      rm "$release/launcher-writer.ts"
       cp resident.mjs "$prefix/openclaw-launcher.mjs"
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
       mv saved/node saved/away
@@ -3697,6 +3726,7 @@ CLI
       cp status.json relative-status.json
       node -e 'const s=require("./status.json");s.service.layout={packageRootReal:process.argv[1],entrypoint:process.argv[2]+"/dist/index.js"};require("fs").writeFileSync("status.json",JSON.stringify(s))' "$release" "$slot"
       cp "$prefix/releases/.trial" pending-before
+      grep -F "// OpenClaw release launcher, written by openclaw update." git-launcher.mjs > "$prefix/openclaw-launcher.mjs"
       for mode in legacy modern; do
         if [[ "$mode" == modern ]]; then cp "$project/src/update/git-reinstall.ts" "$release/src/update/"; fi
         if prepare_stopped_git_gateway node "$PWD/linked" > incompatible.log 2>&1; then
@@ -3707,7 +3737,7 @@ CLI
         cmp pending-before "$prefix/releases/.trial"
       done
       rm "$release/src/update/git-reinstall.ts"
-      mv relative-status.json status.json
+      cp relative-status.json status.json
       cp git-launcher.mjs "$prefix/openclaw-launcher.mjs"
       prepare_stopped_git_gateway node "$PWD/linked" > queued.log 2>&1
       grep -Fq 'next time it starts' queued.log
@@ -3724,8 +3754,18 @@ CLI
         test "$verify_mode" = stopped
       done
       test ! -e maintenance
+      cp relative-status.json status.json
+      cp "$prefix/releases/.trial" before-removal
+      mv linked/dist source/dist
+      git -C source worktree remove "$PWD/linked"
+      rm -f prepared
+      EXPECT_PROFILE=1 prepare_stopped_git_gateway node "$PWD/source" > removed.log
+      grep -Fq "release is unchanged" removed.log || { echo "removed owner replaced"; exit 1; }
+      cmp before-removal "$prefix/releases/.trial"
+      test ! -e prepared
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toMatch(/sibling changed saved selection|ambiguous owner accepted/);
     expect(result.stdout).not.toMatch(/accepted inconclusive rebuilt status|unsafe recovery/);
     expect(result.stdout).not.toMatch(/accepted nested-only release|accepted missing entry/);
     expect(result.stdout).not.toContain("accepted incompatible pending trial");

@@ -174,6 +174,14 @@ predates Git reinstall preparation, the installed release handles the update.
 If it cannot confirm the requested commit, the installer reports the
 failure before publishing the replacement command.
 
+The installer remembers which checkout belongs to the saved Gateway in
+`git-install/.installer-checkout` under the Gateway’s state directory. Older
+installers and launchers ignore this file. If the installer cannot identify
+the checkout, it warns you and rebuilds only the CLI. If multiple checkouts
+point to the same launcher and the owner is unknown, the installer stops
+before removing those links. Removing a checkout does not transfer its
+Gateway to another worktree.
+
 If the Gateway needs the checkout for rollback, the installer stops before
 changing it. Use the saved Gateway’s profile and state directory for all three
 recovery steps. In the same shell, set `OPENCLAW_STATE_DIR` and
