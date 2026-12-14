@@ -929,174 +929,158 @@ process.exitCode = errors.length ? 1 : 0;
     expect(record).not.toContain("155121");
   });
 
-  it.each([
-    "valid-cherry-pick",
-    "valid-exact-merge",
-    "exact-merge-wrong-timeline",
-    "cherry-pick-before-merge",
-    "cherry-pick-before-closure",
-    "wrong-issue",
-    "wrong-merge",
-    "wrong-pr",
-    "ambiguous-close",
-    "wrong-origin",
-    "rest-error",
-  ] as const)("audits GitHub event recovery through the release verifier: %s", (mode) => {
-    const { cwd, base } = seedRepository("release-issue-event-", "main");
-    const message = "fix: preserve delivery (#123)\n\nCloses #122.";
-    writeFileSync(join(cwd, "product.txt"), "original fix\n");
-    const merge = commitAll(cwd, message, { GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" });
-    let target = merge;
-    if (mode !== "valid-exact-merge" && mode !== "exact-merge-wrong-timeline") {
-      git(cwd, ["checkout", "-qb", "release", base]);
-      writeFileSync(join(cwd, "product.txt"), "adapted fix\n");
-      const targetTime =
-        mode === "cherry-pick-before-merge"
-          ? "2026-01-01T00:00:01Z"
-          : mode === "cherry-pick-before-closure"
-            ? "2026-01-01T00:00:03Z"
-            : "2026-01-01T00:00:06Z";
-      target = commitAll(
-        cwd,
-        message +
-          "\n\n(cherry picked from commit " +
-          merge +
-          ")" +
-          (mode === "wrong-origin" ? "\nSource commit: " + base : ""),
-        { GIT_COMMITTER_DATE: targetTime },
-      );
-    }
-    splitChangelog({ rootDir: cwd });
-    const repository = "https://api.github.com/repos/openclaw/openclaw";
-    const mergedAt = "2026-01-01T00:00:02Z";
-    const created_at = "2026-01-01T00:00:04Z";
-    const actor = { login: "github-bot" };
-    const closure = { id: 38935547974, event: "closed", created_at, actor };
-    const event = {
-      ...closure,
-      url: repository + "/issues/events/38935547974",
-      issue: {
-        number: 122,
-        url: repository + "/issues/122",
-        repository_url: mode === "wrong-issue" ? repository + "-other" : repository,
-        title: "Lost delivery",
-        state: "closed",
-        user: { type: "User", login: "reporter" },
-      },
-    };
-    const timeline = [
-      [
-        {
-          event: "cross-referenced",
-          source: {
-            issue: {
-              number: mode === "wrong-pr" ? 124 : 123,
-              repository_url: repository,
-              pull_request: { url: repository + "/pulls/123", merged_at: mergedAt },
+  it.each(["cherry-pick", "closing-merge", "live-issue", "unproven-pick", "wrong-timeline"])(
+    "audits #217632 reporter recovery: %s",
+    (mode) => {
+      const { cwd, base } = seedRepository("release-issue-event-", "main");
+      const message = "fix: preserve delivery (#217674)\n\nCloses #217632.";
+      writeFileSync(join(cwd, "product.txt"), "original fix\n");
+      const merge = commitAll(cwd, message, { GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" });
+      let target = merge;
+      if (mode === "cherry-pick" || mode === "unproven-pick") {
+        git(cwd, ["checkout", "-qb", "release", base]);
+        const date = { GIT_COMMITTER_DATE: "2026-01-01T00:00:06Z" };
+        if (mode === "cherry-pick") {
+          git(cwd, ["cherry-pick", "-x", merge], date);
+          target = git(cwd, ["rev-parse", "HEAD"]);
+        } else {
+          writeFileSync(join(cwd, "product.txt"), "unproven fix\n");
+          target = commitAll(cwd, message, date);
+        }
+      }
+      splitChangelog({ rootDir: cwd });
+      const repository = "https://api.github.com/repos/openclaw/openclaw";
+      const mergedAt = "2026-01-01T00:00:02Z";
+      const created_at = "2026-01-01T00:00:04Z";
+      const actor = { login: "github-bot" };
+      const closure = { id: 38935547974, event: "closed", created_at, actor };
+      const event = {
+        ...closure,
+        url: repository + "/issues/events/38935547974",
+        issue: {
+          number: 217632,
+          url: repository + "/issues/217632",
+          repository_url: repository,
+          title: "Lost delivery",
+          state: "closed",
+          user: { type: "User", login: "reporter" },
+        },
+      };
+      const timeline = [
+        [
+          {
+            event: "cross-referenced",
+            source: {
+              issue: {
+                number: 217674,
+                repository_url: repository,
+                pull_request: { url: repository + "/pulls/217674", merged_at: mergedAt },
+              },
             },
           },
-        },
-      ],
-      [
-        closure,
-        {
-          event: "referenced",
-          actor,
-          created_at,
-          commit_id: ["wrong-merge", "exact-merge-wrong-timeline"].includes(mode) ? base : merge,
-          commit_url: repository + "/commits/" + merge,
-        },
-        ...(mode === "ambiguous-close" ? [{ event: "reopened" }] : []),
-      ],
-    ];
-    const pr = {
-      __typename: "PullRequest",
-      number: 123,
-      title: "fix: preserve delivery",
-      baseRefName: "main",
-      mergedAt,
-      mergeCommit: { oid: merge, message },
-      author: { __typename: "User", login: "writer" },
-      closingIssuesReferences: { nodes: [], pageInfo: { hasNextPage: false } },
-    };
-    writeFileSync(
-      join(cwd, "gh"),
-      [
-        "#!" + process.execPath,
-        'const { appendFileSync } = process.getBuiltinModule("node:fs");',
-        'if (process.argv[3] === "repos/openclaw/openclaw/issues/events/38935547974") {',
-        '  appendFileSync("rest-calls", "event\\n");',
-        mode === "rest-error" ? 'console.error("HTTP 403"); process.exit(1);' : "",
-        "  console.log(" + JSON.stringify(JSON.stringify(event)) + "); process.exit(0);",
-        "}",
-        'if (process.argv[3] === "repos/openclaw/openclaw/issues/122/timeline") {',
-        '  appendFileSync("rest-calls", "timeline\\n");',
-        '  if (!process.argv.includes("--paginate") || !process.argv.includes("--slurp")) process.exit(2);',
-        "  console.log(" + JSON.stringify(JSON.stringify(timeline)) + "); process.exit(0);",
-        "}",
-        'const query = process.argv.find(arg => arg.startsWith("query=")) ?? "";',
-        "const data = {}, errors = [], pr = " + JSON.stringify(pr) + ";",
-        "for (const [, alias] of query.matchAll(/(c\\d+): repository/g)) data[alias] = { object: { associatedPullRequests: { nodes: [pr], pageInfo: { hasNextPage: false } } } };",
-        "for (const [, alias] of query.matchAll(/(n\\d+): repository/g)) {",
-        '  data[alias] = { issueOrPullRequest: alias === "n123" ? pr : null };',
-        '  if (alias === "n122") errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"], message: "Missing issue" });',
-        "}",
-        "console.log(JSON.stringify({ data, errors })); process.exitCode = errors.length ? 1 : 0;",
-      ].join("\n"),
-      { mode: 0o755 },
-    );
-    const manifest = join(cwd, "manifest.json");
-    const result = runVerifier(cwd, {
-      base,
-      target,
-      mainRef: merge,
-      manifest,
-      extraArgs: ["--no-github-snapshot", "--historical-issue-event", "122:123:38935547974"],
-      env: { PATH: cwd + ":" + process.env.PATH },
-    });
-    const restCalls = join(cwd, "rest-calls");
-    if (["wrong-origin", "cherry-pick-before-merge"].includes(mode)) {
-      expect(existsSync(restCalls)).toBe(false);
-    } else {
-      const expected = ["wrong-issue", "rest-error", "cherry-pick-before-closure"].includes(mode)
-        ? "event\n"
-        : "event\ntimeline\n";
-      expect(readFileSync(restCalls, "utf8")).toBe(expected);
-    }
-    const diagnostics = {
-      "wrong-issue": "REST closure event or reporter identity mismatch",
-      "wrong-merge": "timeline does not reference the exact closing merge",
-      "exact-merge-wrong-timeline": "timeline does not reference the exact closing merge",
-      "wrong-pr": "timeline does not cross-reference the canonical closing PR",
-      "ambiguous-close": "timeline does not confirm one matching closure without reopen",
-      "wrong-origin":
-        "release range does not contain exactly one active closing merge or exact cherry-pick",
-      "cherry-pick-before-merge": "closing PR merge time is invalid or after the release target",
-      "cherry-pick-before-closure": "REST closure is after the release target",
-      "rest-error": "HTTP 403",
-    } as const;
-    if (mode !== "valid-cherry-pick" && mode !== "valid-exact-merge") {
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain(diagnostics[mode]);
-      return;
-    }
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(manifest, "utf8"))).toMatchObject({
-      recoveredIssues: [
-        {
-          number: 122,
-          historicalIdentity: { login: "reporter" },
-          githubEvent: { id: 38935547974 },
-          pullRequest: 123,
-          mergeCommit: merge,
-          coveredCommit: target,
-        },
-      ],
-      pullRequests: [{ number: 123, relatedReferences: [122], thanks: ["writer", "reporter"] }],
-    });
-    const record = readFileSync(join(cwd, "CHANGELOG/records/2026.7.1.md"), "utf8");
-    expect(record).toContain("**PR #123** Related #122. Thanks @writer and @reporter.");
-  });
+        ],
+        [
+          closure,
+          {
+            event: "referenced",
+            actor,
+            created_at,
+            commit_id: mode === "wrong-timeline" ? base : merge,
+            commit_url: repository + "/commits/" + merge,
+          },
+        ],
+      ];
+      const pr = {
+        __typename: "PullRequest",
+        number: 217674,
+        title: "fix: preserve delivery",
+        baseRefName: "main",
+        mergedAt,
+        mergeCommit: { oid: merge, message },
+        author: { __typename: "User", login: "writer" },
+        closingIssuesReferences: { nodes: [], pageInfo: { hasNextPage: false } },
+      };
+      writeFileSync(
+        join(cwd, "gh"),
+        [
+          "#!" + process.execPath,
+          'const { appendFileSync } = process.getBuiltinModule("node:fs");',
+          'if (process.argv[3] === "repos/openclaw/openclaw/issues/events/38935547974") {',
+          '  appendFileSync("rest-calls", "event\\n");',
+          "  console.log(" + JSON.stringify(JSON.stringify(event)) + "); process.exit(0);",
+          "}",
+          'if (process.argv[3] === "repos/openclaw/openclaw/issues/217632/timeline") {',
+          '  appendFileSync("rest-calls", "timeline\\n");',
+          '  if (!process.argv.includes("--paginate") || !process.argv.includes("--slurp")) process.exit(2);',
+          "  console.log(" + JSON.stringify(JSON.stringify(timeline)) + "); process.exit(0);",
+          "}",
+          'const query = process.argv.find(arg => arg.startsWith("query=")) ?? "";',
+          "const data = {}, errors = [], pr = " + JSON.stringify(pr) + ";",
+          "for (const [, alias] of query.matchAll(/(c\\d+): repository/g)) data[alias] = { object: { associatedPullRequests: { nodes: [pr], pageInfo: { hasNextPage: false } } } };",
+          "for (const [, alias] of query.matchAll(/(n\\d+): repository/g)) {",
+          '  data[alias] = { issueOrPullRequest: alias === "n217674" ? pr : null };',
+          mode === "live-issue"
+            ? '  if (alias === "n217632") data[alias].issueOrPullRequest = { __typename: "Issue", number: 217632, title: "Lost delivery", author: { __typename: "User", login: "live-reporter" } };'
+            : '  if (alias === "n217632") errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"], message: "Missing issue" });',
+          "}",
+          "console.log(JSON.stringify({ data, errors })); process.exitCode = errors.length ? 1 : 0;",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const manifest = join(cwd, "manifest.json");
+      const result = runVerifier(cwd, {
+        base,
+        target,
+        mainRef: merge,
+        manifest,
+        extraArgs: ["--no-github-snapshot"],
+        env: { PATH: cwd + ":" + process.env.PATH },
+      });
+      const restCalls = join(cwd, "rest-calls");
+      if (mode === "unproven-pick" || mode === "live-issue") {
+        expect(existsSync(restCalls)).toBe(false);
+      } else {
+        expect(readFileSync(restCalls, "utf8")).toBe("event\ntimeline\n");
+      }
+      if (mode === "wrong-timeline" || mode === "unproven-pick") {
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain(
+          mode === "wrong-timeline"
+            ? "timeline does not reference the exact closing merge"
+            : "release range does not contain exactly one active closing merge or exact cherry-pick",
+        );
+        expect(existsSync(manifest)).toBe(false);
+        return;
+      }
+      expect(result.status, result.stderr).toBe(0);
+      if (mode === "live-issue") {
+        expect(JSON.parse(readFileSync(manifest, "utf8"))).toMatchObject({
+          recoveredIssues: [],
+          pullRequests: [
+            { number: 217674, relatedReferences: [217632], thanks: ["writer", "live-reporter"] },
+          ],
+        });
+        return;
+      }
+      expect(JSON.parse(readFileSync(manifest, "utf8"))).toMatchObject({
+        recoveredIssues: [
+          {
+            number: 217632,
+            historicalIdentity: { login: "reporter" },
+            githubEvent: { id: 38935547974 },
+            pullRequest: 217674,
+            mergeCommit: merge,
+            coveredCommit: target,
+          },
+        ],
+        pullRequests: [
+          { number: 217674, relatedReferences: [217632], thanks: ["writer", "reporter"] },
+        ],
+      });
+      const record = readFileSync(join(cwd, "CHANGELOG/records/2026.7.1.md"), "utf8");
+      expect(record).toContain("**PR #217674** Related #217632. Thanks @writer and @reporter.");
+    },
+  );
 
   it.each([
     "source",

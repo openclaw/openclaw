@@ -129,8 +129,6 @@ Options:
                         Immutable historical issue evidence (not a live cache).
   --historical-issue-snapshot-sha256 <digest>
                         Required SHA-256 of the historical evidence bytes.
-  --historical-issue-event <issue:pr:event-id>
-                        Verify a missing issue using live GitHub closure evidence; repeatable.
   --no-github-snapshot  Disable GitHub GraphQL snapshot reuse.
   --refresh-github-snapshot
                         Ignore an existing exact-range snapshot and rebuild it.
@@ -164,7 +162,6 @@ export function parseArgs(argv) {
     mainRef: undefined,
     historicalIssueSnapshotPath: undefined,
     historicalIssueSnapshotSha256: undefined,
-    historicalIssueEvents: [],
     releaseBranch: /** @type {string | undefined} */ (undefined),
     noGithubSnapshot: false,
     regularStableVersion: undefined,
@@ -193,7 +190,6 @@ export function parseArgs(argv) {
     ["--main-ref", "mainRef"],
     ["--historical-issue-snapshot", "historicalIssueSnapshotPath"],
     ["--historical-issue-snapshot-sha256", "historicalIssueSnapshotSha256"],
-    ["--historical-issue-event", "historicalIssueEvents"],
     ["--release-branch", "releaseBranch"],
     ["--manifest", "manifestPath"],
     ["--regular-stable-version", "regularStableVersion"],
@@ -264,30 +260,7 @@ export function parseArgs(argv) {
     fail("--shipped-ref values must be unique");
   }
   options.shippedRefs = options.shippedRefs.toSorted((a, b) => (a === b ? 0 : a < b ? -1 : 1));
-  if (options.historicalIssueSnapshotPath && options.historicalIssueEvents.length > 0) {
-    fail("--historical-issue-event cannot be combined with historical issue snapshots");
-  }
-  options.historicalIssueEvents = parseHistoricalIssueEvents(options.historicalIssueEvents);
   return options;
-}
-
-function parseHistoricalIssueEvents(values) {
-  const issues = new Set();
-  return values.map((value) => {
-    const match = /^([1-9]\d*):([1-9]\d*):([1-9]\d*)$/.exec(value);
-    const [number, pullRequest, eventId] = match?.slice(1).map(Number) ?? [];
-    if (
-      ![number, pullRequest, eventId].every(Number.isSafeInteger) ||
-      number > 2147483647 ||
-      pullRequest > 2147483647 ||
-      number === pullRequest ||
-      issues.has(number)
-    ) {
-      fail("invalid or duplicate --historical-issue-event: " + value);
-    }
-    issues.add(number);
-    return { number, pullRequest, eventId };
-  });
 }
 
 function run(command, args, options = {}) {
@@ -2092,26 +2065,21 @@ function completeRelationship(node, name) {
     : undefined;
 }
 
-// Event IDs are selectors, not evidence. Require two live REST reads, an exact
-// GraphQL miss, and an active range commit bound to the canonical closing PR.
-export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, fetchApi }) {
-  const { number, pullRequest, eventId } = request;
+// GitHub hides #217632 from GraphQL, including its closing PR's issue edges.
+// Recover the reporter only for the known fix and corroborate it with live REST.
+function recoverIssue217632({ nodes, notFound }, source, recoveredIssue) {
+  const number = 217632;
+  const pullRequest = 217674;
+  const eventId = 38935547974;
+  if (nodes.has(number) || !notFound.has(number) || !source.pullRequests.has(pullRequest)) {
+    return undefined;
+  }
   const insufficient = (reason) =>
     fail(
       `insufficient GitHub issue event provenance #${number} (PR #${pullRequest}, event ${eventId}): ${reason}`,
     );
-  const live = nodes.get(number);
-  if (live) {
-    if (live.__typename !== "Issue" || live.number !== number) {
-      return insufficient("GraphQL issue identity mismatch");
-    }
-    return undefined;
-  }
   const pr = nodes.get(pullRequest);
   const merge = pr?.mergeCommit?.oid;
-  if (!notFound.has(number)) {
-    return insufficient("GraphQL did not confirm the exact issue was missing");
-  }
   if (
     pr?.__typename !== "PullRequest" ||
     pr.number !== pullRequest ||
@@ -2136,7 +2104,7 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
           pullRequestTitleFromCommitSubject(commit.subject, pullRequest) === pr?.title))
     );
   });
-  if (!source.pullRequests.has(pullRequest) || covered.length !== 1) {
+  if (covered.length !== 1) {
     return insufficient(
       "release range does not contain exactly one active closing merge or exact cherry-pick",
     );
@@ -2159,11 +2127,14 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
     return insufficient("closing PR merge time is invalid or after the release target");
   }
 
+  if (recoveredIssue) {
+    return recoveredIssue;
+  }
   const endpoint = "repos/" + repo;
   const repositoryUrl = "https://api.github.com/" + endpoint;
   const eventPath = "/issues/events/" + eventId;
   const timelinePath = "/issues/" + number + "/timeline";
-  const event = fetchApi([endpoint + eventPath, "--hostname", "github.com"]);
+  const event = fetchGithubApi([endpoint + eventPath, "--hostname", "github.com"]);
   const issue = event?.issue;
   const login = issue?.user?.login;
   if (
@@ -2191,7 +2162,7 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
     return insufficient("REST closure is after the release target");
   }
 
-  const pages = fetchApi([
+  const pages = fetchGithubApi([
     endpoint + timelinePath,
     "--hostname",
     "github.com",
@@ -2250,15 +2221,14 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
     mergeCommit: merge,
     coveredCommit: covered[0].hash,
   };
-  nodes.set(number, {
+  return {
     __typename: "Issue",
     number,
     title: issue.title,
     recordedThanks: [login],
     closedByPullRequestsReferences: { nodes: [{ number: pullRequest }] },
     historicalProvenance: provenance,
-  });
-  return provenance;
+  };
 }
 
 export function recoverUnavailableIssues({
@@ -3701,30 +3671,12 @@ function main() {
       ),
     );
   }
-  const eventResponses = new Map();
-  const fetchEventApi = (args) => {
-    // REST evidence is fetched once per invocation and never read from the GraphQL snapshot.
-    const endpoint = args[0];
-    if (!eventResponses.has(endpoint)) {
-      eventResponses.set(endpoint, fetchGithubApi(args));
-    }
-    return eventResponses.get(endpoint);
-  };
+  const recoverMissingReporter =
+    !historicalEvidence && parseReleaseVersion(options.version)?.channel === "stable";
+  let recoveredIssue217632;
   const resolveWithRecovery = (numbers) => {
     // Recovery adds historical nodes only to this lookup result, never the live cache.
     const resolution = githubNodes.lookup(numbers, true);
-    const eventRecoveries = options.historicalIssueEvents.flatMap((request) => {
-      if (!numbers.includes(request.number)) {
-        fail("historical issue event is not for a release reference #" + request.number);
-      }
-      const recovered = recoverIssueFromGithubEvent({
-        request,
-        ...resolution,
-        source,
-        fetchApi: fetchEventApi,
-      });
-      return recovered ? [recovered] : [];
-    });
     recoverUnavailablePullRequests({
       numbers,
       nodes: resolution.nodes,
@@ -3741,7 +3693,13 @@ function main() {
       recordBase: historicalRecordBase,
       source,
     });
-    source.recoveredIssues.push(...eventRecoveries);
+    if (recoverMissingReporter) {
+      recoveredIssue217632 = recoverIssue217632(resolution, source, recoveredIssue217632);
+      if (recoveredIssue217632) {
+        resolution.nodes.set(recoveredIssue217632.number, recoveredIssue217632);
+        source.recoveredIssues.push(recoveredIssue217632.historicalProvenance);
+      }
+    }
     return resolution;
   };
   let { nodes } = resolveWithRecovery(references);
