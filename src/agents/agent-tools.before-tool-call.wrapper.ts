@@ -227,18 +227,6 @@ export function buildBlockedToolResult(params: {
   return markToolExecutionRefused(result, { kind: "blocked", reason: params.reason });
 }
 
-function rebindHeldGate(
-  tool: AnyAgentTool,
-  wrap: (source: AnyAgentTool) => AnyAgentTool,
-): AnyAgentTool {
-  const rebound = rebindHeldParticipationTool(tool, wrap);
-  if (!rebound) {
-    return tool;
-  }
-  copyBeforeToolCallWrapperMetadata(tool, rebound);
-  return rebound;
-}
-
 export function wrapToolWithBeforeToolCallHook(
   tool: AnyAgentTool,
   inputContext?: HookContext,
@@ -249,9 +237,10 @@ export function wrapToolWithBeforeToolCallHook(
     return tool;
   }
   if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
-    return rebindHeldGate(tool, (source) =>
+    rebindHeldParticipationTool(tool, (source) =>
       wrapToolWithBeforeToolCallHook(source, inputContext, options, metadataScope),
     );
+    return tool;
   }
   const execute = tool.execute;
   const assertGatewayToolPolicy = createGatewayToolPolicyAssertion(tool, inputContext?.config);
@@ -694,9 +683,10 @@ export function rewrapToolWithBeforeToolCallHook(
     return tool;
   }
   if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
-    return rebindHeldGate(tool, (source) =>
+    rebindHeldParticipationTool(tool, (source) =>
       rewrapToolWithBeforeToolCallHook(source, ctx, options, metadataScope),
     );
+    return tool;
   }
   const scope = metadataScope ?? sourceScope;
   const preservedContext = getBeforeToolCallHookContext(tool);

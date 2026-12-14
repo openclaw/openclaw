@@ -1,6 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
-import { holdParticipationTool, type ParticipationCeiling } from "./participation-ceiling.js";
+import { gateBoundTool } from "./harness/host-bound-tool.js";
+import {
+  holdParticipationTool,
+  rebindHeldParticipationTool,
+  type ParticipationCeiling,
+} from "./participation-ceiling.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { bindToolPolicyNames } from "./tool-operation-identity.js";
 import { restrictToolOperations } from "./tool-operation-policy.js";
@@ -53,4 +58,33 @@ it("runs an allowed held call only with the operations its other policies admit"
   expect(await text({ sequence: 1 })).toContain("knowledge_revision refused");
   expect(await text({})).toContain("knowledge_history ran");
   expect(routes).toEqual(["knowledge_history"]);
+});
+
+it("runs an allowed host-bound held call through its rebound source inside the binding", async () => {
+  const order: string[] = [];
+  const source = {
+    ...createStubTool("browser"),
+    execute: vi.fn(async () => {
+      order.push("source");
+      return { content: [], details: {} };
+    }),
+  };
+  const bound = gateBoundTool(
+    holdParticipationTool(source, ceiling, source),
+    () => {
+      order.push("binding");
+    },
+    () => {},
+  );
+  expect(
+    rebindHeldParticipationTool(bound, (held) => ({
+      ...held,
+      execute: async (...args) => {
+        order.push("hook");
+        return await held.execute(...args);
+      },
+    })),
+  ).toBe(true);
+  await bound.execute("call", {});
+  expect(order).toEqual(["binding", "hook", "source", "binding"]);
 });

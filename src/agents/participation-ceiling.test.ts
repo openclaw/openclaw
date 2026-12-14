@@ -256,8 +256,16 @@ it("keeps a held participant gate held across copies and inert where it cannot b
   );
   const copied = copyAgentToolMetadata(gated, { ...gated, parameters: { type: "object" } });
   const wrap = vi.fn((source: ReturnType<typeof createStubTool>) => source);
-  expect(rebindHeldParticipationTool(copied, wrap)).toBeDefined();
+  expect(rebindHeldParticipationTool(copied, wrap)).toBe(true);
   expect(wrap).toHaveBeenCalledOnce();
+  const bound = gateBoundTool(
+    gated,
+    () => {},
+    () => {},
+  );
+  expect(rebindHeldParticipationTool(bound, wrap)).toBe(true);
+  expect(isInertAgentToolGate(bound)).toBe(false);
+  expect(isParticipationGatedTool(bound)).toBe(true);
   expect((await executeAgentToolGate(gated, "call", {})).details).toMatchObject({
     participation: { status: "requestable", tool: "browser" },
   });

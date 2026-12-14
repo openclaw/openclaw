@@ -125,10 +125,7 @@ function formatParticipationToolRefusal(refusal: ParticipationToolRefusal): stri
     : `${refusal.tool} is outside this participant's access to the session. The session creator can grant it; until then, do not retry ${refusal.tool}. Tell the participant what you would use it for.`;
 }
 
-const heldParticipationSources = new WeakMap<
-  object,
-  Readonly<{ source: AnyAgentTool; ceiling: ParticipationCeiling }>
->();
+const heldParticipationCalls = new WeakMap<object, { source: AnyAgentTool; run: AnyAgentTool }>();
 
 export function isParticipationGatedTool(tool: { execute: object }): boolean {
   return readToolExecutionRefusal(tool.execute)?.cause === "participation";
@@ -137,10 +134,11 @@ export function isParticipationGatedTool(tool: { execute: object }): boolean {
 function createParticipationGate<T extends AnyAgentTool>(
   listed: T,
   ceiling: ParticipationCeiling,
-  hold?: Readonly<{ source: AnyAgentTool; run: AnyAgentTool }>,
+  admitted?: AnyAgentTool,
 ): T {
   const refusal = resolveParticipationToolRefusal(ceiling, listed.name);
-  const held = hold && refusal.status === "requestable" ? hold : undefined;
+  const held =
+    admitted && refusal.status === "requestable" ? { source: admitted, run: admitted } : undefined;
   const gated = gateAgentToolExecution(
     listed,
     formatParticipationToolRefusal(refusal),
@@ -148,8 +146,9 @@ function createParticipationGate<T extends AnyAgentTool>(
     "participation",
     held ? (call) => holdParticipationToolCall(held.run, refusal, call) : undefined,
   );
-  if (held) {
-    heldParticipationSources.set(gated.execute, { source: held.source, ceiling });
+  const heldRefusal = held && readToolExecutionRefusal(gated.execute)?.held;
+  if (held && heldRefusal) {
+    heldParticipationCalls.set(heldRefusal, held);
   }
   return gated;
 }
@@ -195,18 +194,20 @@ export function holdParticipationTool<T extends AnyAgentTool>(
   ceiling: ParticipationCeiling,
   admitted: AnyAgentTool,
 ): T {
-  return createParticipationGate(tool, ceiling, { source: admitted, run: admitted });
+  return createParticipationGate(tool, ceiling, admitted);
 }
 
-export function rebindHeldParticipationTool<T extends AnyAgentTool>(
-  gate: T,
+export function rebindHeldParticipationTool(
+  gate: AnyAgentTool,
   wrap: (source: AnyAgentTool) => AnyAgentTool,
-): T | undefined {
-  const held = heldParticipationSources.get(gate.execute);
-  return (
-    held &&
-    createParticipationGate(gate, held.ceiling, { source: held.source, run: wrap(held.source) })
-  );
+): boolean {
+  const heldRefusal = readToolExecutionRefusal(gate.execute)?.held;
+  const held = heldRefusal && heldParticipationCalls.get(heldRefusal);
+  if (!held) {
+    return false;
+  }
+  held.run = wrap(held.source);
+  return true;
 }
 
 export function createParticipationToolGate(
