@@ -25,6 +25,7 @@ export type MailboxReceipts = {
 
 export type MailboxAck = MailboxReceipts & {
   cursor: string | null;
+  prefixExpiries?: number[];
   covered?: MailboxReceipts;
   earlier?: (MailboxReceipts & { cursor: string })[];
 };
