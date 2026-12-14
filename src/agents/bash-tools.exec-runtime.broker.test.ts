@@ -1,13 +1,16 @@
 import { ok } from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithSpawnBroker, startGatewaySpawnBroker } from "../process/spawn-broker/context.js";
 import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 import type { runExecProcess } from "./bash-tools.exec-runtime.js";
@@ -82,6 +85,19 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("exec tool broker transp
     expect(child.exitCode).toBe(0);
     expect(spawn).not.toHaveBeenCalled();
   });
+
+  it("releases the calling context while a yielded exec remains active", async () => {
+    await promisify(execFile)(
+      resolveTestNodeExecPath(),
+      [
+        "--expose-gc",
+        "--import",
+        "./scripts/tsx.mjs",
+        fileURLToPath(new URL("./bash-tools.exec-retention.test-support.ts", import.meta.url)),
+      ],
+      { timeout: 20_000 },
+    );
+  }, 25_000);
 
   it("captures and validates shell startup state without forking the Gateway", async () => {
     await using resources = new AsyncDisposableStack();
