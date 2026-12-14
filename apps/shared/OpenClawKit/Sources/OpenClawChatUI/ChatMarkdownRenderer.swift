@@ -337,7 +337,7 @@ struct ChatMarkdownRenderer: View {
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
                 .accessibilityAddTraits(.isHeader)
         case let .code(code):
-            ChatCodeBlockView(block: code, bodyScale: self.typography.bodyScale)
+            ChatCodeBlockView(block: code, context: self.context, typography: self.typography)
         case let .math(math):
             ChatMathBlockView(block: math, textColor: self.textColor, bodyScale: self.typography.bodyScale)
         case let .table(table):
@@ -1272,7 +1272,7 @@ struct ChatInlineCodeRenderer: TextRenderer {
         context: inout GraphicsContext,
         opacity: (SwiftUI.Text.Layout.Run) -> Double = { _ in 1 })
     {
-        let fill = OpenClawChatTheme.assistantBubble
+        let fill = OpenClawChatTheme.contentBlock
         for line in layout {
             let lineBounds = line.typographicBounds.rect
             for run in line {
