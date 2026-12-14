@@ -1272,7 +1272,7 @@ struct ChatInlineCodeRenderer: TextRenderer {
         context: inout GraphicsContext,
         opacity: (SwiftUI.Text.Layout.Run) -> Double = { _ in 1 })
     {
-        let fill = OpenClawChatTheme.assistantBubble
+        let fill = OpenClawChatTheme.contentBlock
         for line in layout {
             let lineBounds = line.typographicBounds.rect
             for run in line {
