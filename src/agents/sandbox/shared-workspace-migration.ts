@@ -35,7 +35,10 @@ import {
   captureSharedWorkspaceEngineStore,
   validateSharedWorkspaceEngineTarget,
 } from "./shared-workspace-engine.js";
-import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
+import type {
+  SharedWorkspaceMigration,
+  SharedWorkspaceRuntime,
+} from "./shared-workspace-migration.types.js";
 import { retireLegacySharedWorkspaceRuntime } from "./shared-workspace-retirement.js";
 import type { SandboxConfig } from "./types.js";
 
@@ -66,25 +69,6 @@ async function absentDockerSocket(detail: string, signal: AbortSignal): Promise<
       resolve(error.code === "ENOENT" || error.code === "ECONNREFUSED");
     });
   });
-}
-
-function intentionalWorkspaceSource(runtime: SharedWorkspaceRuntime, config?: OpenClawConfig) {
-  if (!config || !runtime.entry.workspaceDir) {
-    return undefined;
-  }
-  const agentId = parseAgentSessionKey(runtime.entry.sessionKey)?.agentId;
-  if (resolveSandboxConfigForAgent(config, agentId).workspaceAccess !== "rw") {
-    return undefined;
-  }
-  const recorded = resolveSandboxHostPathViaExistingAncestor(runtime.entry.workspaceDir);
-  return (agentId ? [agentId] : listAgentIds(config)).some(
-    (id) =>
-      getSandboxHostPathPolicyKey(
-        resolveSandboxHostPathViaExistingAncestor(resolveAgentWorkspaceDir(config, id)),
-      ) === getSandboxHostPathPolicyKey(recorded),
-  )
-    ? recorded
-    : undefined;
 }
 
 /** A configured root may be an alias; a generated managed leaf may not. */
@@ -147,6 +131,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
     string,
     { engine: SandboxContainerEngine; owners: Map<string, SharedWorkspaceRuntime> }
   >();
+  const recordedMigrations = new Map<SharedWorkspaceRuntime, SharedWorkspaceMigration>();
   let currentDockerEngine: Promise<SandboxContainerEngine> | undefined;
   const resolveCurrentDockerEngine = () =>
     (currentDockerEngine ??= racePromiseWithAbortSignal(
@@ -229,6 +214,9 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       );
     }
     params.assertCurrent();
+    if (receipt) {
+      recordedMigrations.set(runtime, receipt);
+    }
     addEngine(engine, runtime);
   }
   const optionalEngine = async (resolve: () => Promise<SandboxContainerEngine>) => {
@@ -391,30 +379,20 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       if (!state.exists || state.sharedWorkspaceCutover) {
         continue;
       }
+      const runtime = name ? owners.get(name) : undefined;
+      const recorded = runtime ? recordedMigrations.get(runtime) : undefined;
+      const migration = recorded?.id === id ? recorded : undefined;
+      if (runtime && !migration) {
+        const command = formatCliCommand(
+          `openclaw sandbox recreate --runtime ${runtime.entry.containerName}${runtime.kind === "browser" ? " --browser" : ""}`,
+        );
+        throw new Error(
+          `Legacy sandbox ${id} has no recorded physical generation. Stop this Gateway, select the original engine, and use ${command} to confirm ownership and preserve its runtime work before recreation.`,
+        );
+      }
       const { sources, daemonSource, runtimeSource, namespaced } = (comparison ??=
         await loadComparison());
-      const runtime = name ? owners.get(name) : undefined;
-      const layoutOwner =
-        runtime ??
-        registered.find(
-          (candidate) =>
-            candidate.entry.containerName === name &&
-            (candidate.kind === "browser" ? "docker" : (candidate.entry.backendId ?? "docker")) ===
-              engine.id &&
-            state.sessionKey === candidate.entry.sessionKey &&
-            (!candidate.entry.configHash || candidate.entry.configHash === state.configHash) &&
-            (intentionalWorkspaceSource(candidate, params.config) ||
-              (params.config &&
-                resolveSandboxConfigForAgent(
-                  params.config,
-                  parseAgentSessionKey(candidate.entry.sessionKey)?.agentId,
-                ).workspaceAccess === "ro") ||
-              (candidate.entry.sessionKey === params.scopeKey &&
-                candidate.entry.workspaceDir &&
-                getSandboxHostPathPolicyKey(
-                  resolveSandboxHostPathViaExistingAncestor(candidate.entry.workspaceDir),
-                ) === getSandboxHostPathPolicyKey(requestedWorkspace))),
-        );
+      const layoutOwner = migration ? runtime : undefined;
       const ownerAgentId = layoutOwner
         ? parseAgentSessionKey(layoutOwner.entry.sessionKey)?.agentId
         : undefined;
@@ -535,20 +513,8 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           `Legacy sandbox ${id} no longer matches its recorded owner; recovery retained`,
         );
       }
-      const migration = pending.find(
-        (candidate) =>
-          candidate.kind === runtime.kind &&
-          candidate.containerName === runtime.entry.containerName &&
-          candidate.createdAtMs === runtime.entry.createdAtMs &&
-          candidate.id === id,
-      );
       if (!migration) {
-        const command = formatCliCommand(
-          `openclaw sandbox recreate --runtime ${runtime.entry.containerName}${runtime.kind === "browser" ? " --browser" : ""}`,
-        );
-        throw new Error(
-          `Legacy sandbox ${id} exposes ${requestedWorkspace}, but its physical generation is not recorded. Stop this Gateway, select the original engine, and use ${command} to confirm ownership and preserve its runtime work before recreation.`,
-        );
+        throw new Error("Legacy sandbox physical generation is not recorded; recovery retained");
       }
       try {
         await retireLegacySharedWorkspaceRuntime({

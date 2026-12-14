@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -1088,6 +1089,43 @@ it.each(["absent", "intentional-sharing"] as const)(
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
   },
 );
+
+it("does not borrow a same-named runtime's sharing policy from another Docker daemon", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const layout = resolveSandboxWorkspaceLayoutPaths({
+    cfg: resolveSandboxConfigForAgent(config, "private"),
+    rawSessionKey: "agent:private:main",
+    agentId: "private",
+    workspaceDir: agentWorkspace,
+  });
+  await registerLegacy(layout.scopeKey, "docker", false, {
+    workspaceDir: layout.workspaceDir,
+  });
+  mounts[0]!.Source = layout.workspaceDir;
+  vi.stubEnv("DOCKER_HOST", "unix:///tmp/different-docker.sock");
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    const result = await execute(engine, args, options);
+    if (
+      engine.globalArgs?.includes(dockerTarget.globalArgs[1]!) &&
+      args[0] === "inspect" &&
+      result.code === 0 &&
+      result.stdout.startsWith("{")
+    ) {
+      const inspected: unknown = JSON.parse(result.stdout);
+      if (!isRecord(inspected) || !isRecord(inspected.Labels)) {
+        throw new Error("The fixture did not return container labels");
+      }
+      inspected.Labels[SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL] = "1";
+      return { ...result, stdout: JSON.stringify(inspected) };
+    }
+    return result;
+  });
+  await expect(prepare()).rejects.toThrow("another or unfinished state owner");
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
 
 it("preserves an expressly configured legacy custom bind", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
