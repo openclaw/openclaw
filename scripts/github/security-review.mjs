@@ -159,9 +159,9 @@ function observeCiRun(run) {
   }
 }
 
-async function readCiRun(api, root, id) {
+async function readCiEvidence(api, path) {
   try {
-    return await api.request(`${root}/actions/runs/${id}`);
+    return await api.request(path);
   } catch (error) {
     if (error instanceof GitHubRateLimitError || error instanceof ObsoleteReviewError) {
       throw error;
@@ -264,11 +264,13 @@ async function ciState(review) {
     }
   }
   const root = `/repos/${owner}/${repo}`;
-  const response = await api.request(
-    `${root}/actions/workflows/ci.yml/runs?head_sha=${pullRequest.head.sha}&per_page=100`,
-  );
+  const runsPath = `${root}/actions/workflows/ci.yml/runs?head_sha=${pullRequest.head.sha}&per_page=100`;
+  const response =
+    observedCiRuns.size > 0 ? await readCiEvidence(api, runsPath) : await api.request(runsPath);
   if (!Array.isArray(response.workflow_runs) || response.total_count > 100) {
-    throw new Error("Cannot identify the current CI run.");
+    throw observedCiRuns.size > 0
+      ? new GitHubCiEvidenceError("Cannot identify the current CI run.")
+      : new Error("Cannot identify the current CI run.");
   }
   // A same-named status alone must never stand in for absent or unfinished CI.
   // Use the latest real CI run, not arbitrary checks posted under its job name.
@@ -304,7 +306,7 @@ async function ciState(review) {
     ) {
       observeCiRun(candidate);
     }
-    const current = await readCiRun(api, root, candidate.id);
+    const current = await readCiEvidence(api, `${root}/actions/runs/${candidate.id}`);
     ciRunState(current);
     assertCiRunIdentity(current, candidate);
     observeCiRun(current);
@@ -315,7 +317,7 @@ async function ciState(review) {
   }
   const observed = run && observedCiRuns.get(run.id);
   if (observed && run.run_attempt < observed.run_attempt) {
-    const current = await readCiRun(api, root, run.id);
+    const current = await readCiEvidence(api, `${root}/actions/runs/${run.id}`);
     ciRunState(current);
     assertCiRunIdentity(current, run);
     run = current;
@@ -399,7 +401,7 @@ async function ciState(review) {
         throw error;
       }
       try {
-        const current = await readCiRun(api, root, run.id);
+        const current = await readCiEvidence(api, `${root}/actions/runs/${run.id}`);
         const currentState = ciRunState(current);
         assertCiRunIdentity(current, run);
         assertCompletedRunObserved(current);
@@ -427,7 +429,7 @@ async function ciState(review) {
         });
       }
     }
-    const current = await readCiRun(api, root, run.id);
+    const current = await readCiEvidence(api, `${root}/actions/runs/${run.id}`);
     const currentState = ciRunState(current);
     assertCiRunIdentity(current, run);
     assertCompletedRunObserved(current);

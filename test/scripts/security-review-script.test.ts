@@ -1407,7 +1407,12 @@ describe("combined security review entry point", () => {
     }),
     ...[
       { name: "CI API failure", routes: { [runsPath]: { httpError: 403 } } },
+      { name: "initial CI listing outage", routes: { [runsPath]: { httpError: 503 } } },
       { name: "invalid CI list", routes: { [runsPath]: { workflow_runs: null } } },
+      {
+        name: "initial CI listing overflow",
+        routes: { [runsPath]: { total_count: 101, workflow_runs: [run] } },
+      },
     ].map(({ name, routes }) => ciCase(name, routes, "failure", 1)),
   ])("uses current CI evidence for $name", ({ routes, status, outcome, error, jobReads }) => {
     const result = evaluate(routes);
@@ -1618,6 +1623,79 @@ describe("combined security review entry point", () => {
       expect(requestsFor(result, runsPath)).toHaveLength(4);
       expect(requestsFor(result, jobsPath)).toHaveLength(0);
       expect(result.output).not.toContain("completed=true");
+    },
+  );
+
+  it.each([
+    {
+      name: "persistent outage",
+      response: { httpError: 503 },
+      recovers: false,
+      listingReads: 13,
+      waits: [1_000, 1_000, 2_000, 4_000, 2_000, 1_000, 2_000, 4_000, 4_000, 1_000, 2_000, 4_000],
+    },
+    {
+      name: "recovered outage",
+      response: { httpError: 503 },
+      recovers: true,
+      listingReads: 6,
+      waits: [1_000, 1_000, 2_000, 4_000, 2_000],
+    },
+    {
+      name: "invalid list",
+      response: { workflow_runs: null },
+      recovers: false,
+      listingReads: 4,
+      waits: [1_000, 2_000, 4_000],
+    },
+    {
+      name: "overflowing list",
+      response: { total_count: 101, workflow_runs: [run] },
+      recovers: false,
+      listingReads: 4,
+      waits: [1_000, 2_000, 4_000],
+    },
+  ])(
+    "keeps known CI observations pending through a rediscovery $name",
+    ({ response, recovers, listingReads, waits }) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate({
+        [runsPath]: {
+          responses: [
+            { total_count: 1, workflow_runs: [{ ...current, status: "queued" }] },
+            ...Array.from({ length: 4 }, () => response),
+            ...(recovers ? [{ total_count: 1, workflow_runs: [current] }] : []),
+          ],
+        },
+        [`GET ${actions}/runs/10`]: {
+          responses: [{ ...run, status: "in_progress" }, current],
+        },
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      });
+      expectReview(
+        result,
+        recovers
+          ? ["pending", "pending", "pending", "success"]
+          : ["pending", "pending", "pending", "pending"],
+        recovers ? 0 : 1,
+        waits,
+      );
+      expect(requestsFor(result, runsPath)).toHaveLength(listingReads);
+      expect(requestsFor(result, jobsPath)).toHaveLength(0);
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(
+        recovers ? 1 : 0,
+      );
+      if (recovers) {
+        const verified = result.requests.findIndex(
+          (entry) => entry.path === `${actions}/runs/10/attempts/2/jobs`,
+        );
+        const success = result.requests.findIndex(
+          (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+        );
+        expect(success).toBeGreaterThan(verified);
+      } else {
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+      }
     },
   );
 

@@ -711,7 +711,7 @@ GitHub requires both the check and the commit status when both share a required
 context. Missing approval, failed CI, and non-recoverable evaluation errors fail
 the review status. Missing or running CI leaves it pending and keeps merging
 blocked. Attempt-job, exact-run, and fallback read failures use the pending
-recovery described below; workflow-run discovery retains its existing error
+recovery described below; initial workflow-run discovery retains its existing error
 handling. CI completion automatically evaluates it again. An unfinished run-list entry is refreshed by
 exact run ID before waiting, so delayed list updates do not hide a completed
 attempt. Approval comments do not rerun the test suite.
@@ -839,10 +839,14 @@ be read. These observations do not establish workflow completion and cannot
 authorize an older attempt after recovery.
 
 A newer completed attempt is re-evaluated once from fresh run metadata. Repeated
-changes, inconsistent identities, or unavailable exact-run/fallback evidence
-restart the complete evaluation within the existing three-restart budget. Exhaustion leaves the
-required gate pending and fails the evaluation job, so a scheduled pass does not
-advance the reconciliation anchor past unresolved evidence. For pull-request CI
+changes, inconsistent gate evidence, stale observations, or unavailable exact-run
+or fallback evidence restart the complete evaluation within the existing
+three-restart budget. Once verified CI run observations exist, an unavailable,
+malformed, or overflowing workflow-run rediscovery also uses this recovery path.
+Initial discovery retains normal API error classification, and invalid run
+identities remain validation failures. Exhaustion leaves the required gate pending
+and fails the evaluation job, so a scheduled pass does not advance the
+reconciliation anchor past unresolved evidence. For pull-request CI
 runs, later scheduled passes can retry within the existing twelve-hour completion
 window and three-hour creation margin. This fallback cannot add a failed check to a healthy primary lookup: it
 is reached only when the normal attempt-job enumeration already could not finish.
