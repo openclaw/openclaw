@@ -523,7 +523,6 @@ describe("dreaming sweep diary publication", () => {
     await fs.writeFile(path.join(dir, "2026-04-04.md"), `- ${FRAGMENT}\n`);
     await recall(sweep.workspaceDir, old, stale);
     expectHandled(await sweep.run("cron"));
-    expect(logText(sweep.logger.warn)).not.toContain("convert a copy to UTF-8");
     for (const file of [today, path.join(sweep.workspaceDir, old)]) {
       expect(await fs.readFile(file)).toEqual(bad);
     }

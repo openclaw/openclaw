@@ -49,10 +49,8 @@ export function createDreamingSourceFiles({
   let quarantine: Set<string> | undefined;
   function skip(file: string, message: string) {
     if (!errors.has(file)) {
-      if (errors.size === 0) {
-        logger.warn("memory-core: dreaming skipped unreadable memory; see workspace reports");
-      }
       errors.set(file, message);
+      logger.warn(`memory-core: dreaming skipped a memory file: ${message}`);
     }
   }
   async function readText(file: string, fromRecall = false): Promise<string | undefined> {
