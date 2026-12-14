@@ -22,7 +22,6 @@ import {
 } from "./tsdown-declaration-fixture.js";
 
 const compiler = path.resolve("scripts/run-tsgo.mjs");
-// Repeated end-to-end writer runs exceed the default timeout on Windows.
 const WRITER_TEST_TIMEOUT_MS = process.platform === "win32" ? 360_000 : 120_000;
 
 const it = createDeclarationTest();
@@ -59,7 +58,6 @@ describe("write-plugin-sdk-entry-dts", { timeout: WRITER_TEST_TIMEOUT_MS }, () =
     );
   });
 
-  // POSIX uses the nested-writer retention case in dist-artifact-ownership.test.ts.
   it.skipIf(process.platform !== "win32").concurrent(
     "retains private stages and both compiler errors when a child is unjoined",
     ({ command }) =>
@@ -67,7 +65,6 @@ describe("write-plugin-sdk-entry-dts", { timeout: WRITER_TEST_TIMEOUT_MS }, () =
         const { root, write } = createFixture(command);
         write("dist/plugin-sdk/core.d.ts", "previous generation");
         const before = treeHashes(path.join(root, "dist"));
-        // Inject the executor's terminal error contract, without leaving a real process behind.
         write(
           "scripts/lib/declaration-stage.mts",
           `export async function publishStagedDeclarations() {
@@ -206,7 +203,6 @@ describe("write-plugin-sdk-entry-dts", { timeout: WRITER_TEST_TIMEOUT_MS }, () =
         expect(fs.existsSync(path.join(root, `dist/${entry}.d.ts`)), entry).toBe(false);
       }
 
-      // Identical sources with a different QA selection must emit the extra canonical entries.
       const priorOutputs = await build(true);
 
       writeDeclarations("after");
@@ -227,8 +223,6 @@ describe("write-plugin-sdk-entry-dts", { timeout: WRITER_TEST_TIMEOUT_MS }, () =
       }
       expect(read("src/schema.sql")).toBe("CREATE TABLE fixture (value TEXT NOT NULL);");
 
-      // One restore proves portable, byte-stable reuse despite unrelated edits.
-      // Copy only the cache: copying Windows junctions can change the source topology.
       const {
         root: relocated,
         write: writeRelocated,
@@ -242,8 +236,6 @@ describe("write-plugin-sdk-entry-dts", { timeout: WRITER_TEST_TIMEOUT_MS }, () =
       for (const relative of preserved) {
         writeRelocated(relative, relative);
       }
-      // The QA build can add shared chunks after the production snapshot. Seed
-      // only unowned history; current cache outputs must come from the restore.
       for (const file of Object.keys(priorOutputs).filter(
         (entry) => !entry.startsWith("plugin-sdk/") && !cachedDistFiles.has(entry),
       )) {
@@ -260,7 +252,6 @@ describe("write-plugin-sdk-entry-dts", { timeout: WRITER_TEST_TIMEOUT_MS }, () =
       expect(restored.status, restored.stdout + restored.stderr).toBe(0);
       expect(restored.stdout + restored.stderr).not.toContain("[tsdown-build] invocation");
       const restoredFiles = treeHashes(path.join(relocated, "dist"));
-      // Include shared root chunks, not just flat SDK entries, in filename/byte determinism.
       expect(restoredFiles).toEqual(first);
       expectOutputs(relocated, qa, Object.keys(restoredFiles));
       expectStagingClean(relocated);

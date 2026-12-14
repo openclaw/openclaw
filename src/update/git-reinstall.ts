@@ -28,10 +28,6 @@ async function nextCommit(prefix: string, launcher: string, env: NodeJS.ProcessE
     const { readGitReleasePlacement } = await import("../infra/git-release.js");
     const { unserved } = await readGitReleasePlacement(selected);
     if (unserved && !unserved.selected) {
-      const source = await fs.readFile(launcher, "utf8");
-      if (!source.includes("// OpenClaw release launcher, written by openclaw update.")) {
-        throw new Error("The saved Gateway launcher cannot activate this older pending update.");
-      }
       root = unserved.root;
     } else if (
       trial.buildId &&

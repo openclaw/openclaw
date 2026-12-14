@@ -3093,12 +3093,13 @@ protect_git_gateway_rollback() {
     while IFS= read -r -d '' entry; do
         case "$entry" in
             /*/git-install/openclaw-launcher.mjs) prefix="${entry%/*}" ;;
+            list-failed) ui_error "Could not check Git worktrees for a Gateway rollback copy."; return 1 ;;
             "worktree "*/git-install/releases/*/openclaw) prefix="${entry#worktree }"; prefix="${prefix%/releases/*}" ;;
             *) continue ;;
         esac
-        [[ -f "$prefix/openclaw-launcher.mjs" && "$prefix" != "$previous_prefix" ]] || continue
+        [[ "$prefix" != "$previous_prefix" ]] || continue
         previous_prefix="$prefix"
-        git_gateway_release_seen=true
+        if [[ -f "$prefix/openclaw-launcher.mjs" ]]; then git_gateway_release_seen=true; fi
         slot="$prefix/openclaw"
         [[ -e "$slot" ]] || slot="$prefix/lib/node_modules/openclaw"
         fallback=""
@@ -3130,7 +3131,7 @@ protect_git_gateway_rollback() {
                 printf '%s\0' "$launcher"
             fi
         done
-        git -C "$checkout" worktree list --porcelain -z
+        git -C "$checkout" worktree list --porcelain -z || printf 'list-failed\0'
     )
     return 0
 }
@@ -4010,13 +4011,18 @@ macos_gateway_runtime_from_status() {
 function runtime() {
   const fs = require("node:fs");
   const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
-  const [installRoot, method] = process.argv.slice(1);
+  const [installRoot, method, before] = process.argv.slice(1);
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
   if (service?.targetRole === "diagnostic-only") return "unknown";
   if (method === "git" && typeof service?.loaded !== "boolean") return "unverified";
-  let root = service?.layout?.packageRootReal;
-  const entry = service?.layout?.entrypoint;
+  let layout = service?.layout;
+  if (before && !service?.command && !layout?.packageRootReal && !layout?.entrypoint && fs.statSync(before, {throwIfNoEntry:false})?.size) {
+    const prior = JSON.parse(fs.readFileSync(before, "utf8")).service;
+    if (prior?.command && prior.targetRole !== "diagnostic-only") layout = prior.layout;
+  }
+  let root = layout?.packageRootReal;
+  const entry = layout?.entrypoint;
   if (!root && method === "git" && state === "stopped" && entry?.endsWith("/git-install/openclaw-launcher.mjs")) {
     const prefix = require("node:path").dirname(entry);
     const slot = prefix + "/openclaw";
@@ -4032,7 +4038,7 @@ function runtime() {
   return state === "stopped" && service.command ? "stopped " + root : "unverified";
 }
 try { console.log(runtime()); } catch { console.log(process.argv[2] === "git" ? "unverified" : "unknown"); }
-' "${2:-}" "${3:-}"
+' "${2:-}" "${3:-}" "${4:-}"
 }
 
 git_gateway_status_error() {
@@ -4057,7 +4063,7 @@ prepare_stopped_git_gateway() {
         git_gateway_status_error "Could not check which release the saved Gateway will start." "$node" "$checkout" "gateway status --deep"
         return 1
     fi
-    selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git < "$current")"
+    selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git "${gateway_status_before:-}" < "$current")"
     if [[ ! -s "${gateway_status_before:-}" ]]; then
         gateway_install_root="$checkout"
         gateway_before_install="$selection"
@@ -4074,142 +4080,195 @@ prepare_stopped_git_gateway() {
         *) return 0 ;;
     esac
     if [[ ! -f "$checkout/$entry" && -f "$owner/$entry" ]]; then source_root="$owner"; fi
-    if [[ "$changes" == dirty ]]; then
-        selection=dirty
-    else
-        if ! selection="$(cd "$source_root" && "$node" --input-type=module -e '
-            import fs from "node:fs";
-            import path from "node:path";
-            import { spawnSync } from "node:child_process";
-            import { isDeepStrictEqual } from "node:util";
-            let recovery;
-            try {
-                const [owner, revision, prefix, status, invocationCwd, checkout, before, helper] = process.argv.slice(1);
-                const read = file => fs.statSync(file, {throwIfNoEntry:false}) && JSON.parse(fs.readFileSync(file, "utf8"));
-                const command = read(status)?.service?.command;
-                const previous = before && fs.statSync(before, {throwIfNoEntry:false})?.size && read(before)?.service;
-                if (previous?.targetRole === "diagnostic-only") process.exit(0);
-                const root = previous?.layout?.packageRootReal;
-                if (root && root !== owner) throw new Error("The saved Gateway release changed. Check the service and retry.");
-                const script = command.programArguments?.find(arg => path.basename(arg) === "openclaw-launcher.mjs");
-                const entry = script && path.resolve("/", command.workingDirectory || ".", script);
-                if (!entry || fs.realpathSync(entry) !== fs.realpathSync(path.join(prefix, "openclaw-launcher.mjs"))) {
-                    console.log("pinned");
-                    process.exit(0);
-                }
-                const build = root => read(path.join(root, "dist/build-info.json"));
-                const slot = path.join(prefix, "openclaw");
-                const selected = () => build(fs.existsSync(slot) ? slot : path.join(prefix, "lib/node_modules/openclaw"))?.commit;
-                async function matches() {
-                    const trial = read(path.join(prefix, "releases/.trial"));
-                    if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") return selected() === revision;
-                    if (!trial.target || (!trial.buildId && (trial.phase || !trial.pending))) return false;
-                    let base = prefix;
-                    if (!trial.phase && trial.previous) {
-                        if (trial.pending && !fs.readFileSync(entry, "utf8").includes("// OpenClaw release launcher, written by openclaw update.")) {
-                            throw new Error("The saved Gateway launcher cannot activate this older pending update.");
-                        }
-                        if (!fs.existsSync(path.join(prefix, "openclaw"))) base = path.join(prefix, "lib/node_modules");
-                        const link = fs.readlinkSync(path.join(base, "openclaw"));
-                        const expected = trial.pending ? trial.previous : trial.target;
-                        if (trial.restoring || trial.attempts >= 2 || path.resolve(base, link) !== path.resolve(base, expected)) return false;
-                    } else if (trial.phase !== "pending") return false;
-                    const target = path.resolve(base, trial.target);
-                    if (!fs.existsSync(target) || !fs.realpathSync(target).startsWith(path.join(prefix, "releases") + path.sep)) return false;
-                    if (trial.phase === "pending") {
-                        const { pathToFileURL } = await import("node:url");
-                        const { isManagedReleaseLauncher } = await import(pathToFileURL(path.join(owner, "src/update/launcher.ts")));
-                        if (isManagedReleaseLauncher) {
-                            if (!await isManagedReleaseLauncher(fs.realpathSync(entry), env)) return false;
-                        } else {
-                            const format = fs.readFileSync(entry, "utf8").match(/^\/\/ OpenClaw launcher format: (\d+)$/m);
-                            if (!format || Number(format[1]) < 2) return false;
-                        }
-                    }
-                    const next = build(target);
-                    if (next?.commit !== revision) return false;
-                    if (trial.buildId) return next.buildId === trial.buildId;
-                    const { readPackageReleaseSlotSync } = await import("./src/infra/package-release-slot-path.ts");
-                    const { readGitReleasePlacement } = await import("./src/infra/git-release.ts");
-                    const current = readPackageReleaseSlotSync(path.join(base, "openclaw"));
-                    const placement = current && await readGitReleasePlacement(current);
-                    return placement?.unserved?.selected === false && placement.unserved.root === fs.realpathSync(target);
-                }
-                await import("tsx/esm");
-                const { readLaunchAgentProgramArguments } = await import("./src/daemon/launchd.ts");
-                const { resolveRuntimeScriptPosition } = await import("./src/daemon/runtime-binary.ts");
-                const { mergeGatewayServiceEnv } = await import("./src/daemon/service-env-merge.ts");
-                const { applyCliProfileEnv, parseCliProfileArgs } = await import("./src/cli/profile.ts");
-                const { resolveStateDir } = await import("./src/config/paths.ts");
-                const { resolveOwnedManagedUpdateEnv, resolveServiceRecoveryContext, resolveServiceRefreshEnv, stripGatewayServiceMarkerEnv } =
-                    await import("./src/cli/update-cli/update-command-service-env.ts");
-                let runtime;
-                const saved = await readLaunchAgentProgramArguments(process.env, {
-                    requireEffective: true, onEffectiveExecutable: value => { runtime = value; }
-                });
-                if (!saved || !runtime || !path.isAbsolute(runtime) || saved.sourcePath !== command.sourcePath ||
-                    !isDeepStrictEqual(saved.programArguments, command.programArguments)) process.exit(1);
-                const cwd = path.resolve("/", saved.workingDirectory || ".");
-                const args = [runtime, ...saved.programArguments.slice(1)];
-                const { position } = resolveRuntimeScriptPosition(args);
-                if (typeof position !== "number" || path.resolve(cwd, args[position]) !== entry) process.exit(1);
-                const profile = parseCliProfileArgs([runtime, ...args.slice(position)]);
-                if (!profile.ok) process.exit(1);
-                const serviceEnv = resolveServiceRefreshEnv(mergeGatewayServiceEnv(process.env, saved), cwd);
-                const env = stripGatewayServiceMarkerEnv(resolveOwnedManagedUpdateEnv({
-                    serviceEnv, serviceDefinitionEnv: saved.environment, invocationCwd
-                }));
-                if (profile.profile) applyCliProfileEnv({ profile: profile.profile, env });
-                if (fs.realpathSync(resolveStateDir(env)) !== path.dirname(prefix)) {
-                    throw new Error("Could not match the saved Gateway release to its state directory.");
-                }
-                env.OPENCLAW_STATE_DIR = path.dirname(prefix);
-                recovery = () => resolveServiceRecoveryContext({processEnv: env, serviceEnv: env, invocationCwd: cwd}).command;
-                env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED = "1";
-                const { resolveRecordedDaemonRuntime } = await import("./src/daemon/runtime-paths.ts");
-                const info = await resolveRecordedDaemonRuntime(runtime, env);
-                const engine = read(path.join(checkout, "package.json"))?.engines?.node;
-                if (info?.status !== "supported" || (info.runtime === "node" && engine &&
-                    !(await import("semver")).default.satisfies(info.version || "", engine, {includePrerelease:true}))) {
-                    throw new Error("The saved Gateway cannot run this checkout with " + runtime + ". Update its runtime and rerun the installer.");
-                }
-                if (fs.existsSync(helper)) {
-                    const { prepareGitReinstall } = await import("./" + helper);
-                    await prepareGitReinstall({ checkout, revision, owner, prefix, runtime, cwd, env });
-                } else if (!(await matches())) {
-                    const commit = selected();
-                    if (!commit || revision.startsWith(commit)) throw new Error("The saved Gateway release does not match the requested build.");
-                    const run = spawnSync(runtime,
-                        [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"],
-                        {cwd, env, stdio:["ignore",2,2]});
-                    if (run.status !== 0 || !(await matches())) throw new Error("The installed updater did not prepare the requested build.");
-                }
-                const trial = read(path.join(prefix, "releases/.trial"));
-                const pending = trial?.phase === "pending" || (!trial?.phase && trial?.pending);
-                if (!trial?.phase && trial?.pending && path.resolve(prefix, fs.readlinkSync(slot)) !== path.resolve(prefix, trial.previous)) {
-                    throw new Error("The saved Gateway release changed. Check the service and retry.");
-                }
-                const start = pending ? path.resolve(prefix, trial.target) : slot;
-                if (!fs.statSync(path.join(start, "dist/index.js"), {throwIfNoEntry:false})?.isFile() ||
-                    build(start)?.commit !== revision || (!pending && fs.realpathSync(slot) !== owner)) {
-                    throw new Error("The saved Gateway launcher cannot start the requested build. Check its release directory and retry.");
-                }
-                console.log("prepared");
-            } catch (error) {
-                console.error(error.message);
-                if (recovery) console.log(recovery());
-                process.exitCode = 1;
+    if ! selection="$(cd "$source_root" && "$node" --input-type=module -e '
+        import fs from "node:fs";
+        import path from "node:path";
+        import { spawnSync } from "node:child_process";
+        import { isDeepStrictEqual } from "node:util";
+        let recovery;
+        try {
+            const [owner, revision, prefix, status, invocationCwd, checkout, before, helper, changes] = process.argv.slice(1);
+            const read = file => fs.statSync(file, {throwIfNoEntry:false}) && JSON.parse(fs.readFileSync(file, "utf8"));
+            const command = read(status)?.service?.command;
+            const previous = before && fs.statSync(before, {throwIfNoEntry:false})?.size && read(before)?.service;
+            if (previous?.targetRole === "diagnostic-only") process.exit(0);
+            const root = previous?.layout?.packageRootReal;
+            if (root && root !== owner) throw new Error("The saved Gateway release changed. Check the service and retry.");
+            const script = command.programArguments?.find(arg => path.basename(arg) === "openclaw-launcher.mjs");
+            const entry = script && path.resolve("/", command.workingDirectory || ".", script);
+            if (!entry || fs.realpathSync(entry) !== fs.realpathSync(path.join(prefix, "openclaw-launcher.mjs"))) {
+                console.log("pinned");
+                process.exit(0);
             }
-        ' "$owner" "$revision" "${owner%/releases/*}" "$current" "$invocation_dir" "$checkout" "${gateway_status_before:-}" "$entry")"; then
-            if [[ -n "$selection" ]]; then
-                git_gateway_status_error "The installed updater could not confirm this Git revision." "$node" "$checkout" "update status" "$selection"
-            else
-                ui_error "Could not verify the saved Gateway settings. Check its launch command, profile and state directory before retrying."
-            fi
-            return 1
+            const build = root => read(path.join(root, "dist/build-info.json"));
+            const slot = path.join(prefix, "openclaw");
+            const selected = () => build(fs.existsSync(slot) ? slot : path.join(prefix, "lib/node_modules/openclaw"))?.commit;
+            const { pathToFileURL } = await import("node:url");
+            async function matchesLauncher(file, writer) {
+                const { tmpdir } = await import("node:os");
+                const saved = fs.readFileSync(entry);
+                for (const root of [owner, checkout]) {
+                    const source = path.join(root, file);
+                    if (!fs.existsSync(source)) continue;
+                    const module = await import(pathToFileURL(source));
+                    if (!module[writer]) continue;
+                    const dir = fs.mkdtempSync(path.join(tmpdir(), "openclaw-launcher-"));
+                    try {
+                        if (saved.equals(fs.readFileSync(await module[writer](dir)))) return true;
+                    } finally {
+                        fs.rmSync(dir, {recursive:true, force:true});
+                    }
+                }
+                return false;
+            }
+            async function matches() {
+                const trial = read(path.join(prefix, "releases/.trial"));
+                if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") return selected() === revision;
+                if (!trial.target || (!trial.buildId && (trial.phase || !trial.pending))) return false;
+                let base = prefix;
+                if (!trial.phase && trial.previous) {
+                    if (!fs.existsSync(path.join(prefix, "openclaw"))) base = path.join(prefix, "lib/node_modules");
+                    const link = fs.readlinkSync(path.join(base, "openclaw"));
+                    const expected = trial.pending ? trial.previous : trial.target;
+                    if (trial.restoring || trial.attempts >= 2 || path.resolve(base, link) !== path.resolve(base, expected)) return false;
+                } else if (trial.phase !== "pending") return false;
+                const target = path.resolve(base, trial.target);
+                if (!fs.existsSync(target) || !fs.realpathSync(target).startsWith(path.join(prefix, "releases") + path.sep)) return false;
+                if (trial.phase === "pending") {
+                    const { isManagedReleaseLauncher } = await import(pathToFileURL(path.join(owner, "src/update/launcher.ts")));
+                    if (isManagedReleaseLauncher ? !await isManagedReleaseLauncher(fs.realpathSync(entry), env)
+                        : !await matchesLauncher("src/update/launcher.ts", "writeLauncher")) return false;
+                }
+                const next = build(target);
+                if (next?.commit !== revision) return false;
+                if (trial.buildId) return next.buildId === trial.buildId;
+                const { readPackageReleaseSlotSync } = await import("./src/infra/package-release-slot-path.ts");
+                const { readGitReleasePlacement } = await import("./src/infra/git-release.ts");
+                const current = readPackageReleaseSlotSync(path.join(base, "openclaw"));
+                const placement = current && await readGitReleasePlacement(current);
+                return placement?.unserved?.selected === false && placement.unserved.root === fs.realpathSync(target);
+            }
+            await import("tsx/esm");
+            const { readLaunchAgentProgramArguments } = await import("./src/daemon/launchd.ts");
+            const { resolveRuntimeScriptPosition } = await import("./src/daemon/runtime-binary.ts");
+            const { mergeGatewayServiceEnv } = await import("./src/daemon/service-env-merge.ts");
+            const { applyCliProfileEnv, parseCliProfileArgs } = await import("./src/cli/profile.ts");
+            const { resolveStateDir } = await import("./src/config/paths.ts");
+            const { resolveOwnedManagedUpdateEnv, resolveServiceRecoveryContext, resolveServiceRefreshEnv, stripGatewayServiceMarkerEnv } =
+                await import("./src/cli/update-cli/update-command-service-env.ts");
+            let runtime;
+            const saved = await readLaunchAgentProgramArguments(process.env, {
+                requireEffective: true, onEffectiveExecutable: value => { runtime = value; }
+            });
+            if (!saved || !runtime || !path.isAbsolute(runtime) || saved.sourcePath !== command.sourcePath ||
+                !isDeepStrictEqual(saved.programArguments, command.programArguments)) process.exit(1);
+            const cwd = path.resolve("/", saved.workingDirectory || ".");
+            const args = [runtime, ...saved.programArguments.slice(1)];
+            const { position } = resolveRuntimeScriptPosition(args);
+            if (typeof position !== "number" || path.resolve(cwd, args[position]) !== entry) process.exit(1);
+            const profile = parseCliProfileArgs([runtime, ...args.slice(position)]);
+            if (!profile.ok) process.exit(1);
+            const serviceEnv = resolveServiceRefreshEnv(mergeGatewayServiceEnv(process.env, saved), cwd);
+            const env = stripGatewayServiceMarkerEnv(resolveOwnedManagedUpdateEnv({
+                serviceEnv, serviceDefinitionEnv: saved.environment, invocationCwd
+            }));
+            if (profile.profile) applyCliProfileEnv({ profile: profile.profile, env });
+            if (fs.realpathSync(resolveStateDir(env)) !== path.dirname(prefix)) {
+                throw new Error("Could not match the saved Gateway release to its state directory.");
+            }
+            env.OPENCLAW_STATE_DIR = path.dirname(prefix);
+            recovery = () => resolveServiceRecoveryContext({processEnv: env, serviceEnv: env, invocationCwd: cwd}).command;
+            env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED = "1";
+            function ownsCheckout() {
+                const binding = path.join(prefix, ".installer-checkout");
+                const git = (...args) => spawnSync("git", ["-C", checkout, ...args], {encoding:"utf8"});
+                const dir = git("rev-parse", "--absolute-git-dir");
+                if (dir.status !== 0) throw new Error("Could not identify this checkout.");
+                const id = fs.statSync(dir.stdout.trimEnd(), {bigint:true});
+                const identity = JSON.stringify({checkout, inode:String(id.ino), created:String(id.birthtimeNs)});
+                const record = fs.lstatSync(binding, {throwIfNoEntry:false});
+                if (record) return record.isFile() && fs.readFileSync(binding, "utf8") === identity;
+                const trial = read(path.join(prefix, "releases/.trial"));
+                const source = trial?.phase === "committed" && trial.previous && trial.target &&
+                    path.resolve(prefix, trial.target) === owner && path.resolve(prefix, trial.previous);
+                if (source && !source.startsWith(path.join(prefix, "releases") + path.sep)) {
+                    if (source !== checkout) return false;
+                } else {
+                    const list = git("worktree", "list", "--porcelain", "-z");
+                    if (list.status !== 0) throw new Error("Could not check which checkout points to this Gateway.");
+                    let found;
+                    for (const line of list.stdout.split("\0")) {
+                        if (!line.startsWith("worktree ")) continue;
+                        const tree = line.slice(9);
+                        const linked = fs.statSync(path.join(tree, ".git"), {throwIfNoEntry:false})?.isFile();
+                        const marker = path.join(tree, linked ? ".openclaw-launcher" : ".git/openclaw-launcher");
+                        if (!fs.lstatSync(marker, {throwIfNoEntry:false})?.isFile()) continue;
+                        const target = fs.readFileSync(marker, "utf8").trim();
+                        if (!path.isAbsolute(target) || !fs.existsSync(target) || fs.realpathSync(target) !== fs.realpathSync(entry)) continue;
+                        if (found) throw new Error("More than one checkout points to this Gateway. The installer left both links in place.");
+                        if (tree === checkout && linked) {
+                            const tracked = git("ls-files", "--", ".openclaw-launcher");
+                            if (tracked.status !== 0 || tracked.stdout) throw new Error("Could not verify the checkout link to this Gateway.");
+                        }
+                        found = tree;
+                    }
+                    if (found !== checkout) return false;
+                }
+                fs.writeFileSync(binding, identity, {flag:"wx", mode:0o600});
+                return true;
+            }
+            const owned = ownsCheckout();
+            if (!owned || changes === "dirty") {
+                console.log(owned ? "dirty" : "unbound");
+                process.exit(0);
+            }
+            const { resolveRecordedDaemonRuntime } = await import("./src/daemon/runtime-paths.ts");
+            const info = await resolveRecordedDaemonRuntime(runtime, env);
+            const engine = read(path.join(checkout, "package.json"))?.engines?.node;
+            if (info?.status !== "supported" || (info.runtime === "node" && engine &&
+                !(await import("semver")).default.satisfies(info.version || "", engine, {includePrerelease:true}))) {
+                throw new Error("The saved Gateway cannot run this checkout with " + runtime + ". Update its runtime and rerun the installer.");
+            }
+            if (fs.existsSync(helper)) {
+                const { prepareGitReinstall } = await import("./" + helper);
+                await prepareGitReinstall({ checkout, revision, owner, prefix, runtime, cwd, env });
+            } else if (!(await matches())) {
+                const commit = selected();
+                if (!commit || revision.startsWith(commit)) throw new Error("The saved Gateway release does not match the requested build.");
+                const run = spawnSync(runtime,
+                    [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"],
+                    {cwd, env, stdio:["ignore",2,2]});
+                if (run.status !== 0 || !(await matches())) throw new Error("The installed updater did not prepare the requested build.");
+            }
+            const trial = read(path.join(prefix, "releases/.trial"));
+            const pending = trial?.phase === "pending" || (!trial?.phase && trial?.pending);
+            if (!trial?.phase && trial?.pending && !await matchesLauncher("src/infra/git-release-launcher.ts", "writeGitReleaseLauncher")) {
+                throw new Error("The saved Gateway launcher cannot activate this older pending update.");
+            }
+            if (!trial?.phase && trial?.pending && path.resolve(prefix, fs.readlinkSync(slot)) !== path.resolve(prefix, trial.previous)) {
+                throw new Error("The saved Gateway release changed. Check the service and retry.");
+            }
+            const start = pending ? path.resolve(prefix, trial.target) : slot;
+            if (!fs.statSync(path.join(start, "dist/index.js"), {throwIfNoEntry:false})?.isFile() ||
+                build(start)?.commit !== revision || (!pending && fs.realpathSync(slot) !== owner)) {
+                throw new Error("The saved Gateway launcher cannot start the requested build. Check its release directory and retry.");
+            }
+            console.log("prepared");
+        } catch (error) {
+            console.error(error.message);
+            if (recovery) console.log(recovery());
+            process.exitCode = 1;
+        }
+    ' "$owner" "$revision" "${owner%/releases/*}" "$current" "$invocation_dir" "$checkout" "${gateway_status_before:-}" "$entry" "$changes")"; then
+        if [[ -n "$selection" ]]; then
+            git_gateway_status_error "The installed updater could not confirm this Git revision." "$node" "$checkout" "update status" "$selection"
+        else
+            ui_error "Could not verify the saved Gateway settings. Check its launch command, profile and state directory before retrying."
         fi
+        return 1
     fi
     case "$selection" in
+        unbound) ui_warn "The CLI was rebuilt. The installer could not confirm this checkout belongs to the saved Gateway. Its release is unchanged." ;;
         pinned) ui_warn "The CLI was rebuilt. The saved Gateway starts a specific installation and will keep using it." ;;
         dirty) ui_warn "The CLI was rebuilt with your local changes. Commit the changes and rerun the installer to prepare a Gateway release." ;;
         prepared|current) ui_info "The Gateway will use the requested Git revision the next time it starts." ;;
