@@ -1,18 +1,15 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   TranscriptSessionSummary,
   TranscriptsGetResult,
   TranscriptUtterance as ProjectedTranscriptUtterance,
 } from "../../packages/gateway-protocol/src/schema/transcripts.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { truncateUtf16Safe } from "../utils.js";
-import { isTranscriptSessionActive, readTranscriptCaptureSnapshot } from "./capture.js";
-import type { TranscriptSourceLocator } from "./provider-types.js";
 import { sanitizeTranscriptSourceLocator } from "./source-locator.js";
 import { normalizeExportText } from "./store-artifacts.js";
-import type { TranscriptReadEntry } from "./store-read.js";
-import type { TranscriptsStore } from "./store.js";
+import type { TranscriptReadEntry, TranscriptReadNotes } from "./store-types.js";
+import type { TranscriptSourceLocator } from "./types.js";
 
-/** Only public locator fields cross the Gateway; provider-private keys stay in the archive. */
 export function projectTranscriptSource(
   source: TranscriptSourceLocator,
 ): TranscriptSessionSummary["source"] {
@@ -36,10 +33,7 @@ export function projectTranscriptSource(
 
 export function projectTranscriptSession(
   entry: TranscriptReadEntry,
-  active = isTranscriptSessionActive(entry.session),
-  providerName?: string,
-  captures = readTranscriptCaptureSnapshot(),
-): TranscriptSessionSummary {
+): Omit<TranscriptSessionSummary, "active" | "activeSubscription" | "providerName"> {
   const { session } = entry;
   const source = projectTranscriptSource(session.source);
   const owner = session.metadata?.agentId;
@@ -48,17 +42,9 @@ export function projectTranscriptSession(
     sessionId: session.sessionId,
     title: session.title === undefined ? undefined : sanitizeTerminalText(session.title),
     providerId: source.providerId,
-    providerName,
     source,
     startedAt: session.startedAt,
     stoppedAt: session.stoppedAt,
-    active,
-    activeSubscription: captures.some(
-      (capture) =>
-        capture.state === "armed" &&
-        capture.session.sessionId === session.sessionId &&
-        capture.session.startedAt === session.startedAt,
-    ),
     agentId: typeof owner === "string" ? owner : null,
     updatedAt: entry.updatedAt,
     lastUtteranceAt: entry.lastUtteranceAt,
@@ -78,7 +64,7 @@ export function projectTranscriptMarkdown(markdown: string): string {
 }
 
 export function projectTranscriptNotes(
-  stored: Awaited<ReturnType<TranscriptsStore["readNotes"]>>,
+  stored: TranscriptReadNotes,
 ): TranscriptsGetResult["summary"] {
   if (stored.markdown === undefined) {
     return undefined;
@@ -94,12 +80,10 @@ export function projectTranscriptNotes(
     source: summary?.source,
     model: summary?.model,
     utteranceCount: summary?.utteranceCount ?? 0,
-    // Stored Markdown is the canonical CLI rendering; reading never exports files.
     markdown: projectTranscriptMarkdown(stored.markdown),
   };
 }
 
-/** Downloads and reader pages share an allowlist; raw provider metadata stays local. */
 export function projectTranscriptUtterance(
   utterance: ProjectedTranscriptUtterance,
 ): ProjectedTranscriptUtterance {

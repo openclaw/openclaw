@@ -1,5 +1,6 @@
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
+import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveCodexNativeSearchActivation } from "./codex-native-web-search-core.js";
 import {
   resolveWebSearchToolPolicy,
@@ -11,12 +12,13 @@ export type NativeWebSearchRoute =
   | { kind: "managed" }
   | { kind: "disabled"; reason: "globally_disabled" | "tool_policy_denied" };
 
-/** Resolves embedded hosted search before tools enter discovery or Code Mode. */
 export function resolveNativeWebSearchRoute(
   params: WebSearchToolPolicyParams & {
     modelApi?: string;
     modelBaseUrl?: string;
+    modelParams?: Record<string, unknown>;
     agentDir?: string;
+    authStore?: AuthProfileStore;
     pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "manifestRegistry">;
   },
 ): NativeWebSearchRoute {
@@ -39,6 +41,7 @@ export function resolveNativeWebSearchRoute(
       modelId: params.modelId,
       api: params.modelApi,
       baseUrl: params.modelBaseUrl ?? params.config?.models?.providers?.[provider]?.baseUrl,
+      modelParams: params.modelParams,
     })
   ) {
     return { kind: "native", provider, transport: params.modelApi };

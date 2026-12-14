@@ -1,18 +1,49 @@
-import { notifyListeners, registerListener } from "../shared/listeners.js";
+import type { PairedDeviceTokenIdentity } from "../infra/device-pairing-core.types.js";
 
 type CurrentCaller = () => boolean;
+
+type SourceDependencies = Readonly<{
+  client: object;
+  context: object;
+  authPolicyGeneration?: string;
+  sharedGenerationOwner?: object;
+  sharedGeneration?: string;
+  authorityOwner?: object;
+  reconnect?: Readonly<{
+    device: Readonly<PairedDeviceTokenIdentity>;
+    profileId: string;
+    role: string;
+    scopes: string;
+    clientId: string;
+    clientMode: string;
+    pairedClientId?: string;
+    transportPolicyGeneration?: string;
+    verifiedIdentity?: string;
+    origin?: string;
+    requestHost?: string;
+    isLocalClient?: boolean;
+    accessOwner?: object | null;
+  }>;
+}>;
+
+type SourceIdentity = {
+  dependencies: Omit<SourceDependencies, "client">;
+  token: object;
+  references: number;
+};
 
 type RevocationState = {
   deviceId: string | undefined;
   role: string | undefined;
   references: number;
   revoked: boolean;
-  listeners?: Set<() => void>;
+  sourceAccepted: boolean;
 };
 
 type RevocationOwner = {
   closed: boolean;
   devices: Map<string, Set<RevocationState>>;
+  reconnectSources?: Set<SourceIdentity>;
 };
 
 type CapturedRevocation = {
@@ -20,12 +51,76 @@ type CapturedRevocation = {
   state: RevocationState;
   isCurrent: CurrentCaller;
   isSourceCurrent: CurrentCaller;
+  hasSourceAuthority: boolean;
   isRevocationCurrent: CurrentCaller;
+  sourceIdentity: object;
+  reconnectSourceClient?: object;
+  releaseSourceIdentity?: () => void;
   releaseClientRevocation?: () => void;
 };
 
 const owners = new WeakMap<object, RevocationOwner>();
 const captures = new WeakMap<() => unknown, CapturedRevocation>();
+const sourceIdentities = new WeakMap<object, Set<SourceIdentity>>();
+
+function sameReconnectSource(
+  left: SourceDependencies["reconnect"],
+  right: SourceDependencies["reconnect"],
+): boolean {
+  return left && right
+    ? left.device.deviceId === right.device.deviceId &&
+        left.device.key === right.device.key &&
+        left.profileId === right.profileId &&
+        left.role === right.role &&
+        left.scopes === right.scopes &&
+        left.clientId === right.clientId &&
+        left.clientMode === right.clientMode &&
+        left.pairedClientId === right.pairedClientId &&
+        left.transportPolicyGeneration === right.transportPolicyGeneration &&
+        left.verifiedIdentity === right.verifiedIdentity &&
+        left.origin === right.origin &&
+        left.requestHost === right.requestHost &&
+        left.isLocalClient === right.isLocalClient &&
+        left.accessOwner === right.accessOwner
+    : left === right;
+}
+
+function retainSourceIdentity(
+  owner: RevocationOwner,
+  { client, ...dependencies }: SourceDependencies,
+) {
+  let identities = dependencies.reconnect
+    ? (owner.reconnectSources ??= new Set())
+    : sourceIdentities.get(client);
+  if (!identities) {
+    identities = new Set();
+    sourceIdentities.set(client, identities);
+  }
+  let source = [...identities].find(
+    (entry) =>
+      entry.dependencies.context === dependencies.context &&
+      entry.dependencies.authPolicyGeneration === dependencies.authPolicyGeneration &&
+      entry.dependencies.sharedGenerationOwner === dependencies.sharedGenerationOwner &&
+      entry.dependencies.authorityOwner === dependencies.authorityOwner &&
+      entry.dependencies.sharedGeneration === dependencies.sharedGeneration &&
+      sameReconnectSource(entry.dependencies.reconnect, dependencies.reconnect),
+  );
+  if (!source) {
+    source = { dependencies, token: Object.freeze({}), references: 0 };
+    identities.add(source);
+  }
+  const retained = source;
+  const bucket = identities;
+  retained.references += 1;
+  return {
+    token: retained.token,
+    release: () => {
+      if (--retained.references === 0) {
+        bucket.delete(retained);
+      }
+    },
+  };
+}
 
 function getOwner(context: object): RevocationOwner {
   let owner = owners.get(context);
@@ -48,9 +143,10 @@ function releaseHold(capture: CapturedRevocation): () => void {
     if (state.references !== 0) {
       return;
     }
+    capture.releaseSourceIdentity?.();
+    capture.releaseSourceIdentity = undefined;
     capture.releaseClientRevocation?.();
     capture.releaseClientRevocation = undefined;
-    state.listeners?.clear();
     if (!state.deviceId) {
       return;
     }
@@ -63,14 +159,9 @@ function releaseHold(capture: CapturedRevocation): () => void {
 }
 
 function revoke(state: RevocationState): void {
-  if (state.revoked) {
-    return;
-  }
   state.revoked = true;
-  notifyListeners(state.listeners ?? [], undefined);
 }
 
-/** Capture the attested identity before dispatch yields, without retaining credentials or sockets. */
 export function captureGatewayDeviceRevocation(
   context: object,
   identity: { deviceId?: string; role?: string },
@@ -79,6 +170,7 @@ export function captureGatewayDeviceRevocation(
   sourceAuthority?: {
     isCurrent: CurrentCaller;
     subscribe: (onRevoked: () => void) => () => void;
+    dependencies?: SourceDependencies;
   },
 ): { isCurrent: CurrentCaller; release: () => void } {
   const owner = getOwner(context);
@@ -87,6 +179,7 @@ export function captureGatewayDeviceRevocation(
     role: identity.role,
     references: 1,
     revoked: false,
+    sourceAccepted: false,
   };
   if (state.deviceId && !owner.closed) {
     let bucket = owner.devices.get(state.deviceId);
@@ -96,15 +189,15 @@ export function captureGatewayDeviceRevocation(
     }
     bucket.add(state);
   }
-  // A live connection remains in the Gateway's ordinary invalidation index.
-  // After disconnect, only an owned request or continuation may use this capture.
   const isRevocationCurrent = () =>
     !owner.closed &&
     !state.revoked &&
-    (state.references > 0 || connectionSignal?.aborted === false);
-  const isCurrent = () => isRevocationCurrent() && hasCurrentClientAuthority();
-  // The request callback also fences tentative transport generations. Accepted
-  // work follows the subscribed source owner's committed revocations instead.
+    (state.references > 0 || (!state.sourceAccepted && connectionSignal?.aborted === false));
+  const isCurrent = () =>
+    isRevocationCurrent() &&
+    (state.sourceAccepted && sourceAuthority
+      ? sourceAuthority.isCurrent()
+      : hasCurrentClientAuthority());
   const isSourceCurrent = sourceAuthority
     ? () => isRevocationCurrent() && sourceAuthority.isCurrent()
     : isCurrent;
@@ -113,17 +206,26 @@ export function captureGatewayDeviceRevocation(
     state,
     isCurrent,
     isSourceCurrent,
+    hasSourceAuthority: sourceAuthority !== undefined,
     isRevocationCurrent,
+    sourceIdentity: Object.freeze({}),
   };
   captures.set(isCurrent, capture);
   capture.releaseClientRevocation = sourceAuthority?.subscribe(() => revoke(state));
+  if (sourceAuthority?.dependencies) {
+    const source = retainSourceIdentity(owner, sourceAuthority.dependencies);
+    capture.reconnectSourceClient = sourceAuthority.dependencies.reconnect
+      ? sourceAuthority.dependencies.client
+      : undefined;
+    capture.sourceIdentity = source.token;
+    capture.releaseSourceIdentity = source.release;
+  }
   return { isCurrent, release: releaseHold(capture) };
 }
 
-/** Carry the original capture through a composed commit guard without changing its contract. */
 export function bindGatewayDeviceRevocation<T extends () => unknown>(
   guard: T,
-  isCurrent: CurrentCaller | undefined,
+  isCurrent: (() => unknown) | undefined,
 ): T {
   const capture = isCurrent ? captures.get(isCurrent) : undefined;
   if (capture) {
@@ -132,37 +234,63 @@ export function bindGatewayDeviceRevocation<T extends () => unknown>(
   return guard;
 }
 
-/** Read only owner-held revocation/lifetime facts, without invoking the caller authority callback. */
 export function readGatewayDeviceRevocationGuard(
   guard: (() => unknown) | undefined,
 ): CurrentCaller | undefined {
   return guard ? captures.get(guard)?.isRevocationCurrent : undefined;
 }
 
-/** Original committed source authority, excluding tentative transport and later request lifetimes. */
 export function readGatewayDeviceSourceAuthority(
   guard: (() => unknown) | undefined,
 ): CurrentCaller | undefined {
   return guard ? captures.get(guard)?.isSourceCurrent : undefined;
 }
 
-/** Notify retained work of access revocation, independently of transport or Gateway shutdown. */
-export function onGatewayDeviceSourceRevoked(
-  guard: (() => unknown) | undefined,
-  onRevoked: () => void,
-): (() => void) | undefined {
+export function acceptGatewayDeviceSourceAuthority(guard: (() => unknown) | undefined): boolean {
   const capture = guard ? captures.get(guard) : undefined;
-  if (!capture) {
-    return undefined;
+  if (
+    !capture?.hasSourceAuthority ||
+    capture.state.references === 0 ||
+    !capture.isSourceCurrent()
+  ) {
+    return false;
   }
-  const unsubscribe = registerListener((capture.state.listeners ??= new Set()), onRevoked);
-  if (capture.state.revoked) {
-    onRevoked();
-  }
-  return unsubscribe;
+  capture.state.sourceAccepted = true;
+  return true;
 }
 
-/** Transfer a hold on the original captured state, never recapture a later device/session. */
+export function readAcceptedGatewayDeviceSourceAuthority(
+  guard: (() => unknown) | undefined,
+): CurrentCaller | undefined {
+  const capture = guard ? captures.get(guard) : undefined;
+  return capture?.state.sourceAccepted ? capture.isSourceCurrent : undefined;
+}
+
+export function hasPreparedGatewayDeviceAuthority(
+  client: { invalidated?: boolean } | null | undefined,
+  guard: (() => unknown) | undefined,
+): boolean {
+  const accepted = readAcceptedGatewayDeviceSourceAuthority(guard);
+  return (
+    (accepted ? accepted() : !client?.invalidated) &&
+    readGatewayDeviceRevocationGuard(guard)?.() !== false
+  );
+}
+
+export function readGatewayDeviceSourceIdentity(
+  guard: (() => unknown) | undefined,
+): object | undefined {
+  return guard ? captures.get(guard)?.sourceIdentity : undefined;
+}
+
+export function readGatewayDeviceReconnectSourceIdentity(
+  guard: (() => unknown) | undefined,
+  sourceClient: object,
+): object | undefined {
+  const capture = guard ? captures.get(guard) : undefined;
+  return capture?.reconnectSourceClient === sourceClient ? capture.sourceIdentity : undefined;
+}
+
 export function retainGatewayDeviceRevocation(
   guard: (() => unknown) | undefined,
 ): (() => void) | undefined {
@@ -170,8 +298,8 @@ export function retainGatewayDeviceRevocation(
   if (!capture) {
     return undefined;
   }
-  if (!capture.isCurrent() || capture.state.references === 0) {
-    throw new Error("Gateway caller authority is no longer active.");
+  if (capture.owner.closed || capture.state.references === 0) {
+    throw new Error("Gateway request ended. Start a new request.");
   }
   capture.state.references += 1;
   return releaseHold(capture);
@@ -192,8 +320,5 @@ export function invalidateGatewayDeviceRevocation(
 export function closeGatewayDeviceRevocation(context: object): void {
   const owner = getOwner(context);
   owner.closed = true;
-  for (const bucket of owner.devices.values()) {
-    bucket.clear();
-  }
   owner.devices.clear();
 }

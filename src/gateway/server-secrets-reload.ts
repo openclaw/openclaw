@@ -1,10 +1,8 @@
-// Owns serialized secrets snapshot replacement and dependent runtime lifecycle recovery.
 import {
   getRuntimeConfigSnapshot,
   getRuntimeConfigSourceSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isTruthyEnvValue } from "../infra/env.js";
 import {
   isTrustedSecretSurfaceUnavailableError,
   listActiveCredentialDegradedOwners,
@@ -24,17 +22,13 @@ import {
 import type { ChannelAutostartSuppression, createChannelManager } from "./server-channels.js";
 import { refreshModelRuntimeAfterHotReload } from "./server-reload-model-runtime-scope.js";
 import {
-  captureSharedGatewaySessionGenerationOwnership,
-  claimSharedGatewaySessionGenerationIfOwned,
   disconnectStaleSharedGatewayAuthClients,
-  finalizeOwnedSharedGatewaySessionGeneration,
-  isSharedGatewaySessionGenerationOwnershipCurrent,
-  replaceOwnedSharedGatewaySessionGenerationState,
   type SharedGatewayAuthClient,
   type SharedGatewaySessionGenerationOwnership,
   type SharedGatewaySessionGenerationState,
 } from "./server-shared-auth-generation.js";
-import type { ActivateRuntimeSecrets } from "./server-startup-config.js";
+import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
+import type { ActivateRuntimeSecrets } from "./server-startup-config.types.js";
 
 type ReloadSecretsResult = { warningCount: number };
 type ReloadSecretsOptions = { forceColdRefKeys?: ReadonlySet<string>; joinInFlight?: boolean };
@@ -53,7 +47,6 @@ type SecretsReloadPublication = {
 
 export type GatewaySecretsReloaderParams = {
   activateRuntimeSecrets: ActivateRuntimeSecrets;
-  buildReloadPlan?: (changedPaths: string[]) => GatewayReloadPlan;
   sharedGatewaySessionGenerationState: SharedGatewaySessionGenerationState;
   resolveSharedGatewaySessionGenerationForConfig: (config: OpenClawConfig) => string | undefined;
   clients: Iterable<SharedGatewayAuthClient>;
@@ -65,48 +58,7 @@ export type GatewaySecretsReloaderParams = {
   logChannels: { info: (message: string) => void };
 };
 
-async function activateSnapshotIfCurrent(
-  snapshot: PreparedSecretsRuntimeSnapshot,
-  expectedRevision: number,
-  options: {
-    canActivate: () => boolean;
-    onActivated: () => void;
-    runtimeSourceConfig: OpenClawConfig | undefined;
-  },
-): Promise<number | null> {
-  const runtime = await import("../secrets/runtime.js");
-  if (
-    !options.canActivate() ||
-    !runtime.activateSecretsRuntimeSnapshotIfCurrent(snapshot, expectedRevision, {
-      runtimeSourceConfig: options.runtimeSourceConfig,
-    })
-  ) {
-    return null;
-  }
-  options.onActivated();
-  return runtime.getActiveSecretsRuntimeSnapshotRevision();
-}
-
-async function restoreSnapshotIfCurrent(
-  snapshot: PreparedSecretsRuntimeSnapshot,
-  expectedRevision: number,
-  ownedSnapshot: PreparedSecretsRuntimeSnapshot,
-  onActivated: () => void,
-  runtimeSourceConfig: OpenClawConfig | undefined,
-): Promise<void> {
-  const runtime = await import("../secrets/runtime.js");
-  if (
-    runtime.restoreSecretsRuntimeSnapshotIfCurrent(snapshot, expectedRevision, ownedSnapshot, {
-      runtimeSourceConfig,
-    })
-  ) {
-    onActivated();
-  }
-}
-
-/** Keeps snapshot CAS, generation ownership, and exact account recovery in one transaction. */
 export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParams) {
-  const buildReloadPlan = params.buildReloadPlan ?? buildGatewayReloadPlan;
   const manager = params.channelManager;
   const capturePublication = (
     generationOwnership: SharedGatewaySessionGenerationOwnership,
@@ -119,12 +71,7 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
     const isCurrent = () =>
       getActiveSecretsRuntimeSnapshotRevisionState() === publishedSnapshotRevision &&
       getRuntimeConfigSnapshot() === runtimeConfig &&
-      isSharedGatewaySessionGenerationOwnershipCurrent(
-        params.sharedGatewaySessionGenerationState,
-        generationOwnership,
-      );
-    // This publisher retires captured model config synchronously at the secrets commit edge.
-    // Observe rejection immediately: activation may throw before the normal tail can await it.
+      params.sharedGatewaySessionGenerationState.owns(generationOwnership);
     const modelPublication = refreshModelRuntimeAfterHotReload({
       config: runtimeConfig,
       agentIds: undefined,
@@ -172,12 +119,20 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
       const touchedTargets: Array<{ target: ReloadChannelTarget; restarted: boolean }> = [];
       const startTarget = ({ channel, accountId }: ReloadChannelTarget) =>
         accountId
-          ? manager.startChannel(channel, accountId, { preserveManualStop: true })
-          : manager.startChannel(channel);
+          ? manager.startChannel(channel, accountId, {
+              reason: "secrets-reload",
+              preserveManualStop: true,
+            })
+          : manager.startChannel(channel, undefined, { reason: "secrets-reload" });
       const stopTarget = ({ channel, accountId }: ReloadChannelTarget) =>
         accountId
           ? manager.stopChannel(channel, accountId, { manual: false })
           : manager.stopChannel(channel);
+      const assertGenerationOwned = () => {
+        if (!transaction?.isCurrent()) {
+          throw new Error("secrets.reload was superseded by a newer config write");
+        }
+      };
 
       try {
         for (;;) {
@@ -186,11 +141,8 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
             throw new Error("Secrets runtime snapshot is not active.");
           }
           const previousRevision = getActiveSecretsRuntimeSnapshotRevisionState();
-          // Credential refresh must not promote catalog defaults into authored transport policy.
           const previousRuntimeSourceConfig = getRuntimeConfigSourceSnapshot() ?? undefined;
-          const previousOwnership = captureSharedGatewaySessionGenerationOwnership(
-            params.sharedGatewaySessionGenerationState,
-          );
+          const previousOwnership = params.sharedGatewaySessionGenerationState.capture();
           const previousGeneration = previousOwnership.generation;
           const previousRequiredGeneration = params.sharedGatewaySessionGenerationState.required;
           const prepared = await params.activateRuntimeSecrets(previousSnapshot.sourceConfig, {
@@ -201,16 +153,14 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
             canPublishFailureAsDegraded: () =>
               getActiveSecretsRuntimeSnapshotRevisionState() === previousRevision,
           });
-          const plan = buildReloadPlan(diffConfigPaths(previousSnapshot.config, prepared.config));
+          const changedPaths = diffConfigPaths(previousSnapshot.config, prepared.config);
+          const plan = buildGatewayReloadPlan(changedPaths);
           const nextGeneration = params.resolveSharedGatewaySessionGenerationForConfig(
             prepared.config,
           );
-          // File diagnostics have channel-owned lifetimes; capture each CAS attempt
-          // immediately before publication so a superseded attempt cannot reuse owners.
           const credentialOwners = listActiveCredentialDegradedOwners();
           const claimGeneration = () => {
-            const generationOwnership = claimSharedGatewaySessionGenerationIfOwned(
-              params.sharedGatewaySessionGenerationState,
+            const generationOwnership = params.sharedGatewaySessionGenerationState.claim(
               previousOwnership,
               nextGeneration,
             );
@@ -238,54 +188,31 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
             };
           };
           const ownsPreviousGeneration = () =>
-            isSharedGatewaySessionGenerationOwnershipCurrent(
-              params.sharedGatewaySessionGenerationState,
-              previousOwnership,
-            );
-          const activateIfCurrent = params.activateRuntimeSecrets.activatePreparedSnapshotIfCurrent;
-          if (activateIfCurrent) {
-            const activated = await activateIfCurrent(
-              prepared,
-              previousRevision,
-              {
-                reason: "reload",
-                activate: true,
-                runtimeSourceConfig: previousRuntimeSourceConfig,
-              },
-              claimGeneration,
-              ownsPreviousGeneration,
-            );
-            if (!activated) {
-              continue;
-            }
-          } else {
-            const publishedSnapshotRevision = await activateSnapshotIfCurrent(
-              prepared,
-              previousRevision,
-              {
-                canActivate: ownsPreviousGeneration,
-                onActivated: claimGeneration,
-                runtimeSourceConfig: previousRuntimeSourceConfig,
-              },
-            );
-            if (publishedSnapshotRevision === null) {
-              continue;
-            }
+            params.sharedGatewaySessionGenerationState.owns(previousOwnership);
+          const activated = await params.activateRuntimeSecrets.activatePreparedSnapshotIfCurrent(
+            prepared,
+            previousRevision,
+            {
+              reason: "reload",
+              activate: true,
+              runtimeSourceConfig: previousRuntimeSourceConfig,
+            },
+            claimGeneration,
+            ownsPreviousGeneration,
+          );
+          if (!activated) {
+            continue;
           }
           if (!transaction) {
             throw new Error("Secrets runtime activation did not publish ownership.");
           }
-          if (!transaction.isCurrent()) {
-            throw new Error("secrets.reload was superseded by a newer config write");
-          }
+          assertGenerationOwned();
           break;
         }
 
         const { prepared, plan, credentialOwners, generationOwnership, isCurrent } = transaction;
         await transaction.modelPublication;
-        if (!isCurrent()) {
-          throw new Error("secrets.reload was superseded by a newer config write");
-        }
+        assertGenerationOwned();
         const targets: ReloadChannelTarget[] = [...plan.restartChannels].map((channel) => ({
           channel,
         }));
@@ -339,10 +266,7 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
         );
         if (restartTargets.length > 0) {
           const restartChannels = [...new Set(restartTargets.map(({ channel }) => channel))];
-          if (
-            isTruthyEnvValue(process.env.OPENCLAW_SKIP_CHANNELS) ||
-            isTruthyEnvValue(process.env.OPENCLAW_SKIP_PROVIDERS)
-          ) {
+          if (isChannelStartupSuppressedByEnvironment()) {
             throw new Error(
               `secrets.reload requires restarting channels: ${restartChannels.join(", ")}`,
             );
@@ -356,16 +280,10 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
           for (const target of restartTargets) {
             const { channel, accountId, credentialOwnerId, inspectOnly } = target;
             const label = accountId ? `${channel} account ${accountId}` : `${channel} channel`;
-            const assertGenerationOwned = () => {
-              if (!isCurrent()) {
-                throw new Error("secrets.reload was superseded by a newer config write");
-              }
-            };
             assertGenerationOwned();
             params.logChannels.info(
               `${inspectOnly ? "reinspecting" : "restarting"} ${label} after secrets reload`,
             );
-            // A rejecting hook may have already changed its exact account lifetime.
             const touched = { target, restarted: false };
             touchedTargets.push(touched);
             try {
@@ -401,10 +319,10 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
         }
         if (
           !isCurrent() ||
-          !finalizeOwnedSharedGatewaySessionGeneration(
-            params.sharedGatewaySessionGenerationState,
-            generationOwnership,
-          )
+          !params.sharedGatewaySessionGenerationState.finalize(generationOwnership, {
+            previous: transaction.previousSnapshot.config,
+            next: prepared.config,
+          })
         ) {
           throw new Error("secrets.reload was superseded by a newer config write");
         }
@@ -414,42 +332,42 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
           const failedTransaction = transaction;
           let restoration: SecretsReloadPublication | undefined;
           try {
-            await restoreSnapshotIfCurrent(
+            await params.activateRuntimeSecrets.restoreSnapshotIfCurrent(
               failedTransaction.previousSnapshot,
               failedTransaction.publishedSnapshotRevision,
               failedTransaction.prepared,
-              () => {
-                const generationRestored = replaceOwnedSharedGatewaySessionGenerationState(
-                  params.sharedGatewaySessionGenerationState,
-                  failedTransaction.generationOwnership,
-                  {
-                    current: failedTransaction.previousGeneration,
-                    required: failedTransaction.previousRequiredGeneration,
-                  },
-                );
-                if (generationRestored && failedTransaction.generationChanged) {
-                  disconnectStaleSharedGatewayAuthClients({
-                    state: params.sharedGatewaySessionGenerationState,
-                    clients: params.clients,
-                    expectedGeneration: failedTransaction.previousGeneration,
-                  });
-                }
-                // Restoration can preserve newer credential state; rebuild from what actually won,
-                // not the predecessor snapshot. A newer config publication still fences this tail.
-                restoration = capturePublication(
-                  captureSharedGatewaySessionGenerationOwnership(
-                    params.sharedGatewaySessionGenerationState,
-                  ),
-                );
+              {
+                onActivated: () => {
+                  const generationRestored = params.sharedGatewaySessionGenerationState.replace(
+                    failedTransaction.generationOwnership,
+                    {
+                      current: failedTransaction.previousGeneration,
+                      required: failedTransaction.previousRequiredGeneration,
+                    },
+                  );
+                  if (generationRestored && failedTransaction.generationChanged) {
+                    disconnectStaleSharedGatewayAuthClients({
+                      state: params.sharedGatewaySessionGenerationState,
+                      clients: params.clients,
+                      expectedGeneration: failedTransaction.previousGeneration,
+                      transition: {
+                        previous: failedTransaction.prepared.config,
+                        next: failedTransaction.previousSnapshot.config,
+                      },
+                    });
+                  }
+                  restoration = capturePublication(
+                    params.sharedGatewaySessionGenerationState.capture(),
+                  );
+                },
+                runtimeSourceConfig: failedTransaction.previousRuntimeSourceConfig,
               },
-              failedTransaction.previousRuntimeSourceConfig,
             );
             await restoration?.modelPublication;
           } catch {
             params.logChannels.info("failed to restore model runtime after secrets reload");
           }
         }
-        // Generation fences snapshot rollback, never exact-account liveness recovery.
         for (const { target, restarted } of touchedTargets) {
           const { channel, accountId, inspectOnly } = target;
           const label = accountId ? `${channel} account ${accountId}` : `${channel} channel`;

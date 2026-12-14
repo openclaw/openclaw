@@ -1,5 +1,3 @@
-// Agent-facing runtime facade for memory host packages.
-// Keep exports here limited to config/state helpers that memory plugins may reuse.
 export {
   resolveAgentContextLimits,
   resolveAgentDir,
@@ -23,4 +21,3 @@ export {
   type ResolvedMemorySearchSyncConfig,
 } from "../../../../src/agents/memory-search.js";
 export { parseAgentSessionKey } from "../../../../src/routing/session-key.js";
-export { getAgentWorkspaceAccess } from "../../../../src/agents/workspace-access.js";

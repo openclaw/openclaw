@@ -1,11 +1,11 @@
-// Gateway plugin runtime adapter.
-// Loads plugin registries and builds fallback request context for non-WS paths.
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { allowsProcessHomeSessionScan } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveBundledCodeReloadPluginIds } from "../plugins/bundled-plugin-dev-reload.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "../plugins/installed-plugin-index-install-records.js";
 import type {
@@ -13,11 +13,13 @@ import type {
   PluginLoadOptions,
   PluginRuntimeRecovery,
 } from "../plugins/loader-types.js";
-import { loadOpenClawPlugins } from "../plugins/loader.js";
+import { loadOpenClawPluginsAsync } from "../plugins/loader.js";
 import { loadPluginLookUpTable, type PluginLookUpTable } from "../plugins/plugin-lookup-table.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginModuleLoaderStats } from "../plugins/plugin-module-loader-cache.js";
+import type { ProviderAuthContext } from "../plugins/provider-authentication.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { capturePluginLifecycleAuthority } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistryParams } from "../plugins/registry-types.js";
 import {
   bindGatewayContextResolver,
@@ -27,37 +29,53 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import {
   buildPluginRuntimeLoadOptions,
-  createPluginRuntimeLoaderLogger,
+  pluginRuntimeLoaderLogger,
   setPluginRuntimeLoadContext,
   type PluginRuntimeLoadContext,
 } from "../plugins/runtime/load-context.js";
+import { subscribeRuntimeSessionChanges } from "../plugins/runtime/session-changes.js";
 import type {
   CreatePluginRuntimeOptions,
   PluginRuntime,
   RuntimeGatewayRequestOptions,
 } from "../plugins/runtime/types.js";
-import type { PluginOrigin } from "../plugins/types.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { captureEnvironmentKey } from "../shared/environment-key.js";
+import { bindInProcessSessionDeliveryGeneration } from "./in-process-session-delivery.js";
 import { authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
-import { normalizeOperatorScopeList, type OperatorScope } from "./operator-scopes.js";
+import { APPROVALS_SCOPE, normalizeOperatorScopeList } from "./operator-scopes.js";
 import type { GatewayNodeInvokeStream } from "./server-methods/shared-types.js";
 import type { GatewayContextResolver, GatewayRequestHandler } from "./server-methods/types.js";
+import {
+  appendTrustedPluginAgentMessage,
+  notifyPluginPage,
+} from "./server-plugin-agent-message.js";
+import { resolveTrustedPluginGitHubAccount } from "./server-plugin-github-account.js";
 import {
   dispatchGatewayMethodInProcess,
   dispatchGatewayMethodInProcessRaw,
   getInProcessGatewayRequestContext,
 } from "./server-plugin-in-process-dispatch.js";
 import {
+  readTrustedPluginSessionFacts,
+  withTrustedPluginSessionFacts,
+} from "./server-plugin-session-facts.js";
+import {
   canTrustedOfficialPluginRequestScopes,
   createGatewaySubagentRuntime,
   resolvePluginSubagentOverridePolicies,
   type PluginSubagentOverridePolicies,
 } from "./server-plugin-subagent-runtime.js";
+import { withTrustedPluginUserProfileIdentity } from "./server-plugin-user-profile.js";
 import {
-  createGatewayHooksRuntime,
   hasInProcessGatewayContext,
   openGatewayNodeDuplex,
   projectGatewayRuntimeNodes,
 } from "./server-plugins-node-runtime.js";
+import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
+import { withReadySessionRows } from "./session-row-prepared-read.js";
+import { requireSessionRowProjection } from "./session-row-projection-access.js";
 
 export {
   dispatchGatewayMethodInProcess,
@@ -67,19 +85,15 @@ export {
 export type { GatewayMethodDispatchResponse } from "./server-plugin-in-process-dispatch.js";
 export { runWithOperatorToolGatewayCleanupContext } from "./server-plugin-in-process-dispatch.js";
 export { hasInProcessGatewayContext } from "./server-plugins-node-runtime.js";
+export {
+  appendTrustedPluginAgentMessage,
+  notifyPluginPage,
+  readTrustedPluginSessionFacts,
+  withTrustedPluginSessionFacts,
+  withTrustedPluginUserProfileIdentity,
+  resolveTrustedPluginGitHubAccount,
+};
 export { createGatewaySubagentRuntime } from "./server-plugin-subagent-runtime.js";
-
-// ── Internal gateway dispatch for plugin runtime ────────────────────
-
-function resolveRuntimeNodeInvokeSyntheticScopes(params: {
-  pluginId?: string;
-  pluginOrigin?: PluginOrigin;
-  pluginTrustedOfficialInstall?: boolean;
-  requestedScopes?: OperatorScope[];
-}): OperatorScope[] | undefined {
-  // Requested scopes may replace caller scopes, so only bundled or trusted official plugins qualify.
-  return canTrustedOfficialPluginRequestScopes(params) ? params.requestedScopes : undefined;
-}
 
 export async function dispatchTrustedPluginGatewayMethod<T>(
   method: string,
@@ -89,22 +103,133 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
 ): Promise<T> {
   const scope = getPluginRuntimeGatewayRequestScope();
   const pluginId = scope?.pluginId?.trim();
-  if (!canTrustedOfficialPluginRequestScopes(scope ?? {})) {
+  if (!scope || !pluginId || !canTrustedOfficialPluginRequestScopes(scope)) {
     throw new Error(
       `Gateway requests are only available to bundled or trusted official plugins. ${
         pluginId ? `Plugin "${pluginId}" is neither.` : "This call carries no plugin identity."
       } See https://docs.openclaw.ai/plugins/sdk-runtime#api-runtime-gateway`,
     );
   }
+  if (
+    options?.completionOwner !== undefined &&
+    (options.completionOwner !== "caller" ||
+      method !== "tools.invoke" ||
+      params.name !== "sessions_send")
+  ) {
+    throw new Error('completionOwner must be "caller" on a tools.invoke sessions_send request');
+  }
   const syntheticScopes = normalizeOperatorScopeList(options?.scopes);
-  return await dispatchGatewayMethodInProcess<T>(method, params, {
+  let requestParams = params;
+  const expectedSession = options?.sessionDeliveryGeneration;
+  if (expectedSession) {
+    if (method !== "send") {
+      throw new Error("Session delivery generation is only valid for Gateway send requests");
+    }
+    const context = getInProcessGatewayRequestContext(resolveGatewayContext);
+    if (!context) {
+      throw new Error("Session delivery generation requires an active Gateway");
+    }
+    const projection = requireSessionRowProjection(context);
+    const generation = await withReadySessionRows(
+      projection,
+      (cfg) => {
+        const requested = resolveRequestedSessionAgentId(cfg, expectedSession.sessionKey);
+        return requested.ok
+          ? [{ key: expectedSession.sessionKey, agentId: requested.agentId }]
+          : [];
+      },
+      (read) => {
+        const requested = resolveRequestedSessionAgentId(
+          read.state.cfg,
+          expectedSession.sessionKey,
+        );
+        const record = requested.ok
+          ? read.describe({ key: expectedSession.sessionKey, agentId: requested.agentId })
+          : undefined;
+        if (
+          !record?.entry.sessionId ||
+          record.entry.sessionId !== expectedSession.sessionId ||
+          (record.entry.lifecycleRevision ?? undefined) !== expectedSession.lifecycleRevision
+        ) {
+          throw new Error("Requester session changed during delivery");
+        }
+        return chatRef({
+          agentId: record.agentId,
+          storePath: record.storeTarget.storePath,
+          sessionKey: record.key,
+        });
+      },
+    );
+    requestParams = bindInProcessSessionDeliveryGeneration(params, generation);
+  }
+  return await dispatchGatewayMethodInProcess<T>(method, requestParams, {
     forceSyntheticClient: true,
     pluginRuntimeOwnerId: pluginId,
+    sessionSendCompletionOwner:
+      options?.completionOwner === "caller"
+        ? {
+            pluginId,
+            requesterSessionKey: params.sessionKey,
+            childSessionKey: asOptionalRecord(params.args)?.sessionKey,
+          }
+        : undefined,
+    ...(method === "plugin.approval.request" && syntheticScopes?.includes(APPROVALS_SCOPE)
+      ? { allowHostPluginApprovalRequest: true }
+      : {}),
     resolveGatewayContext,
     ...(!scope?.client ? { operatorRoleActor: { kind: "system" as const } } : {}),
     ...(syntheticScopes ? { syntheticScopes } : {}),
     ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options?.signal
+      ? {
+          signal: AbortSignal.any(
+            [options.signal, scope?.signal, getAsyncWorkSignal()].filter(
+              (signal): signal is AbortSignal => signal !== undefined,
+            ),
+          ),
+        }
+      : {}),
   });
+}
+
+export async function openPluginPanelForRequester(
+  params: Parameters<PluginRuntime["gateway"]["openPluginPanel"]>[0],
+  resolveGatewayContext?: GatewayContextResolver,
+): Promise<{ ok: true }> {
+  const scope = getPluginRuntimeGatewayRequestScope();
+  const registry = scope?.pluginRegistry;
+  const record = registry?.plugins.find((candidate) => candidate.id === scope?.pluginId);
+  if (!registry || !record) {
+    throw new Error("Opening a plugin panel requires a current plugin runtime.");
+  }
+  const live = capturePluginLifecycleAuthority(registry, record, { admittedRuntime: true });
+  const assertCurrent = () => {
+    scope?.signal?.throwIfAborted();
+    if (!live?.()) {
+      throw new Error("Opening a plugin panel requires a current plugin runtime.");
+    }
+  };
+  assertCurrent();
+  return await dispatchGatewayMethodInProcess<{ ok: true }>(
+    "ui.command",
+    {
+      sessionKey: params.sessionKey,
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+      command: {
+        kind: "panel",
+        panel: "plugin",
+        pluginId: record.id,
+        panelId: params.panelId,
+        open: true,
+      },
+    },
+    {
+      pluginRuntimeOwnerId: record.id,
+      resolveGatewayContext,
+      syntheticScopeMode: "minimum",
+      sessionMutationCommitGuard: assertCurrent,
+    },
+  );
 }
 
 type GatewayRuntimeNodes = Awaited<ReturnType<PluginRuntime["nodes"]["list"]>>["nodes"];
@@ -120,12 +245,10 @@ export function createGatewayNodesRuntime(
   ) => {
     const scope = getPluginRuntimeGatewayRequestScope();
     const pluginId = scope?.pluginId?.trim() || undefined;
-    const requestedScopes = resolveRuntimeNodeInvokeSyntheticScopes({
-      pluginId,
-      pluginOrigin: scope?.pluginOrigin,
-      pluginTrustedOfficialInstall: scope?.pluginTrustedOfficialInstall,
-      requestedScopes: normalizeOperatorScopeList(params.scopes),
-    });
+    const normalizedScopes = normalizeOperatorScopeList(params.scopes);
+    const requestedScopes = canTrustedOfficialPluginRequestScopes({ ...scope, pluginId })
+      ? normalizedScopes
+      : undefined;
     const callerScopes =
       stream && scope?.client
         ? (normalizeOperatorScopeList(scope.client.connect.scopes) ?? [])
@@ -139,7 +262,6 @@ export function createGatewayNodesRuntime(
     ) {
       throw new Error("Requested node scopes exceed the authenticated Gateway caller's authority.");
     }
-    // Forced synthetic stream clients must retain their authenticated caller's exact scopes.
     const syntheticScopes = requestedScopes ?? callerScopes;
     return dispatchGatewayMethodInProcess<unknown>(
       "node.invoke",
@@ -190,6 +312,18 @@ export function createGatewayNodesRuntime(
   };
 }
 
+export function createProviderAuthNodes(): ProviderAuthContext["nodes"] {
+  if (!hasInProcessGatewayContext()) {
+    return undefined;
+  }
+  const nodes = createGatewayNodesRuntime();
+  return {
+    list: nodes.list,
+    invoke: ({ nodeId, command, params, timeoutMs, idempotencyKey, signal }) =>
+      nodes.invoke({ nodeId, command, params, timeoutMs, idempotencyKey, signal }),
+  };
+}
+
 function createGatewayPluginRuntimeBindings(
   resolveGatewayContext: GatewayContextResolver | undefined,
   overridePolicies: PluginSubagentOverridePolicies,
@@ -232,27 +366,48 @@ function createGatewayPluginRuntimeBindings(
         isAvailable: async () => hasInProcessGatewayContext(resolveBoundGatewayContext),
         request: (method, params, options) =>
           dispatchTrustedPluginGatewayMethod(method, params, options, resolveBoundGatewayContext),
+        openPluginPanel: (params) =>
+          openPluginPanelForRequester(params, resolveBoundGatewayContext),
+        readSessionFacts: (params) =>
+          readTrustedPluginSessionFacts(params, resolveBoundGatewayContext),
+        withSessionFacts: (select, run) =>
+          withTrustedPluginSessionFacts(select, run, resolveBoundGatewayContext),
+        notifyPage: (params) => notifyPluginPage(params, resolveBoundGatewayContext),
+        appendAgentMessage: (params) =>
+          appendTrustedPluginAgentMessage(params, resolveBoundGatewayContext),
+        subscribeSessionChanges: subscribeRuntimeSessionChanges,
+        withUserProfileIdentity: (params, run) =>
+          withTrustedPluginUserProfileIdentity(params, run, resolveBoundGatewayContext),
+        resolveGitHubAccount: (params) =>
+          resolveTrustedPluginGitHubAccount(
+            {
+              ...params,
+              signal: params.signal ? AbortSignal.any([params.signal, signal]) : signal,
+            },
+            resolveBoundGatewayContext,
+          ),
       },
-      hooks: createGatewayHooksRuntime(resolveBoundGatewayContext),
+      hooks: {
+        dispatchHookAgentTurn: async (params) => {
+          const pluginId = getPluginRuntimeGatewayRequestScope()?.pluginId;
+          const gatewayContext = resolveBoundGatewayContext?.();
+          if (!pluginId || !gatewayContext?.dispatchHookAgentTurn) {
+            throw new Error("Plugin hook runtime requires an active Gateway and plugin identity.");
+          }
+          return await gatewayContext.dispatchHookAgentTurn(pluginId, params);
+        },
+      },
       nodes: createGatewayNodesRuntime(resolveBoundGatewayContext, signal),
       subagent: createGatewaySubagentRuntime(resolveBoundGatewayContext, overridePolicies, signal),
     },
   };
 }
 
-// ── Plugin loading ──────────────────────────────────────────────────
-
-export function loadGatewayPlugins(params: {
+export async function loadGatewayPlugins(params: {
   cfg: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
   autoEnabledReasons: Readonly<Record<string, string[]>>;
   workspaceDir?: string;
-  log: {
-    info: (msg: string) => void;
-    warn: (msg: string) => void;
-    error: (msg: string) => void;
-    debug: (msg: string) => void;
-  };
   coreGatewayHandlers?: Record<string, GatewayRequestHandler>;
   coreGatewayMethodNames?: readonly string[];
   hostServices?: PluginRegistryParams["hostServices"];
@@ -270,8 +425,11 @@ export function loadGatewayPlugins(params: {
   loadIntent: "startup" | "replacement";
   previousRegistry?: import("../plugins/registry-types.js").PluginRegistry;
   replacePluginIds?: ReadonlySet<string>;
-  expectedSourceDigests?: Readonly<Record<string, string>>;
-  /** Metadata-only replacement preflight; never executes plugin registration. */
+  pluginLifecycle?: {
+    reason: string;
+    pluginIds: readonly string[];
+    expectedSourceDigests?: Readonly<Record<string, string>>;
+  };
   loadModules?: boolean;
   moduleRecoveries?: ReadonlyMap<string, PluginRuntimeRecovery>;
   prepareRegistrationFailureCleanup?: PluginLoadOptions["prepareRegistrationFailureCleanup"];
@@ -301,7 +459,7 @@ export function loadGatewayPlugins(params: {
     });
   const loaderMetadata = metadataSnapshot ?? params.pluginLookUpTable;
   const logger = {
-    ...createPluginRuntimeLoaderLogger(),
+    ...pluginRuntimeLoaderLogger,
     ...(params.suppressPluginInfoLogs ? { info: () => undefined } : {}),
   };
   const loadContext: PluginRuntimeLoadContext = {
@@ -311,9 +469,10 @@ export function loadGatewayPlugins(params: {
     autoEnabledReasons: params.autoEnabledReasons,
     workspaceDir: params.workspaceDir,
     env: params.env ?? process.env,
+    environmentKey: captureEnvironmentKey(params.env),
     logger,
     preferBuiltPluginArtifacts: true,
-    expectedSourceDigests: params.expectedSourceDigests,
+    expectedSourceDigests: params.pluginLifecycle?.expectedSourceDigests,
     metadataSnapshot,
     ...(loaderMetadata
       ? {
@@ -330,10 +489,10 @@ export function loadGatewayPlugins(params: {
         resolvePluginSubagentOverridePolicies(resolvedConfig),
       )
     : undefined;
-  let pluginRegistry: ReturnType<typeof loadOpenClawPlugins>;
+  let pluginRegistry: Awaited<ReturnType<typeof loadOpenClawPluginsAsync>>;
   try {
     pluginRegistry = gatewayRuntimeBindings
-      ? loadOpenClawPlugins({
+      ? await loadOpenClawPluginsAsync({
           ...buildPluginRuntimeLoadOptions(loadContext),
           activate: false,
           runtimeSideEffects: true,
@@ -341,10 +500,10 @@ export function loadGatewayPlugins(params: {
           throwOnLoadError: params.loadIntent === "replacement",
           previousRegistry: params.previousRegistry,
           replacePluginIds: params.replacePluginIds ? [...params.replacePluginIds] : undefined,
+          bundledCodeReloadPluginIds: resolveBundledCodeReloadPluginIds(params.pluginLifecycle),
           loadModules: params.loadModules,
           moduleRecoveries: params.moduleRecoveries,
           prepareRegistrationFailureCleanup: params.prepareRegistrationFailureCleanup,
-          // Startup registration stays scoped; later capability loads use the complete bound generation.
           manifestRegistry:
             params.pluginLookUpTable?.manifestRegistry ?? loadContext.manifestRegistry,
           allowProcessHomeSessionCatalogs,

@@ -1,16 +1,13 @@
 import { spawn, type ChildProcess, type SpawnOptions, type StdioOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
+import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { createWindowsJobBindings } from "../../src/process/supervisor/service-child-windows-job-native.ts";
+import { isSupported, WindowsJob } from "@openclaw/proc-safe/windows-job";
 import { createDeferredCore, type Deferred } from "../../src/shared/deferred.ts";
 import { resolveManagedWindowsJobEntrypointUrl } from "./managed-windows-job-entrypoint.mts";
 
-export type WindowsJobSetupFailureReason =
-  | "job-create-failed"
-  | "job-configuration-failed"
-  | "job-admission-failed";
+export type WindowsJobSetupFailureReason = "job-create-failed" | "job-admission-failed";
 
 export class WindowsJobSetupError extends Error {
   readonly reason: WindowsJobSetupFailureReason;
@@ -38,6 +35,7 @@ export type ManagedWindowsJob = {
   close: () => void;
   readonly admission: Promise<void>;
   readonly ready: Promise<void>;
+  readonly notStarted: boolean;
   readonly commandPid: number | undefined;
   isControlMessage: (message: unknown) => boolean;
   certify: () => Promise<WindowsJobExtinction>;
@@ -50,19 +48,15 @@ export type WindowsJobLaunch = {
   stdio: Array<number | "ignore" | "ipc">;
 };
 
-let native: ReturnType<typeof createWindowsJobBindings> | undefined;
-function bindings() {
-  if (!native) {
-    const require = createRequire(import.meta.url);
-    const koffi: typeof import("koffi").default = require("koffi");
-    const candidate = createWindowsJobBindings(koffi);
-    candidate.assertLayouts();
-    native = candidate;
-  }
-  return native;
-}
+export type WindowsJobControlMessage = { job: string | undefined } & (
+  | { type: "ready" }
+  | { type: "spawned"; pid: number | undefined }
+  | ({ type: "error" | "job-error"; error: string } & Pick<
+      NodeJS.ErrnoException,
+      "code" | "errno" | "syscall" | "path"
+    >)
+);
 
-/** One retained kernel Job owns the launcher and every command descendant. */
 export function spawnWindowsJobChild(
   command: string,
   args: string[],
@@ -76,11 +70,7 @@ export function spawnWindowsJobChild(
   if (!existsSync(launcher)) {
     return undefined;
   }
-  let api: ReturnType<typeof bindings>;
-  try {
-    api = bindings();
-  } catch {
-    // Portable archives and installations without the native module still spawn normally.
+  if (!isSupported()) {
     return undefined;
   }
   const configuredStdio = options.stdio;
@@ -91,9 +81,9 @@ export function spawnWindowsJobChild(
     stdio.push("pipe");
   }
   const name = `Local\\OpenClawTooling-${randomUUID()}`;
-  let handle: ReturnType<typeof api.requireHandle>;
+  let nativeJob: WindowsJob;
   try {
-    handle = api.requireHandle(api.CreateJobObjectW(null, name), "CreateJobObjectW(tooling)");
+    nativeJob = WindowsJob.create({ name });
   } catch (error) {
     throw new WindowsJobSetupError("job-create-failed", error);
   }
@@ -103,6 +93,7 @@ export function spawnWindowsJobChild(
   void ready.promise.catch(() => {});
   let child: ChildProcess | undefined;
   let admitted = false;
+  let spawnRefused = false;
   let exited = false;
   let stopped = false;
   let closed = false;
@@ -114,6 +105,9 @@ export function spawnWindowsJobChild(
   const job: ManagedWindowsJob = {
     admission: admission.promise,
     ready: ready.promise,
+    get notStarted() {
+      return !admitted || spawnRefused;
+    },
     get commandPid() {
       return commandPid;
     },
@@ -126,7 +120,7 @@ export function spawnWindowsJobChild(
       if (closed) {
         throw new Error("Windows command Job is closed");
       }
-      return api.readJobProcessIds(handle);
+      return nativeJob.processIds();
     },
     stop: () => {
       stopped = true;
@@ -135,10 +129,7 @@ export function spawnWindowsJobChild(
         if (closed) {
           return;
         }
-        if (!api.TerminateJobObject(handle, 1)) {
-          throw api.lastError("TerminateJobObject(tooling)");
-        }
-        // The helper may still be starting outside the Job, but has not received user code.
+        nativeJob.terminate(1);
         if (!admitted) {
           child?.kill("SIGKILL");
         }
@@ -149,9 +140,7 @@ export function spawnWindowsJobChild(
     close: () => {
       stopped = true;
       if (!closed) {
-        if (!api.CloseHandle(handle)) {
-          throw api.lastError("CloseHandle(tooling Job)");
-        }
+        nativeJob.close();
         closed = true;
       }
     },
@@ -170,12 +159,10 @@ export function spawnWindowsJobChild(
     clearTimeout(observationTimer);
     let outcome: WindowsJobExtinction;
     try {
-      // An empty Job before launcher admission is not proof of completed ownership.
       if (!exited || job.inspect().length !== 0) {
         if (stopDeadline !== undefined && performance.now() >= stopDeadline) {
           throw new Error("Windows Job descendant extinction deadline expired");
         }
-        // Exit/close wake the observer immediately; only surviving members or cancellation poll.
         if (exited || stopDeadline !== undefined) {
           observationTimer = setTimeout(observeExtinction, 25);
         }
@@ -186,9 +173,7 @@ export function spawnWindowsJobChild(
     } catch (error) {
       try {
         job.close();
-      } catch {
-        // Preserve the observation failure; never certify a failed native close.
-      }
+      } catch {}
       outcome = {
         status: "uncertain",
         reason: "job-observation-failed",
@@ -199,15 +184,7 @@ export function spawnWindowsJobChild(
     certification.resolve(outcome);
   }
   try {
-    try {
-      if (!api.SetExtendedLimits(handle, 9, api.extendedLimits, api.extendedLimitsSize)) {
-        throw api.lastError("SetInformationJobObject(tooling)");
-      }
-    } catch (error) {
-      throw new WindowsJobSetupError("job-configuration-failed", error);
-    }
     const { stdio: _stdio, signal: _signal, ...commandOptions } = options;
-    // Match spawn's synchronous input snapshot across the asynchronous Job admission.
     const commandEnv = { ...(options.env ?? process.env) };
     const launch: WindowsJobLaunch = {
       command,
@@ -219,12 +196,17 @@ export function spawnWindowsJobChild(
       },
       stdio: stdio.map((entry, fd) => (entry === "ipc" || entry === "ignore" ? entry : fd)),
     };
+    const inputFd = stdio[0] === "pipe" ? stdio.length : undefined;
+    if (inputFd !== undefined) {
+      stdio[0] = "ignore";
+      stdio.push("pipe");
+      launch.stdio[0] = inputFd;
+    }
     if (!stdio.includes("ipc")) {
       stdio.push("ipc");
     }
     const launched = spawn(process.execPath, [fileURLToPath(launcher), name], {
       cwd: launch.options.cwd,
-      // Windows environment keys are case-insensitive. Preloads belong inside the Job.
       env: Object.fromEntries(
         Object.entries(commandEnv).filter(([key]) => key.toUpperCase() !== "NODE_OPTIONS"),
       ),
@@ -232,15 +214,22 @@ export function spawnWindowsJobChild(
       windowsHide: options.windowsHide,
       signal: options.signal,
     });
+    if (inputFd !== undefined) {
+      const input = launched.stdio[inputFd];
+      if (input instanceof Writable) {
+        launched.stdin = input;
+        launched.stdio[0] = input;
+        launched.stdio[inputFd] = null;
+        input.once("finish", () => input.destroy());
+      }
+    }
     child = launched;
     const fail = (error: Error) => {
       admission.reject(error);
       ready.reject(error);
       try {
         job.stop();
-      } catch {
-        // Certification retains the deadline and reports native cleanup failure as uncertainty.
-      }
+      } catch {}
     };
     launched.on("error", fail);
     launched.once("exit", () => {
@@ -257,12 +246,10 @@ export function spawnWindowsJobChild(
       admission.reject(new WindowsJobSetupError("job-admission-failed", error));
       ready.reject(error);
     });
-    launched.on("message", (message: unknown) => {
-      if (!job.isControlMessage(message)) {
+    launched.on("message", (control: WindowsJobControlMessage) => {
+      if (!job.isControlMessage(control)) {
         return;
       }
-      // SAFETY: only our launcher writes control messages carrying this private Job token.
-      const control = message as { type: string; pid: number; error: string; code?: string };
       if (control.type === "ready" && !admitted && !stopped) {
         try {
           admission.resolve();
@@ -291,16 +278,24 @@ export function spawnWindowsJobChild(
           new WindowsJobSetupError("job-admission-failed", new Error(control.error)),
         );
       } else if (control.type === "error") {
-        launched.emit("error", Object.assign(new Error(control.error), { code: control.code }));
+        spawnRefused =
+          control.syscall === "spawn" || control.syscall?.startsWith("spawn ") === true;
+        launched.emit(
+          "error",
+          Object.assign(new Error(control.error), {
+            code: control.code,
+            errno: control.errno,
+            syscall: control.syscall,
+            path: control.path,
+          }),
+        );
       }
     });
     return { child: launched, job };
   } catch (error) {
     try {
       job.close();
-    } catch {
-      // Preserve the setup failure so optional containment cannot block the command.
-    }
+    } catch {}
     throw error;
   }
 }

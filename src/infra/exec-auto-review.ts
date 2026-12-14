@@ -1,19 +1,11 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { BoardWidgetDeclared } from "../../packages/gateway-protocol/src/schema/board.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatErrorMessage } from "./errors.js";
 
-/** Risk level returned by exec auto-reviewers for approval routing decisions. */
 type ExecAutoReviewRisk = "unknown" | "low" | "medium" | "high";
 
-/**
- * Auto-review outcome: `allow-once` with low/medium risk permits one execution;
- * `ask` requests human approval. Plugin consumers must handle `deny` explicitly:
- * do not run, return the rationale and rejection guidance to the agent, and never
- * escalate that denial to human approval. The configured exec reviewer maps
- * provider failures, timeouts, and invalid responses to `ask`; detected
- * reviewer-directed prompt injection maps to `deny` with high risk.
- */
 export type ExecAutoReviewDecision =
   | {
       decision: "allow-once";
@@ -34,7 +26,6 @@ export type ExecAutoReviewDecision =
       userAuthorization?: ExecAutoReviewRisk;
     };
 
-/** Execution host whose command policy context is being reviewed. */
 export type ExecAutoReviewHost = "gateway" | "node" | "codex-app-server";
 
 export type ExecAutoReviewTranscriptEntry = {
@@ -52,14 +43,15 @@ export type ExecAutoReviewTranscript = {
   truncated: boolean;
 };
 
-/** Command and policy facts supplied to an exec auto-reviewer. */
 export type ExecAutoReviewInput = {
   transcript?: ExecAutoReviewTranscript;
   command: string;
+  executionCommand?: string;
   argv?: readonly string[];
   resolvedPath?: string | null;
   cwd?: string | null;
   envKeys?: readonly string[];
+  hostAddedEnvKeys?: readonly string[];
   host: ExecAutoReviewHost;
   reason:
     | "approval-required"
@@ -82,15 +74,13 @@ export type ExecAutoReviewInput = {
   };
 };
 
-/** Capability request supplied to the same configured model-backed reviewer. */
 export type BoardWidgetAutoReviewInput = {
   kind: "board-widget";
   name: string;
-  declared: { netOrigins?: string[]; tools?: string[] };
+  declared: BoardWidgetDeclared;
   agent?: { id?: string | null; sessionKey?: string | null };
 };
 
-/** Reviewer function used by gateway/node exec paths before human approval fallback. */
 export type ExecAutoReviewer = (
   input: ExecAutoReviewInput,
 ) => Promise<ExecAutoReviewDecision> | ExecAutoReviewDecision;
@@ -108,9 +98,8 @@ export function formatExecAutoReviewAssessment(decision: ExecAutoReviewDecision)
   return `risk=${decision.risk}${decision.userAuthorization ? `, authorization=${decision.userAuthorization}` : ""}`;
 }
 
-/** Keeps reviewer and provider explanations safe for human-facing approval text. */
 export function normalizeExecAutoReviewRationale(value: unknown, fallback: string): string {
-  const text = normalizeOptionalString(typeof value === "string" ? value : undefined);
+  const text = normalizeOptionalString(value);
   const sanitized = sanitizeTerminalText(text ?? fallback)
     .replace(/[\p{Cf}\u2028\u2029]/gu, "")
     .replace(/\s+/gu, " ")
@@ -118,7 +107,6 @@ export function normalizeExecAutoReviewRationale(value: unknown, fallback: strin
   return truncateUtf16Safe(sanitized || fallback, 500);
 }
 
-/** Turns reviewer and provider failures into a bounded, redacted human-review decision. */
 export function buildExecAutoReviewFailureDecision(
   prefix: string,
   error: unknown,
@@ -130,7 +118,6 @@ export function buildExecAutoReviewFailureDecision(
   };
 }
 
-/** Reviewer failures become ask decisions; each approval owner applies its own policy. */
 export async function resolveExecAutoReviewDecision<TInput>(
   reviewer: (input: TInput) => Promise<ExecAutoReviewDecision> | ExecAutoReviewDecision,
   input: TInput,
@@ -142,11 +129,6 @@ export async function resolveExecAutoReviewDecision<TInput>(
   }
 }
 
-/**
- * Conservative fallback used when no model-backed reviewer is available.
- * Auto mode must never become a static allowlist; without a reviewer, defer to
- * the normal human approval route.
- */
 export const defaultExecAutoReviewer: ExecAutoReviewer = (input) => {
   return {
     decision: "ask",

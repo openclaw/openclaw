@@ -10,13 +10,14 @@ import type {
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import type { PluginInstallBatchReload } from "../plugins/install-runtime-batch.js";
-import { sleep } from "../utils/sleep.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { waitForPluginMutationAdmission } from "../shared/plugin-lifecycle-admission.js";
+import { registerSignalExitGate } from "./signal-exit-barrier.js";
 
-/** Capture the local client before a Claw batch takes any package or plugin lease. */
 export async function resolvePluginBatchReload(): Promise<PluginInstallBatchReload | undefined> {
   const gateway = await resolvePluginLifecycleGateway();
   return gateway
-    ? async (plugins) => {
+    ? async (plugins, options) => {
         const result = await gateway<PluginsReloadResult>("plugins.reload", {
           plugins,
         });
@@ -25,9 +26,12 @@ export async function resolvePluginBatchReload(): Promise<PluginInstallBatchRelo
             "Gateway did not confirm the plugin batch runtime generation. Inspect plugin status before retrying.",
           );
         }
-        return result.warnings?.length
-          ? { ...result.runtime, warnings: result.warnings }
-          : result.runtime;
+        options?.commitGuard?.();
+        return {
+          ...result.runtime,
+          ...(result.restartRequired ? { restartRequired: true } : {}),
+          ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+        };
       }
     : undefined;
 }
@@ -38,45 +42,38 @@ export type PluginLifecycleGateway = <T>(
   onCapabilityConsent?: PluginCapabilityConsentHandler,
 ) => Promise<T>;
 
-/** Select the local runtime owner before acquiring a lease the Gateway also needs. */
 export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGateway | null> {
   const owner = await readActiveGatewayLockIdentity({ requireInspection: true });
   if (!owner) {
     return null;
   }
-  const { callGateway, isGatewayClientRequestError } = await import("../gateway/call.js");
+  const { callGateway } = await import("../gateway/call.js");
   const request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
-    const deadline = Date.now() + 600_000;
-    for (;;) {
-      try {
-        return await callGateway<T>({
-          method,
-          params,
-          localPortOverride: owner.port,
-          ignoreEnvUrlOverride: true,
-          requiredMethods: [...new Set([method, "plugins.reload"])],
-          timeoutMs: Math.max(1, deadline - Date.now()),
-          scopes: ["operator.admin"],
-          clientName: GATEWAY_CLIENT_NAMES.CLI,
-          mode: GATEWAY_CLIENT_MODES.CLI,
-        });
-      } catch (error) {
-        // Lifecycle admission rejects before writes so a config reload can drain
-        // the request. Honor that response outside the Gateway's admission scope.
-        if (
-          !isGatewayClientRequestError(error) ||
-          error.gatewayCode !== "UNAVAILABLE" ||
-          !error.retryable ||
-          error.retryAfterMs === undefined ||
-          error.retryAfterMs >= deadline - Date.now()
-        ) {
-          throw error;
-        }
-        await sleep(error.retryAfterMs);
-        if (Date.now() >= deadline) {
-          throw error;
-        }
-      }
+    const waitForDrain = method === "plugins.reload" && params.waitForDrain === true;
+    const controller = new AbortController();
+    const finished = createDeferredCore();
+    const releaseExitGate = registerSignalExitGate(finished.promise, () => controller.abort());
+    try {
+      return await waitForPluginMutationAdmission(
+        600_000,
+        (remaining) =>
+          callGateway<T>({
+            method,
+            params,
+            localPortOverride: owner.port,
+            ignoreEnvUrlOverride: true,
+            requiredMethods: [...new Set([method, "plugins.reload"])],
+            timeoutMs: waitForDrain ? null : remaining,
+            signal: controller.signal,
+            scopes: ["operator.admin"],
+            clientName: GATEWAY_CLIENT_NAMES.CLI,
+            mode: GATEWAY_CLIENT_MODES.CLI,
+          }),
+        controller.signal,
+      );
+    } finally {
+      finished.resolve();
+      releaseExitGate();
     }
   };
   return async <T>(
@@ -99,8 +96,14 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
         const { plugin, ...inspection } = await request<PluginsInspectResult>("plugins.inspect", {
           pluginId: consent.pluginId,
         });
+        if (!inspection.reviewToken) {
+          throw new Error(`Gateway did not return a capability-consent token for "${plugin.id}".`, {
+            cause: error,
+          });
+        }
         const acknowledgeCapabilities = await onCapabilityConsent({
           ...inspection,
+          reviewToken: inspection.reviewToken,
           pluginId: plugin.id,
           name: plugin.name,
           ...(plugin.version ? { version: plugin.version } : {}),
@@ -110,8 +113,6 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
         if (!acknowledgeCapabilities) {
           throw error;
         }
-        // A batch can need consent for each package. Never retry a transport failure
-        // or a repeated rejection after acknowledging the same plugin.
         reviewedPluginIds.add(consent.pluginId);
         requestParams = { ...params, acknowledgeCapabilities };
       }

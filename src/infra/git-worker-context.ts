@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Transferable } from "node:worker_threads";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { WorktreeRepositoryError } from "../agents/worktrees/errors.js";
+import { GitCommandTimeoutError } from "./git-exec.js";
 import {
   GIT_WORKER_HOST_BATCH_LIMIT,
   type GitWorkerEffect,
@@ -24,6 +25,7 @@ type PendingHostRequest = {
 };
 type GitWorkerContext = {
   channel: WorkerTaskChannel;
+  filesystemRefs: string | undefined;
   pending: PendingHostRequest[];
   drain?: Promise<void>;
   closed: boolean;
@@ -48,7 +50,9 @@ export function restoreGitWorkerFailure(failure: GitWorkerFailure): Error {
   const error =
     failure.name === "WorktreeRepositoryError"
       ? new WorktreeRepositoryError(failure.message)
-      : new Error(failure.message);
+      : failure.name === "GitCommandTimeoutError"
+        ? new GitCommandTimeoutError(failure.message)
+        : new Error(failure.message);
   error.name = failure.name;
   if (failure.code !== undefined) {
     Object.assign(error, { code: failure.code });
@@ -63,11 +67,20 @@ export function hasGitWorkerContext(): boolean {
   return context.getStore() !== undefined;
 }
 
+export function gitFilesystemEnvironmentRevision(): string | undefined {
+  return context.getStore()?.filesystemRefs;
+}
+
+export function canReadGitFilesystemRefs(): boolean {
+  return gitFilesystemEnvironmentRevision() !== undefined;
+}
+
 export async function withGitWorkerContext<T>(
   channel: WorkerTaskChannel,
   operation: () => Promise<T>,
+  filesystemRefs?: string,
 ): Promise<T> {
-  const state: GitWorkerContext = { channel, pending: [], closed: false };
+  const state: GitWorkerContext = { channel, filesystemRefs, pending: [], closed: false };
   return await context.run(state, async () => {
     try {
       return await operation();
@@ -93,8 +106,6 @@ async function requestHost(request: GitWorkerHostRequest): Promise<unknown> {
     (request.type === "git.text" || request.type === "git.buffer") &&
     request.input.options.input instanceof Uint8Array
   ) {
-    // The Git caller may reuse stdin after the command. Copy on the worker,
-    // then move this operation-owned transport buffer without detaching caller data.
     const input = Uint8Array.from(request.input.options.input);
     request.input.options.input = input;
     transfers.push(input.buffer);
@@ -105,7 +116,6 @@ async function requestHost(request: GitWorkerHostRequest): Promise<unknown> {
   });
 }
 
-/** Independent Git reads keep their parallelism inside the pool's serial host channel. */
 async function drainHostRequests(state: GitWorkerContext): Promise<void> {
   try {
     while (state.pending.length > 0) {

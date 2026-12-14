@@ -1,4 +1,3 @@
-// Imessage plugin module normalizes equivalent provider conversation identifiers.
 import { normalizeE164 } from "openclaw/plugin-sdk/account-resolution";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { IMessageService, IMessageTarget } from "./targets.js";
@@ -54,11 +53,6 @@ export function isIMessageEmailChatIdentifier(raw: string): boolean {
   return Boolean(identity && EMAIL_HANDLE_PATTERN.test(identity.identifier));
 }
 
-/**
- * Strip the `iMessage;-;` / `SMS;-;` / `any;-;` service prefix that Messages
- * uses for direct chats. Different layers report direct DMs in different
- * forms, so raw comparison would falsely treat one DM as different chats.
- */
 export function normalizeDirectChatIdentifier(raw: string): string {
   const trimmed = raw.trim();
   return parseDirectChatIdentity(trimmed)?.identifier ?? trimmed;
@@ -80,7 +74,7 @@ export function chatContextFromIMessageTarget(
   const trimmedHandle = target.to.trim();
   const canonicalHandle = trimmedHandle.startsWith("+")
     ? normalizeE164(trimmedHandle)
-    : /^[^\s@]+@[^\s@]+$/u.test(trimmedHandle)
+    : EMAIL_HANDLE_PATTERN.test(trimmedHandle)
       ? trimmedHandle.toLowerCase()
       : undefined;
   if (!canonicalHandle) {
@@ -133,26 +127,15 @@ export function resolveIMessageChatMatch(
   cached: IMessageChatContext,
   current: IMessageChatContext,
 ): "match" | "mismatch" | "unknown" {
-  const cachedChatGuid = normalizeOptionalString(cached.chatGuid);
-  const currentChatGuid = normalizeOptionalString(current.chatGuid);
-  const cachedChatIdentifier = normalizeOptionalString(cached.chatIdentifier);
-  const currentChatIdentifier = normalizeOptionalString(current.chatIdentifier);
   const comparisons = [
-    compareChatSelector(cachedChatGuid, currentChatGuid),
-    compareChatSelector(cachedChatIdentifier, currentChatIdentifier),
+    compareChatSelector(cached.chatGuid, current.chatGuid),
+    compareChatSelector(cached.chatIdentifier, current.chatIdentifier),
     compareOptional(cached.chatId, current.chatId),
-    compareChatSelector(cachedChatGuid, currentChatIdentifier, true),
-    compareChatSelector(cachedChatIdentifier, currentChatGuid, true),
+    compareChatSelector(cached.chatGuid, current.chatIdentifier, true),
+    compareChatSelector(cached.chatIdentifier, current.chatGuid, true),
   ].filter((comparison): comparison is boolean => comparison !== undefined);
   if (comparisons.length === 0) {
     return "unknown";
   }
   return comparisons.every(Boolean) ? "match" : "mismatch";
-}
-
-export function isPositiveIMessageChatMatch(
-  cached: IMessageChatContext,
-  current: IMessageChatContext,
-): boolean {
-  return resolveIMessageChatMatch(cached, current) === "match";
 }

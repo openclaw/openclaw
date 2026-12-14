@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { definePluginEntry, type OpenClawPluginService } from "openclaw/plugin-sdk/plugin-entry";
+import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSandboxBackend } from "openclaw/plugin-sdk/sandbox";
 import {
   CRABBOX_SANDBOX_BACKEND_ID,
@@ -10,7 +10,8 @@ import {
 import { resolveCrabboxSandboxConfig } from "./src/crabbox-sandbox-config.js";
 import { mintCrabboxSandboxLeaseId } from "./src/crabbox-sandbox-lease.js";
 import { createCrabboxTool } from "./src/crabbox-tool.js";
-import { createCrabboxWorkerProvider, resolveOpenClawRoot } from "./src/crabbox-worker-provider.js";
+import { resolveOpenClawRoot } from "./src/crabbox-worker-profile.js";
+import { createCrabboxWorkerProvider } from "./src/crabbox-worker-provider.js";
 import { resolveCrabboxWarmImagePolicy } from "./src/crabbox-worker-warm-image-policy.js";
 
 const workerWallpaperPath = fileURLToPath(
@@ -33,16 +34,18 @@ export default definePluginEntry({
       tags: ["cloud", "desktop"],
     });
     api.registerCli(
-      async ({ program }) => {
+      async ({ program, config }) => {
         const { registerCrabboxWarmImageCommands } =
           await import("./src/crabbox-worker-warm-image-cli.js");
         registerCrabboxWarmImageCommands(program, api.runtime.state);
+        const { registerCrabboxModelRunCommand } = await import("./src/crabbox-model-run-cli.js");
+        registerCrabboxModelRunCommand({ program, config });
       },
       {
         descriptors: [
           {
             name: "crabbox",
-            description: "Inspect and recover Crabbox warm images",
+            description: "Run model-backed commands and manage Crabbox warm images",
             hasSubcommands: true,
           },
         ],
@@ -69,6 +72,7 @@ export default definePluginEntry({
       openclawRoot: resolveOpenClawRoot(api.rootDir),
       wallpaperPath: workerWallpaperPath,
       warn: (message) => api.logger.warn(message),
+      info: (message) => api.logger.info(message),
       warmImagePolicy: resolveCrabboxWarmImagePolicy(api.pluginConfig),
     });
     for (const action of ["pin", "delete", "rollback"] as const) {
@@ -82,8 +86,6 @@ export default definePluginEntry({
       );
     }
     api.registerWorkerProvider(provider);
-    // Tool-call isolation: the agent loop stays on the Gateway host and only
-    // exec/file tools run on a Crabbox-leased box through the ssh backend.
     const sandboxConfig = resolveCrabboxSandboxConfig(api.pluginConfig);
     if (sandboxConfig && api.registrationMode === "full") {
       const backendDependencies = {
@@ -108,13 +110,17 @@ export default definePluginEntry({
         },
       });
     }
-    // Worker sidecars stop first; plugin services own generation-wide heartbeat cleanup.
-    api.registerService({
+    api.lifecycle.registerRuntimeLifecycle({
       id: "crabbox-worker-cleanup",
-      start() {},
-      stop() {
-        return provider.dispose();
+      async cleanup({ reason, sessionKey, runId }) {
+        if (
+          sessionKey === undefined &&
+          runId === undefined &&
+          (reason === "disable" || reason === "restart")
+        ) {
+          await provider.dispose();
+        }
       },
-    } satisfies OpenClawPluginService);
+    });
   },
 });

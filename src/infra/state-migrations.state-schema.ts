@@ -1,22 +1,33 @@
+import { existsSync } from "node:fs";
+import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
+import { resolveLegacyCronDefaultStoreKey } from "../state/openclaw-state-db-cron-identity-migration.js";
 import {
-  closeOpenClawStateDatabaseByPathAsync,
-  repairOpenClawStateDatabaseSchema,
-  repairOpenClawStateDatabaseSchemaIfNeeded,
+  openOpenClawStateDatabaseForDoctor,
+  prepareOpenClawStateDatabaseSchema,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
+import { SCHEMA_RECOVERY } from "./schema-migration-diagnostics.js";
 import type {
   LegacyStateMigrationEndpoint,
   LegacyStateMigrationMode,
   LegacyStateMigrationStep,
 } from "./state-migrations.types.js";
+import { hasUpdateDoctorMigrationCapture } from "./update-doctor-migration-context.js";
 
 export function createStateSchemaMigrationStep(params: {
   stateDir: string;
   env: NodeJS.ProcessEnv;
-  mode: LegacyStateMigrationMode;
+  mode: LegacyStateMigrationMode | "doctor-preparation";
   requiredness: LegacyStateMigrationStep["requiredness"];
+  integrityCheck?: "quick" | "full";
 }): LegacyStateMigrationStep {
   const stateEnv = { ...params.env, OPENCLAW_STATE_DIR: params.stateDir };
+  const legacyCronDefaultStoreKey = resolveLegacyCronDefaultStoreKey(
+    params.env.OPENCLAW_STATE_DIR?.trim() || params.env.OPENCLAW_CONFIG_PATH?.trim()
+      ? params.env
+      : stateEnv,
+  );
   const database: LegacyStateMigrationEndpoint = {
     kind: "sqlite",
     path: resolveOpenClawStateSqlitePath(stateEnv),
@@ -29,12 +40,25 @@ export function createStateSchemaMigrationStep(params: {
     requiredness: params.requiredness,
     reversibility: "checkpoint-required",
     run: async () => {
-      const result =
-        params.mode === "doctor"
-          ? repairOpenClawStateDatabaseSchema({ env: stateEnv })
-          : repairOpenClawStateDatabaseSchemaIfNeeded({ env: stateEnv });
-      // Repair invalidates worker admission; join retirement before the next step acquires custody.
-      await closeOpenClawStateDatabaseByPathAsync(database.path);
+      const result = await prepareOpenClawStateDatabaseSchema(
+        { env: stateEnv, legacyCronDefaultStoreKey, integrityCheck: params.integrityCheck },
+        params.mode,
+      );
+      if (result.changes.length > 0) {
+        clearPluginMetadataLifecycleCaches();
+      }
+      if (result.warnings.length > 0) {
+        return { ...result, notices: [SCHEMA_RECOVERY] };
+      }
+      const maintenance = getOpenClawDatabaseMaintenanceScope();
+      if (
+        maintenance?.ownsSchemaMaintenance &&
+        hasUpdateDoctorMigrationCapture() &&
+        existsSync(database.path)
+      ) {
+        await openOpenClawStateDatabaseForDoctor({ env: stateEnv });
+        maintenance.assertAdmission();
+      }
       return result;
     },
   };

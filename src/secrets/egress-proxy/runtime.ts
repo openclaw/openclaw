@@ -1,8 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../../config/paths.js";
+import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
+import { registerProcessExitCleanup } from "../../infra/process-exit-cleanup.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { startSecretEgressProxyServer, type SecretEgressProxyHandle } from "./proxy-server.js";
+import {
+  startSecretEgressProxyWorker,
+  type SecretEgressProxyWorkerHandle,
+} from "./proxy-worker.js";
 import { clearSecretEgressProxy, publishSecretEgressProxy } from "./registry.js";
 
 const log = createSubsystemLogger("secrets/egress-proxy");
@@ -12,9 +17,7 @@ function removeProxyDirBestEffort(proxyDir: string): void {
   try {
     fs.rmSync(proxyDir, { recursive: true, force: true });
     fs.rmdirSync(path.dirname(proxyDir));
-  } catch {
-    // The Gateway-owned CA is already unusable after token and socket teardown.
-  }
+  } catch {}
 }
 
 function removeStaleProxyDirs(parentDir: string): void {
@@ -25,42 +28,56 @@ function removeStaleProxyDirs(parentDir: string): void {
   }
 }
 
-/** Starts the process-local proxy and registers it as the current Gateway owner. */
 export async function startGatewaySecretEgressProxy(params: {
   allowedHosts?: readonly string[];
   bypassHosts?: readonly string[];
-}): Promise<SecretEgressProxyHandle> {
+}): Promise<SecretEgressProxyWorkerHandle> {
   const parentDir = path.join(resolveStateDir(), "secret-egress-proxy");
   fs.mkdirSync(parentDir, { recursive: true, mode: SECRET_EGRESS_PROXY_DIR_MODE });
   fs.chmodSync(parentDir, SECRET_EGRESS_PROXY_DIR_MODE);
   removeStaleProxyDirs(parentDir);
   const proxyDir = fs.mkdtempSync(path.join(parentDir, "gateway-"));
   fs.chmodSync(proxyDir, SECRET_EGRESS_PROXY_DIR_MODE);
-  let proxy: SecretEgressProxyHandle | undefined;
+  let proxy: SecretEgressProxyWorkerHandle | undefined;
+  let handle: SecretEgressProxyWorkerHandle | undefined;
   try {
-    proxy = await startSecretEgressProxyServer({
+    proxy = await startSecretEgressProxyWorker({
       caDir: proxyDir,
       ...(params.allowedHosts !== undefined ? { allowedHosts: params.allowedHosts } : {}),
       ...(params.bypassHosts ? { bypassHosts: params.bypassHosts } : {}),
+      onFailure: () => {
+        log.error(
+          "secret egress proxy Worker stopped; restart the Gateway to restore protected egress",
+        );
+        if (handle) {
+          void handle.stop().catch(() => {});
+        }
+      },
       onAudit: (event) => {
+        emitTrustedDiagnosticEvent({
+          type: "secret.egress",
+          outcome: event.kind,
+          substituted: event.substituted,
+        });
         if (event.reason === "certificate-error") {
           log.warn(
             "secret egress TLS certificate unavailable; check OpenSSL and the system clock, then retry",
             event,
           );
         } else {
-          log.info("secret egress request", event);
+          log.debug("secret egress request", event);
         }
       },
     });
     const ownedProxy = proxy;
-    const cleanupOnProcessExit = () => removeProxyDirBestEffort(proxyDir);
-    process.once("exit", cleanupOnProcessExit);
-    const handle: SecretEgressProxyHandle = {
+    const unregisterExitCleanup = registerProcessExitCleanup(() =>
+      removeProxyDirBestEffort(proxyDir),
+    );
+    const ownedHandle: SecretEgressProxyWorkerHandle = {
       ...ownedProxy,
       stop: async () => {
-        clearSecretEgressProxy(handle);
-        process.off("exit", cleanupOnProcessExit);
+        clearSecretEgressProxy(ownedHandle);
+        unregisterExitCleanup();
         try {
           await ownedProxy.stop();
         } finally {
@@ -68,8 +85,9 @@ export async function startGatewaySecretEgressProxy(params: {
         }
       },
     };
-    publishSecretEgressProxy(handle);
-    return handle;
+    handle = ownedHandle;
+    publishSecretEgressProxy(ownedHandle);
+    return ownedHandle;
   } catch (error) {
     await proxy?.stop().catch(() => undefined);
     removeProxyDirBestEffort(proxyDir);

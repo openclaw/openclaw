@@ -6,7 +6,6 @@ export type RetainedBorrowerSource = Extract<
   ManagedHandoffLease,
   { version: 3 }
 >["nativeBorrower"]["source"];
-/** Seed a historical record; production intentionally has no v3 writer. */
 export function seedRetainedBorrower(
   databasePath: string,
   parent: ManagedHandoffLease,
@@ -40,7 +39,6 @@ export function seedRetainedBorrower(
   }
 }
 
-/** Coordinates from the real held sidecar, never source or release authority. */
 export function heldServiceLockCoordinate(directory: string): string {
   const names = fs
     .readdirSync(directory)
@@ -49,4 +47,17 @@ export function heldServiceLockCoordinate(directory: string): string {
     throw new Error("Expected exactly one real held service sidecar.");
   }
   return path.join(directory, names[0]!.slice(0, -".lock".length));
+}
+
+export function readManagedHandoffRowsJson(directory: string) {
+  const db = new DatabaseSync(path.join(directory, "managed-update-handoffs.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    return JSON.stringify(
+      db.prepare("SELECT * FROM managed_update_handoffs ORDER BY install_root").all(),
+    );
+  } finally {
+    db.close();
+  }
 }

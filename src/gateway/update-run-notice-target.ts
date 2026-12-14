@@ -1,40 +1,60 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { isConfiguredCommandOwner } from "../auto-reply/command-auth.js";
+import {
+  isConfiguredCommandOwner,
+  prepareCommandOwnerAuthority,
+} from "../auto-reply/command-owner-facts.js";
 import { createAccountActionGate } from "../channels/plugins/account-action-gate.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { getChannelPlugin } from "../channels/plugins/index.js";
-import { parseSessionThreadInfo } from "../config/sessions/thread-info.js";
+import { resolveSessionThreadInfo } from "../channels/plugins/session-conversation.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SessionDeliveryRoute } from "../infra/session-delivery-queue.records.js";
-import { getUpdateRun, recordUpdateRunVerification } from "../infra/update-run-ledger.js";
+import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { stringifyRouteThreadId } from "../plugin-sdk/channel-route.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { normalizeAccountId } from "../routing/session-key.js";
 import {
-  type DeliveryContext,
   deliveryContextFromSession,
+  sessionDeliveryOrigin,
+} from "../utils/delivery-context.read.js";
+import {
+  type DeliveryContext,
   hasDeliveryTargetFields,
   mergeDeliveryContext,
-  sessionDeliveryOrigin,
 } from "../utils/delivery-context.shared.js";
 import { isInternalMessageChannel } from "../utils/message-channel.js";
 import { resolveGatewayLifecycleNoticeRoute } from "./server-restart-sentinel-notice.js";
-import { loadSessionEntry } from "./session-utils.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
-type NoticeSession = ReturnType<typeof loadSessionEntry>;
+type NoticeSession = Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>;
 const log = createSubsystemLogger("gateway/update-run");
-type NoticeTarget =
-  | { kind: "route"; route: SessionDeliveryRoute }
+type NoticeDestination =
+  | {
+      kind: "route";
+      route: SessionDeliveryRoute;
+      deliveryContext: NonNullable<UpdateRunRecord["origin"]["deliveryContext"]>;
+    }
   | { kind: "internal"; session: NoticeSession & { entry: SessionEntry } }
   | { kind: "none"; reason: string };
+type NoticeTarget =
+  | (Extract<NoticeDestination, { kind: "route" }> & {
+      owner: Awaited<ReturnType<typeof prepareCommandOwnerAuthority>>;
+    })
+  | Exclude<NoticeDestination, { kind: "route" }>;
+
+function resolveUpdateNoticeAccount(cfg: OpenClawConfig, route: SessionDeliveryRoute): string {
+  const plugin = route.accountId ? undefined : getChannelPlugin(route.channel);
+  return normalizeAccountId(
+    route.accountId ?? (plugin ? resolveChannelDefaultAccountId({ plugin, cfg }) : undefined),
+  );
+}
 
 function isUpdateNoticeSendEnabled(cfg: OpenClawConfig, route: SessionDeliveryRoute): boolean {
   const channel = asOptionalRecord(cfg.channels?.[route.channel]);
-  const plugin = route.accountId ? undefined : getChannelPlugin(route.channel);
-  const accountId = normalizeAccountId(
-    route.accountId ?? (plugin ? resolveChannelDefaultAccountId({ plugin, cfg }) : undefined),
-  );
+  const accountId = resolveUpdateNoticeAccount(cfg, route);
   const account = asOptionalRecord(
     resolveChannelAccountEntry(
       asOptionalRecord(channel?.accounts),
@@ -55,6 +75,75 @@ function isUpdateNoticeSendEnabled(cfg: OpenClawConfig, route: SessionDeliveryRo
   })("sendMessage");
 }
 
+async function prepareUpdateNoticeOwner(
+  cfg: OpenClawConfig,
+  route: SessionDeliveryRoute,
+  env?: NodeJS.ProcessEnv,
+) {
+  const requester = { ...route, senderId: route.to };
+  if (isConfiguredCommandOwner(cfg, requester)) {
+    return await prepareCommandOwnerAuthority(cfg, requester, { env });
+  }
+  if (route.chatType !== "direct") {
+    return undefined;
+  }
+  const plugin = getChannelPlugin(route.channel);
+  const targetKind = plugin?.messaging?.inferTargetChatType?.({ to: route.to });
+  if (targetKind && targetKind !== "direct") {
+    return undefined;
+  }
+  const owner = await prepareCommandOwnerAuthority(cfg, requester, { env });
+  if (owner.source) {
+    return owner;
+  }
+  if (targetKind !== "direct" || !plugin?.config.formatAllowFrom) {
+    return undefined;
+  }
+  const target = plugin.messaging?.normalizeTarget?.(route.to) ?? route.to;
+  const senderIds = plugin.config.formatAllowFrom({
+    cfg,
+    accountId: route.accountId,
+    allowFrom: [target],
+  });
+  for (const senderId of senderIds) {
+    const translatedOwner = await prepareCommandOwnerAuthority(
+      cfg,
+      { ...route, senderId },
+      { env },
+    );
+    if (translatedOwner.source) {
+      return translatedOwner;
+    }
+  }
+  return undefined;
+}
+
+async function prepareUpdateRunNoticeTarget(
+  cfg: OpenClawConfig,
+  target: NoticeDestination,
+  env?: NodeJS.ProcessEnv,
+): Promise<NoticeTarget> {
+  if (target.kind !== "route") {
+    return target;
+  }
+  const route = { ...target.route, accountId: resolveUpdateNoticeAccount(cfg, target.route) };
+  if (!isUpdateNoticeSendEnabled(cfg, route)) {
+    return {
+      kind: "none",
+      reason: `update lifecycle notices are disabled by ${route.channel} actions.sendMessage policy`,
+    };
+  }
+  const owner = await prepareUpdateNoticeOwner(cfg, route, env);
+  return owner
+    ? authorizeUpdateRunNoticeTarget(cfg, {
+        kind: "route",
+        route,
+        owner,
+        deliveryContext: { ...target.deliveryContext, accountId: route.accountId },
+      })
+    : { kind: "none", reason: "target is not a current command owner" };
+}
+
 export function authorizeUpdateRunNoticeTarget(
   cfg: OpenClawConfig,
   target: NoticeTarget,
@@ -65,41 +154,51 @@ export function authorizeUpdateRunNoticeTarget(
       reason: `update lifecycle notices are disabled by ${target.route.channel} actions.sendMessage policy`,
     };
   }
-  return target.kind === "route" &&
-    !isConfiguredCommandOwner(cfg, { ...target.route, senderId: target.route.to })
-    ? { kind: "none", reason: "target is not a configured command owner" }
+  return target.kind === "route" && !target.owner.isCurrent(cfg)
+    ? { kind: "none", reason: "target is not a current command owner" }
     : target;
 }
 
-export function recordUpdateRunNoticeSkipped(
+export async function recordUpdateRunNoticeSkipped(
   runId: string | undefined,
   reason: string,
   env?: NodeJS.ProcessEnv,
-): void {
+): Promise<void> {
   log.warn(`lifecycle notice skipped: ${reason}`, { runId });
-  if (runId && getUpdateRun(runId, { env })?.verification.noticeDelivered !== true) {
-    recordUpdateRunVerification(runId, { noticeDelivered: false }, { env });
+  if (runId) {
+    await recordUpdateRunVerification(runId, { noticeDelivered: false }, { env });
   }
 }
 
-/** Resolve the origin once; internal sessions intentionally have no external delivery context. */
-export function resolveUpdateRunNoticeTarget(params: {
+export async function resolveUpdateRunNoticeTarget(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
   explicitDeliveryContext?: DeliveryContext;
   threadId?: string;
   session?: NoticeSession;
   env?: NodeJS.ProcessEnv;
-}): NoticeTarget {
+}): Promise<NoticeTarget> {
   const session =
     params.session ??
-    (params.sessionKey ? loadSessionEntry(params.sessionKey, { env: params.env }) : undefined);
+    (params.sessionKey
+      ? await loadGatewaySessionEntryReadOnlyInWorker({
+          cfg: params.cfg,
+          key: params.sessionKey,
+          env: params.env,
+          excludeInternalEffects: true,
+        })
+      : undefined);
   const routingKey = params.sessionKey ?? session?.canonicalKey;
-  const { baseSessionKey, threadId } = parseSessionThreadInfo(routingKey);
+  const { baseSessionKey, threadId } = resolveSessionThreadInfo(routingKey);
   let context = deliveryContextFromSession(session?.entry);
   let chatType = sessionDeliveryOrigin(session?.entry)?.chatType ?? "direct";
   if (!hasDeliveryTargetFields(context) && baseSessionKey && baseSessionKey !== routingKey) {
-    const { entry } = loadSessionEntry(baseSessionKey, { env: params.env });
+    const { entry } = await loadGatewaySessionEntryReadOnlyInWorker({
+      cfg: params.cfg,
+      key: baseSessionKey,
+      env: params.env,
+      excludeInternalEffects: true,
+    });
     chatType =
       sessionDeliveryOrigin(session?.entry)?.chatType ??
       sessionDeliveryOrigin(entry)?.chatType ??
@@ -115,16 +214,24 @@ export function resolveUpdateRunNoticeTarget(params: {
       ? { kind: "internal", session: { ...session, entry: session.entry } }
       : { kind: "none", reason: "no delivery target" };
   }
-  const route = resolveGatewayLifecycleNoticeRoute({
+  const capturedThread = stringifyRouteThreadId(
+    params.threadId ?? (params.sessionKey ? threadId : undefined) ?? origin?.threadId,
+  );
+  const deliveryContext = { ...origin, threadId: capturedThread };
+  const route = await resolveGatewayLifecycleNoticeRoute({
     cfg: params.cfg,
-    deliveryContext: origin,
-    // Ambient recovery keeps the persisted system route thread; origin keys can supply hints.
-    threadId: params.threadId ?? (params.sessionKey ? threadId : undefined),
+    deliveryContext,
+    threadId: capturedThread,
   });
-  return authorizeUpdateRunNoticeTarget(
+  return await prepareUpdateRunNoticeTarget(
     params.cfg,
     route
-      ? { kind: "route", route: { ...route, chatType } }
+      ? {
+          kind: "route",
+          route: { ...route, chatType },
+          deliveryContext: { ...deliveryContext, channel: route.channel, to: route.to },
+        }
       : { kind: "none", reason: "no delivery target" },
+    params.env,
   );
 }

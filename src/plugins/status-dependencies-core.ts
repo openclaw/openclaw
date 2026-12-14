@@ -1,4 +1,3 @@
-// Collects core dependency status for plugin diagnostics.
 import fs from "node:fs";
 import path from "node:path";
 import { readRootJsonObjectSync } from "../infra/json-files.js";
@@ -43,7 +42,6 @@ function normalizeDependencyMap(raw: unknown): PluginDependencySpecMap {
   return normalized;
 }
 
-/** Normalizes raw package dependency maps into sorted plugin dependency specs. */
 export function normalizePluginDependencySpecs(params: {
   dependencies?: unknown;
   optionalDependencies?: unknown;
@@ -106,17 +104,14 @@ function findDependencyPackageDir(params: {
       ) {
         return undefined;
       }
-      // Resolve in-project links before the reader's regular-file admission.
       const manifestRoot = boundaryRoot ?? path.dirname(manifestPath);
       const manifest = readRootJsonObjectSync({
         rootDir: manifestRoot,
         relativePath: path.relative(manifestRoot, manifestPath),
         boundaryLabel: "plugin dependency project",
         maxBytes: MAX_DEPENDENCY_MANIFEST_BYTES,
-        // Package stores may hardlink valid manifests into the managed project.
         rejectHardlinks: false,
       });
-      // A present but unusable nearer manifest must not be hidden by hoisting.
       return manifest.ok ? candidate : undefined;
     }
     const parent = path.dirname(current);
@@ -156,10 +151,8 @@ function buildDependencyEntries(params: {
     });
 }
 
-/** Builds dependency installation status for a plugin package root. */
 export function buildPluginDependencyStatus(params: {
   rootDir?: string;
-  /** Confines managed dependency lookup and symlink targets to this project root. */
   dependencyRootDir?: string;
   dependencies?: PluginDependencySpecMap;
   optionalDependencies?: PluginDependencySpecMap;
@@ -194,7 +187,6 @@ export function buildPluginDependencyStatus(params: {
   };
 }
 
-/** Checks managed required dependencies, using the host audit for the OpenClaw SDK link. */
 export function buildManagedPluginDependencyStatus(params: {
   rootDir: string;
   dependencyRootDir: string;
@@ -210,8 +202,6 @@ export function buildManagedPluginDependencyStatus(params: {
   const boundaryRoot = safeRealpathSync(params.dependencyRootDir);
   let hostInstalled = false;
   if (rootDir && boundaryRoot && isPathInside(boundaryRoot, rootDir)) {
-    // The canonical host may live outside this project. Audit its identity even
-    // when an in-project copy would satisfy the ordinary dependency lookup.
     hostInstalled = auditOpenClawPeerDependencyLinkSync({ packageDir: rootDir }) === null;
   }
   const dependencies = status.dependencies.map((entry) =>
@@ -235,18 +225,15 @@ export function buildManagedPluginDependencyStatus(params: {
   };
 }
 
-export async function findMissingRequiredPluginDependencies(
-  params: Parameters<typeof buildManagedPluginDependencyStatus>[0],
-): Promise<string[]> {
-  return buildManagedPluginDependencyStatus(params).missing;
-}
-
 export function pluginInstallIncompleteDiagnostic(
   pluginId: string,
   detail: string,
-  installId = pluginId,
+  installId: string | null = pluginId,
 ): PluginDiagnostic {
-  const fixHint = `Run \`openclaw plugins install ${installId} --force\` to reinstall the plugin.`;
+  const fixHint =
+    installId === null
+      ? "Restore the plugin at its configured local path, then run `openclaw doctor --fix`."
+      : `Run \`openclaw plugins install ${installId} --force\` to reinstall the plugin.`;
   return {
     level: "error",
     pluginId,
@@ -256,7 +243,6 @@ export function pluginInstallIncompleteDiagnostic(
   };
 }
 
-/** Projects install failures consistently across cold plugin status surfaces. */
 export function projectPluginDependencyHealth<T extends PluginDependencyHealthRegistry>(
   registry: T,
   installTargets: ReadonlyMap<string, string> = new Map(),

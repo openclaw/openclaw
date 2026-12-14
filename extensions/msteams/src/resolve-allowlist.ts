@@ -1,11 +1,13 @@
-import { mapAllowlistResolutionInputs } from "openclaw/plugin-sdk/allow-from";
+import {
+  mapAllowlistResolutionInputs,
+  type BasicAllowlistResolutionEntry,
+} from "openclaw/plugin-sdk/allow-from";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { MSTeamsConfig } from "../runtime-api.js";
 import { findGraphUsersByExactIdentity } from "./graph-users.js";
 import {
   listChannelsForTeamWithPageInfo,
   listTeamsByNameWithPageInfo,
-  normalizeQuery,
   resolveGraphToken,
   type GraphChannel,
   type GraphGroup,
@@ -24,60 +26,39 @@ type MSTeamsChannelResolution = {
   note?: string;
 };
 
-type MSTeamsUserResolution = {
-  input: string;
-  resolved: boolean;
-  id?: string;
-  name?: string;
-  note?: string;
-};
-
 type StableMSTeamsTeamIdMode = "bot-framework" | "graph";
 
 const MSTEAMS_GROUP_CONVERSATION_ID = /^19:.+@thread\.(?:tacv2|skype|v2)$/i;
 
-function normalizeExactMatch(value?: string | null): string {
-  return normalizeLowercaseStringOrEmpty(value ?? "");
+const MSTEAMS_UNMATCHABLE_THREAD_ID = "19:openclaw-unresolved-allowlist@thread.unresolved";
+
+export function keepConfiguredMSTeamsAllowlistActive(
+  configured: readonly string[] | undefined,
+  projected: string[] | undefined,
+): string[] | undefined {
+  if (!Array.isArray(configured) || configured.every((entry) => !entry?.trim())) {
+    return projected;
+  }
+  return projected && projected.length > 0 ? projected : [MSTEAMS_UNMATCHABLE_THREAD_ID];
 }
 
-function uniqueItemsById<T extends { id?: string }>(items: T[]): T[] {
+function findExactMatches<T extends GraphUser>(
+  items: T[],
+  query: string,
+  fields: readonly ("displayName" | "mail" | "userPrincipalName")[] = ["displayName"],
+): T[] {
+  const normalized = normalizeLowercaseStringOrEmpty(query);
   const byId = new Map<string, T>();
   for (const item of items) {
+    if (!fields.some((field) => normalizeLowercaseStringOrEmpty(item[field]) === normalized)) {
+      continue;
+    }
     const id = item.id?.trim();
     if (id && !byId.has(id)) {
       byId.set(id, item);
     }
   }
   return [...byId.values()];
-}
-
-function findExactTeams(items: GraphGroup[], query: string): GraphGroup[] {
-  const normalized = normalizeExactMatch(query);
-  return uniqueItemsById(
-    items.filter((item) => normalizeExactMatch(item.displayName) === normalized),
-  );
-}
-
-function findExactChannels(items: GraphChannel[], query: string): GraphChannel[] {
-  const normalized = normalizeExactMatch(query);
-  return uniqueItemsById(
-    items.filter((item) => normalizeExactMatch(item.displayName) === normalized),
-  );
-}
-
-function findExactUsers(items: GraphUser[], query: string): GraphUser[] {
-  const normalized = normalizeExactMatch(query);
-  return uniqueItemsById(
-    items.filter((item) =>
-      [item.displayName, item.mail, item.userPrincipalName].some(
-        (value) => normalizeExactMatch(value) === normalized,
-      ),
-    ),
-  );
-}
-
-function isStableMSTeamsUserId(raw: string): boolean {
-  return /^[0-9a-fA-F-]{16,}$/.test(normalizeMSTeamsUserInput(raw));
 }
 
 function normalizeStaticMSTeamsAllowEntry(raw: string): string | undefined {
@@ -89,28 +70,21 @@ function normalizeStaticMSTeamsAllowEntry(raw: string): string | undefined {
     return trimmed;
   }
   const id = normalizeMSTeamsUserInput(trimmed);
-  return isStableMSTeamsUserId(id) ? id : undefined;
+  return /^[0-9a-fA-F-]{16,}$/.test(normalizeMSTeamsUserInput(id)) ? id : undefined;
 }
 
-export function projectStableMSTeamsUserAllowlist(entries?: string[]): string[] | undefined {
-  if (!entries) {
-    return undefined;
-  }
-  const projected = entries
-    .map((entry) => normalizeStaticMSTeamsAllowEntry(entry))
-    .filter((entry): entry is string => Boolean(entry));
-  return [...new Map(projected.map((entry) => [normalizeExactMatch(entry), entry])).values()];
-}
-
-export function projectStableMSTeamsGroupAllowlist(entries?: string[]): string[] | undefined {
+function projectStableMSTeamsAllowlist(
+  entries: string[] | undefined,
+  allowConversations: boolean,
+): string[] | undefined {
   if (!entries) {
     return undefined;
   }
   const projected = entries
     .map((entry) => {
-      const stableUserEntry = normalizeStaticMSTeamsAllowEntry(entry);
-      if (stableUserEntry) {
-        return stableUserEntry;
+      const stable = normalizeStaticMSTeamsAllowEntry(entry);
+      if (stable || !allowConversations) {
+        return stable;
       }
       const conversationId = normalizeMSTeamsConversationId(normalizeMSTeamsUserInput(entry));
       return MSTEAMS_GROUP_CONVERSATION_ID.test(conversationId) ? conversationId : undefined;
@@ -119,13 +93,21 @@ export function projectStableMSTeamsGroupAllowlist(entries?: string[]): string[]
   return [
     ...new Map(
       projected.map((entry) => [
-        MSTEAMS_GROUP_CONVERSATION_ID.test(entry)
+        allowConversations && MSTEAMS_GROUP_CONVERSATION_ID.test(entry)
           ? `conversation:${entry}`
-          : normalizeExactMatch(entry),
+          : normalizeLowercaseStringOrEmpty(entry),
         entry,
       ]),
     ).values(),
   ];
+}
+
+export function projectStableMSTeamsUserAllowlist(entries?: string[]): string[] | undefined {
+  return projectStableMSTeamsAllowlist(entries, false);
+}
+
+export function projectStableMSTeamsGroupAllowlist(entries?: string[]): string[] | undefined {
+  return projectStableMSTeamsAllowlist(entries, true);
 }
 
 function stripProviderPrefix(raw: string): string {
@@ -160,64 +142,27 @@ export function parseMSTeamsConversationId(raw: string): string | null {
   if (!/^conversation:/i.test(trimmed)) {
     return null;
   }
-  const id = trimmed.slice("conversation:".length).trim();
-  return id;
+  return trimmed.slice("conversation:".length).trim();
 }
 
-/**
- * Detect whether a raw target string is a supported Microsoft Teams
- * conversation id.
- *
- * Accepts both prefixed and bare formats:
- * - `conversation:<id>` — explicit conversation prefix
- * - `19:abc@thread.tacv2` / `19:abc@thread.skype` / `19:abc@thread.v2` — group or channel
- * - `19:{userId}_{appId}@unq.gbl.spaces` — Graph 1:1 chat thread format
- * - `a:1xxx` — Bot Framework personal (1:1) chat id
- * - `8:orgid:xxx` — Bot Framework org-scoped personal chat id
- */
 export function looksLikeMSTeamsConversationId(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed) {
-    return false;
-  }
-  if (/^conversation:/i.test(trimmed)) {
-    return true;
-  }
-  // Bare Bot Framework / Graph conversation id formats.
-  // Channel / group ids always start with `19:` and include an `@thread.*`
-  // suffix (`@thread.tacv2`, `@thread.v2`, or the legacy `@thread.skype`). Personal chat
-  // ids come in three shapes: `a:1...` (Bot Framework), `8:orgid:...`
-  // (org-scoped Bot Framework), and `19:{userId}_{appId}@unq.gbl.spaces`
-  // (Graph API 1:1 chat thread). Bot Framework user ids use `29:...`.
-  if (MSTEAMS_GROUP_CONVERSATION_ID.test(trimmed)) {
-    return true;
-  }
-  if (/^19:.+@unq\.gbl\.spaces$/i.test(trimmed)) {
-    return true;
-  }
-  if (/^a:1[A-Za-z0-9_-]+$/i.test(trimmed)) {
-    return true;
-  }
-  if (/^8:orgid:[A-Za-z0-9-]+$/i.test(trimmed)) {
-    return true;
-  }
-  // Fallback: anything containing @thread is still treated as a conversation
-  // id so the current matches for tenant-specific suffixes remain accepted.
-  return /@thread\b/i.test(trimmed);
+  return (
+    /^conversation:/i.test(trimmed) ||
+    MSTEAMS_GROUP_CONVERSATION_ID.test(trimmed) ||
+    /^19:.+@unq\.gbl\.spaces$/i.test(trimmed) ||
+    /^a:1[A-Za-z0-9_-]+$/i.test(trimmed) ||
+    /^8:orgid:[A-Za-z0-9-]+$/i.test(trimmed) ||
+    /@thread\b/i.test(trimmed)
+  );
 }
 
-/**
- * Detect conversation ids plus stable user ids that explicit-target delivery
- * can forward verbatim to the channel adapter.
- */
 export function looksLikeMSTeamsTargetId(raw: string): boolean {
   const trimmed = stripProviderPrefix(raw.trim()).trim();
   if (looksLikeMSTeamsConversationId(trimmed)) {
     return true;
   }
   if (/^user:/i.test(trimmed)) {
-    // Only treat as an id when the value after `user:` looks like a UUID;
-    // display names must fall through to directory lookup.
     const id = trimmed.slice("user:".length).trim();
     return /^[0-9a-fA-F-]{16,}$/.test(id);
   }
@@ -252,6 +197,7 @@ function isStableMSTeamsTeamKey(raw: string): boolean {
 
 function projectStableMSTeamsChannels(
   channels: NonNullable<MSTeamsConfig["teams"]>[string]["channels"],
+  options: { keepConfigured?: boolean } = {},
 ) {
   const projected: NonNullable<typeof channels> = {};
   for (const [channelKey, channelConfig] of Object.entries(channels ?? {})) {
@@ -263,15 +209,37 @@ function projectStableMSTeamsChannels(
       projected[normalizeMSTeamsConversationTargetId(channelKey)] = channelConfig;
     }
   }
+  if (
+    options.keepConfigured &&
+    Object.keys(channels ?? {}).length > 0 &&
+    Object.keys(projected).length === 0
+  ) {
+    projected[MSTEAMS_UNMATCHABLE_THREAD_ID] = {};
+  }
   return projected;
 }
 
-export function projectStableMSTeamsTeamsConfig(
-  teams: MSTeamsConfig["teams"],
-): NonNullable<MSTeamsConfig["teams"]> | undefined {
-  if (!teams) {
-    return undefined;
+function dropRedundantUnmatchablePlaceholders(
+  teams: NonNullable<MSTeamsConfig["teams"]>,
+): NonNullable<MSTeamsConfig["teams"]> {
+  const realTeamKeys = Object.keys(teams).filter((key) => key !== MSTEAMS_UNMATCHABLE_THREAD_ID);
+  const cleaned: NonNullable<MSTeamsConfig["teams"]> = {};
+  for (const [teamKey, teamConfig] of Object.entries(teams)) {
+    if (teamKey === MSTEAMS_UNMATCHABLE_THREAD_ID && realTeamKeys.length > 0) {
+      continue;
+    }
+    const channels = { ...teamConfig.channels };
+    if (Object.keys(channels).length > 1) {
+      delete channels[MSTEAMS_UNMATCHABLE_THREAD_ID];
+    }
+    cleaned[teamKey] = { ...teamConfig, channels };
   }
+  return cleaned;
+}
+
+function projectStableMSTeamsTeams(
+  teams: NonNullable<MSTeamsConfig["teams"]>,
+): NonNullable<MSTeamsConfig["teams"]> {
   const projected: NonNullable<MSTeamsConfig["teams"]> = {};
   for (const [teamKey, teamConfig] of Object.entries(teams)) {
     if (teamKey !== "*" && !isStableMSTeamsTeamKey(teamKey)) {
@@ -280,10 +248,29 @@ export function projectStableMSTeamsTeamsConfig(
     const stableKey = teamKey === "*" ? teamKey : normalizeMSTeamsConversationTargetId(teamKey);
     projected[stableKey] = {
       ...teamConfig,
-      channels: projectStableMSTeamsChannels(teamConfig.channels),
+      channels: projectStableMSTeamsChannels(teamConfig.channels, { keepConfigured: true }),
     };
   }
   return projected;
+}
+
+function keepConfiguredMSTeamsTeamsActive(
+  configured: NonNullable<MSTeamsConfig["teams"]>,
+  teams: NonNullable<MSTeamsConfig["teams"]>,
+): NonNullable<MSTeamsConfig["teams"]> {
+  if (Object.keys(configured).length === 0 || Object.keys(teams).length > 0) {
+    return teams;
+  }
+  return { [MSTEAMS_UNMATCHABLE_THREAD_ID]: {} };
+}
+
+export function projectStableMSTeamsTeamsConfig(
+  teams: MSTeamsConfig["teams"],
+): NonNullable<MSTeamsConfig["teams"]> | undefined {
+  if (!teams) {
+    return undefined;
+  }
+  return keepConfiguredMSTeamsTeamsActive(teams, projectStableMSTeamsTeams(teams));
 }
 
 export function parseMSTeamsTeamChannelInput(raw: string): { team?: string; channel?: string } {
@@ -316,12 +303,13 @@ export function parseMSTeamsTeamEntry(
 
 export async function resolveMSTeamsChannelAllowlist(params: {
   cfg: unknown;
+  accountId?: string | null;
   entries: string[];
   teamIdMode?: StableMSTeamsTeamIdMode;
 }): Promise<MSTeamsChannelResolution[]> {
   let tokenPromise: Promise<string> | undefined;
   const getToken = () => {
-    tokenPromise ??= resolveGraphToken(params.cfg);
+    tokenPromise ??= resolveGraphToken(params.cfg, { accountId: params.accountId });
     return tokenPromise;
   };
   return await mapAllowlistResolutionInputs({
@@ -364,7 +352,7 @@ export async function resolveMSTeamsChannelAllowlist(params: {
         if (result.truncated) {
           return { input, resolved: false, note: "team lookup incomplete" };
         }
-        const exactTeams = findExactTeams(result.items, team);
+        const exactTeams = findExactMatches(result.items, team);
         const [exactTeam] = exactTeams;
         if (!exactTeam) {
           return { input, resolved: false, note: "team not found" };
@@ -399,7 +387,7 @@ export async function resolveMSTeamsChannelAllowlist(params: {
       } catch {
         return { input, resolved: false, note: "channel lookup failed" };
       }
-      const generalChannels = findExactChannels(teamChannels, "general");
+      const generalChannels = findExactMatches(teamChannels, "general");
       if (params.teamIdMode !== "graph" && generalChannels.length !== 1) {
         return {
           input,
@@ -423,7 +411,7 @@ export async function resolveMSTeamsChannelAllowlist(params: {
         };
       }
       const channelById = teamChannels.find((item) => item.id === channel);
-      const exactChannels = channelById ? [channelById] : findExactChannels(teamChannels, channel);
+      const exactChannels = channelById ? [channelById] : findExactMatches(teamChannels, channel);
       if (exactChannels.length === 0) {
         return { input, resolved: false, note: "channel not found" };
       }
@@ -449,6 +437,7 @@ export async function resolveMSTeamsChannelAllowlist(params: {
 
 export async function resolveMSTeamsTeamsConfig(params: {
   cfg: unknown;
+  accountId?: string | null;
   teamIdMode: StableMSTeamsTeamIdMode;
   teams: NonNullable<MSTeamsConfig["teams"]>;
 }): Promise<{
@@ -490,11 +479,12 @@ export async function resolveMSTeamsTeamsConfig(params: {
 
   const resolved = await resolveMSTeamsChannelAllowlist({
     cfg: params.cfg,
+    accountId: params.accountId,
     entries: entries.map((entry) => entry.input),
     teamIdMode: params.teamIdMode,
   });
   const mapping: string[] = [];
-  const teams = projectStableMSTeamsTeamsConfig(params.teams) ?? {};
+  const teams = projectStableMSTeamsTeams(params.teams);
 
   resolved.forEach((entry, index) => {
     const source = entries[index];
@@ -537,22 +527,30 @@ export async function resolveMSTeamsTeamsConfig(params: {
     }
   });
 
-  return { teams, mapping, unresolved };
+  return {
+    teams: keepConfiguredMSTeamsTeamsActive(
+      params.teams,
+      dropRedundantUnmatchablePlaceholders(teams),
+    ),
+    mapping,
+    unresolved,
+  };
 }
 
 export async function resolveMSTeamsUserAllowlist(params: {
   cfg: unknown;
+  accountId?: string | null;
   entries: string[];
-}): Promise<MSTeamsUserResolution[]> {
+}): Promise<BasicAllowlistResolutionEntry[]> {
   let tokenPromise: Promise<string> | undefined;
   const getToken = () => {
-    tokenPromise ??= resolveGraphToken(params.cfg);
+    tokenPromise ??= resolveGraphToken(params.cfg, { accountId: params.accountId });
     return tokenPromise;
   };
   return await mapAllowlistResolutionInputs({
     inputs: params.entries,
-    mapInput: async (input): Promise<MSTeamsUserResolution> => {
-      const query = normalizeQuery(normalizeMSTeamsUserInput(input));
+    mapInput: async (input): Promise<BasicAllowlistResolutionEntry> => {
+      const query = normalizeMSTeamsUserInput(input);
       if (!query) {
         return { input, resolved: false };
       }
@@ -566,7 +564,11 @@ export async function resolveMSTeamsUserAllowlist(params: {
       if (result.truncated) {
         return { input, resolved: false, note: "user lookup incomplete" };
       }
-      const users = findExactUsers(result.items, query);
+      const users = findExactMatches(result.items, query, [
+        "displayName",
+        "mail",
+        "userPrincipalName",
+      ]);
       const [match] = users;
       if (!match) {
         return { input, resolved: false, note: "user not found" };
@@ -578,7 +580,7 @@ export async function resolveMSTeamsUserAllowlist(params: {
         input,
         resolved: true,
         id: match.id,
-        name: match.displayName ?? undefined,
+        name: match.displayName,
       };
     },
   });

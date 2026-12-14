@@ -1,10 +1,8 @@
-// Gateway Protocol schema module defines source-agnostic desktop validation shapes.
 import { Type, type Static } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { WorkerDesktopAppIdSchema } from "./environments.js";
 import { NonEmptyString } from "./primitives.js";
 
-// Desktop sources are additive; node and future source kinds append new union arms.
 export const DesktopSourceSchema = Type.Union([
   closedObject({ kind: Type.Literal("host") }),
   closedObject({ kind: Type.Literal("environment"), environmentId: NonEmptyString }),
@@ -20,7 +18,6 @@ export const DesktopObserveParamsSchema = Type.Union([
   closedObject({
     source: closedObject({ kind: Type.Literal("host") }),
     control: Type.Optional(Type.Boolean()),
-    // Credentials exist only for this observe attempt and are never persisted or returned.
     credentials: Type.Optional(DesktopObserveCredentialsSchema),
   }),
   closedObject({
@@ -39,12 +36,18 @@ export const DesktopObserveResultSchema = closedObject({
   wsPath: NonEmptyString,
   expiresAtMs: Type.Integer({ minimum: 0 }),
   control: Type.Boolean(),
-  // Permission to request resizing, not proof that the RFB server supports it.
+  audio: Type.Optional(
+    closedObject({
+      wsPath: NonEmptyString,
+      encoding: Type.Literal("pcm-s16le"),
+      sampleRate: Type.Literal(48000),
+      channels: Type.Literal(2),
+    }),
+  ),
+  audioUnavailableReason: Type.Optional(Type.Literal("setup-unavailable")),
   canResize: Type.Optional(Type.Boolean()),
   vncPassword: Type.Optional(NonEmptyString),
-  // Auth drives credential prompting without coupling clients to RFB security numbers.
   auth: Type.Optional(Type.String({ enum: ["none", "vnc-password", "ard-account"] })),
-  // Gateway-side pre-auth keeps credentials out of the browser RFB client.
   preauthenticated: Type.Optional(Type.Boolean()),
 });
 

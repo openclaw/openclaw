@@ -5,6 +5,10 @@ import {
   type TalkVoiceSelection,
   type TalkVoiceSetResult,
 } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  composeSessionSourceAssertion,
+  type SessionSourceAssertion,
+} from "../../config/sessions/session-source-authority.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import { registerTalkConnectionCleanup } from "./session-registry.js";
@@ -15,7 +19,6 @@ type VoiceSession = {
   connId: string;
   sessionTarget: PreparedTalkSessionTarget;
   selection: Omit<TalkVoiceSelection, "voiceSessionId" | "sessionKey">;
-  /** Exact provider route; private model identifiers never leave this owner. */
   launch: { provider: string; model?: string };
   providerReady: boolean;
 };
@@ -25,7 +28,7 @@ type VoiceChange = {
   original: VoiceSession;
   voice: string;
   requesterConnId: string;
-  assertCurrent: () => void;
+  assertCurrent: SessionSourceAssertion;
   send: (event: TalkVoiceChangeEvent) => void;
   completion: ReturnType<typeof createDeferredCore<TalkVoiceSetResult>>;
   timer: ReturnType<typeof setTimeout>;
@@ -84,17 +87,15 @@ function cancelChange(change: VoiceChange, error: Error) {
   change.completion.reject(error);
   try {
     change.send(event(change, "cancelled"));
-  } catch {
-    // A disconnected client cannot receive cancellation; the caller still gets the failure.
-  }
+  } catch {}
 }
 
-function assertChangeCurrent(change: VoiceChange) {
+function assertChangeCurrent(change: VoiceChange, assertSource = change.assertCurrent) {
   if (changes.get(change.id) !== change) {
     throw new Error("Voice change is no longer active");
   }
   try {
-    change.assertCurrent();
+    assertSource();
   } catch (error) {
     cancelChange(change, error instanceof Error ? error : new Error(String(error)));
     throw error;
@@ -270,7 +271,7 @@ export function requestTalkVoiceChange(params: {
   session: VoiceSession;
   voice: string;
   requesterConnId: string;
-  assertCurrent: () => void;
+  assertCurrent: SessionSourceAssertion;
   send: (event: TalkVoiceChangeEvent) => void;
 }): Promise<TalkVoiceSetResult> {
   params.assertCurrent();
@@ -308,11 +309,10 @@ export function requestTalkVoiceChange(params: {
     completion,
     timer: setTimeout(() => {
       cancelChange(change, new Error("Voice change timed out before the replacement connected"));
-    }, TALK_VOICE_CHANGE_TIMEOUT_MS),
+    }, TALK_VOICE_CHANGE_TIMEOUT_MS).unref(),
     claimed: false,
     clientReady: false,
   };
-  change.timer.unref?.();
   changes.set(id, change);
   trackConnection(params.requesterConnId);
   try {
@@ -345,37 +345,25 @@ export function prepareTalkVoiceReplacement(params: {
   assertChangeCurrent(change);
   change.claimed = true;
   return {
-    ...change.original.launch,
-    voice: change.voice,
+    launch: {
+      provider: change.original.launch.provider,
+      model: change.original.launch.model,
+      voice: change.voice,
+    },
     assertCurrent: (target?: PreparedTalkSessionTarget) => {
       assertChangeCurrent(change);
       if (target) {
         assertReplacementTarget(change, target);
       }
     },
+    source: (target: PreparedTalkSessionTarget) => ({
+      storePath: target.storePath,
+      assertCurrent: composeSessionSourceAssertion([change.assertCurrent], (assertSource) => {
+        assertChangeCurrent(change, assertSource);
+        assertReplacementTarget(change, target);
+      }),
+    }),
   };
-}
-
-export function isTalkVoiceSessionReplacing(
-  voiceSessionId: string,
-  connId: string | undefined,
-  agentId: string,
-) {
-  const change = [...changes.values()].find(
-    ({ original }) =>
-      original.voiceSessionId === voiceSessionId &&
-      original.connId === connId &&
-      original.sessionTarget.agentId === agentId,
-  );
-  if (!change) {
-    return false;
-  }
-  try {
-    assertChangeCurrent(change);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export async function completeTalkVoiceChange(params: {

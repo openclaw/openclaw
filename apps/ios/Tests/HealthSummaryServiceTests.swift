@@ -1,9 +1,48 @@
 import Foundation
+import HealthKit
 import OpenClawKit
 import Testing
 @testable import OpenClaw
 
 struct HealthSummaryServiceTests {
+    @Test @MainActor func `disabled summaries fail without enabling sharing`() async {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: HealthAuthorization.enabledKey)
+        defaults.set(false, forKey: HealthAuthorization.enabledKey)
+        defer {
+            if let previous {
+                defaults.set(previous, forKey: HealthAuthorization.enabledKey)
+            } else {
+                defaults.removeObject(forKey: HealthAuthorization.enabledKey)
+            }
+        }
+
+        let service = HealthSummaryService()
+        #expect(!HealthAuthorization.isEnabled)
+
+        do {
+            _ = try await service.summary(params: OpenClawHealthSummaryParams(period: .today))
+            Issue.record("Disabled health summaries must reject the request")
+        } catch {
+            let error = error as NSError
+            #expect(error.domain == "Health")
+            #expect(error.code == 2)
+        }
+
+        #expect(!HealthAuthorization.isEnabled)
+    }
+
+    @Test func `authorization requests only the four disclosed summary types`() {
+        let identifiers = Set(HealthAuthorization.readTypes.map(\.identifier))
+
+        #expect(identifiers == Set([
+            "HKWorkoutTypeIdentifier",
+            "HKQuantityTypeIdentifierStepCount",
+            "HKCategoryTypeIdentifierSleepAnalysis",
+            "HKQuantityTypeIdentifierRestingHeartRate",
+        ]))
+    }
+
     @Test func `date range covers the current calendar day`() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))

@@ -3,7 +3,6 @@ import type { SessionPatch, SessionPatchResult } from "./patch.ts";
 import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import type { SessionPatchRowFact } from "./session-pending-rows.ts";
 
-/** Translate a committed patch receipt into the row fields its write confirmed. */
 export function projectSessionPatchRowFields(
   patch: SessionPatch,
   result: SessionPatchResult,
@@ -21,21 +20,51 @@ export function projectSessionPatchRowFields(
         : {}),
     });
   }
-  if (typeof patch.archived === "boolean") {
+  for (const [key, choices] of [
+    ["thinkingLevel", "thinkingLevels"],
+    ["contextWindow", "contextWindows"],
+  ] as const) {
+    if (patch[key] !== undefined) {
+      fields.push({
+        [key]:
+          result.resolved && Object.hasOwn(result.resolved, key)
+            ? result.resolved[key]
+            : entry[key],
+        ...(result.resolved?.[choices] !== undefined
+          ? { [choices]: result.resolved[choices] }
+          : {}),
+      });
+    }
+  }
+  if (patch.cyberAccessProgram !== undefined) {
+    fields.push({ cyberAccessProgram: entry.cyberAccessProgram });
+  }
+  if (patch.fastMode !== undefined) {
+    fields.push({ fastMode: entry.fastMode });
+  }
+  if (patch.archived !== undefined) {
     fields.push(projectSessionArchiveFields(patch.archived, entry));
   }
-  if (patch.category !== undefined) {
-    fields.push({ category: entry.category });
-  }
-  if (patch.boardPresentation !== undefined) {
-    fields.push({ boardPresentation: entry.boardPresentation });
+  for (const key of [
+    "label",
+    "icon",
+    "color",
+    "category",
+    "snoozedUntil",
+    "boardPresentation",
+    "boardFace",
+  ] as const) {
+    if (patch[key] !== undefined) {
+      fields.push({ [key]: entry[key] });
+    }
   }
   if (patch.pinned !== undefined || patch.unread === false) {
-    const pin = { pinned: entry.pinnedAt !== undefined, pinnedAt: entry.pinnedAt };
+    const pin = { pinned: entry.pinned ?? entry.pinnedAt !== undefined, pinnedAt: entry.pinnedAt };
     const read = {
       unread: deriveSessionUnread(entry),
       lastReadAt: entry.lastReadAt,
       markedUnreadAt: entry.markedUnreadAt,
+      agentStatus: entry.agentStatus,
     };
     fields.push(
       patch.pinned === undefined ? read : patch.unread === false ? { ...pin, ...read } : pin,

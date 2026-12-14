@@ -114,9 +114,8 @@ public struct OpenClawWatchChatDeliveryCommand: Codable, Sendable, Equatable {
         case let .chat(text):
             return text
         case let .quickReply(promptId, actionId, actionLabel, note):
-            let label = actionLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
             var lines = [
-                "Watch reply: \(label?.isEmpty == false ? label! : actionId)",
+                "Watch reply: \(actionLabel?.trimmedNonEmpty ?? actionId)",
                 "promptId=\(promptId)",
                 "actionId=\(actionId)",
                 "replyId=\(self.commandId)",
@@ -155,10 +154,21 @@ public enum OpenClawWatchChatDeliveryOutcome: Codable, Sendable, Equatable {
 }
 
 public struct OpenClawWatchChatDeliveryTerminal: Codable, Sendable, Equatable {
+    private static let sideAnswerPrefix = "side:"
+
     public let receiptId: String
     public let outcome: OpenClawWatchChatDeliveryOutcome
     public let runId: String?
     public let completedAtMs: Int64
+
+    public static func makeReceiptID(isSideAnswer: Bool) -> String {
+        (isSideAnswer ? self.sideAnswerPrefix : "") + UUID().uuidString
+    }
+
+    public var isSideAnswer: Bool {
+        guard case .reply = self.outcome else { return false }
+        return self.receiptId.hasPrefix(Self.sideAnswerPrefix)
+    }
 
     public init(
         receiptId: String,
@@ -392,12 +402,11 @@ public enum OpenClawWatchChatDeliveryCodec {
             if let runId = terminal.runId { try self.identifier(runId) }
             guard terminal.completedAtMs >= 0 else { throw self.invalidPayload() }
             switch terminal.outcome {
-            case let .reply(text): try self.text(text)
+            case let .reply(text), let .uncertain(text): try self.text(text)
             case .forwarded: break
             case let .failed(code, message):
                 try self.identifier(code)
                 try self.text(message)
-            case let .uncertain(message): try self.text(message)
             }
         }
         _ = try self.encode(receipt)

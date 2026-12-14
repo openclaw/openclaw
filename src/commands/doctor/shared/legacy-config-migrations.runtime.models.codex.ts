@@ -3,6 +3,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalAgentRuntimeId } from "../../../agents/agent-runtime-id.js";
 import { isLegacyCodexProviderId } from "../../../config/legacy-codex-provider.js";
 import { getRecord, type LegacyConfigRule } from "../../../config/legacy.shared.js";
+import { parseModelPolicyWildcardRef } from "../../../config/model-policy-ref.js";
 import type { ModelDefinitionConfig } from "../../../config/types.models.js";
 import {
   legacyCodexProviderIdentityKey,
@@ -16,9 +17,7 @@ import {
 import { visitAgentConfigScopes } from "./legacy-config-record-shared.js";
 import { isLegacyModelsAddCodexMetadataModel } from "./legacy-models-add-metadata.js";
 
-export const LEGACY_OPENAI_CODEX_RESPONSES_API = "openai-codex-responses";
 const OPENAI_PROVIDER_ID = "openai";
-const OPENAI_CHATGPT_RESPONSES_API = "openai-chatgpt-responses";
 const MODEL_UNSCOPED_PROVIDER_DEFAULT_KEYS = [
   "apiKey",
   "auth",
@@ -51,44 +50,6 @@ function hasCanonicalOpenAIProvider(providers: Record<string, unknown>): boolean
   return Object.keys(providers).some(
     (providerId) => normalizeProviderId(providerId) === OPENAI_PROVIDER_ID,
   );
-}
-
-function normalizeLegacyOpenAIResponsesApi(
-  providerId: string,
-  provider: Record<string, unknown>,
-  changes: string[],
-): { value: Record<string, unknown>; changed: boolean } {
-  let changed = false;
-  const next: Record<string, unknown> = { ...provider };
-  if (next.api === LEGACY_OPENAI_CODEX_RESPONSES_API) {
-    next.api = OPENAI_CHATGPT_RESPONSES_API;
-    changes.push(
-      `Moved models.providers.${providerId}.api "${LEGACY_OPENAI_CODEX_RESPONSES_API}" → "${OPENAI_CHATGPT_RESPONSES_API}".`,
-    );
-    changed = true;
-  }
-  if (Array.isArray(provider.models)) {
-    let modelsChanged = false;
-    const nextModels = provider.models.map((model, index) => {
-      const modelRecord = getRecord(model);
-      if (!modelRecord || modelRecord.api !== LEGACY_OPENAI_CODEX_RESPONSES_API) {
-        return model;
-      }
-      modelsChanged = true;
-      changes.push(
-        `Moved models.providers.${providerId}.models[${index}].api "${LEGACY_OPENAI_CODEX_RESPONSES_API}" → "${OPENAI_CHATGPT_RESPONSES_API}".`,
-      );
-      return {
-        ...modelRecord,
-        api: OPENAI_CHATGPT_RESPONSES_API,
-      };
-    });
-    if (modelsChanged) {
-      next.models = nextModels;
-      changed = true;
-    }
-  }
-  return { value: next, changed };
 }
 
 function collectModelMergeBlockers(params: {
@@ -161,10 +122,11 @@ function collectLegacyModelPolicyWildcardPaths(raw: unknown): Map<string, string
       return;
     }
     for (const [index, entry] of allow.entries()) {
-      if (typeof entry !== "string" || !entry.trim().endsWith("/*")) {
+      const wildcard = typeof entry === "string" ? parseModelPolicyWildcardRef(entry) : null;
+      if (!wildcard || wildcard.key !== `${wildcard.provider}/*`) {
         continue;
       }
-      const provider = normalizeProviderId(entry.trim().slice(0, -2));
+      const provider = wildcard.provider;
       if (!isLegacyCodexProviderId(provider)) {
         continue;
       }
@@ -174,6 +136,12 @@ function collectLegacyModelPolicyWildcardPaths(raw: unknown): Map<string, string
     }
   });
   return pathsByProvider;
+}
+
+function isExplicitNativeCodexCatalog(providerId: string, provider: unknown): boolean {
+  return (
+    normalizeProviderId(providerId) === "codex" && getRecord(provider)?.nativeCodexRouting === true
+  );
 }
 
 export function hasAutoFixableLegacyOpenAICodexProvider(
@@ -191,34 +159,21 @@ export function hasAutoFixableLegacyOpenAICodexProvider(
     if (!provider || !isLegacyCodexProviderId(providerId)) {
       continue;
     }
-    if (wildcardPaths.has(normalizeProviderId(providerId))) {
+    if (
+      isExplicitNativeCodexCatalog(providerId, provider) ||
+      wildcardPaths.has(normalizeProviderId(providerId))
+    ) {
       continue;
     }
-    const normalized = normalizeLegacyOpenAIResponsesApi(providerId, provider, []);
-    if (normalized.changed || !canonicalEntry) {
+    if (!canonicalEntry) {
       return true;
     }
-    const modelCollisions = collectNonEquivalentLegacyOpenAIModelCollisions({
-      canonical: canonicalEntry.value,
-      legacy: normalized.value,
-      legacyProviderId: providerId,
-    });
-    if (modelCollisions.length > 0) {
-      continue;
-    }
-    const modelsToMerge = getMergeableLegacyOpenAIModels({
-      canonical: canonicalEntry.value,
-      legacy: normalized.value,
-    });
-    if (modelsToMerge.length === 0) {
-      return true;
-    }
-    const mergeBlockers = collectModelMergeBlockers({
-      canonical: canonicalEntry.value,
-      legacy: normalized.value,
-      legacyProviderId: providerId,
-    });
-    if (mergeBlockers.length === 0) {
+    const { modelCollisions, mergeBlockers } = inspectLegacyOpenAIProviderMerge(
+      canonicalEntry.value,
+      provider,
+      providerId,
+    );
+    if (modelCollisions.length === 0 && mergeBlockers.length === 0) {
       return true;
     }
   }
@@ -230,7 +185,6 @@ export type BlockedLegacyOpenAICodexProviderPlan = {
   warning?: string;
 };
 
-/** Compute the provider-merge blockers once so every doctor state repair shares the decision. */
 export function collectBlockedLegacyOpenAICodexProviderPlan(
   raw: unknown,
 ): BlockedLegacyOpenAICodexProviderPlan {
@@ -239,7 +193,19 @@ export function collectBlockedLegacyOpenAICodexProviderPlan(
   const canonicalEntry = providers ? getCanonicalOpenAIProviderEntry(providers) : undefined;
   const blockedModelIdentities = new Set<LegacyCodexModelIdentity>();
   const warningLines: string[] = [];
+  const nativeCodexCatalog = Object.entries(providers ?? {}).some(([providerId, provider]) =>
+    isExplicitNativeCodexCatalog(providerId, provider),
+  );
+  if (nativeCodexCatalog) {
+    const identity = legacyCodexProviderIdentityKey("codex");
+    if (identity) {
+      blockedModelIdentities.add(identity);
+    }
+  }
   for (const [providerId, paths] of collectLegacyModelPolicyWildcardPaths(raw)) {
+    if (nativeCodexCatalog && providerId === "codex") {
+      continue;
+    }
     const identity = legacyCodexProviderIdentityKey(providerId);
     if (identity) {
       blockedModelIdentities.add(identity);
@@ -253,38 +219,19 @@ export function collectBlockedLegacyOpenAICodexProviderPlan(
   }
   for (const [providerId, providerValue] of Object.entries(providers)) {
     const provider = getRecord(providerValue);
-    if (!provider || !isLegacyCodexProviderId(providerId)) {
+    if (
+      !provider ||
+      !isLegacyCodexProviderId(providerId) ||
+      isExplicitNativeCodexCatalog(providerId, provider)
+    ) {
       continue;
     }
-    const normalized = normalizeLegacyOpenAIResponsesApi(providerId, provider, []);
-    const modelCollisions = collectNonEquivalentLegacyOpenAIModelCollisions({
-      canonical: canonicalEntry.value,
-      legacy: normalized.value,
-      legacyProviderId: providerId,
-    });
-    if (modelCollisions.length > 0) {
-      const identity = legacyCodexProviderIdentityKey(providerId);
-      if (identity) {
-        blockedModelIdentities.add(identity);
-      }
-      warningLines.push(
-        `- models.providers.${providerId} cannot be merged automatically into models.providers.${canonicalEntry.key} because colliding model definitions differ for: ${modelCollisions.join(", ")}.`,
-      );
-      continue;
-    }
-    const modelsToMerge = getMergeableLegacyOpenAIModels({
-      canonical: canonicalEntry.value,
-      legacy: normalized.value,
-    });
-    if (modelsToMerge.length === 0) {
-      continue;
-    }
-    const mergeBlockers = collectModelMergeBlockers({
-      canonical: canonicalEntry.value,
-      legacy: normalized.value,
-      legacyProviderId: providerId,
-    });
-    if (mergeBlockers.length === 0) {
+    const { modelCollisions, mergeBlockers } = inspectLegacyOpenAIProviderMerge(
+      canonicalEntry.value,
+      provider,
+      providerId,
+    );
+    if (modelCollisions.length === 0 && mergeBlockers.length === 0) {
       continue;
     }
     const identity = legacyCodexProviderIdentityKey(providerId);
@@ -292,13 +239,11 @@ export function collectBlockedLegacyOpenAICodexProviderPlan(
       blockedModelIdentities.add(identity);
     }
     warningLines.push(
-      `- models.providers.${providerId} cannot be merged automatically into models.providers.${canonicalEntry.key} because provider-level defaults cannot be represented safely on merged models: ${mergeBlockers.join(", ")}.`,
+      modelCollisions.length > 0
+        ? `- models.providers.${providerId} cannot be merged automatically into models.providers.${canonicalEntry.key} because colliding model definitions differ for: ${modelCollisions.join(", ")}.`
+        : `- models.providers.${providerId} cannot be merged automatically into models.providers.${canonicalEntry.key} because provider-level defaults cannot be represented safely on merged models: ${mergeBlockers.join(", ")}.`,
     );
   }
-  // Intentionally fail closed: retained legacy refs are NOT executable until
-  // reconciled (the live codex provider is gone, and a hidden resolver/auth
-  // shim is forbidden by policy). Only hand-authored models.providers.codex
-  // definitions can reach this state; the warning names the exact repair.
   return buildBlockedLegacyOpenAICodexProviderPlan(blockedModelIdentities, warningLines);
 }
 
@@ -338,8 +283,6 @@ function resolveMovedCodexModelRuntime(params: {
   }
   const providerRuntime = getRecord(params.legacyProvider.agentRuntime);
   const providerRuntimeId = normalizeOptionalAgentRuntimeId(providerRuntime?.id);
-  // Converting provider-level auto must keep its sibling policy fields
-  // (e.g. fallback: "none"), matching the model-level branch above.
   return providerRuntimeId && providerRuntimeId !== "auto"
     ? (providerRuntime ?? undefined)
     : { ...providerRuntime, id: "codex" };
@@ -448,6 +391,21 @@ function collectNonEquivalentLegacyOpenAIModelCollisions(params: {
   return [...conflicts];
 }
 
+function inspectLegacyOpenAIProviderMerge(
+  canonical: Record<string, unknown>,
+  legacy: Record<string, unknown>,
+  legacyProviderId: string,
+) {
+  const params = { canonical, legacy, legacyProviderId };
+  const modelCollisions = collectNonEquivalentLegacyOpenAIModelCollisions(params);
+  const modelsToMerge = getMergeableLegacyOpenAIModels(params);
+  const mergeBlockers =
+    modelCollisions.length === 0 && modelsToMerge.length > 0
+      ? collectModelMergeBlockers(params)
+      : [];
+  return { modelCollisions, modelsToMerge, mergeBlockers };
+}
+
 function prepareLegacyCodexProviderForCanonicalMove(
   providerId: string,
   provider: Record<string, unknown>,
@@ -484,71 +442,40 @@ export function migrateLegacyOpenAICodexProvider(
   const wildcardPaths = collectLegacyModelPolicyWildcardPaths(raw);
   for (const [providerId, providerValue] of Object.entries({ ...providers })) {
     const provider = getRecord(providers[providerId]) ?? getRecord(providerValue);
-    if (!provider) {
+    if (!provider || !isLegacyCodexProviderId(providerId)) {
       continue;
     }
-    if (isLegacyCodexProviderId(providerId) && wildcardPaths.has(normalizeProviderId(providerId))) {
-      continue;
-    }
-    const normalized = normalizeLegacyOpenAIResponsesApi(providerId, provider, changes);
-    if (!isLegacyCodexProviderId(providerId)) {
-      if (normalized.changed) {
-        providers[providerId] = normalized.value;
-      }
+    if (
+      isExplicitNativeCodexCatalog(providerId, provider) ||
+      wildcardPaths.has(normalizeProviderId(providerId))
+    ) {
       continue;
     }
     if (!hasCanonicalOpenAIProvider(providers)) {
       providers[OPENAI_PROVIDER_ID] = prepareLegacyCodexProviderForCanonicalMove(
         providerId,
-        normalized.value,
+        provider,
       );
       changes.push(
         `Moved models.providers.${providerId} → models.providers.${OPENAI_PROVIDER_ID}.`,
       );
     } else {
-      // Canonical openai provider already exists. Merge non-conflicting model
-      // entries from the legacy provider so disjoint models (e.g. a chat model
-      // on the Codex OAuth path alongside an embeddings-only openai provider)
-      // are preserved instead of silently dropped. (#90047)
       const canonicalEntry = getCanonicalOpenAIProviderEntry(providers);
       const canonicalKey = canonicalEntry?.key ?? OPENAI_PROVIDER_ID;
       const canonical = canonicalEntry?.value ?? {};
       const canonicalModels: unknown[] = Array.isArray(canonical.models)
         ? (canonical.models as unknown[])
         : [];
-      const modelCollisions = collectNonEquivalentLegacyOpenAIModelCollisions({
+      const { modelCollisions, modelsToMerge, mergeBlockers } = inspectLegacyOpenAIProviderMerge(
         canonical,
-        legacy: normalized.value,
-        legacyProviderId: providerId,
-      });
-      const modelsToMerge = getMergeableLegacyOpenAIModels({
-        canonical,
-        legacy: normalized.value,
-      });
-      const mergeBlockers =
-        modelCollisions.length === 0 && modelsToMerge.length > 0
-          ? collectModelMergeBlockers({
-              canonical,
-              legacy: normalized.value,
-              legacyProviderId: providerId,
-            })
-          : [];
+        provider,
+        providerId,
+      );
       if (modelCollisions.length > 0 || mergeBlockers.length > 0) {
-        if (normalized.changed) {
-          providers[providerId] = normalized.value;
-          changes.push(
-            modelCollisions.length > 0
-              ? `Skipped merging models.providers.${providerId} into models.providers.${OPENAI_PROVIDER_ID} because colliding model definitions differ for: ${modelCollisions.join(", ")}.`
-              : `Skipped merging models.providers.${providerId} into models.providers.${OPENAI_PROVIDER_ID} because provider-level defaults cannot be represented safely on merged models: ${mergeBlockers.join(", ")}.`,
-          );
-        }
         continue;
       }
-      // Stamp model-scoped legacy provider defaults onto each merged model so it
-      // keeps the Codex endpoint and runtime metadata instead of inheriting the
-      // canonical provider's OpenAI platform defaults.
       const stamped = modelsToMerge.map((m) =>
-        buildMergedLegacyOpenAIModel(m, normalized.value, providerId),
+        buildMergedLegacyOpenAIModel(m, provider, providerId),
       );
       if (stamped.length > 0) {
         providers[canonicalKey] = { ...canonical, models: [...canonicalModels, ...stamped] };

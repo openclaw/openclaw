@@ -3,28 +3,18 @@ import type {
   CliBackendJsonlUsage,
   CliBackendParseJsonlEvent,
   CliBackendParseJsonlLifecycleEvent,
+  CliCompactionMeasurement,
 } from "../plugins/cli-backend.types.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
+import type { LiveEditDiffProgress } from "./embedded-agent-live-edit-diff.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
 } from "./embedded-agent-messaging.types.js";
 import type { ToolSummaryTrace } from "./embedded-agent-runner/types.js";
+import type { McpConnectAction } from "./mcp-connect-action.js";
 
 export type CliUsage = CliBackendJsonlUsage;
-
-type CliProcessDiagnostics = {
-  backendId: string;
-  processReason: string;
-  exitCode: number | null;
-  exitSignal: NodeJS.Signals | number | null;
-  durationMs: number;
-  stdoutBytes: number;
-  stdoutHash: string;
-  stderrBytes: number;
-  stderrHash: string;
-  useResume: boolean;
-};
 
 export type CliTerminalFailure =
   | {
@@ -32,111 +22,147 @@ export type CliTerminalFailure =
       limit?: number;
     }
   | { reason: "synthetic_no_response" }
-  // The backend ended the turn on purpose without a reply (hook stop, aborted
-  // tools, budget). Keeping the CLI's own `terminal_reason` here is what lets
-  // consumers name the cause instead of reporting a transport-shaped failure.
   | { reason: "turn_stopped"; terminalReason: string; stopReason?: string };
 
 export type CliTerminalInterruption = {
   reason: "aborted" | "timeout";
 };
 
-/** Normalized result from a CLI-backed model provider turn. */
+export type CliNativeReply = {
+  line?: number;
+  sourceText?: string;
+  messageId?: string;
+  text: string;
+  cliSessionId: string;
+  externalId: string;
+  timestamp: number;
+};
+
+export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timestamp"> & {
+  line: number;
+  sourceText?: string;
+  offset: number;
+};
+
 export type CliOutput = {
   text: string;
+  preToolText?: CliPreToolText[];
+  textParts?: string[];
+  answerTextParts?: number[];
+  pendingNativeText?: string;
   rawText?: string;
+  rawFinalText?: string;
   sessionId?: string;
-  /** Backend-owned assistant boundary that can safely anchor a later resumed fork. */
-  resumeCheckpointId?: string;
+  resumeCheckpointId?: string | null;
   usage?: CliUsage;
-  /** Terminal cumulative turn usage for diagnostics; reply accounting keeps using `usage`. */
   diagnosticUsage?: CliUsage;
+  childRuns?: { nativeSessionId?: string; runs: Array<[string, string] | null> };
   toolSummary?: ToolSummaryTrace;
+  nativeCompaction?: {
+    compactionCount: number;
+    compactionSkipReason?: string;
+    compactionTokensBefore?: number;
+    compactionTokensAfter?: number;
+  };
   errorText?: string;
   terminalFailure?: CliTerminalFailure;
-  /** A caller interruption that ended the turn after usable assistant text was streamed. */
   terminalInterruption?: CliTerminalInterruption;
   diagnostics?: {
-    process?: CliProcessDiagnostics;
+    process?: {
+      backendId: string;
+      processReason: string;
+      exitCode: number | null;
+      exitSignal: NodeJS.Signals | number | null;
+      durationMs: number;
+      stdoutBytes: number;
+      stdoutHash: string;
+      stderrBytes: number;
+      stderrHash: string;
+      useResume: boolean;
+    };
   };
   finalPromptText?: string;
   didSendViaMessagingTool?: boolean;
   didDeliverSourceReplyViaMessageTool?: boolean;
   sourceReplyDelivered?: true;
+  terminalSourceReplyDelivered?: true;
+  sourceReplyCheckpoint?: { mirrorKey: string; resultId: string };
   messagingToolSentTexts?: string[];
   messagingToolSentMediaUrls?: string[];
   messagingToolSentTargets?: MessagingToolSend[];
   messagingToolSourceReplyPayloads?: MessagingToolSourceReplyPayload[];
-  /** Trust-filtered explicit outbound media captured before CLI result normalization. */
   toolMediaUrls?: string[];
   toolAudioAsVoice?: boolean;
   toolTrustedLocalMedia?: boolean;
-  /** Child sessions accepted by the turn-scoped loopback tool capture. */
   acceptedSessionSpawns?: AcceptedSessionSpawn[];
+  latestMcpConnectAction?: McpConnectAction;
+  successfulCronAdds?: number;
   yielded?: true;
   yieldAcknowledgment?: string;
 };
 
-export type CliStreamingDelta = {
-  text: string;
+export type CliStreamingDelta = Pick<CliOutput, "text" | "sessionId" | "usage"> & {
   delta: string;
-  sessionId?: string;
-  usage?: CliUsage;
+  replace?: true;
 };
 
-export type CliStreamJsonOutputLimits = {
-  maxTurnRawChars: number;
-  maxPendingLineChars: number;
-  maxTurnLines: number;
-};
-
-/** Incremental thinking text emitted while parsing a streaming CLI response. */
-export type CliThinkingDelta = {
-  text: string;
-  delta: string;
+export type CliThinkingDelta = Pick<CliStreamingDelta, "text" | "delta"> & {
   isReasoningSnapshot?: boolean;
+  modelProgress?: true;
 };
 
 export type CliThinkingProgress = {
   progressTokens: number;
+  modelProgress?: true;
 };
 
-export type CliCompactionDelta = { phase: "start" } | { phase: "end"; completed: boolean };
+export type CliCompactionDelta =
+  | { phase: "start" }
+  | ({ phase: "end"; completed: boolean } & CliCompactionMeasurement);
 
-/** Tool-call start event reconstructed from CLI stream output. */
 export type CliToolUseStartDelta = {
   toolCallId: string;
   name: string;
-  // Preserve the producer kind: a server-native start without its result is not a failed local call.
+  followsAssistantText?: true;
   kind: "tool_use" | "server_tool_use" | "mcp_tool_use";
   args: Record<string, unknown>;
 };
 
-/** Tool-call result event reconstructed from CLI stream output. */
-export type CliToolResultDelta = {
-  toolCallId: string;
-  name: string;
+export type CliToolInputDelta = LiveEditDiffProgress;
+
+export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
+  nativeCheckpoint?: { resultId: string; assistantId?: string };
   isError: boolean;
   result?: unknown;
 };
 
-export type CliJsonlStreamingParserOptions = {
+export type CliNativeReplyCallbacks = {
+  onNativeReply?: (reply: CliNativeReply) => void;
+  onNativeReplyRejected?: (externalId: string) => void;
+};
+
+export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   backend: CliBackendConfig;
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
+  onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
+  onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
   onThinkingProgress?: (progress: CliThinkingProgress) => void;
   onCompaction?: (delta: CliCompactionDelta) => void;
   onToolUseStart?: (delta: CliToolUseStartDelta) => void;
+  onToolInputDelta?: (delta: CliToolInputDelta) => void;
   onToolResult?: (delta: CliToolResultDelta) => void;
   onDisplayToolUseStart?: (delta: CliToolUseStartDelta) => void;
   onDisplayToolResult?: (delta: CliToolResultDelta) => void;
   onCommentaryText?: (text: string) => void;
   onSessionId?: (sessionId: string) => void;
-  /** Parent initialization fact; its authority owner validates the raw tool list. */
-  onNativeTools?: (tools: unknown) => void;
+  onNativeTools?: (tools: unknown, sessionId?: string) => void;
   onAssistantMessage?: (message: unknown) => void;
+  onObservedModel?: (model: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
+  onContextTokens?: (tokens: number) => void;
+  onAttributedSubagentProgress?: (parentToolUseId: string) => void;
 };

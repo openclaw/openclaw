@@ -1,48 +1,55 @@
-// Resolves the utility model used for short internal tasks (titles, progress
-// narration). Unset config derives the provider-declared small model from the
-// agent's primary provider; an explicit empty string disables utility routing.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   hasUtilityModelSeparationMigrationMarker,
   resolveLegacyImplicitPrimaryModelRef,
 } from "../config/utility-model-separation-migration.js";
-import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { resolveAgentEffectiveModelPrimary } from "./agent-scope.js";
+import { isDefaultAgentRuntimeId } from "./agent-runtime-id.js";
+import { resolveNativeModelPrimary } from "./agent-scope.js";
+import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot } from "./prepared-model-catalog.js";
+import {
+  resolveAutomaticUtilityModel,
+  selectUtilityModel,
+  type AutomaticUtilityModelParams,
+  type UtilityModelSelection,
+  type UtilityModelSelectionParams,
+} from "./utility-model-selection.js";
 import { readUtilityModelSetting } from "./utility-model-setting.js";
 
-/** Legacy utility settings did not remove the ordinary implicit primary route. */
 export function resolveConfiguredPrimaryModelForAgent(params: {
   cfg: OpenClawConfig;
   agentId: string;
 }): string | undefined {
-  const primary = resolveAgentEffectiveModelPrimary(params.cfg, params.agentId)?.trim();
+  const primary = resolveNativeModelPrimary(params.cfg, params.agentId)?.trim();
   if (primary) {
     return primary;
   }
   return !hasUtilityModelSeparationMigrationMarker(params.cfg) &&
-    readUtilityModelSetting(params.cfg, params.agentId).kind === "explicit"
+    readUtilityModelSetting(params.cfg, params.agentId).kind === "explicit" &&
+    resolveDefaultModelForAgent(params)
     ? resolveLegacyImplicitPrimaryModelRef(params.cfg)
     : undefined;
 }
 
-/** Setup can use an explicit utility model until the agent has its own primary. */
 export function resolveConfiguredSetupModelForAgent(params: {
   cfg: OpenClawConfig;
   agentId: string;
-  /** An explicit utility selection is used only to verify that configuration role. */
-  modelTarget?: "utility";
+  modelTarget?: "primary" | "utility";
 }): { modelRef: string; modelTarget?: "utility"; implicitPrimary?: true } | undefined {
   const primary = resolveConfiguredPrimaryModelForAgent(params);
   if (primary && params.modelTarget !== "utility") {
     return {
       modelRef: primary,
-      ...(!resolveAgentEffectiveModelPrimary(params.cfg, params.agentId)?.trim()
+      ...(!resolveNativeModelPrimary(params.cfg, params.agentId)?.trim()
         ? { implicitPrimary: true as const }
         : {}),
     };
+  }
+  if (params.modelTarget === "primary") {
+    return undefined;
   }
   const utility = readUtilityModelSetting(params.cfg, params.agentId);
   return utility.kind === "explicit"
@@ -50,78 +57,107 @@ export function resolveConfiguredSetupModelForAgent(params: {
     : undefined;
 }
 
-/**
- * Automatic utility model for an already-resolved primary provider (manifest
- * `modelCatalog.providers.<id>.defaultUtilityModel`), or undefined when the
- * provider does not declare one. Reads only the process-current plugin
- * metadata snapshot, so the lookup stays synchronous and cheap; contexts
- * without a snapshot simply get no derived default.
- */
-export function resolveAutomaticUtilityModelRef(params: {
-  cfg: OpenClawConfig;
-  primaryProvider: string;
-  primaryModelRef?: string;
-  metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
-}): string | undefined {
-  const provider = params.primaryProvider.trim().toLowerCase();
-  if (!provider) {
+function readPublishedModelCatalog(params: { config: OpenClawConfig; agentId: string }) {
+  try {
+    const owner = getPublishedPreparedModelCatalogOwnerSnapshot(params);
+    return owner?.readFullModelCatalog?.() ?? owner?.modelCatalog;
+  } catch {
     return undefined;
   }
-  const snapshot =
-    params.metadataSnapshot ??
-    getCurrentPluginMetadataSnapshot({
-      config: params.cfg,
-      allowWorkspaceScopedSnapshot: true,
-    });
-  if (!snapshot) {
-    return undefined;
-  }
-  for (const plugin of snapshot.plugins) {
-    const defaultUtilityModel = plugin.modelCatalog?.providers?.[provider]?.defaultUtilityModel;
-    const modelId = defaultUtilityModel?.trim();
-    if (modelId) {
-      const derived = `${provider}/${modelId}`;
-      // Automatic routing stays with the primary model's explicit auth owner.
-      const profile = params.primaryModelRef
-        ? splitTrailingAuthProfile(params.primaryModelRef).profile
-        : undefined;
-      return profile ? `${derived}@${profile}` : derived;
-    }
-  }
-  return undefined;
 }
 
-/**
- * The utility model ref to use for the agent, or undefined when utility
- * routing is disabled or no default exists. Callers with a session-specific
- * selection pass both primary fields so automatic routing keeps that session's
- * provider and auth owner.
- */
-export function resolveUtilityModelRefForAgent(params: {
+const publishedCatalogFor = (cfg: OpenClawConfig, agentId: string | undefined) =>
+  agentId ? () => readPublishedModelCatalog({ config: cfg, agentId }) : undefined;
+
+export function resolveAutomaticUtilityModelRef(
+  params: Omit<AutomaticUtilityModelParams, "readCatalog" | "modelPolicy">,
+): string | undefined {
+  const automatic = resolveAutomaticUtilityModel({
+    ...params,
+    readCatalog: publishedCatalogFor(params.cfg, params.agentId),
+  });
+  return "modelRef" in automatic ? automatic.modelRef : undefined;
+}
+
+export function resolveUtilityModelSelectionForAgent(
+  params: Omit<UtilityModelSelectionParams, "readCatalog">,
+): UtilityModelSelection {
+  return selectUtilityModel({
+    ...params,
+    readCatalog: publishedCatalogFor(params.cfg, params.agentId),
+  });
+}
+
+export function resolveUtilityModelRefForAgent(
+  params: Omit<UtilityModelSelectionParams, "readCatalog" | "modelPolicy">,
+): string | undefined {
+  const selection = resolveUtilityModelSelectionForAgent(params);
+  return "modelRef" in selection ? selection.modelRef : undefined;
+}
+
+export function resolveAutomaticUtilityRuntimeOverride(params: {
   cfg: OpenClawConfig;
   agentId: string;
-  /** Pass when the caller already resolved the primary provider. */
-  primaryProvider?: string;
-  /** Pass with primaryProvider to carry a session-specific auth profile. */
-  primaryModelRef?: string;
+  utilityProvider: string;
+  utilityModelId: string;
+  sessionPrimary?: Required<
+    Pick<AutomaticUtilityModelParams, "primaryProvider" | "primaryModelId" | "primaryModelRef">
+  >;
   metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
 }): string | undefined {
-  const setting = readUtilityModelSetting(params.cfg, params.agentId);
-  if (setting.kind === "explicit") {
-    return setting.modelRef;
-  }
-  if (setting.kind === "disabled") {
+  if (readUtilityModelSetting(params.cfg, params.agentId).kind !== "auto") {
     return undefined;
   }
-  const provider =
-    params.primaryProvider?.trim() ||
-    resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId }).provider;
-  return resolveAutomaticUtilityModelRef({
+  const primary = params.sessionPrimary
+    ? {
+        provider: params.sessionPrimary.primaryProvider,
+        model: params.sessionPrimary.primaryModelId,
+      }
+    : resolveDefaultModelForAgent({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        manifestPlugins: params.metadataSnapshot?.plugins,
+      });
+  const utilityProvider = params.utilityProvider.trim().toLowerCase();
+  if (!primary || primary.provider.toLowerCase() !== utilityProvider) {
+    return undefined;
+  }
+  const automatic = resolveAutomaticUtilityModel({
     cfg: params.cfg,
-    primaryProvider: provider,
+    agentId: params.agentId,
+    primaryProvider: primary.provider,
+    primaryModelId: primary.model,
     primaryModelRef:
-      params.primaryModelRef?.trim() ||
-      resolveAgentEffectiveModelPrimary(params.cfg, params.agentId),
+      params.sessionPrimary?.primaryModelRef ??
+      resolveNativeModelPrimary(params.cfg, params.agentId),
     metadataSnapshot: params.metadataSnapshot,
+    readCatalog: publishedCatalogFor(params.cfg, params.agentId),
   });
+  const utilityRef = utilityProvider + "/" + params.utilityModelId.trim().toLowerCase();
+  if (
+    !("modelRef" in automatic) ||
+    automatic.source !== "declared" ||
+    splitTrailingAuthProfile(automatic.modelRef).model.toLowerCase() !== utilityRef
+  ) {
+    return undefined;
+  }
+  const derived = resolveAgentHarnessPolicy({
+    provider: params.utilityProvider,
+    modelId: params.utilityModelId,
+    config: params.cfg,
+    agentId: params.agentId,
+  });
+  if (!isDefaultAgentRuntimeId(derived.runtime)) {
+    return undefined;
+  }
+  const primaryPolicy = resolveAgentHarnessPolicy({
+    provider: primary.provider,
+    modelId: primary.model,
+    config: params.cfg,
+    agentId: params.agentId,
+  });
+  if (primaryPolicy.runtimeSource !== "model") {
+    return undefined;
+  }
+  return isDefaultAgentRuntimeId(primaryPolicy.runtime) ? undefined : primaryPolicy.runtime;
 }

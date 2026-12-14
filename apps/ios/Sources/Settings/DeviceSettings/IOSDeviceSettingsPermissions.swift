@@ -11,11 +11,24 @@ import UserNotifications
 final class IOSDeviceSettingsPermissions {
     private let eventKit = EventKitPermissionRequester()
 
+    struct EventKitStatus: Sendable {
+        let calendars: EKAuthorizationStatus
+        let reminders: EKAuthorizationStatus
+    }
+
+    @concurrent
+    nonisolated static func eventKitStatus() async -> EventKitStatus {
+        EventKitStatus(
+            calendars: EKEventStore.authorizationStatus(for: .event),
+            reminders: EKEventStore.authorizationStatus(for: .reminder))
+    }
+
     static func entries(
         notificationStatus: UNAuthorizationStatus?,
         locationAuthorization: CLAuthorizationStatus,
         locationServicesEnabled: Bool?,
-        photosAuthorization: PHAuthorizationStatus) -> [DeviceSettingsSnapshot.Permissions.Entry]
+        photosAuthorization: PHAuthorizationStatus,
+        eventKitStatus: EventKitStatus? = nil) -> [DeviceSettingsSnapshot.Permissions.Entry]
     {
         [
             .init(id: .notifications, status: self.notifications(notificationStatus)),
@@ -25,14 +38,15 @@ final class IOSDeviceSettingsPermissions {
             .init(id: .location, status: locationServicesEnabled.map {
                 self.location(locationAuthorization, servicesEnabled: $0)
             } ?? .unavailable),
-            .init(id: .contacts, status: self.permissionGrant(DevicePermissionStatusMap.contacts(
-                CNContactStore.authorizationStatus(for: .contacts)))),
-            .init(id: .calendars, status: self.permissionGrant(DevicePermissionStatusMap.eventKitRead(
-                EKEventStore.authorizationStatus(for: .event)))),
-            .init(id: .reminders, status: self.permissionGrant(DevicePermissionStatusMap.eventKitRead(
-                EKEventStore.authorizationStatus(for: .reminder)))),
-            .init(id: .photos, status: self.permissionGrant(DevicePermissionStatusMap.photos(
-                photosAuthorization))),
+            .init(id: .contacts, status: DevicePermissionStatusMap.contacts(
+                CNContactStore.authorizationStatus(for: .contacts))),
+            .init(id: .calendars, status: eventKitStatus.map {
+                DevicePermissionStatusMap.eventKitRead($0.calendars)
+            } ?? .unavailable),
+            .init(id: .reminders, status: eventKitStatus.map {
+                DevicePermissionStatusMap.eventKitRead($0.reminders)
+            } ?? .unavailable),
+            .init(id: .photos, status: DevicePermissionStatusMap.photos(photosAuthorization)),
         ]
     }
 
@@ -43,17 +57,14 @@ final class IOSDeviceSettingsPermissions {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
         switch permission {
-        case .camera:
+        case .camera, .microphone:
+            let mediaType: AVMediaType = permission == .camera ? .video : .audio
             _ = await PermissionRequestBridge.awaitRequest(isCurrent: isCurrent) { completion in
-                AVCaptureDevice.requestAccess(for: .video, completionHandler: completion)
-            }
-        case .microphone:
-            _ = await PermissionRequestBridge.awaitRequest(isCurrent: isCurrent) { completion in
-                AVCaptureDevice.requestAccess(for: .audio, completionHandler: completion)
+                AVCaptureDevice.requestAccess(for: mediaType, completionHandler: completion)
             }
         case .speechRecognition:
             _ = await PermissionRequestBridge.awaitRequest(isCurrent: isCurrent) { completion in
-                SFSpeechRecognizer.requestAuthorization { completion($0 == .authorized) }
+                SFSpeechRecognizer.requestAuthorization { @Sendable in completion($0 == .authorized) }
             }
         case .contacts:
             _ = await PermissionRequestBridge.awaitRequest(isCurrent: isCurrent) { completion in
@@ -67,7 +78,7 @@ final class IOSDeviceSettingsPermissions {
             _ = await PermissionRequestBridge.awaitRequest(isCurrent: isCurrent) { completion in
                 PHPhotoLibrary.requestAuthorization(for: .readWrite) { completion(PhotoLibraryAccess.canRead($0)) }
             }
-        case .notifications, .location, .accessibility, .screenRecording:
+        case .notifications, .location, .accessibility, .screenRecording, .eventPosting:
             break
         }
         try Task.checkCancellation()
@@ -112,15 +123,6 @@ final class IOSDeviceSettingsPermissions {
         case .notDetermined: return .notDetermined
         case .denied, .restricted: return .denied
         @unknown default: return .unavailable
-        }
-    }
-
-    static func permissionGrant(_ grant: DevicePermissionGrant) -> DeviceSettingsPermissionStatus {
-        switch grant {
-        case .granted: .granted
-        case .limited: .limited
-        case .notRequested: .notDetermined
-        case .denied: .denied
         }
     }
 }

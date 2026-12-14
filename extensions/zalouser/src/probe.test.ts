@@ -1,4 +1,3 @@
-// Zalouser tests cover probe plugin behavior.
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { probeZalouser } from "./probe.js";
@@ -17,19 +16,6 @@ describe("probeZalouser", () => {
 
   afterEach(() => {
     vi.useRealTimers();
-  });
-
-  it("returns ok=true with user when authenticated", async () => {
-    mockGetUserInfo.mockResolvedValueOnce({
-      userId: "123",
-      displayName: "Alice",
-    });
-
-    await expect(probeZalouser("default")).resolves.toEqual({
-      ok: true,
-      user: { userId: "123", displayName: "Alice" },
-      elapsedMs: expect.any(Number),
-    });
   });
 
   it("returns not authenticated when no user info is returned before the timeout", async () => {

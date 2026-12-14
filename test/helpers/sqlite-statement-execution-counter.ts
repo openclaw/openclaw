@@ -1,21 +1,45 @@
-import { realpathSync } from "node:fs";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { vi, type Mock } from "vitest";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../src/infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../src/infra/node-sqlite.js";
-import {
-  captureStateDatabaseCoordinatorRuntime,
-  resolveStateDatabaseCoordinatorPath,
-} from "../../src/infra/state-database-coordinator.js";
-import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 
-/**
- * Count SQLite query executions per caller-defined bucket. Prepared-statement
- * caching (src/infra/kysely-sync.ts) reuses statements across calls, so
- * counting `prepare` invocations undercounts; this wraps `all`, `get`, `iterate`, and `run` on matching
- * statements and clears the statement cache at attach so statements cached
- * before the spy cannot bypass it.
- */
+export function isSessionNodePayloadSelect(sql: string): boolean {
+  return /^select (?:"session_nodes"\.)?\*(?:, [\s\S]+)? from "session_nodes"(?:\s|$)/i.test(sql);
+}
+
+export function isSessionEntryDataSql(sql: string): boolean {
+  return /\b(?:session_nodes|session_entry_snapshots|session_windows|session_participants|session_key_contract|transcript_events)\b/i.test(
+    sql,
+  );
+}
+
+export function observeSqliteReadSql(
+  prototype: StatementSync,
+  onRead?: (sql: string, bindings: readonly unknown[]) => void,
+): {
+  queries: string[];
+  restore: () => void;
+} {
+  const queries: string[] = [];
+  const observers = (["all", "get", "iterate"] as const).map((method) => {
+    const original = prototype[method];
+    return vi.spyOn(prototype, method).mockImplementation(
+      new Proxy(original, {
+        apply(target, receiver: StatementSync, args) {
+          const sql = receiver.sourceSQL;
+          queries.push(sql);
+          onRead?.(sql, args);
+          return Reflect.apply(target, receiver, args);
+        },
+      }),
+    );
+  });
+  return {
+    queries,
+    restore: () => observers.forEach((observer) => observer.mockRestore()),
+  };
+}
+
 export function trackSqliteStatementExecutions<Key extends string>(
   db: DatabaseSync,
   keys: readonly Key[],
@@ -47,7 +71,6 @@ export function trackSqliteStatementExecutions<Key extends string>(
     const statement = originalPrepare(sqlText);
     const key = classify(sqlText);
     if (key !== null) {
-      // Preserve both positional and named-binding overloads at the native call boundary.
       statement.run = new Proxy(statement.run.bind(statement), {
         apply(run, receiver, args) {
           counts[key] += 1;
@@ -77,7 +100,6 @@ export function trackSqliteStatementExecutions<Key extends string>(
       const originalIterate = statement.iterate.bind(statement) as (
         ...args: unknown[]
       ) => ReturnType<StatementSync["iterate"]>;
-      // iterate is overloaded, so the wrapper forwards untyped and casts back.
       statement.iterate = ((...args: unknown[]) => {
         counts[key] += 1;
         const rows = originalIterate(...args);
@@ -103,32 +125,17 @@ export function trackSqliteStatementExecutions<Key extends string>(
   };
 }
 
-/** Observe host data SQL while allowing only the captured state's lifecycle control database. */
-export function observeHostDataSql(env?: NodeJS.ProcessEnv): {
+export function observeHostDataSql(onQuery?: (sql: string, database?: DatabaseSync) => void): {
   calls: Mock[];
+  queries: string[];
   restore: () => void;
 } {
-  // Validate the real runtime once before measurement. The owner's capability
-  // probes are setup, not an exemption for arbitrary in-memory database SQL.
   const native = requireNodeSqlite();
-  const coordinatorPath = resolveStateDatabaseCoordinatorPath({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    runtimeDirectory: captureStateDatabaseCoordinatorRuntime().directory,
-    uid: process.getuid?.(),
-  });
-  const isControl = (database: DatabaseSync | undefined) => {
-    const location = database?.location();
-    if (!location) {
-      return false;
-    }
-    try {
-      return realpathSync(location) === realpathSync(coordinatorPath);
-    } catch {
-      // Missing or unknown locations must never hide data SQL.
-      return false;
-    }
+  const queries: string[] = [];
+  const recordQuery = (sql: string, database?: DatabaseSync) => {
+    queries.push(sql);
+    onQuery?.(sql, database);
   };
-  const databases = new WeakMap<StatementSync, DatabaseSync>();
   const prepare = vi.fn();
   const exec = vi.fn();
   // oxlint-disable-next-line typescript/unbound-method -- Called below with the intercepted database receiver.
@@ -136,24 +143,22 @@ export function observeHostDataSql(env?: NodeJS.ProcessEnv): {
   // oxlint-disable-next-line typescript/unbound-method -- Called below with the intercepted database receiver.
   const originalExec = native.DatabaseSync.prototype.exec;
   const spies = [
-    vi
-      .spyOn(native.DatabaseSync.prototype, "prepare")
-      .mockImplementation(function (this: DatabaseSync, sql) {
-        if (!isControl(this)) {
-          prepare(sql);
-        }
-        const statement = originalPrepare.call(this, sql);
-        databases.set(statement, this);
-        return statement;
-      }),
-    vi
-      .spyOn(native.DatabaseSync.prototype, "exec")
-      .mockImplementation(function (this: DatabaseSync, sql) {
-        if (!isControl(this)) {
-          exec(sql);
-        }
-        return originalExec.call(this, sql);
-      }),
+    vi.spyOn(native.DatabaseSync.prototype, "prepare").mockImplementation(function (
+      this: DatabaseSync,
+      sql,
+    ) {
+      prepare(sql);
+      recordQuery(sql, this);
+      return originalPrepare.call(this, sql);
+    }),
+    vi.spyOn(native.DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql,
+    ) {
+      exec(sql);
+      recordQuery(sql, this);
+      return originalExec.call(this, sql);
+    }),
   ];
   const statements = (["get", "all", "run", "iterate"] as const).map((method) => {
     const called = vi.fn();
@@ -161,9 +166,8 @@ export function observeHostDataSql(env?: NodeJS.ProcessEnv): {
     const spy = vi.spyOn(native.StatementSync.prototype, method).mockImplementation(
       new Proxy(original, {
         apply(target, receiver: StatementSync, args) {
-          if (!isControl(databases.get(receiver))) {
-            called(...args);
-          }
+          called(...args);
+          recordQuery(receiver.sourceSQL);
           return Reflect.apply(target, receiver, args);
         },
       }),
@@ -172,6 +176,7 @@ export function observeHostDataSql(env?: NodeJS.ProcessEnv): {
   });
   return {
     calls: [prepare, exec, ...statements.map(({ called }) => called)],
+    queries,
     restore: () => {
       spies.forEach((spy) => spy.mockRestore());
       statements.forEach(({ spy }) => spy.mockRestore());

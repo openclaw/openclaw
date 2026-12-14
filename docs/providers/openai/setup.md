@@ -1,5 +1,5 @@
 ---
-summary: "Connect OpenAI with an API key or a ChatGPT/Codex subscription"
+summary: "Connect OpenAI with an API key, Codex subscription, or Sign in with ChatGPT"
 read_when:
   - You are connecting OpenAI to OpenClaw for the first time
   - You want Codex subscription auth instead of API keys
@@ -7,6 +7,9 @@ read_when:
 title: "OpenAI setup"
 sidebarTitle: "Setup"
 ---
+
+Compare [OpenAI authentication methods](/providers/openai/authentication) to
+choose based on model access, hosted plugins, usage tracking, and permissions.
 
 ## Getting started
 
@@ -110,15 +113,12 @@ sidebarTitle: "Setup"
         openclaw models auth login --provider openai
         ```
 
-        For headless or callback-hostile setups, add `--device-code` to sign
-        in with a ChatGPT device-code flow instead of the localhost browser
-        callback:
-
-        ```bash
-        openclaw models auth login --provider openai --device-code
-        ```
+        Codex login shows a one-time device code, so it also works on headless
+        or remote hosts. It falls back to the localhost browser callback only
+        when OpenAI has device-code login turned off.
       </Step>
-      <Step title="Use the canonical OpenAI model route">
+      <Step title="Use the standard OpenAI model route">
+        <a id="use-the-canonical-openai-model-route" />
         ```bash
         openclaw config set agents.defaults.model.primary openai/gpt-6-astra
         ```
@@ -206,7 +206,7 @@ sidebarTitle: "Setup"
 
     <Note>
     Onboarding no longer imports OAuth material from `~/.codex`. Sign in with
-    browser OAuth (default) or the device-code flow above; OpenClaw manages the
+    Codex login above; OpenClaw manages the
     resulting credentials in its own agent auth store.
     </Note>
 
@@ -234,8 +234,12 @@ sidebarTitle: "Setup"
     openclaw config validate
     ```
 
-    If `models auth list --provider openai` shows no usable profile, sign in
-    again:
+    If the account shows `blocked:subscription_limit`, check the reset time on
+    that line. Purchased credits can cover an exhausted personal usage window.
+    Separate model limits and workspace caps can still apply. Signing in
+    again does not reset those limits.
+
+    If the account is missing or the sign-in is no longer valid:
 
     ```bash
     openclaw models auth login --provider openai
@@ -252,6 +256,35 @@ sidebarTitle: "Setup"
 
     Run `openclaw doctor --fix` to migrate older legacy OpenAI Codex prefix
     profile ids and order entries before relying on profile ordering.
+
+    ### Advanced Account Security recovery
+
+    OpenAI's [Advanced Account Security](https://help.openai.com/en/articles/20001221-advanced-account-security)
+    enrollment signs you out of all devices and shortens active sessions.
+    If OpenClaw's OAuth credential stops working, sign in again with your
+    enrolled passkey or security key for the agent and profile that own the
+    failing route. Stop the Gateway through its service owner before these
+    commands, then restart it afterward:
+
+    ```bash
+    openclaw models auth login --agent <id> --provider openai --method oauth --profile-id <profileId>
+    openclaw models status --agent <id> --probe --probe-provider openai --probe-profile <profileId>
+    ```
+
+    Login's `--profile-id` requires offline login and bypasses importing an
+    existing native credential; the probe's selector is `--probe-profile`.
+    A standalone `codex login`
+    does not itself replace an OpenClaw-managed profile; see the
+    [Codex authentication reference](/plugins/codex-harness-reference/auth#auth-and-environment-isolation)
+    for the separate native user-home mode.
+
+    Verify the intended model with a real request. A model listing or completed
+    browser callback alone does not prove model access. If fresh sign-in still
+    fails, report the sanitized error and failure stage: browser/security key,
+    localhost callback, token exchange, refresh, or model request. Reauthentication
+    does not guarantee model authorization or a fixed token lifetime. Do not
+    disable Advanced Account Security, delete credential stores, share tokens,
+    or switch to API-key billing as a generic recovery step.
 
     ### Status indicator
 
@@ -289,21 +322,21 @@ sidebarTitle: "Setup"
 
     ```text
     1050000 total - 128000 maximum output = 922000 safe active input
-    automatic compaction threshold = 700000 active tokens
     ```
 
     `922000` is a derived operating budget, not a separate provider-published
     input limit. The two runtimes translate that budget differently: embedded
-    OpenClaw sends Responses compaction controls, while native Codex owns its
-    catalog window and automatic compaction. See the official
+    OpenClaw compacts with its own [checkpoint](/concepts/compaction) at 85% of
+    the active budget, while native Codex owns its catalog window and automatic
+    compaction. See the official
     [model comparison](https://developers.openai.com/api/docs/models/compare)
     and [GPT-5.5 model page](https://developers.openai.com/api/docs/models/gpt-5.5).
 
     #### Embedded OpenClaw translation
 
     This example pins the exact Sol model to the embedded OpenClaw runtime,
-    enables OpenAI API Fast mode through the shared runtime control, and asks OpenAI Responses
-    to compact at `700000` active tokens:
+    and enables OpenAI API Fast mode through the shared runtime control.
+    OpenClaw compacts when a request reaches 85% of the `contextTokens` budget:
 
     ```json5
     {
@@ -330,8 +363,6 @@ sidebarTitle: "Setup"
               agentRuntime: { id: "openclaw" },
               params: {
                 fastMode: true,
-                responsesServerCompaction: true,
-                responsesCompactThreshold: 700000,
               },
             },
           },
@@ -340,28 +371,9 @@ sidebarTitle: "Setup"
     }
     ```
 
-    OpenAI Responses automatic compaction emits an encrypted `compaction`
-    output item. A stateless client carries the newest item into the next
-    request and may drop every earlier input item. OpenClaw persists that item
-    opaquely, fences reuse by route, session, and auth, replays it, prunes the
-    replaced prefix, carries it through worker transcript commits, and removes
-    it from display and diagnostics. Never print, log, or expose the encrypted
-    content.
-
-    A process-owned isolated-Gateway run on OpenClaw 2026.8.1 verified this exact
-    `openai/gpt-5.6-sol` configuration. Dense turns reached `295098`, `586562`,
-    and `863664` prompt tokens. Turn three emitted and persisted a first-class
-    server compaction item; the next request replayed that exact opaque item,
-    pruned its prefix, and used `9602` prompt tokens. A deterministic long
-    response produced `5480` output tokens, durable markers survived compaction
-    and Gateway restart, restart latency was `12081` ms, every call reported
-    `serviceTier: priority`, and the full suite took `220.03` seconds. These
-    timings are observations, not service-level guarantees.
-
     #### Native Codex translation
 
-    Keep the same OpenClaw model selection, but make Codex the explicit runtime
-    and do not add Responses compaction params to this model entry:
+    Keep the same OpenClaw model selection, but make Codex the explicit runtime:
 
     ```json5
     {
@@ -421,3 +433,81 @@ sidebarTitle: "Setup"
 
   </Tab>
 </Tabs>
+
+<a id="chatgpt-token-sharing-preview" />
+
+<a id="sign-in-with-chatgpt-preview" />
+
+<a id="sign-in-with-chatgpt-beta" />
+
+## Sign in with ChatGPT
+
+Use Sign in with ChatGPT (SIWC) to authorize OpenClaw to use your eligible
+ChatGPT plan for Responses API requests. Your account and workspace must support
+token sharing. On ChatGPT Business, your workspace admin controls whether
+OpenClaw can use the workspace plan. See [SIWC usage limits](/providers/openai/authentication#sign-in-with-chatgpt-usage-limits)
+to check your own app limit or the workspace sharing cap.
+
+SIWC does not support OpenAI-hosted plugins or connected apps yet. Those require
+a Codex credential with connector invocation scope, which device-code login does
+not grant. OpenClaw tools and locally configured plugins can still use their own
+credentials. See
+[OpenAI authentication](/providers/openai/authentication) to compare the methods.
+
+Run this on the computer running OpenClaw:
+
+```bash
+openclaw models auth login --provider openai --method siwc
+```
+
+Approve token sharing during sign-in to enable model calls. If you grant identity
+permissions only, OpenClaw saves the account but asks you to enable sharing or
+choose another credential before inference.
+
+The browser returns to `http://localhost:PORT/auth/callback`, where OpenClaw picks
+a free `PORT` for each sign-in, so an app already using a port cannot block it.
+If your browser runs on another computer, OpenClaw shows the port with the sign-in
+link. Forward that port to OpenClaw's IPv4 loopback before opening the link. For an
+SSH host, keep this command running on your browser's computer, with `PORT`
+replaced:
+
+```bash
+ssh -N -L PORT:127.0.0.1:PORT user@gateway-host
+```
+
+Open the sign-in link on that computer. The port changes on every sign-in, so a
+forward from an earlier attempt does not carry over.
+
+To reconnect an existing account, sign in with the same ChatGPT user and
+workspace. To switch either, choose **Connect a different ChatGPT account or
+workspace** in the sign-in prompt.
+
+### Current limitations
+
+- Developer function tools and web search are supported. OpenAI-hosted plugins,
+  connected apps, hosted MCP tools, tool search, and hosted image generation are
+  not supported yet.
+- Text, images, and files can be inputs when the selected Responses model accepts
+  them. This does not grant access to the Files upload API, audio or video input,
+  or the transcription API.
+- SIWC credentials do not authorize image generation, audio transcription,
+  speech synthesis, or memory embeddings. Configure a separate
+  compatible credential for those tools. Onboarding continues with the agent's
+  emoji when no image-generation provider is available; an avatar is optional.
+- Responses requests use HTTP streaming. WebSocket inference and SIWC quota
+  reporting in OpenClaw are not available.
+- With the Codex runtime, SIWC requires a managed local process and an isolated
+  agent home. Automatic context summarization is supported; manual `/compact`,
+  remote execution, and supervised sessions are unavailable with this credential.
+
+OpenClaw discovers SIWC model choices from the selected account through
+`GET https://api.openai.com/v1/models`, using the same profile's access token as
+inference. Only models marked for display are offered, with their account-specific
+names and order. Switching profiles uses that profile's catalog. A successful
+empty list stays empty; a rejected credential does not fall back to static model
+access. If discovery is temporarily unavailable, OpenClaw retains static hints
+and marks discovery unavailable. Codex app-server's bundled or cached model list
+is not proof of current SIWC account access.
+
+Model and allowance eligibility are enforced by OpenAI. SIWC does not import
+ChatGPT conversations or Codex history.

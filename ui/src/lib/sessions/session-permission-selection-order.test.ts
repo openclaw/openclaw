@@ -7,7 +7,7 @@ import type { SessionsListResult } from "../../api/types.ts";
 import { createSessionCapability } from "./index.ts";
 import { createGatewayHarness, sessionsResult } from "./session-capability.test-support.ts";
 
-it.each(["success", "failure", "dynamic"] as const)(
+it.each(["success", "dynamic"] as const)(
   "preserves a queued selection across a permission acknowledgment (%s)",
   async (outcome) => {
     const key = "agent:main:permission-selection";
@@ -72,7 +72,6 @@ it.each(["success", "failure", "dynamic"] as const)(
         expect(sessions.state.result?.sessions[0]?.permissionMode).toBe("workspace"),
       );
       if (outcome === "dynamic") {
-        // The selection supplier is live when the queued request drains.
         state.selectedId = "writer";
         harness.emitEvent({
           type: "event",

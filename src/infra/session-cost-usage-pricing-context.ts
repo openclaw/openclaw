@@ -1,10 +1,12 @@
 import type { ModelCostConfig } from "@openclaw/llm-core";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { prepareModelPricingContext } from "../model-catalog/pricing.js";
 import {
-  resolveModelCostConfig,
+  captureModelCostPricing,
   resolveModelCostConfigFingerprint,
-} from "../utils/usage-format.js";
+  type CapturedModelCostPricing,
+} from "../model-catalog/usage-pricing.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import {
   applyUsageCostEstimate,
   needsUsageCostEstimate,
@@ -17,41 +19,49 @@ export async function resolveUsageCostPricingFingerprint(
   config?: OpenClawConfig,
   agentDir?: string,
 ): Promise<string> {
-  await prepareModelPricingContext(config);
-  return resolveModelCostConfigFingerprint(config, agentDir);
+  return await resolveModelCostConfigFingerprint(config, agentDir);
 }
 
-export function createUsageCostResolver(params?: {
-  config?: OpenClawConfig;
-  agentDir?: string;
-}): UsageCostResolver {
-  const cache = new Map<string, ModelCostConfig | undefined>();
+export async function prepareUsageCostPricing(
+  config?: OpenClawConfig,
+  agentDir?: string,
+): Promise<CapturedModelCostPricing> {
+  return await racePromiseWithAbortSignal(
+    () => captureModelCostPricing(config, agentDir),
+    getAsyncWorkSignal(),
+    (aborted) => aborted.reason,
+  );
+}
+
+export async function createUsageCostResolver(
+  params?: { config?: OpenClawConfig; agentDir?: string },
+  pricing?: CapturedModelCostPricing,
+  cache = true,
+): Promise<UsageCostResolver> {
+  const capturedPricing =
+    pricing ?? (await prepareUsageCostPricing(params?.config, params?.agentDir));
+  if (!cache) {
+    return ({ provider, model }) => capturedPricing.resolve(provider, model);
+  }
+  const prices = new Map<string, ModelCostConfig | undefined>();
   return ({ provider, model }) => {
     const key = `${provider ?? ""}\0${model ?? ""}`;
-    if (cache.has(key)) {
-      return cache.get(key);
+    if (prices.has(key)) {
+      return prices.get(key);
     }
-    const cost = resolveModelCostConfig({
-      provider,
-      model,
-      config: params?.config,
-      agentDir: params?.agentDir,
-    });
-    cache.set(key, cost);
+    const cost = capturedPricing.resolve(provider, model);
+    prices.set(key, cost);
     return cost;
   };
 }
 
-/** Diagnostic readers prepare only when a record actually needs an estimate. */
 export async function parseUsageCostTranscriptEntryAsync(
   parsed: Record<string, unknown>,
-  resolveCost: UsageCostResolver,
-  config?: OpenClawConfig,
+  prepareCost: () => Promise<UsageCostResolver>,
 ): Promise<ParsedTranscriptEntry | null> {
   const entry = parseUsageCostTranscriptRecord(parsed);
   if (!needsUsageCostEstimate(entry)) {
     return entry;
   }
-  await prepareModelPricingContext(config);
-  return applyUsageCostEstimate(entry, resolveCost);
+  return applyUsageCostEstimate(entry, await prepareCost());
 }

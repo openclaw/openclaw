@@ -1,16 +1,13 @@
-/**
- * Shared transport-stream normalization helpers.
- *
- * Sanitizes provider payloads, merges metadata, and formats streamed assistant events.
- */
 import type {
   AssistantMessage,
   Model,
+  ModelRequestHeaders,
   ProviderResponse,
   StreamOptions,
   Usage,
 } from "@openclaw/llm-core";
 import { asNonArrayRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { racePromiseWithAbortSignal } from "../../../retry/src/index.js";
 import { getAiTransportHost } from "../host.js";
 import {
   appendAssistantMessageDiagnostic,
@@ -21,22 +18,121 @@ import { createAssistantMessageEventStream } from "../utils/event-stream.js";
 import { shortHash } from "../utils/hash.js";
 import { headersToRecord } from "../utils/headers.js";
 import { repairJson } from "../utils/json-parse.js";
-import { projectProviderError, type ProviderErrorProjection } from "../utils/provider-error.js";
+import {
+  LOCAL_SERVICE_ERROR_CODE,
+  projectProviderError,
+  readTransportDiagnosticLabel,
+  type ProviderErrorProjection,
+} from "../utils/provider-error.js";
 import { isTransientNetworkError } from "../utils/retryable-network-errors.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+import { createZeroUsage } from "../utils/usage.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
 
-type ContextUsage = NonNullable<Usage["contextUsage"]>;
+export function* decodeSseFrames<T>(
+  projectFrame: (frame: string, terminated: boolean) => T,
+  limit?: { max: number; unit: "characters" | "bytes"; message: string },
+): Generator<T | undefined, void, ReadableStreamReadResult<Uint8Array>> {
+  const decoder = new TextDecoder();
+  const streaming = { stream: true };
+  const parts: string[] = [];
+  let partsLength = 0;
+  let tail = "";
+  const lengthOf =
+    limit?.unit === "bytes"
+      ? (text: string) => Buffer.byteLength(text, "utf8")
+      : (text: string) => text.length;
+  const assertWithinLimit = (length: number) => {
+    if (limit && length > limit.max) {
+      throw new Error(limit.message);
+    }
+  };
+  for (;;) {
+    const { done, value } = yield undefined;
+    const buffer = tail + decoder.decode(value, done ? undefined : streaming);
+    let start = 0;
+    let cr = buffer.indexOf("\r");
+    let lf = buffer.indexOf("\n");
+    for (;;) {
+      let frameEnd = buffer.length;
+      let boundaryEnd = -1;
+      let previousStart = -1;
+      let previousEnd = -1;
+      while (cr >= 0 || lf >= 0) {
+        const next = cr < 0 ? lf : lf < 0 ? cr : Math.min(cr, lf);
+        const end = next + (buffer[next] === "\r" && buffer[next + 1] === "\n" ? 2 : 1);
+        if (cr >= 0 && cr < end) {
+          cr = buffer.indexOf("\r", end);
+        }
+        if (lf >= 0 && lf < end) {
+          lf = buffer.indexOf("\n", end);
+        }
+        if (previousEnd === next) {
+          frameEnd = previousStart;
+          boundaryEnd = end;
+          break;
+        }
+        previousStart = next;
+        previousEnd = end;
+      }
+      if (boundaryEnd < 0 && (!done || (!parts.length && start === buffer.length))) {
+        break;
+      }
+      let frame = buffer.slice(start, frameEnd);
+      if (limit) {
+        assertWithinLimit(partsLength + lengthOf(frame));
+      }
+      if (parts.length) {
+        parts.push(frame);
+        frame = parts.join("");
+        parts.length = 0;
+        partsLength = 0;
+      }
+      start = boundaryEnd < 0 ? buffer.length : boundaryEnd;
+      yield projectFrame(frame, boundaryEnd >= 0);
+      if (boundaryEnd < 0) {
+        break;
+      }
+    }
+    let split = buffer.length;
+    while (split > start && buffer.length - split < 3) {
+      const last = buffer.charCodeAt(split - 1);
+      if (last !== 10 && last !== 13) {
+        break;
+      }
+      split--;
+    }
+    if (split > start) {
+      const part = buffer.slice(start, split);
+      parts.push(part);
+      if (limit) {
+        partsLength += lengthOf(part);
+      }
+    }
+    tail = buffer.slice(split);
+    if (limit) {
+      assertWithinLimit(partsLength + lengthOf(tail));
+    }
+    if (done) {
+      return;
+    }
+  }
+}
 
-type TransportUsage = {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  contextUsage?: ContextUsage;
-  totalTokens: number;
-  cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
-};
+export async function* iterateSseFrames(
+  read: () => Promise<ReadableStreamReadResult<Uint8Array>>,
+  limit?: Parameters<typeof decodeSseFrames>[1],
+): AsyncGenerator<{ frame: string; terminated: boolean }> {
+  const decoder = decodeSseFrames((frame, terminated) => ({ frame, terminated }), limit);
+  for (let next = decoder.next(); !next.done;) {
+    if (next.value === undefined) {
+      next = decoder.next(await read());
+    } else {
+      yield next.value;
+      next = decoder.next();
+    }
+  }
+}
 
 export type WritableTransportStream = Pick<
   ReturnType<typeof createAssistantMessageEventStream>,
@@ -69,60 +165,17 @@ export function coerceTransportToolCallArguments(argumentsValue: unknown): Recor
   if (typeof argumentsValue === "string") {
     try {
       return asNonArrayRecord(JSON.parse(argumentsValue));
-    } catch {
-      // Preserve malformed strings in stored history, but send object-shaped payloads to
-      // providers that require structured tool-call arguments.
-    }
+    } catch {}
   }
   return {};
 }
 
-/** Stable terminal fact: presentation must not infer unfinished calls from provider prose. */
 export class IncompleteToolCallError extends Error {
   readonly code = "incomplete_tool_call";
 }
 
 const MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE = "malformed_tool_call_arguments";
 
-/**
- * Bounded, content-free diagnostics for a rejected terminal argument buffer. Carried as the
- * error `cause` and mirrored onto the error's `errorCode` / `errorBody` fields so
- * `projectProviderError` surfaces them on the terminal assistant message.
- */
-type MalformedToolCallArgumentsDiagnostics = {
-  code: typeof MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE;
-  argumentChars: number;
-  argumentHash: string;
-  repairAttempted: boolean;
-};
-
-function createMalformedToolCallArgumentsError(
-  value: unknown,
-  errorMessage: string,
-  repairAttempted: boolean,
-): Error {
-  const text = typeof value === "string" ? value : undefined;
-  const diagnostics: MalformedToolCallArgumentsDiagnostics = {
-    code: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
-    argumentChars: text?.length ?? 0,
-    argumentHash: text === undefined ? "" : shortHash(text),
-    repairAttempted,
-  };
-  const error = new Error(errorMessage, { cause: diagnostics });
-  Object.assign(error, {
-    errorCode: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
-    errorBody: JSON.stringify(diagnostics),
-  });
-  return error;
-}
-
-/**
- * Repair a complete-but-invalid terminal argument buffer. Anthropic fine-grained tool
- * streaming skips server-side JSON validation, so a finished tool_use block can carry raw
- * control characters or invalid escapes inside string values. Only string-literal repairs
- * are applied and every valid escape is preserved as written; truncated or non-object
- * buffers stay rejected so a cut-off write never executes with partial arguments.
- */
 function repairTerminalToolCallArguments(value: string): Record<string, unknown> | null {
   const repaired = repairJson(value, { preserveValidControlEscapes: true });
   if (repaired === value) {
@@ -131,11 +184,6 @@ function repairTerminalToolCallArguments(value: string): Record<string, unknown>
   return parseJsonObjectPreservingUnsafeIntegers(repaired);
 }
 
-/**
- * Admit only complete object-shaped terminal tool arguments; partial parsing is preview-only.
- * `repairStringLiterals` opts a stream whose provider may deliver unvalidated tool input into
- * string-literal repair before rejection.
- */
 export function parseTerminalToolCallArguments(
   value: unknown,
   errorMessage = MALFORMED_TOOL_CALL_TERMINAL_ERROR_MESSAGE,
@@ -152,10 +200,26 @@ export function parseTerminalToolCallArguments(
       return repaired;
     }
   }
-  throw createMalformedToolCallArgumentsError(value, errorMessage, repairStringLiterals);
+  const text = typeof value === "string" ? value : undefined;
+  const diagnostics: {
+    code: typeof MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE;
+    argumentChars: number;
+    argumentHash: string;
+    repairAttempted: boolean;
+  } = {
+    code: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
+    argumentChars: text?.length ?? 0,
+    argumentHash: text === undefined ? "" : shortHash(text),
+    repairAttempted: repairStringLiterals,
+  };
+  const error = new Error(errorMessage, { cause: diagnostics });
+  Object.assign(error, {
+    errorCode: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
+    errorBody: JSON.stringify(diagnostics),
+  });
+  throw error;
 }
 
-/** Validate a complete sibling set before mutating any call into executable state. */
 export function finalizeTerminalToolCallArguments<T extends { arguments: Record<string, unknown> }>(
   calls: readonly T[],
   readArguments: (call: T) => unknown,
@@ -172,14 +236,12 @@ export function finalizeTerminalToolCallArguments<T extends { arguments: Record<
 }
 
 export function mergeTransportHeaders(
-  ...headerSources: Array<Record<string, string> | undefined>
-): Record<string, string> | undefined {
-  const merged: Record<string, string> = {};
+  ...headerSources: Array<ModelRequestHeaders | undefined>
+): ModelRequestHeaders | undefined {
+  const merged: ModelRequestHeaders = {};
   const namesByLowercase = new Map<string, string>();
   for (const headers of headerSources) {
     for (const [name, value] of Object.entries(headers ?? {})) {
-      // HTTP header names are case-insensitive. Remove the earlier spelling so
-      // fetch cannot combine a protected replacement with its stale value.
       const lowercaseName = name.toLowerCase();
       const previousName = namesByLowercase.get(lowercaseName);
       if (previousName && previousName !== name) {
@@ -192,32 +254,13 @@ export function mergeTransportHeaders(
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-export function mergeTransportMetadata<T extends Record<string, unknown>>(
-  payload: T,
-  metadata?: Record<string, string>,
-): T {
-  if (!metadata || Object.keys(metadata).length === 0) {
-    return payload;
-  }
-  const existingMetadata = asOptionalRecord(payload.metadata) as Record<string, string> | undefined;
-  return {
-    ...payload,
-    metadata: {
-      ...existingMetadata,
-      ...metadata,
-    },
-  };
-}
-
-export function createEmptyTransportUsage(): TransportUsage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
+export function createEmptyTransportUsage(): Pick<
+  Usage,
+  "input" | "output" | "cacheRead" | "cacheWrite" | "contextUsage" | "totalTokens"
+> & {
+  cost: Pick<Usage["cost"], "input" | "output" | "cacheRead" | "cacheWrite" | "total">;
+} {
+  return createZeroUsage();
 }
 
 export function createWritableTransportEventStream() {
@@ -228,21 +271,60 @@ export function createWritableTransportEventStream() {
   };
 }
 
-/**
- * Abort error to surface for an aborted `signal`.
- *
- * Rethrows the caller's abort reason only when it carries a `code`, so that code
- * survives into `errorCode` on the persisted assistant message and consumers can
- * recognize an abort's origin without matching error text. A default
- * `abort()` reason is an uncoded DOMException that carries nothing the synthetic
- * error does not, so it keeps the "Request was aborted" text every transport
- * already emits rather than churning it.
- */
 export function transportAbortError(signal?: AbortSignal): Error {
   const reason: unknown = signal?.reason;
   return reason instanceof Error && typeof (reason as { code?: unknown }).code === "string"
     ? reason
     : new Error("Request was aborted");
+}
+
+const MODEL_STREAM_COOPERATIVE_YIELD_INTERVAL_MS = 6;
+const MODEL_STREAM_COOPERATIVE_YIELD_BUDGET = 64;
+const MODEL_STREAM_START_WORK = 8;
+let streamWorkThisTurn = 0;
+let streamTurnStartedAt = 0;
+let nextStreamTurn: Promise<void> | undefined;
+
+export function throwIfModelStreamAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw transportAbortError(signal);
+  }
+}
+
+function waitForModelStreamTurn(signal?: AbortSignal, work = 1): Promise<void> | undefined {
+  throwIfModelStreamAborted(signal);
+  if (
+    nextStreamTurn &&
+    (streamWorkThisTurn + work > MODEL_STREAM_COOPERATIVE_YIELD_BUDGET ||
+      Date.now() - streamTurnStartedAt >= MODEL_STREAM_COOPERATIVE_YIELD_INTERVAL_MS)
+  ) {
+    return nextStreamTurn;
+  }
+  if (!nextStreamTurn) {
+    streamTurnStartedAt = Date.now();
+    nextStreamTurn = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        streamWorkThisTurn = 0;
+        nextStreamTurn = undefined;
+        resolve();
+      }, 0);
+    });
+  }
+  streamWorkThisTurn += work;
+  return undefined;
+}
+
+export async function* iterateModelStream<T>(
+  events: AsyncIterable<T> | Iterable<T>,
+  signal?: AbortSignal,
+): AsyncGenerator<T> {
+  for await (const event of events) {
+    for (let wait; (wait = waitForModelStreamTurn(signal));) {
+      await wait;
+    }
+    yield event;
+    throwIfModelStreamAborted(signal);
+  }
 }
 
 export type ProviderAcceptance =
@@ -276,7 +358,6 @@ function writeProviderAcceptanceObserver<T extends object>(
   options: T,
   observer: ProviderAcceptanceObserver,
 ): T {
-  // Keep this enumerable so normal option spreads preserve the private per-call observer.
   Object.defineProperty(options, providerAcceptanceObserver, {
     configurable: true,
     enumerable: true,
@@ -285,7 +366,6 @@ function writeProviderAcceptanceObserver<T extends object>(
   return options;
 }
 
-/** Attach an OpenClaw-internal provider acceptance observer to one model call. */
 export function withProviderAcceptanceObserver<T extends object>(
   options: T,
   observer: ProviderAcceptanceObserver,
@@ -302,57 +382,37 @@ export function withProviderAcceptanceObserver<T extends object>(
   );
 }
 
-/** Preserve the private provider acceptance observer when a built-in wrapper rebuilds options. */
 export function copyProviderAcceptanceObserver<T extends object>(source: unknown, target: T): T {
   const observer = readProviderAcceptanceObserver(source);
   return observer ? writeProviderAcceptanceObserver(target, observer) : target;
 }
 
-async function awaitProviderLifecycleCallback(
-  callback: (() => void | Promise<void>) | undefined,
+export async function awaitProviderLifecycleCallback<T>(
+  callback: (() => T | Promise<T>) | undefined,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<T | undefined> {
   if (signal?.aborted) {
     throw transportAbortError(signal);
   }
   if (!callback) {
-    return;
+    return undefined;
   }
   const callbackPromise = Promise.resolve().then(callback);
   getAiTransportHost().observePendingProviderWork?.(callbackPromise);
-  if (!signal) {
-    await callbackPromise;
-    return;
-  }
-  let onAbort: (() => void) | undefined;
-  try {
-    await Promise.race([
-      callbackPromise,
-      new Promise<never>((_resolve, reject) => {
-        onAbort = () => reject(transportAbortError(signal));
-        signal.addEventListener("abort", onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    if (onAbort) {
-      signal.removeEventListener("abort", onAbort);
-    }
-  }
-  if (signal.aborted) {
+  const result = await racePromiseWithAbortSignal(callbackPromise, signal, transportAbortError);
+  if (signal?.aborted) {
     throw transportAbortError(signal);
   }
+  return result;
 }
 
 function startProviderStreamCancellation(cancelStream: ProviderStreamCancel, error: unknown): void {
   const reason = error instanceof Error ? error : new Error(String(error));
   try {
-    // The lifecycle failure remains authoritative. Cleanup must not delay or replace it.
     const pending = Promise.resolve(cancelStream(reason));
     void pending.catch(() => undefined);
     getAiTransportHost().observePendingProviderWork?.(pending);
-  } catch {
-    // A synchronous cleanup failure cannot replace the lifecycle failure either.
-  }
+  } catch {}
 }
 
 async function awaitProviderLifecycleWithCleanup(params: {
@@ -367,7 +427,6 @@ async function awaitProviderLifecycleWithCleanup(params: {
   }
 }
 
-/** Report observed HTTP metadata; rejected responses use only onResponse. */
 export async function notifyProviderHttpMetadata(params: {
   options?: ProviderAcceptanceOptions;
   response: ProviderResponse;
@@ -401,7 +460,6 @@ export async function notifyProviderHttpMetadata(params: {
   });
 }
 
-/** Report a real HTTP response before body consumption. */
 export async function notifyProviderHttpResponse(params: {
   options?: ProviderAcceptanceOptions;
   response: Response;
@@ -426,7 +484,6 @@ export async function notifyProviderHttpResponse(params: {
   });
 }
 
-/** Report an accepted SDK stream when the SDK does not expose HTTP metadata. */
 export async function notifyProviderStreamOpened(params: {
   options?: Pick<StreamOptions, "signal">;
   cancelStream: ProviderStreamCancel;
@@ -446,26 +503,35 @@ export async function notifyProviderStreamOpened(params: {
   });
 }
 
-/** Run a provider-response hook before start/body consumption inside the first-event deadline. */
-export function withProviderResponseHook<T = never>(params: {
-  stream?: AsyncIterable<T>;
+export async function prepareProviderResponseStream(params: {
   signal: AbortSignal;
   abort: (reason: Error) => void;
   hook?: () => void | Promise<void>;
   onReady?: () => void;
-}): AsyncIterable<T> {
+}): Promise<void> {
+  try {
+    await awaitProviderLifecycleCallback(params.hook, params.signal);
+    for (let wait; (wait = waitForModelStreamTurn(params.signal, MODEL_STREAM_START_WORK));) {
+      await wait;
+    }
+  } catch (error) {
+    params.abort(error instanceof Error ? error : new Error(String(error)));
+    throw error;
+  }
+  if (params.signal.aborted) {
+    throw transportAbortError(params.signal);
+  }
+  params.onReady?.();
+}
+
+export function withProviderResponseHook<T = never>(
+  params: {
+    stream?: AsyncIterable<T>;
+  } & Parameters<typeof prepareProviderResponseStream>[0],
+): AsyncIterable<T> {
   return {
     async *[Symbol.asyncIterator]() {
-      try {
-        await awaitProviderLifecycleCallback(params.hook, params.signal);
-      } catch (error) {
-        params.abort(error instanceof Error ? error : new Error(String(error)));
-        throw error;
-      }
-      if (params.signal.aborted) {
-        throw transportAbortError(params.signal);
-      }
-      params.onReady?.();
+      await prepareProviderResponseStream(params);
       if (params.stream) {
         yield* params.stream;
       }
@@ -485,26 +551,78 @@ export function finalizeTransportStream(params: {
   if (output.stopReason === "aborted" || output.stopReason === "error") {
     throw new Error(output.errorMessage ?? "An unknown error occurred");
   }
+  output.usage.contextUsage ??= { state: "unavailable" };
   stream.push({ type: "done", reason: output.stopReason, message: output });
   stream.end();
 }
 
-/** Assign terminal fields and record silent transport failures before partial-call cleanup. */
+type TransportFailureDiagnostic = {
+  abortReason?: string;
+  incompleteReason?: string;
+};
+
 export function assignTransportErrorDetails(
   output: AssistantMessage,
   error: unknown,
   signal?: AbortSignal,
+  diagnostic?: TransportFailureDiagnostic,
 ): ProviderErrorProjection {
+  try {
+    const host = getAiTransportHost();
+    if (!signal?.aborted && host.isLogEnabled?.("provider-error", "warn") !== false) {
+      const record = asOptionalRecord(error);
+      const response = asOptionalRecord(record?.response);
+      const cause = asOptionalRecord(record?.cause);
+      const detail =
+        asOptionalRecord(record?.error) ??
+        asOptionalRecord(response?.error) ??
+        asOptionalRecord(asOptionalRecord(record?.payload)?.error);
+      const metadata: Record<string, string | number | undefined> = {
+        provider: output.provider,
+        model: output.model,
+        name: readTransportDiagnosticLabel(record?.name),
+        ...diagnostic,
+        status: readTransportDiagnosticLabel(
+          record?.status ?? record?.statusCode ?? response?.status,
+        ),
+        code: readTransportDiagnosticLabel(record?.errorCode ?? record?.code ?? detail?.code),
+        type: readTransportDiagnosticLabel(record?.errorType ?? detail?.type ?? record?.type),
+        causeName: readTransportDiagnosticLabel(cause?.name),
+        causeCode: readTransportDiagnosticLabel(cause?.code),
+        requestId: readTransportDiagnosticLabel(record?.request_id ?? record?.requestId),
+        responseId: readTransportDiagnosticLabel(
+          record?.responseId ?? response?.id ?? output.responseId,
+        ),
+      };
+      for (const key in metadata) {
+        if (metadata[key] === undefined) {
+          delete metadata[key];
+        }
+      }
+      host.logWarn("provider-error", "Model request failed", metadata);
+    }
+  } catch {}
   const projection = projectProviderError(error, signal);
   Object.assign(output, projection);
+  if (projection.stopReason === "error" && projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
+    appendAssistantMessageDiagnostic(
+      output,
+      createAssistantMessageDiagnostic(LOCAL_SERVICE_ERROR_CODE, projection.errorMessage),
+    );
+  }
+  if (
+    output.usage.usageReport?.state !== "available" &&
+    (output.responseId || output.content.length > 0)
+  ) {
+    output.usage.usageReport = { state: "unavailable" };
+    output.usage.contextUsage = { state: "unavailable" };
+  }
   if (
     projection.stopReason === "error" &&
     output.content.length === 0 &&
     isTransientNetworkError(projectDiagnosticValue(error)) &&
-    !output.diagnostics?.some((diagnostic) => diagnostic.type === "provider_transport_failure")
+    !output.diagnostics?.some((entry) => entry.type === "provider_transport_failure")
   ) {
-    // Recovery consumes this fact, not error-text guesses. Reuse the bounded,
-    // redacted terminal message so diagnostics cannot expose the original throw.
     appendAssistantMessageDiagnostic(
       output,
       createAssistantMessageDiagnostic("provider_transport_failure", projection.errorMessage, {
@@ -521,10 +639,11 @@ export function failTransportStream(params: {
   output: AssistantMessage;
   signal?: AbortSignal;
   error: unknown;
+  diagnostic?: TransportFailureDiagnostic;
   cleanup?: () => void;
 }): void {
   const { stream, output, signal, error, cleanup } = params;
-  const projection = assignTransportErrorDetails(output, error, signal);
+  const projection = assignTransportErrorDetails(output, error, signal, params.diagnostic);
   cleanup?.();
   stream.push({ type: "error", reason: projection.stopReason, error: output });
   stream.end();

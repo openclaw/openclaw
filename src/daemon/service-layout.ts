@@ -1,17 +1,30 @@
-/** Summarizes installed service command paths and OpenClaw package layout. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { consumeRootCommandOptionToken, FLAG_TERMINATOR } from "../infra/cli-root-options.js";
 import { pathExists } from "../infra/fs-safe.js";
+import {
+  resolveGitReleaseEntrypointForForwardingTree,
+  resolveGitReleaseEntrypointForLauncher,
+} from "../infra/git-release-paths.js";
 import { readPackageName, readPackageVersion } from "../infra/package-json.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
+import { isPathInside } from "../infra/path-guards.js";
+import {
+  runtimeProcessExternalPackageEntrypoints,
+  runtimeProcessGatewayEntrypointNames,
+} from "../infra/runtime-process-manifest.js";
+import { isBunRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import {
   hasGatewayServiceLauncherOverride,
   resolveManagedGatewayServiceProcessEnv,
   type GatewayServiceCommandConfig,
   type GatewayServiceState,
 } from "./service-types.js";
+import { isSystemdManagerUid } from "./systemd-bus-query.js";
 
-/** Summary of the installed gateway service command and package layout. */
 export type GatewayServiceLayoutSummary = {
   execStart: string;
   sourcePath?: string;
@@ -32,7 +45,6 @@ export type GatewayServiceInstallationDrift = {
   activeVersion?: string;
 };
 
-/** Shared admission for moving a verified packaged launcher onto the active CLI. */
 export async function resolveGatewayServiceInstallationRefreshRoot(params: {
   root: string | undefined;
   state: GatewayServiceState;
@@ -43,13 +55,11 @@ export async function resolveGatewayServiceInstallationRefreshRoot(params: {
   if (
     !root ||
     !command ||
+    isBunRuntime(command.programArguments[0] ?? "") ||
+    isStandaloneRuntimeExecutable(command.programArguments[0] ?? "") ||
     state.loadState.status === "unknown" ||
     (state.runtime?.status !== "running" && state.runtime?.status !== "stopped") ||
-    (process.platform === "linux" &&
-      (managerUid === undefined ||
-        !Number.isInteger(managerUid) ||
-        managerUid < 0 ||
-        managerUid >= 0xffffffff)) ||
+    (process.platform === "linux" && !isSystemdManagerUid(managerUid)) ||
     (state.definitionMutationCapability?.kind ?? "writable") !== "writable" ||
     hasGatewayServiceLauncherOverride(command) ||
     resolveManagedGatewayServiceProcessEnv(command, state.env) === null ||
@@ -66,49 +76,41 @@ export function resolveManagedServiceNodeRunner(
   command: GatewayServiceCommandConfig | null,
 ): string | undefined {
   const args = command?.programArguments ?? [];
-  // Native heap flags and dev loaders separate the executable from the entrypoint.
   const runner = args.indexOf("gateway") > 1 ? args[0] : undefined;
   const executable = normalizeOptionalString(runner ? path.basename(runner) : undefined);
   return ["node", "node.exe"].includes(executable?.toLowerCase() ?? "") ? runner : undefined;
 }
 
-/** Local package evidence remains available when the Gateway cannot answer a probe. */
+async function haveSameDirectoryIdentity(leftPath: string, rightPath: string): Promise<boolean> {
+  const [left, right] = await Promise.all(
+    [leftPath, rightPath].map((directory) => fs.stat(directory).catch(() => null)),
+  );
+  return Boolean(left && right && left.dev === right.dev && left.ino === right.ino);
+}
+
 export async function inspectGatewayServiceInstallationDrift(
   layout: Pick<GatewayServiceLayoutSummary, "packageRootReal" | "packageVersion"> | undefined,
   activeRoot: string,
+  checkDeadline?: () => void,
 ): Promise<GatewayServiceInstallationDrift | undefined> {
   const serviceRoot = layout?.packageRootReal;
+  if (!serviceRoot) {
+    return undefined;
+  }
   const activeRootReal = await tryRealpath(activeRoot);
-  if (!serviceRoot || !activeRootReal || serviceRoot === activeRootReal) {
+  if (!activeRootReal || serviceRoot === activeRootReal) {
     return undefined;
   }
-  const [serviceStat, activeStat] = await Promise.all(
-    [serviceRoot, activeRootReal].map((root) => fs.stat(root).catch(() => undefined)),
-  );
-  // A deployment can expose the same package through two bind mounts.
-  if (
-    serviceStat &&
-    activeStat &&
-    serviceStat.dev === activeStat.dev &&
-    serviceStat.ino === activeStat.ino
-  ) {
+  checkDeadline?.();
+  if (await haveSameDirectoryIdentity(serviceRoot, activeRootReal)) {
     return undefined;
   }
+  checkDeadline?.();
   const activeVersion = (await readPackageVersion(activeRootReal)) ?? undefined;
+  checkDeadline?.();
   const serviceVersion =
     layout.packageVersion ?? (await readPackageVersion(serviceRoot)) ?? undefined;
   return { serviceRoot, activeRoot: activeRootReal, serviceVersion, activeVersion };
-}
-
-function shellQuoteArg(value: string): string {
-  if (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(value)) {
-    return value;
-  }
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-function formatExecStart(programArguments: readonly string[]): string {
-  return programArguments.map(shellQuoteArg).join(" ");
 }
 
 function resolveSystemdScopeFromServicePath(
@@ -128,22 +130,42 @@ function resolveSystemdScopeFromServicePath(
   return "user";
 }
 
-export function resolveServiceEntrypointIndex(
-  programArguments: readonly string[],
-): number | undefined {
-  // Managed commands put the entrypoint immediately before the subcommand.
-  // A subcommand name following a native option is its value, not this boundary.
-  const commandIndex = programArguments.findIndex(
-    (arg, index, args) =>
-      index > 0 &&
-      !args[index - 1]?.startsWith("-") &&
-      (arg === "gateway" || (arg === "node" && args[index + 1] === "run")),
-  );
-  return commandIndex > 0 ? commandIndex - 1 : undefined;
+export function resolveServiceEntrypointIndex(args: readonly string[]): number | undefined {
+  const { position: script } = isStandaloneRuntimeExecutable(args[0] ?? "")
+    ? { position: { kind: "not-runtime" } }
+    : resolveRuntimeScriptPosition(args);
+  if (typeof script !== "number" && script.kind === "other") {
+    return undefined;
+  }
+  const first = typeof script === "number" ? script : 0;
+  const last = typeof script === "number" ? script : args.length - 1;
+  for (let entrypoint = first; entrypoint <= last; entrypoint++) {
+    const argument = args[entrypoint];
+    if (!argument || argument.startsWith("-")) {
+      continue;
+    }
+    let command = entrypoint + 1;
+    while (command < args.length) {
+      if (args[command] === FLAG_TERMINATOR) {
+        command++;
+        break;
+      }
+      const consumed = consumeRootCommandOptionToken(args, command);
+      if (!consumed) {
+        break;
+      }
+      command += consumed;
+    }
+    if (args[command] === "gateway" || (args[command] === "node" && args[command + 1] === "run")) {
+      return entrypoint;
+    }
+  }
+  return undefined;
 }
 
 export function resolveServiceEntrypoint(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  checkDeadline?: () => void,
 ): string | undefined {
   const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
   if (entrypointIndex === undefined) {
@@ -154,10 +176,13 @@ export function resolveServiceEntrypoint(
     return undefined;
   }
   if (path.isAbsolute(entrypoint) || path.win32.isAbsolute(entrypoint)) {
-    return entrypoint;
+    checkDeadline?.();
+    return (
+      resolveGitReleaseEntrypointForLauncher(entrypoint, checkDeadline) ??
+      resolveGitReleaseEntrypointForForwardingTree(entrypoint, checkDeadline) ??
+      entrypoint
+    );
   }
-  // Service managers resolve relative commands against their configured
-  // working directory; without an absolute base, ownership is ambiguous.
   const workingDirectory = command.workingDirectory?.trim();
   if (!workingDirectory) {
     return undefined;
@@ -171,18 +196,60 @@ export function resolveServiceEntrypoint(
   return undefined;
 }
 
+export function resolveServiceRuntimeArguments(programArguments: string[]): string[] {
+  const index = resolveServiceEntrypointIndex(programArguments);
+  const entrypoint = resolveServiceEntrypoint({ programArguments });
+  return index !== undefined && entrypoint
+    ? programArguments.with(index, entrypoint)
+    : programArguments;
+}
+
+export async function findPinnedGatewayReleaseEntry(
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  releasesDirectory: string,
+): Promise<string | undefined> {
+  const { position } = resolveRuntimeScriptPosition(command.programArguments);
+  const entry =
+    typeof position === "number"
+      ? command.programArguments[position]
+      : position.kind === "not-runtime"
+        ? command.programArguments[0]
+        : undefined;
+  if (!entry) {
+    return undefined;
+  }
+  const workingDirectory = command.workingDirectory;
+  const absolute = path.isAbsolute(entry)
+    ? entry
+    : workingDirectory && path.isAbsolute(workingDirectory)
+      ? `${workingDirectory}/${entry}`
+      : undefined;
+  if (!absolute) {
+    return undefined;
+  }
+  const [program, releases] = await Promise.all(
+    [absolute, releasesDirectory].map((file) => fs.realpath(file).catch(() => undefined)),
+  );
+  if (!program || !releases) {
+    return undefined;
+  }
+  const [id, name, ...parts] = path.relative(releases, program).split(path.sep);
+  if (!id || id === ".." || name !== "openclaw") {
+    return undefined;
+  }
+  const file = parts.join("/");
+  return file === runtimeProcessExternalPackageEntrypoints.cliLauncher ||
+    runtimeProcessGatewayEntrypointNames.some(
+      (key) => runtimeProcessExternalPackageEntrypoints[key] === file,
+    )
+    ? program
+    : undefined;
+}
+
 function tryRealpath(value: string): Promise<string>;
 function tryRealpath(value: string | undefined): Promise<string | undefined>;
 async function tryRealpath(value: string | undefined): Promise<string | undefined> {
-  if (!value) {
-    return undefined;
-  }
-  const resolved = path.resolve(value);
-  try {
-    return await fs.realpath(resolved);
-  } catch {
-    return resolved;
-  }
+  return value ? realpathOrResolve(path.resolve(value)) : undefined;
 }
 
 async function isGatewayServiceSourceCheckoutRoot(candidate: string): Promise<boolean> {
@@ -198,17 +265,13 @@ async function isGatewayServiceSourceCheckoutRoot(candidate: string): Promise<bo
   );
 }
 
-async function resolveOpenClawPackageRoot(entrypoint: string): Promise<string | undefined> {
+async function resolveOpenClawPackageRoot(entrypoint: string, checkDeadline?: () => void) {
   let current = path.dirname(path.resolve(entrypoint));
-  // Installed dist entrypoints can sit several levels below package root in
-  // pnpm layouts; bound the walk to avoid scanning arbitrary filesystem depth.
   for (let depth = 0; depth < 8; depth += 1) {
-    const packageJson = path.join(current, "package.json");
-    if (await pathExists(packageJson)) {
-      const name = await readPackageName(current);
-      if (name === "openclaw") {
-        return current;
-      }
+    const name = await readPackageName(current);
+    checkDeadline?.();
+    if (name === "openclaw") {
+      return current;
     }
     const next = path.dirname(current);
     if (next === current) {
@@ -217,6 +280,23 @@ async function resolveOpenClawPackageRoot(entrypoint: string): Promise<string | 
     current = next;
   }
   return undefined;
+}
+
+export async function resolveGatewayServicePackage(
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  checkDeadline?: () => void,
+) {
+  const entrypoint = resolveServiceEntrypoint(command, checkDeadline);
+  checkDeadline?.();
+  const entrypointReal = await tryRealpath(entrypoint);
+  checkDeadline?.();
+  const packageRoot = entrypointReal
+    ? await resolveOpenClawPackageRoot(entrypointReal, checkDeadline)
+    : undefined;
+  checkDeadline?.();
+  const packageRootReal = await tryRealpath(packageRoot);
+  checkDeadline?.();
+  return { entrypoint, entrypointReal, packageRoot, packageRootReal };
 }
 
 export async function summarizeGatewayServiceLayout(
@@ -229,13 +309,11 @@ export async function summarizeGatewayServiceLayout(
     return undefined;
   }
   const sourcePath = command.sourcePath?.trim() || undefined;
-  const entrypoint = resolveServiceEntrypoint(command);
-  const [sourcePathReal, entrypointReal] = await Promise.all([
+  const [sourcePathReal, installation] = await Promise.all([
     tryRealpath(sourcePath),
-    tryRealpath(entrypoint),
+    resolveGatewayServicePackage(command),
   ]);
-  const packageRoot = entrypointReal ? await resolveOpenClawPackageRoot(entrypointReal) : undefined;
-  const packageRootReal = await tryRealpath(packageRoot);
+  const { entrypoint, entrypointReal, packageRoot, packageRootReal } = installation;
   const packageVersion = packageRoot
     ? ((await readPackageVersion(packageRoot)) ?? undefined)
     : undefined;
@@ -244,7 +322,7 @@ export async function summarizeGatewayServiceLayout(
     : undefined;
 
   return {
-    execStart: formatExecStart(command.programArguments),
+    execStart: command.programArguments.map(quoteCliArg).join(" "),
     ...(sourcePath ? { sourcePath } : {}),
     ...(sourcePathReal ? { sourcePathReal } : {}),
     ...(sourcePath ? { sourceScope: resolveSystemdScopeFromServicePath(sourcePath) } : {}),
@@ -257,7 +335,26 @@ export async function summarizeGatewayServiceLayout(
   };
 }
 
-/** Compare an already inspected launcher with one installation; no service discovery or effects. */
+export async function gatewayServiceCommandOverlapsPhysicalInstallation(
+  root: string,
+  command: GatewayServiceCommandConfig | null,
+): Promise<boolean | null> {
+  const layout = await summarizeGatewayServiceLayout(command);
+  if (!layout?.packageRootReal || !layout.entrypointReal) {
+    return null;
+  }
+  const [destination, serving] = await Promise.all(
+    [root, layout.packageRootReal].map((directory) => fs.realpath(directory).catch(() => null)),
+  );
+  if (!destination || !serving) {
+    return null;
+  }
+  if (isPathInside(destination, serving) || isPathInside(serving, destination)) {
+    return true;
+  }
+  return haveSameDirectoryIdentity(destination, serving);
+}
+
 export async function gatewayServiceCommandMatchesRoot(
   root: string | undefined,
   command: GatewayServiceCommandConfig | null,
@@ -283,8 +380,6 @@ export async function gatewayServiceCommandMatchesRoot(
   if (expectedRootReal === serviceRootReal) {
     return true;
   }
-  // Paired read-only release mounts have different paths but the same directory
-  // identity. Copies of another release must remain foreign.
   const [expected, actual] = await Promise.all(
     [expectedRootReal, serviceRootReal].map((directory) => fs.stat(directory).catch(() => null)),
   );
@@ -306,8 +401,6 @@ export async function gatewayServiceCommandMatchesRoot(
   if (serviceEntrypoint !== stableEntry) {
     return false;
   }
-  // Deployment-owned current points into this installation's releases, either
-  // by symlink or by a paired bind mount. Unrelated namespaces remain foreign.
   const releases = path.join(namespace, "releases");
   if (serviceRootReal.startsWith(`${releases}${path.sep}`)) {
     return true;
@@ -319,8 +412,6 @@ export async function gatewayServiceCommandMatchesRoot(
         return true;
       }
     }
-  } catch {
-    // Without directory identity proof, the override cannot authorize lifecycle actions.
-  }
+  } catch {}
   return false;
 }

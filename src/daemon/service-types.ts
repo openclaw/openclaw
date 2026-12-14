@@ -1,23 +1,48 @@
 import type { DaemonRuntimePinUpdate } from "./runtime-pin-types.js";
 import type { ServiceInspectionReason } from "./service-inspection-error.js";
 import type { GatewayServiceRuntime } from "./service-runtime.js";
-/** Shared daemon service argument, state, and command config contracts. */
-import type {
-  GatewayServiceDefinitionTransactionHooks,
-  GatewayServiceStagedFiles,
-} from "./service-stage.js";
+import type { GatewayServiceDefinitionTransactionHooks } from "./service-stage.js";
 
-/** Environment map passed to service renderers and platform supervisors. */
 export type GatewayServiceEnv = Record<string, string | undefined>;
 
-/** Arguments required to render/install a managed gateway service. */
+export type GatewayService = {
+  label: string;
+  loadedText: string;
+  notLoadedText: string;
+  unsupportedReason?: string;
+  stage: (args: GatewayServiceInstallArgs) => Promise<void>;
+  install: (args: GatewayServiceInstallArgs) => Promise<void>;
+  uninstall: (args: GatewayServiceManageArgs) => Promise<void>;
+  start: (args: GatewayServiceControlArgs) => Promise<void>;
+  stop: (args: GatewayServiceControlArgs) => Promise<void>;
+  restart: (args: GatewayServiceControlArgs) => Promise<GatewayServiceRestartResult>;
+  isLoaded: (args: GatewayServiceEnvArgs) => Promise<boolean>;
+  isEnabled?: (args: GatewayServiceEnvArgs) => Promise<boolean>;
+  hasInstalledDefinition?: (args: GatewayServiceEnvArgs) => Promise<boolean>;
+  isAbsent?: (args: GatewayServiceEnvArgs & { strictCommandAbsent?: true }) => Promise<boolean>;
+  readDefinitionMutationCapability?: (
+    args: GatewayServiceEnvArgs & {
+      environment?: GatewayServiceEnv;
+      requireLoaded?: boolean;
+      systemdReadBinding?: GatewayServiceReadOptions["systemdReadBinding"];
+      systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"];
+    },
+  ) => Promise<ServiceDefinitionMutationCapability>;
+  readCommand: (
+    env: GatewayServiceEnv,
+    opts?: GatewayServiceReadOptions,
+  ) => Promise<GatewayServiceCommandConfig | null>;
+  readRuntime: (
+    env: GatewayServiceEnv,
+    opts?: GatewayServiceReadOptions,
+  ) => Promise<GatewayServiceRuntime>;
+};
+
 export type GatewayServiceInstallArgs = {
-  /** Required by managed writers when explicit runtime intent is already stored. */
   runtimePinUpdate?: DaemonRuntimePinUpdate;
-  /** Preserve the existing enable policy during an update-owned definition rebind. */
   preserveAutoStart?: boolean;
-  beforeMutation?: () => Promise<void>;
-  /** Live caller authority, retained at every native write boundary. */
+  beforeMutation?: () => void | Promise<void>;
+  beforeRecovery?: () => Promise<void>;
   assertCurrent?: () => void;
   env: GatewayServiceEnv;
   stdout: NodeJS.WritableStream;
@@ -27,15 +52,9 @@ export type GatewayServiceInstallArgs = {
   environment?: GatewayServiceEnv;
   environmentValueSources?: Record<string, GatewayServiceEnvironmentValueSource | undefined>;
   description?: string;
-  // Verified before a config rewrite; Windows uses this to bridge a transient
-  // listener gap while replacing a Startup-folder fallback.
   startupFallbackTakeoverRuntime?: GatewayServiceRuntime;
-  /** Await durable caller sealing before native load; currently systemd only. */
-  beforeLoad?: (staged: GatewayServiceStagedFiles) => Promise<void>;
   definitionTransaction?: GatewayServiceDefinitionTransactionHooks;
 };
-
-export type GatewayServiceStageArgs = GatewayServiceInstallArgs;
 
 export type GatewayServiceManageArgs = {
   env: GatewayServiceEnv;
@@ -43,25 +62,24 @@ export type GatewayServiceManageArgs = {
 };
 
 export type GatewayServiceControlArgs = {
-  /** Update stop identity only; the native owner must revalidate the live handoff lease. */
+  deadline?: { remainingMs: () => number; signal: AbortSignal };
+  onRestartAttempted?: () => void;
   updateHandoff?: { root: string; runId: string };
-  /** Revalidate captured binding after native lock and config admission, before effects. */
-  beforeMutation?: () => Promise<void>;
+  beforeMutation?: () => void | Promise<void>;
   stdout: NodeJS.WritableStream;
   env?: GatewayServiceEnv;
+  prepareRestart?: () => Promise<void>;
   disable?: boolean;
   preserveDefinition?: boolean;
-  /** Start the captured manager without changing its separately restored enable policy. */
   preserveAutoStart?: boolean;
-  /** Original live caller fence, rechecked at native mutation boundaries. */
   assertCurrent?: () => void;
-  /** Native identity captured before stopping; activation must revalidate it. */
+  prepareEffect?: () => Promise<void>;
+  beforeEffect?: () => void;
   systemdIdentity?: SystemdServiceIdentity;
   warn?: (message: string) => void;
   onMutation?: (mutation: GatewayLifecycleMutation) => void;
 };
 
-/** In-memory native evidence; never reconstructed from readiness or persisted state. */
 export type SystemdServiceIdentity = {
   scope: "user" | "system";
   unitName: string;
@@ -71,6 +89,7 @@ export type SystemdServiceIdentity = {
   managerOwner: string;
   managerUid: number;
   serviceUser: string;
+  rootServiceAccount?: string;
 };
 
 export type GatewayLifecycleMutationMode =
@@ -111,23 +130,18 @@ export type GatewayServiceRestartResult = { outcome: "completed" } | { outcome: 
 
 export type GatewayServiceEnvArgs = {
   env?: GatewayServiceEnv;
-  // Bounds service-manager probes (e.g. `systemctl`) so a wedged daemon socket
-  // cannot hang status reads indefinitely. Only status read paths set this;
-  // control/install paths leave it unset to preserve their existing behavior.
   timeoutMs?: number;
+  requireEffective?: boolean;
 };
 
-/** Live recovery custody, never reconstructed from a saved record alone. Loading
- * permits native definition inspection, not enablement, start, or readiness. */
+export type GatewayServiceLoadStateReader = Pick<GatewayService, "isLoaded">;
+
 export type GatewayServiceUnitInspection = {
   managerUid: number;
-  /** Full current-claim authority immediately around a possible LoadUnit. */
   assertCurrent: () => void;
-  /** Live exclusion for passive queries; omitted callers retain the full check. */
   assertReadCurrent?: () => void;
 };
 
-/** Operation-local transport evidence, never serialized or a mutation grant. */
 export type SystemdServiceReadBinding = {
   readonly unit: string;
   readonly managerUid: number;
@@ -143,17 +157,19 @@ export type SystemdServiceReadBinding = {
 };
 
 export type GatewayServiceCommandInspection =
-  | { kind: "absent" | "present" }
+  | { kind: "absent" }
+  | {
+      kind: "present";
+      command?: GatewayServiceCommandConfig;
+      systemdReadTarget?: SystemdServiceReadTarget;
+    }
   | { kind: "unavailable"; error: unknown };
 
-/** Selected native unit for one inspection; never a service mutation grant. */
-export type SystemdServiceReadTarget = {
-  scope: "user" | "system";
-  unitName: string;
-  unitPath: string;
-};
+export type SystemdServiceReadTarget = Pick<
+  SystemdServiceIdentity,
+  "scope" | "unitName" | "unitPath"
+>;
 
-/** Both installed scopes must remain visible so callers can diagnose competing supervisors. */
 export type SystemdGatewayInstallation =
   | { kind: "none" }
   | { kind: "user"; user: SystemdServiceReadTarget }
@@ -164,18 +180,30 @@ export type SystemdGatewayInstallation =
       system: SystemdServiceReadTarget;
     };
 
-/** Bounded service inspection; strict reads reject unverified commands/environments and return null only for proven absence. */
 export type GatewayServiceReadOptions = {
+  inspectStateIdentity?: boolean;
+  checkDeadline?: () => number;
   systemdReadTarget?: SystemdServiceReadTarget;
   systemdReadBinding?: SystemdServiceReadBinding;
   timeoutMs?: number;
   requireEffective?: boolean;
-  /** Carry the command reader's verdict into runtime inspection without repeating it. */
+  allowMissingDefinition?: boolean;
   commandInspection?: GatewayServiceCommandInspection;
   onCommandInspection?: (inspection: GatewayServiceCommandInspection) => void;
-  /** Command inspection must not load an unloaded native unit. */
+  onEffectiveExecutable?: (executable: string) => void;
   requireLoaded?: boolean;
   loadForInspection?: GatewayServiceUnitInspection;
+};
+
+export type ReadGatewayServiceStateArgs = GatewayServiceEnvArgs & {
+  windowsStartupEntry?: string;
+  systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"];
+  systemdInstallation?: GatewayServiceState["systemdInstallation"];
+  requireEffective?: boolean;
+  requireLoadedCommand?: boolean;
+  loadForInspection?: GatewayServiceReadOptions["loadForInspection"];
+  systemdReadBinding?: GatewayServiceReadOptions["systemdReadBinding"];
+  validateEnvBeforeStatusRead?: (env: GatewayServiceEnv) => void;
 };
 
 export type GatewayServiceEnvironmentValueSource = "inline" | "file" | "inline-and-file";
@@ -226,7 +254,6 @@ export function assertServiceDefinitionWritable(capability: ServiceDefinitionMut
   if (capability.kind === "writable") {
     return;
   }
-  // Native errors and extra fields can contain secrets; only recorded artifact paths are diagnostic.
   const reason = Object.hasOwn(SERVICE_DEFINITION_REASONS, capability.reason)
     ? capability.reason
     : "inspection-failed";
@@ -234,7 +261,6 @@ export function assertServiceDefinitionWritable(capability: ServiceDefinitionMut
     capability.artifact && Object.hasOwn(SERVICE_DEFINITION_ARTIFACTS, capability.artifact)
       ? SERVICE_DEFINITION_ARTIFACTS[capability.artifact]
       : "service definition";
-  // Update recovery recognizes these prefixes to preserve a protected definition.
   const code =
     capability.kind === "sealed" ? "SERVICE_DEFINITION_SEALED" : "SERVICE_DEFINITION_UNKNOWN";
   const location = capability.path ? ` ${JSON.stringify(capability.path)}` : "";
@@ -248,6 +274,7 @@ export type GatewayServiceCommandSnapshot = {
   workingDirectory?: string;
   environment?: Record<string, string>;
   environmentValueSources?: Record<string, GatewayServiceEnvironmentValueSource>;
+  stateIdentityUnverified?: true;
 };
 
 export type GatewayServiceManagedOverrides = {
@@ -255,13 +282,14 @@ export type GatewayServiceManagedOverrides = {
   environment?: true | { keys?: string[]; resetInline?: true; resetFiles?: true };
 };
 
-/** Effective platform service command and, when externally owned, its managed base definition. */
 export type GatewayServiceCommandConfig = GatewayServiceCommandSnapshot & {
   sourcePath?: string;
   definitionPaths?: string[];
+  startupEntryPaths?: string[];
   managedDefinition?: GatewayServiceCommandSnapshot;
   managedOverrides?: GatewayServiceManagedOverrides;
   reloadPending?: true;
+  foreignServiceAccount?: string;
 };
 
 export function resolveManagedGatewayServiceCommand(
@@ -270,7 +298,28 @@ export function resolveManagedGatewayServiceCommand(
   return command?.managedDefinition ?? command ?? null;
 }
 
-/** Operator-owned launcher overrides cannot be repaired by rewriting the managed base. */
+export function hasGatewayServiceDefinitionOverrides(
+  command: GatewayServiceCommandConfig | null | undefined,
+): boolean {
+  return command?.managedOverrides
+    ? Object.keys(command.managedOverrides).length > 0
+    : Boolean(command?.managedDefinition);
+}
+
+export function canPreserveGatewayServiceDefinitionOverrides(
+  command: GatewayServiceCommandConfig | null | undefined,
+): boolean {
+  return (
+    !hasGatewayServiceDefinitionOverrides(command) ||
+    Boolean(
+      command?.managedDefinition &&
+      command.managedOverrides &&
+      !hasGatewayServiceLauncherOverride(command) &&
+      resolveManagedGatewayServiceProcessEnv(command, {}) !== null,
+    )
+  );
+}
+
 export function hasGatewayServiceLauncherOverride(
   command: GatewayServiceCommandConfig | null | undefined,
   options?: { includeWorkingDirectory?: boolean },
@@ -348,7 +397,6 @@ export function hasGatewayServiceEnvironmentDifference(
   );
 }
 
-/** Remove inherited operator overrides before a managed definition is rewritten. */
 export function resolveManagedGatewayServiceProcessEnv(
   command: GatewayServiceCommandConfig | null | undefined,
   processEnv: NodeJS.ProcessEnv,
@@ -375,13 +423,14 @@ export type GatewayServiceState = {
   running: boolean;
   env: GatewayServiceEnv;
   command: GatewayServiceCommandConfig | null;
+  effectiveExecutable?: string;
   definitionMutationCapability?: ServiceDefinitionMutationCapability;
   runtime?: GatewayServiceRuntime;
 };
 
 export type GatewayServiceStartRepairIssue = {
-  code: "missing-program" | "port-mismatch" | "temporary-program";
   message: string;
+  missingEntrypoint?: string;
 };
 
 export type GatewayServiceStartResult =

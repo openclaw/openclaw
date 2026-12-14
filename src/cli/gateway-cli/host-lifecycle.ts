@@ -6,14 +6,18 @@ import {
 } from "../../daemon/hosted-stop.js";
 import type { GatewayHostLifecycle } from "../../gateway/server-public.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { disarmGatewaySuspendHandoff } from "../../infra/gateway-suspend-coordinator.js";
+import {
+  disarmGatewaySuspendHandoff,
+  type GatewaySuspendHandoffOwner,
+} from "../../infra/gateway-suspend-coordinator.js";
 import { scheduleSafeGatewayRestart } from "../../infra/restart-coordinator.js";
+import { runOutsideGatewayRootWorkAdmission } from "../../process/gateway-work-admission.js";
 
-/** The run loop retains this owner; kernels receive only its request capability. */
 export function createGatewayHostLifecycle(params: {
   isCurrent: () => boolean;
   isServing: () => boolean;
   acceptStop: () => void;
+  commitExternalStop?: () => void;
   processOwner: GatewayProcessOwner;
   getShutdownBudget?: GatewayHostLifecycle["getShutdownBudget"];
 }) {
@@ -25,9 +29,18 @@ export function createGatewayHostLifecycle(params: {
   let preparationFinished: Promise<void> | undefined;
   let execution: ReturnType<HostedGatewayStop["execute"]> | undefined;
   let retirement: Promise<void> | undefined;
-  const externalRestart = {
+  const externalRestart: GatewaySuspendHandoffOwner = {
     isCurrent: () => state === "serving" && params.isCurrent() && params.isServing(),
   };
+  const commitExternalStop = params.commitExternalStop;
+  if (commitExternalStop) {
+    externalRestart.commitStop = () => {
+      if (!externalRestart.isCurrent()) {
+        throw new Error("Gateway host cannot commit stop for a retired or non-serving iteration.");
+      }
+      runOutsideGatewayRootWorkAdmission(commitExternalStop);
+    };
+  }
   const assertCurrent = () => {
     if (state === "retired" || !params.isCurrent()) {
       throw new Error(
@@ -42,8 +55,6 @@ export function createGatewayHostLifecycle(params: {
     state = "retired";
     disarmGatewaySuspendHandoff(externalRestart);
     abort.abort();
-    // Fence now; join the child, preparation, and execution before replacement.
-    // finishStop owns execution errors; retirement only waits for its unwind.
     retirement = Promise.all([
       stop?.dispose(),
       preparationFinished,
@@ -55,7 +66,6 @@ export function createGatewayHostLifecycle(params: {
   const capability: GatewayHostLifecycle = {
     ...(processOwner.ownsProcessLifecycle ? { externalRestart } : {}),
     getShutdownBudget() {
-      // Current shutdown facts remain readable while control authority retires.
       const budget = params.isCurrent() ? params.getShutdownBudget?.() : undefined;
       if (!budget) {
         return undefined;
@@ -87,7 +97,7 @@ export function createGatewayHostLifecycle(params: {
           );
         }
         if (action === "restart") {
-          scheduleSafeGatewayRestart({ reason: "gateway.restart.safe", delayMs: 0 });
+          scheduleSafeGatewayRestart({ reason: "gateway.restart.safe" });
           return ok({ outcome: "scheduled" });
         }
         if (state !== "serving") {
@@ -101,11 +111,9 @@ export function createGatewayHostLifecycle(params: {
         });
         prepared = await prepareHostedGatewayStop(processOwner, assertRequest, abort.signal);
         assertRequest();
-        // Transfer exactly this intent before closing admission. Caller/kernel
-        // authority ends at close; only this private continuation crosses teardown.
         stop = prepared;
         state = "accepted";
-        params.acceptStop();
+        runOutsideGatewayRootWorkAdmission(params.acceptStop);
         return ok({ outcome: "scheduled" });
       } catch (error) {
         await prepared?.dispose();
@@ -123,8 +131,6 @@ export function createGatewayHostLifecycle(params: {
     retire,
     notifyStopSignal() {
       if (state === "finishing" && params.isCurrent()) {
-        // Native stop can wait for our extinction. Cancel the client, not the
-        // already-drained stop, and join its close before allowing process exit.
         abort.abort(stopSignalReason);
       }
     },

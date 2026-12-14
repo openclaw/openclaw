@@ -1,6 +1,7 @@
-import { buildChannelOutboundSessionRoute } from "openclaw/plugin-sdk/channel-core";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-// Googlechat plugin module implements targets behavior.
+import {
+  buildChannelOutboundSessionRoute,
+  type ChannelOutboundSessionRouteParams,
+} from "openclaw/plugin-sdk/channel-core";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleChatAccount, type ResolvedGoogleChatAccount } from "./accounts.js";
 import { findGoogleChatDirectMessage, getGoogleChatSpace } from "./api.js";
@@ -38,7 +39,6 @@ export function isGoogleChatSpaceTarget(value: string): boolean {
 
 function resolveGoogleChatSpaceChatType(space: GoogleChatSpace): "direct" | "group" | undefined {
   const spaceType = (space.spaceType ?? "").toUpperCase();
-  // The current field wins when both current and deprecated fields are present.
   if (spaceType === "DIRECT_MESSAGE") {
     return "direct";
   }
@@ -55,8 +55,6 @@ function resolveGoogleChatSpaceChatType(space: GoogleChatSpace): "direct" | "gro
 }
 
 export function isGoogleChatGroupSpace(space: GoogleChatSpace): boolean {
-  // Legacy webhook payloads can omit type metadata. Preserve their historical
-  // group default while outbound routing requires an exact API classification.
   return resolveGoogleChatSpaceChatType(space) !== "direct";
 }
 
@@ -72,15 +70,12 @@ async function resolveGoogleChatOutboundSpaceDetails(params: {
   account: ResolvedGoogleChatAccount;
   target: string;
   assertDirectAdapterHandoff?: () => void;
-}): Promise<{ name: string; resource?: GoogleChatSpace }> {
+}) {
   const normalized = normalizeGoogleChatTarget(params.target);
   if (!normalized) {
     throw new Error("Missing Google Chat target.");
   }
   const base = stripMessageSuffix(normalized);
-  if (isGoogleChatSpaceTarget(base)) {
-    return { name: base };
-  }
   if (isGoogleChatUserTarget(base)) {
     const dm = await findGoogleChatDirectMessage({
       account: params.account,
@@ -95,24 +90,20 @@ async function resolveGoogleChatOutboundSpaceDetails(params: {
   return { name: base };
 }
 
-export async function resolveGoogleChatOutboundSpace(params: {
-  account: ResolvedGoogleChatAccount;
-  target: string;
-  assertDirectAdapterHandoff?: () => void;
-}): Promise<string> {
+export async function resolveGoogleChatOutboundSpace(
+  params: Parameters<typeof resolveGoogleChatOutboundSpaceDetails>[0],
+): Promise<string> {
   return (await resolveGoogleChatOutboundSpaceDetails(params)).name;
 }
 
-export async function resolveGoogleChatOutboundSessionRoute(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  accountId?: string | null;
-  target: string;
-}) {
+export async function resolveGoogleChatOutboundSessionRoute(
+  params: ChannelOutboundSessionRouteParams,
+) {
   const account = resolveGoogleChatAccount({ cfg: params.cfg, accountId: params.accountId });
   const resolvedSpace = await resolveGoogleChatOutboundSpaceDetails({
     account,
     target: params.target,
+    assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
   });
   const spaceName = resolvedSpace.name;
   if (!isGoogleChatSpaceTarget(spaceName)) {
@@ -123,10 +114,14 @@ export async function resolveGoogleChatOutboundSessionRoute(params: {
     : undefined;
   if (!chatType) {
     try {
-      chatType = resolveGoogleChatSpaceChatType(await getGoogleChatSpace({ account, spaceName }));
+      chatType = resolveGoogleChatSpaceChatType(
+        await getGoogleChatSpace({
+          account,
+          spaceName,
+          assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
+        }),
+      );
     } catch {
-      // Space classification only enriches session routing. Delivery must remain
-      // available when this auxiliary read is unavailable or lacks permission.
       return null;
     }
   }

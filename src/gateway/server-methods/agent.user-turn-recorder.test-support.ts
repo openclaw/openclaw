@@ -1,5 +1,20 @@
-import { expect } from "vitest";
+import path from "node:path";
+import { afterAll, expect, onTestFinished } from "vitest";
 import type { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+
+const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-agent-handler-");
+let fallbackStorePath: string | undefined;
+
+export function getAgentTestStorePath(): string {
+  if (!fallbackStorePath) {
+    fallbackStorePath = path.join(sessionDirs.make(), "sessions.json");
+    onTestFinished(() => {
+      fallbackStorePath = undefined;
+    });
+  }
+  return fallbackStorePath;
+}
 
 export function createAgentTestUserTurnRecorder(
   createRecorder: typeof createUserTurnTranscriptRecorder,
@@ -9,7 +24,6 @@ export function createAgentTestUserTurnRecorder(
   const target = params.target;
   return createRecorder({
     ...params,
-    // Assert the fixture's physical locator before the real runtime target reader uses it.
     target: storePath
       ? async () => {
           const resolved = typeof target === "function" ? await target() : target;
@@ -23,7 +37,7 @@ export function createAgentTestUserTurnRecorder(
           expectedSessionId: "test-session-id",
           sessionKey: "agent:main:main",
           sessionEntry: { sessionId: "test-session-id", updatedAt: Date.now() },
-          storePath: "/tmp/sessions.json",
+          storePath: getAgentTestStorePath(),
           agentId: "main",
         },
   });

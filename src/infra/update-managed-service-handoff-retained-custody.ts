@@ -1,19 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { hasErrnoCode } from "./errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "./errno.js";
 import { tryResolvePathCaseInsensitive } from "./path-case.js";
 import type { ManagedHandoffLeasePayload } from "./update-managed-service-handoff-schema.js";
 
-// Match fs-safe sidecar identity without creating missing source directories.
 function sourceKey(resource: string): string {
   const absolute = path.resolve(resource);
   try {
     return path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute));
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return absolute;
-    }
-    throw error;
+    return ignoreMissingPath(error) ?? absolute;
   }
 }
 
@@ -21,17 +17,10 @@ function fileIdentity(file: string) {
   try {
     return fs.statSync(file, { bigint: true });
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    // Unreadable identities cannot establish that the resource is unrelated.
-    throw error;
+    return ignoreMissingPath(error);
   }
 }
 
-// Observe Unicode lookup independently of case lookup, and only in the exact
-// source directory. Never create a probe before custody is checked or infer a
-// volume-wide default from the platform. An ASCII-only directory is unknown.
 function normalizationInsensitive(directory: string): boolean | undefined {
   try {
     const names = fs.readdirSync(directory);
@@ -53,7 +42,6 @@ function normalizationInsensitive(directory: string): boolean | undefined {
         if (other.ino === 0n) {
           return undefined;
         }
-        // Two directory entries are distinct names even when hardlinked.
         insensitive =
           !names.includes(alternate) && original.dev === other.dev && original.ino === other.ino;
       } catch (error) {
@@ -65,9 +53,7 @@ function normalizationInsensitive(directory: string): boolean | undefined {
       const current = fs.lstatSync(originalPath, { bigint: true });
       return current.dev === original.dev && current.ino === original.ino ? insensitive : undefined;
     }
-  } catch {
-    // Unreadable or changing lookup evidence cannot establish unrelatedness.
-  }
+  } catch {}
   return undefined;
 }
 
@@ -75,10 +61,6 @@ function sameSource(left: string, right: string): boolean {
   if (left === right) {
     return true;
   }
-  // Use actual filesystem identity, not platform-wide lowercasing. Distinct
-  // files on case-sensitive volumes remain distinct. A source may not exist
-  // yet: its held sidecar still identifies case/Unicode aliases at admission,
-  // stale removal and release. No missing object is evidence of settlement.
   let distinct = false;
   for (const suffix of ["", ".lock"]) {
     const a = fileIdentity(left + suffix);
@@ -114,8 +96,6 @@ function sameSource(left: string, right: string): boolean {
   if (leftName.normalize("NFC") === rightName.normalize("NFC")) {
     return true;
   }
-  // Missing target AND sidecar must not clear a case alias. Reuse path-local
-  // detection, but never create a probe before acquiring source custody.
   const insensitive = tryResolvePathCaseInsensitive(right, { allowTemporaryProbe: false });
   if (insensitive === undefined) {
     throw new Error("Source resource alias identity is unavailable.");
@@ -123,13 +103,10 @@ function sameSource(left: string, right: string): boolean {
   return insensitive;
 }
 
-/** Read-only compatibility for preserved v3 records. No current producer mints them. */
 export function assertNoRetainedSourceBorrower(
   resource: string,
   rows: ManagedHandoffLeasePayload[],
 ) {
-  // Reading/decoding every row is deliberate: unreadable prospective data
-  // cannot establish that the source is unrelated. No liveness probe here.
   const key = sourceKey(resource);
   for (const lease of rows) {
     if (

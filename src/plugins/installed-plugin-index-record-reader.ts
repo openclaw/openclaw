@@ -1,6 +1,6 @@
-/** Reads installed-index records back into manifest registry records. */
 import fs from "node:fs";
 import path from "node:path";
+import { safeStatSync } from "@openclaw/fs-safe/path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
@@ -11,9 +11,10 @@ import {
   type PluginInstallRecordMapState,
 } from "../config/plugin-install-record-map.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { tryReadJsonSync } from "../infra/json-files.js";
+import { tryReadJsonObjectSync as readJsonObjectFileSync } from "../infra/json-files.js";
 import { isPrereleaseResolutionAllowed, parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { isNotFoundPathError, normalizeWindowsPathForComparison } from "../infra/path-guards.js";
+import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { compareValidSemver } from "../infra/semver.js";
 import {
   isPluginNpmProjectDir,
@@ -34,26 +35,11 @@ import {
   hasRetainedManagedNpmInstallMarker,
   resolveRetainedManagedNpmInstallPackageInfo,
 } from "./managed-npm-retention.js";
-import { listManagedPluginNpmProjectRootsSync } from "./npm-project-roots.js";
+import { listManagedPluginNpmProjectsSync } from "./npm-project-roots.js";
 import { getPluginCache } from "./plugin-cache.js";
+import { groupPluginRecords } from "./record-groups.js";
 
 export { clearLoadInstalledPluginIndexInstallRecordsCache } from "./installed-plugin-index-record-cache.js";
-
-function copyInstallRecords(
-  records: Record<string, PluginInstallRecord> | undefined,
-): Record<string, PluginInstallRecord> {
-  return copyPluginInstallRecordMap(records);
-}
-
-const BLOCKED_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-function isSafeRecordKey(key: string): boolean {
-  return !BLOCKED_RECORD_KEYS.has(key);
-}
-function readJsonObjectFileSync(filePath: string): Record<string, unknown> | null {
-  const parsed = tryReadJsonSync(filePath);
-  return isRecord(parsed) ? parsed : null;
-}
 
 function readStringRecord(value: unknown): Record<string, string> {
   if (!isRecord(value)) {
@@ -63,7 +49,7 @@ function readStringRecord(value: unknown): Record<string, string> {
   for (const [key, raw] of Object.entries(value).toSorted(([left], [right]) =>
     left.localeCompare(right),
   )) {
-    if (!isSafeRecordKey(key)) {
+    if (isBlockedObjectKey(key)) {
       continue;
     }
     if (typeof raw === "string" && raw.trim()) {
@@ -97,8 +83,9 @@ function resolveRecoveredManagedNpmRoot(options: InstalledPluginIndexStoreOption
 function resolveRecoveredManagedNpmPluginId(params: {
   packageName: string;
   packageDir: string;
+  packageManifest: Record<string, unknown> | null;
 }): string | undefined {
-  const packageManifest = readJsonObjectFileSync(path.join(params.packageDir, "package.json"));
+  const { packageManifest } = params;
   if (!packageManifest || !hasPackagePluginMetadata(packageManifest)) {
     return undefined;
   }
@@ -121,49 +108,41 @@ function readManagedNpmInstallTimestampMs(params: {
   projectRoot: string;
   sharedLegacyRoot: boolean;
 }): number {
-  // Isolated flat/generation roots have an OpenClaw-owned project manifest that
-  // is rewritten during install. The legacy root is shared, so only its
-  // package-local directory mtime can represent this plugin's install.
   const timestampPaths = params.sharedLegacyRoot
     ? [params.packageDir]
     : [path.join(params.projectRoot, "package.json"), params.projectRoot];
   for (const filePath of timestampPaths) {
     try {
       return fs.statSync(filePath).mtimeMs;
-    } catch {
-      // Recovery already verified the package directory. Missing project
-      // metadata simply leaves the containing directory as the final signal.
-    }
+    } catch {}
   }
   return 0;
 }
 
 function buildRecoveredManagedNpmInstallCandidatesForRoot(params: {
   projectRoot: string;
+  rootManifest: Record<string, unknown> | null;
   sharedLegacyRoot: boolean;
 }): RecoveredManagedNpmInstallCandidate[] {
-  const rootManifest = readJsonObjectFileSync(path.join(params.projectRoot, "package.json"));
-  const dependencies = readStringRecord(rootManifest?.dependencies);
+  const dependencies = readStringRecord(params.rootManifest?.dependencies);
   const candidates: RecoveredManagedNpmInstallCandidate[] = [];
   for (const [packageName, dependencySpec] of Object.entries(dependencies)) {
     const packageDir = path.join(params.projectRoot, "node_modules", ...packageName.split("/"));
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(packageDir);
-    } catch {
-      continue;
-    }
-    if (!stat.isDirectory()) {
+    if (!safeStatSync(packageDir)?.isDirectory()) {
       continue;
     }
     if (hasRetainedManagedNpmInstallMarker(packageDir)) {
       continue;
     }
-    const pluginId = resolveRecoveredManagedNpmPluginId({ packageName, packageDir });
+    const packageManifest = readJsonObjectFileSync(path.join(packageDir, "package.json"));
+    const pluginId = resolveRecoveredManagedNpmPluginId({
+      packageName,
+      packageDir,
+      packageManifest,
+    });
     if (!pluginId) {
       continue;
     }
-    const packageManifest = readJsonObjectFileSync(path.join(packageDir, "package.json"));
     const version =
       typeof packageManifest?.version === "string" && packageManifest.version.trim()
         ? packageManifest.version.trim()
@@ -187,7 +166,6 @@ function buildRecoveredManagedNpmInstallCandidatesForRoot(params: {
   return candidates;
 }
 
-/** Lists recoverable managed npm installs without assigning active precedence. */
 export function listRecoveredManagedNpmInstallCandidates(
   options: InstalledPluginIndexStoreOptions = {},
 ): RecoveredManagedNpmInstallCandidate[] {
@@ -195,11 +173,13 @@ export function listRecoveredManagedNpmInstallCandidates(
   return [
     ...buildRecoveredManagedNpmInstallCandidatesForRoot({
       projectRoot: npmRoot,
+      rootManifest: readJsonObjectFileSync(path.join(npmRoot, "package.json")),
       sharedLegacyRoot: true,
     }),
-    ...listManagedPluginNpmProjectRootsSync(npmRoot).flatMap((projectRoot) =>
+    ...listManagedPluginNpmProjectsSync(npmRoot).flatMap(({ projectRoot, manifest }) =>
       buildRecoveredManagedNpmInstallCandidatesForRoot({
         projectRoot,
+        rootManifest: manifest,
         sharedLegacyRoot: false,
       }),
     ),
@@ -266,15 +246,11 @@ function buildRecoveredManagedNpmInstallRecords(
 ): Record<string, PluginInstallRecord> {
   const npmRoot = resolveRecoveredManagedNpmRoot(options);
   const records = createPluginInstallRecordMap<PluginInstallRecord>();
-  const candidatesByPluginId = new Map<string, RecoveredManagedNpmInstallCandidate[]>();
-  for (const candidate of listRecoveredManagedNpmInstallCandidates(options)) {
-    const candidates = candidatesByPluginId.get(candidate.pluginId) ?? [];
-    candidates.push(candidate);
-    candidatesByPluginId.set(candidate.pluginId, candidates);
-  }
+  const candidatesByPluginId = groupPluginRecords(
+    listRecoveredManagedNpmInstallCandidates(options),
+    (candidate) => candidate.pluginId,
+  );
   for (const [pluginId, candidates] of candidatesByPluginId) {
-    // The install ledger is the active-generation authority. Directory order,
-    // version, and recency may only break ties when that authority is absent.
     const persistedRecord = getPluginInstallRecordMapEntry(persisted ?? undefined, pluginId);
     const authoritative = candidates.find((candidate) =>
       recordsShareInstallPath(persistedRecord, candidate.installRecord),
@@ -324,8 +300,6 @@ function isUnavailableManagedNpmInstallRecord(params: {
   if (!packageInfo || packageInfo.packageName !== params.recovered.resolvedName) {
     return false;
   }
-  // Persisted Windows paths can differ only by casing. Use filesystem comparison
-  // semantics so a managed generation is not mistaken for a custom install.
   const npmRoot = normalizeInstallPathForComparison(params.npmRoot);
   const projectRoot = normalizeInstallPathForComparison(packageInfo.projectRoot);
   return (
@@ -393,8 +367,6 @@ function isForeignManagedNpmInstallRecord(params: {
   ) {
     return false;
   }
-  // Exact package-specific project shape proves ownership. A directory named
-  // npm or an arbitrary node_modules tree remains operator-owned.
   return isPluginNpmProjectDir({
     packageName: packageInfo.packageName,
     projectDir: packageInfo.projectRoot,
@@ -402,7 +374,6 @@ function isForeignManagedNpmInstallRecord(params: {
   });
 }
 
-/** Lists existing npm projects that could be copied managed state or external installs. */
 export function findForeignManagedNpmInstallRecordPluginIds(
   persisted: Record<string, PluginInstallRecord> | null,
   options: InstalledPluginIndexStoreOptions,
@@ -433,12 +404,9 @@ function mergeRecoveredManagedNpmRecord(params: {
   ) {
     return mergeRecoveredManagedNpmMetadata(params.persisted, params.recovered);
   }
-  // Missing managed paths were recovered above. Any remaining persisted path is
-  // the active ledger choice, including an intentional downgrade or custom install.
   return params.persisted ?? params.recovered;
 }
 
-/** Merges persisted records with managed npm installs recovered from the current root. */
 function mergeRecoveredManagedNpmInstallRecords(
   persisted: Record<string, PluginInstallRecord> | null,
   options: InstalledPluginIndexStoreOptions,
@@ -460,12 +428,12 @@ function mergeRecoveredManagedNpmInstallRecords(
   return merged;
 }
 
-/** Reads install records from the persisted installed plugin index. */
-export function readPersistedInstalledPluginIndexInstallRecords(
+export async function readPersistedInstalledPluginIndexInstallRecordsAsync(
   options: InstalledPluginIndexStoreOptions = {},
-): Record<string, PluginInstallRecord> | null {
-  const state = inspectPersistedInstalledPluginIndexInstallRecordsSync(options);
-  return state.status === "valid" ? copyInstallRecords(state.records) : null;
+): Promise<Record<string, PluginInstallRecord> | null> {
+  const prepared = await preparePersistedInstalledPluginIndexCacheEntry(options);
+  const state = inspectPersistedInstalledPluginIndexInstallRecords(prepared.entry);
+  return state.status === "valid" ? copyPluginInstallRecordMap(state.records) : null;
 }
 
 function requireLoadablePluginInstallRecordState(
@@ -486,7 +454,6 @@ function resolveInstallRecordsCacheKey(options: InstalledPluginIndexStoreOptions
   ].join("\0");
 }
 
-/** Loads installed plugin records, recovering managed npm installs and caching the result. */
 export async function loadInstalledPluginIndexInstallRecords(
   params: InstalledPluginIndexStoreOptions = {},
 ): Promise<Record<string, PluginInstallRecord>> {
@@ -495,7 +462,7 @@ export async function loadInstalledPluginIndexInstallRecords(
   const cache = getPluginCache().installRecords;
   const cached = cache.get(cacheKey);
   if (cached) {
-    return copyInstallRecords(cached);
+    return copyPluginInstallRecordMap(cached);
   }
   const prepared = await preparePersistedInstalledPluginIndexCacheEntry(captured);
   prepared.assertCurrent();
@@ -507,10 +474,9 @@ export async function loadInstalledPluginIndexInstallRecords(
   );
   prepared.assertCurrent();
   cache.set(cacheKey, records);
-  return copyInstallRecords(records);
+  return copyPluginInstallRecordMap(records);
 }
 
-/** Synchronously loads installed plugin records, recovering managed npm installs and caching them. */
 export function loadInstalledPluginIndexInstallRecordsSync(
   params: InstalledPluginIndexStoreOptions = {},
 ): Record<string, PluginInstallRecord> {
@@ -518,7 +484,7 @@ export function loadInstalledPluginIndexInstallRecordsSync(
   const cache = getPluginCache().installRecords;
   const cached = cache.get(cacheKey);
   if (cached) {
-    return copyInstallRecords(cached);
+    return copyPluginInstallRecordMap(cached);
   }
   const records = mergeRecoveredManagedNpmInstallRecords(
     requireLoadablePluginInstallRecordState(
@@ -527,5 +493,5 @@ export function loadInstalledPluginIndexInstallRecordsSync(
     params,
   );
   cache.set(cacheKey, records);
-  return copyInstallRecords(records);
+  return copyPluginInstallRecordMap(records);
 }

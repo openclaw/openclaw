@@ -1,6 +1,8 @@
-/**
- * Selects and invokes native agent harnesses for embedded run attempts.
- */
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
+import { copyChannelSourceTurnContext } from "../../auto-reply/reply/source-turn-id.js";
+import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
+import { prepareActiveNodeContext } from "../../infra/active-node-context.js";
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
@@ -9,50 +11,69 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { claimHeartbeatContextForUserRun } from "../../infra/heartbeat-outcome-store.js";
+import {
+  bindTurnObjectScope,
+  registerTurnObject,
+  runWithTurnObjectCensus,
+} from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
-import { resolveSessionAgentIds } from "../agent-scope.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import {
+  assertOperatorAccessProgramAllowed,
+  assertOperatorModelAllowed,
+  bindOperatorModelExecution,
+  readRunOperatorAuthority,
+  resolveAdmittedRunActiveAssertion,
+} from "../admitted-run-context.js";
+import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import { resolveSessionAgentId } from "../agent-scope.js";
 import {
   isHostScopedAgentToolActive,
   runWithAgentRingZeroTools,
 } from "../agent-tools.ring-zero-context.js";
-import { isHeartbeatLifecycleRunKind } from "../bootstrap-mode.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
-import { appendCurrentInboundContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import type {
-  EmbeddedRunAttemptParams,
+  NativeAwareEmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
 } from "../embedded-agent-runner/run/types.js";
+import { resolveAgentHarnessOperatorPolicyError } from "../operator-access-program.js";
+import { assertParticipationRuntime } from "../participation-ceiling.js";
 import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
 } from "../provider-secret-egress.js";
-import { normalizeToolPolicyName } from "../tool-policy.js";
+import { resolveRunCensusTrigger } from "../run-census-trigger.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { copyCoreTtsAttemptResultProvenance } from "../tools/tts-tool-result-provenance.js";
 import { createOpenClawAgentHarness, isBuiltInOpenClawAgentHarness } from "./builtin-openclaw.js";
-import { selectContextEngineForTranscriptHost } from "./context-engine-logical-turn.js";
-import { drainPendingContextEngineTurnsBeforeRun } from "./context-engine-turn-attempt.js";
+import {
+  resolveContextEngineCompletionRuntimeContext,
+  runWithContextEngineAssemblyAttempt,
+  type ContextEngineAssemblySnapshot,
+} from "./context-engine-assembly-attempt.js";
+import { beginContextEngineLogicalTurn } from "./context-engine-turn-begin.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
+  describeAgentHarnessToolPolicyBlock,
+  isSystemAgentOnlyAllowlist,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
   type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
-import { createAgentHarnessHostCapabilities } from "./host-capability.js";
+import { bindHarnessSettledTurnCallback } from "./host-source-authority.js";
 import {
   runAgentHarnessLifecycleAttempt,
   runAgentHarnessLifecycleFinalization,
 } from "./lifecycle.js";
-import type { AgentHarnessPolicy } from "./policy.js";
+import { offerNativeRuntimeConsent } from "./native-consent-offer.js";
+import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
+import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
 import {
   buildAgentHarnessSelectionDecision,
   resolveAgentHarnessSelectionDecision,
   type AgentHarnessSelectionParams,
   type AgentHarnessSelectionDecisionParams,
-  type AgentHarnessSelectionCandidate,
   type AgentHarnessSelectionDecision as AgentHarnessSelectionFact,
   type AgentHarnessPreparedModelProvider,
 } from "./selection-decision.js";
@@ -61,25 +82,44 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./support.js";
-import type { AgentHarness } from "./types.js";
+import {
+  hasAgentHarnessThinkingLevel,
+  isAgentHarnessV3,
+  type AgentHarnessImplementation,
+} from "./types.js";
 
 const log = createSubsystemLogger("agents/harness");
+const WORKSPACE_EFFECT_HOOKS = [
+  "agent_turn_prepare",
+  "before_prompt_build",
+  "before_agent_run",
+  "before_model_request",
+  "llm_input",
+  "llm_output",
+  "before_agent_finalize",
+  "agent_end",
+  "before_message_write",
+  "tool_result_persist",
+  "before_compaction",
+  "after_compaction",
+] as const;
 export { resolveAvailableAgentHarnessPolicy } from "./availability.js";
 
 type AgentHarnessSelectionDecision = Omit<AgentHarnessSelectionFact, "harness"> & {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
 };
 
-export function selectAgentHarness(params: AgentHarnessSelectionParams): AgentHarness {
+export function selectAgentHarness(
+  params: AgentHarnessSelectionParams,
+): AgentHarnessImplementation {
   return selectAgentHarnessDecision(params).harness;
 }
 
-/** Selects one harness that can preserve every prepared route/auth retry candidate. */
 export function selectAgentHarnessForPreparedModelProviders(
   params: Omit<AgentHarnessSelectionParams, "modelProvider"> & {
     modelProviders: readonly AgentHarnessPreparedModelProvider[];
   },
-): AgentHarness {
+): AgentHarnessImplementation {
   const { modelProviders, ...selectionParams } = params;
   if (modelProviders.length === 0) {
     return selectAgentHarness(selectionParams);
@@ -98,8 +138,6 @@ export function selectAgentHarnessForPreparedModelProviders(
   ) {
     return first?.harness ?? selectAgentHarness(selectionParams);
   }
-  // One embedded runtime owns the complete retry set. Auto selection and plugin-declared
-  // fallbacks may resolve individual prepared routes to different harnesses.
   return (
     decisions.find((decision) => decision.selectedHarnessId === "openclaw")?.harness ??
     createOpenClawAgentHarness()
@@ -116,85 +154,239 @@ function selectAgentHarnessDecision(
   };
 }
 
-/** Runs the selected harness's fail-closed settled-turn finalization operation. */
 export async function runAgentHarnessSettledTurnFinalization(
-  params: EmbeddedRunAttemptParams,
+  params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   settledAttempt: EmbeddedRunAttemptResult,
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
 ) {
-  const internalParams = params as EmbeddedRunAttemptParams & {
+  const internalParams: typeof params & {
     systemAgentTool?: SystemAgentToolOptions;
-  };
-  const finalizeSettledTurn = harness.finalizeSettledTurn?.bind(harness);
-  if (!finalizeSettledTurn) {
+  } = params;
+  if (!harness.finalizeSettledTurn) {
     throw new Error(`Agent harness ${harness.id} cannot safely finalize a settled tool turn.`);
   }
   if (internalParams.systemAgentTool && !isSystemAgentOnlyAllowlist(internalParams.toolsAllow)) {
     throw new Error('OpenClaw host authority requires toolsAllow: ["openclaw"]');
   }
-  const attemptParams = prepareHarnessFinalizationParams(
-    {
-      ...internalParams,
-      operation: "settled-tool-finalization",
-    },
-    isBuiltInOpenClawAgentHarness(harness),
-  );
-  return await runAgentHarnessOperation(harness, params, () =>
-    runWithAgentRingZeroTools([], () =>
-      runAgentHarnessLifecycleFinalization(harness, attemptParams, () =>
-        finalizeSettledTurn({ attempt: attemptParams, settledAttempt }),
+  const builtIn = isBuiltInOpenClawAgentHarness(harness);
+  const operatorAuthority = assertHarnessModelPolicySupport(harness, params);
+  const modelExecution = builtIn
+    ? undefined
+    : bindOperatorModelExecution(
+        operatorAuthority,
+        harness.nativeModelPolicySupport === "exact"
+          ? (settledAttempt.runtimeModelSelection ?? {
+              provider: params.provider,
+              model: params.modelId,
+            })
+          : undefined,
+      );
+  try {
+    modelExecution?.assertCurrent();
+    const attemptParams = prepareHarnessFinalizationParams(
+      {
+        ...internalParams,
+        operation: "settled-tool-finalization",
+        promptCacheKey: `finalization:${sha256HexPrefixCore(params.runId, 32)}`,
+        abortSignal: modelExecution
+          ? params.abortSignal
+            ? AbortSignal.any([params.abortSignal, modelExecution.signal])
+            : modelExecution.signal
+          : params.abortSignal,
+      },
+      builtIn,
+    );
+    const { withPreparedEmbeddedRunToolAuthority } = await import("./tool-authority.runtime.js");
+    const result = await runAgentHarnessOperation(harness, params, () =>
+      runWithAgentRingZeroTools([], () =>
+        withPreparedEmbeddedRunToolAuthority(internalParams, attemptParams, undefined, (prepared) =>
+          runAgentHarnessLifecycleFinalization(harness, prepared, () => {
+            assertHarnessModelPolicySupport(harness, params);
+            modelExecution?.assertCurrent();
+            if (isAgentHarnessV3(harness) && harness.finalizeSettledTurn) {
+              return harness.finalizeSettledTurn({ attempt: prepared, settledAttempt });
+            }
+            if (hasAgentHarnessThinkingLevel(prepared) && harness.finalizeSettledTurn) {
+              return harness.finalizeSettledTurn({ attempt: prepared, settledAttempt });
+            }
+            throw new Error("Legacy harness finalization requires a resolved thinking level.");
+          }),
+        ),
       ),
-    ),
-  );
+    );
+    modelExecution?.assertCurrent();
+    return result;
+  } finally {
+    modelExecution?.release();
+  }
 }
 
 export async function runAgentHarnessAttempt(
-  params: EmbeddedRunAttemptParams,
+  params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   nativeSessionRuntime?: import("../embedded-agent-runner/run/model-setup.js").PreparedNativeSessionRuntime,
 ): Promise<EmbeddedRunAttemptResult> {
-  let internalParams = params as EmbeddedRunAttemptParams & {
+  const nativeOwnsAccessProgram =
+    nativeSessionRuntime?.auth === "native" &&
+    nativeSessionRuntime.harness.nativeModelPolicySupport === "exact";
+  if (!nativeOwnsAccessProgram) {
+    assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
+  }
+  let internalParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     systemAgentTool?: SystemAgentToolOptions;
-  };
+  } = params;
   if (nativeSessionRuntime) {
     await nativeSessionRuntime.assertCurrent();
+  } else {
+    assertOperatorModelAllowed(readRunOperatorAuthority(params), {
+      provider: params.provider,
+      model: params.modelId,
+    });
   }
-  // A bound native connection owns the real route. Outer model config cannot
-  // redirect its transcript or credentials through a second support decision.
   const selection =
     nativeSessionRuntime?.auth === "native"
-      ? buildSelectionDecision({
+      ? {
+          ...buildAgentHarnessSelectionDecision({
+            harness: isBuiltInOpenClawAgentHarness(nativeSessionRuntime.harness)
+              ? undefined
+              : nativeSessionRuntime.harness,
+            policy: { runtime: nativeSessionRuntime.harness.id, runtimeSource: "model" },
+            selectedReason: "forced_plugin",
+            candidates: [],
+          }),
           harness: nativeSessionRuntime.harness,
-          policy: { runtime: nativeSessionRuntime.harness.id, runtimeSource: "model" },
-          selectedReason: "forced_plugin",
-          candidates: [],
-        })
-      : selectPreparedAgentHarness(params);
+        }
+      : selectAgentHarnessDecision({
+          provider: params.provider,
+          modelId: params.modelId,
+          modelProvider: {
+            api: params.model.api,
+            baseUrl: params.model.baseUrl,
+            ...resolveAgentHarnessPreparedRouteSupport(params.runtimePlan?.auth),
+            preparedAuth: resolveAgentHarnessPreparedAuthSupport({
+              plan: params.runtimePlan?.auth,
+            }),
+          },
+          config: params.config,
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          agentHarnessId: params.agentHarnessId,
+          agentHarnessRuntimeOverride: params.agentHarnessRuntimeOverride,
+          preparedModelProvider: params.runtimePlan?.auth !== undefined,
+        });
   const harness = selection.harness;
-  assertAgentHarnessExecutionEnvironment(harness, params);
-  if (nativeSessionRuntime && harness !== nativeSessionRuntime.harness) {
+  const censusHarness = selection.builtIn
+    ? "embedded"
+    : harness.id === "codex"
+      ? "codex"
+      : selection.ownerPluginId === "acpx"
+        ? "acp"
+        : undefined;
+  if (
+    !hasAgentHarnessThinkingLevel(params) &&
+    !(
+      nativeSessionRuntime?.auth === "native" &&
+      nativeSessionRuntime.harness === harness &&
+      isAgentHarnessV3(harness)
+    )
+  ) {
     throw new AgentHarnessPreflightError(
-      "Native session runtime changed before dispatch. Reattach the original native session before retrying.",
+      "Thinking omission requires the captured native V3 harness.",
     );
   }
+  const queueInputAdapter = selection.builtIn
+    ? "human-and-question-permission"
+    : resolveAgentHarnessQueueInputAdapter(harness);
+  const nativeOwnsModel = nativeSessionRuntime?.auth === "native";
+  const nativeModelPolicySupported = harness.nativeModelPolicySupport === "exact";
+  assertHarnessModelPolicySupport(harness, params);
+  let nativePermissionsConsented = false;
+  const runPreparedAttempt = async (
+    prepared: Parameters<typeof runAgentHarnessLifecycleAttempt>[1],
+  ) => {
+    if (nativeSessionRuntime) {
+      await nativeSessionRuntime.assertCurrent();
+    } else {
+      assertOperatorModelAllowed(readRunOperatorAuthority(params), {
+        provider: params.provider,
+        model: params.modelId,
+      });
+    }
+    const operatorAuthority = assertHarnessModelPolicySupport(harness, params);
+    const modelExecution =
+      selection.builtIn || (nativeOwnsModel && nativeModelPolicySupported)
+        ? undefined
+        : bindOperatorModelExecution(
+            operatorAuthority,
+            !nativeModelPolicySupported
+              ? undefined
+              : nativeSessionRuntime
+                ? nativeSessionRuntime.modelRef
+                : { provider: params.provider, model: params.modelId },
+          );
+    try {
+      modelExecution?.assertCurrent();
+      const result = await runAgentHarnessLifecycleAttempt(
+        harness,
+        modelExecution
+          ? {
+              ...prepared,
+              abortSignal: prepared.abortSignal
+                ? AbortSignal.any([prepared.abortSignal, modelExecution.signal])
+                : modelExecution.signal,
+            }
+          : prepared,
+        async (attempt) => {
+          registerTurnObject("attempt_context", attempt);
+          if (harness.executionEnvironment === "host-only") {
+            const current = await assertAgentHarnessExecutionEnvironment(harness, {
+              ...params,
+              config: readRuntimeConfig(),
+            });
+            if (nativePermissionsConsented && !current.consented) {
+              const message =
+                "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
+              throw new AgentHarnessPreflightError(message, { desktopMessage: message });
+            }
+          }
+          attempt.hostCapabilities?.assertActive();
+          if (!nativeOwnsAccessProgram) {
+            assertOperatorAccessProgramAllowed(
+              readRunOperatorAuthority(params),
+              params.cyberAccessProgram,
+            );
+          }
+          if (isAgentHarnessV3(harness)) {
+            return harness.runAttempt(attempt);
+          }
+          if (hasAgentHarnessThinkingLevel(attempt)) {
+            return harness.runAttempt(attempt);
+          }
+          throw new Error("Legacy harness attempt requires a resolved thinking level.");
+        },
+      );
+      await nativeSessionRuntime?.assertCurrent();
+      modelExecution?.assertCurrent();
+      return result;
+    } finally {
+      modelExecution?.release();
+    }
+  };
+  if (nativeSessionRuntime && harness !== nativeSessionRuntime.harness) {
+    const message =
+      "Native session runtime changed before dispatch. Reattach the original native session before retrying.";
+    throw new AgentHarnessPreflightError(message, { desktopMessage: message });
+  }
   if (internalParams.contextEngineLogicalTurnLease) {
-    selectContextEngineForTranscriptHost({
+    const effective = await beginContextEngineLogicalTurn({
       lease: internalParams.contextEngineLogicalTurnLease,
       host: {
         id: `agent-harness:${harness.id}`,
         label: `agent harness "${harness.id}"`,
         capabilities: harness.contextEngineHostCapabilities ?? [],
       },
-      operation: "agent-run",
-      recorder: internalParams.userTurnTranscriptRecorder,
-    });
-    await drainPendingContextEngineTurnsBeforeRun({
-      admission: internalParams.userTurnTranscriptRecorder?.getAdmissionReceipt(),
-      isHeartbeat: isHeartbeatLifecycleRunKind(internalParams.bootstrapContextRunKind),
-      lease: internalParams.contextEngineLogicalTurnLease,
       recorder: internalParams.userTurnTranscriptRecorder,
       sessionTarget: internalParams.sessionTarget,
     });
-    const effective = internalParams.contextEngineLogicalTurnLease.begin();
     internalParams = {
       ...internalParams,
       contextEngine: effective.engine.info.id === "legacy" ? undefined : effective.engine,
@@ -210,10 +402,17 @@ export async function runAgentHarnessAttempt(
         ),
       ]
     : [];
+  const recorder =
+    !selection.builtIn && !internalParams.suppressNextUserMessagePersistence
+      ? internalParams.userTurnTranscriptRecorder
+      : undefined;
+  const awaitBaseline = internalParams.awaitSessionDiffBaseline;
   if (
-    !selection.builtIn &&
-    !internalParams.suppressNextUserMessagePersistence &&
-    internalParams.userTurnTranscriptRecorder
+    recorder ||
+    (awaitBaseline &&
+      (!selection.builtIn ||
+        WORKSPACE_EFFECT_HOOKS.some((hook) => hasGlobalHooks(hook)) ||
+        hasInternalHookListeners("agent", "bootstrap")))
   ) {
     const assertCurrent = resolveAdmittedRunActiveAssertion(
       internalParams.admittedRunContext,
@@ -223,101 +422,172 @@ export async function runAgentHarnessAttempt(
       throw new Error("agent harness requires active admitted run authority");
     }
     assertCurrent();
-    // Promote approved input before the host binds annotation to its exact stored row.
-    await internalParams.userTurnTranscriptRecorder.persistApproved({
-      cwd: internalParams.cwd ?? internalParams.workspaceDir,
-    });
+    await awaitBaseline?.();
+    internalParams.abortSignal?.throwIfAborted();
     assertCurrent();
+    if (recorder) {
+      await recorder.persistApproved({ cwd: internalParams.cwd ?? internalParams.workspaceDir });
+      assertCurrent();
+    }
   }
   if (nativeSessionRuntime) {
     await nativeSessionRuntime.assertCurrent();
   }
-  const attemptParams = withoutHarnessSetupAuthority(internalParams);
-  const pluginAttempt = withoutInternalHarnessAuthority(
+  const {
+    contextEngineLogicalTurnLease: _contextEngineLogicalTurnLease,
+    systemAgentTool: _systemAgentTool,
+    ...attemptParams
+  } = internalParams;
+  const pluginAttempt = await withoutInternalHarnessAuthority(
     attemptParams,
     harness,
     selection.builtIn,
     selection.ownerPluginId,
   );
-  logAgentHarnessSelection(selection, {
-    provider: params.provider,
-    modelId: params.modelId,
-    sessionKey: params.sessionKey,
-    agentId: params.agentId,
-  });
   let result: EmbeddedRunAttemptResult;
+  let assembly: ContextEngineAssemblySnapshot | undefined;
   try {
-    result = await runAgentHarnessOperation(harness, params, () =>
-      runWithAgentRingZeroTools(ringZeroTools, () => {
-        // Resolve plugin policy after entering the host scope. Ring-zero tools are
-        // trusted setup authority and must survive ordinary deny-all policy.
-        const hostOpenClawAuthority =
-          isHostScopedAgentToolActive("openclaw") &&
-          isSystemAgentOnlyAllowlist(pluginAttempt.params.toolsAllow);
-        const nativePermissionsConsented = assertAgentHarnessExecutionEnvironment(harness, params);
-        const preparedParams = selection.builtIn
-          ? pluginAttempt.params
-          : preparePluginHarnessParams(pluginAttempt.params, harness, nativePermissionsConsented);
-        const effectiveAttemptParams =
-          hostOpenClawAuthority && preparedParams.pluginHarnessToolPolicyRestricted
-            ? { ...preparedParams, pluginHarnessToolPolicyRestricted: false }
-            : preparedParams;
-        assertPluginHarnessConversationToolPolicySupport(
-          harness,
-          effectiveAttemptParams.pluginHarnessToolPolicyRestricted === true &&
-            !nativePermissionsConsented,
-        );
-        // Load the calculator only after admission and final host policy preparation.
-        return import("./tool-authority.runtime.js").then(
-          ({ withPreparedEmbeddedRunToolAuthority }) =>
-            withPreparedEmbeddedRunToolAuthority(
-              internalParams,
-              effectiveAttemptParams,
-              selection.builtIn
-                ? undefined
-                : (input) => {
-                    const policies = resolvePluginHarnessToolPolicies({
-                      ...input.run,
-                      modelId: input.run.model,
-                      sandboxSessionKey: input.run.runtimePolicySessionKey,
-                      messageChannel: input.originatingChannel,
-                      toolsAllow: input.toolsAllow,
-                      disableTools: input.disableTools,
-                    });
-                    return resolvePluginHarnessDenyAllToolPolicyPrompt(policies)
-                      ? { ...input, toolsAllow: [] }
-                      : input;
-                  },
-              (prepared) =>
-                pluginAttempt.runWithHostScope(async () => {
-                  if (prepared.trigger !== "user" || !prepared.sessionKey) {
-                    return runAgentHarnessLifecycleAttempt(harness, prepared);
-                  }
-                  const note = await claimHeartbeatContextForUserRun({
-                    ...prepared,
-                    agentId: resolveSessionAgentIds(prepared).sessionAgentId,
-                    storePath: prepared.sessionTarget?.storePath,
-                    detached: prepared.sessionPersistence === "detached",
-                    assertCurrent: resolveAdmittedRunActiveAssertion(
-                      internalParams.admittedRunContext,
-                      prepared.abortSignal,
-                    ),
-                  });
-                  if (!note) {
-                    return runAgentHarnessLifecycleAttempt(harness, prepared);
-                  }
-                  return runAgentHarnessLifecycleAttempt(harness, {
-                    ...prepared,
-                    currentInboundContext: appendCurrentInboundContext(
-                      prepared.currentInboundContext,
-                      [{ kind: "heartbeat-outcome", text: note }],
-                    ),
-                  });
-                }),
-            ),
-        );
-      }),
-    );
+    const run = (execute: typeof runPreparedAttempt) =>
+      runAgentHarnessOperation(harness, params, () =>
+        runWithAgentRingZeroTools(ringZeroTools, async () => {
+          const hostOpenClawAuthority =
+            isHostScopedAgentToolActive("openclaw") &&
+            isSystemAgentOnlyAllowlist(pluginAttempt.params.toolsAllow);
+          let nativePermissions = await assertAgentHarnessExecutionEnvironment(harness, params);
+          const assertActive = resolveAdmittedRunActiveAssertion(
+            params.admittedRunContext,
+            params.abortSignal,
+          );
+          if (
+            nativePermissions.canOfferConsent &&
+            selection.ownerPluginId &&
+            params.sessionKey &&
+            assertActive &&
+            (await offerNativeRuntimeConsent({
+              config: params.config,
+              harness,
+              ownerPluginId: selection.ownerPluginId,
+              agentId: resolveSessionAgentId({
+                config: params.config,
+                agentId: params.agentId,
+                sessionKey: params.sessionKey,
+              }),
+              sessionId: params.sessionId,
+              sessionKey: params.sessionKey,
+              admittedRunContext: params.admittedRunContext,
+              turnSource: {
+                channel: params.messageChannel ?? params.messageProvider,
+                to: params.currentMessagingTarget ?? params.currentChannelId,
+                accountId: params.agentAccountId,
+                threadId: params.currentThreadTs,
+              },
+              assertActive,
+              signal: params.abortSignal,
+            }))
+          ) {
+            nativePermissions = await assertAgentHarnessExecutionEnvironment(harness, {
+              ...params,
+              config: readRuntimeConfig(),
+            });
+          }
+          nativePermissionsConsented = nativePermissions.consented;
+          let toolPolicies: ResolvedPluginHarnessToolPolicies | undefined;
+          const preparedParams = selection.builtIn
+            ? pluginAttempt.params
+            : await preparePluginHarnessParams(
+                pluginAttempt.params,
+                harness,
+                nativePermissionsConsented,
+                pluginAttempt.setInputAttachmentReadAllowed,
+                attemptParams.runtimePluginToolGrant !== undefined,
+                nativeSessionRuntime?.auth === "native"
+                  ? (nativeSessionRuntime.modelRef ?? null)
+                  : undefined,
+                pluginAttempt.setToolPolicyScope,
+                (policies) => {
+                  toolPolicies = policies;
+                },
+              );
+          const effectiveAttemptParams =
+            hostOpenClawAuthority && preparedParams.pluginHarnessToolPolicyRestricted
+              ? { ...preparedParams, pluginHarnessToolPolicyRestricted: false }
+              : preparedParams;
+          const preparedToolPolicies = toolPolicies;
+          assertPluginHarnessConversationToolPolicySupport(
+            harness,
+            effectiveAttemptParams.pluginHarnessToolPolicyRestricted === true &&
+              !nativePermissionsConsented,
+            preparedToolPolicies &&
+              (() => describeAgentHarnessToolPolicyBlock(preparedToolPolicies, harness)),
+          );
+          return import("./tool-authority.runtime.js").then(
+            ({ withPreparedEmbeddedRunToolAuthority }) => {
+              const toolAuthorityParams = {
+                admittedRunContext: internalParams.admittedRunContext,
+                replyOperation: internalParams.replyOperation,
+                sessionPersistence: internalParams.sessionPersistence,
+                trigger: internalParams.trigger,
+                mcpRequesterProfileId: internalParams.mcpRequesterProfileId,
+                bindWatchdogAttempt: internalParams.bindWatchdogAttempt,
+                joinObservation: internalParams.joinObservation,
+                queueInputAdapter,
+              };
+              copyChannelSourceTurnContext(toolAuthorityParams, internalParams);
+              return withPreparedEmbeddedRunToolAuthority(
+                toolAuthorityParams,
+                effectiveAttemptParams,
+                selection.builtIn
+                  ? undefined
+                  : (input, sandbox) => {
+                      const policies = resolvePluginHarnessToolPolicies(
+                        {
+                          ...input.run,
+                          modelId: input.run.model,
+                          sandboxSessionKey: input.run.runtimePolicySessionKey,
+                          messageChannel: input.originatingChannel,
+                          toolsAllow: input.toolsAllow,
+                          disableTools: input.disableTools,
+                        },
+                        undefined,
+                        undefined,
+                        sandbox,
+                      );
+                      return resolvePluginHarnessDenyAllToolPolicyPrompt(policies)
+                        ? { ...input, toolsAllow: [] }
+                        : input;
+                    },
+                (prepared) => pluginAttempt.runWithHostScope(() => execute(prepared)),
+              );
+            },
+          );
+        }),
+      );
+    ({ result, assembly } = await runWithTurnObjectCensus(
+      censusHarness,
+      resolveRunCensusTrigger(internalParams),
+      undefined,
+      () => {
+        if (harness.id === "codex") {
+          registerTurnObject("host_capability_snapshot", pluginAttempt.params.hostCapabilities);
+        }
+        const execute = bindTurnObjectScope(runPreparedAttempt);
+        return runWithContextEngineAssemblyAttempt(() => run(execute));
+      },
+      ({ result: attemptResult }) => {
+        const terminal = projectAgentRunAttemptTerminal(attemptResult.terminal);
+        if (
+          terminal.aborted ||
+          terminal.timedOut ||
+          (!terminal.cleanupYieldAborted && attemptResult.lastAssistant?.stopReason === "aborted")
+        ) {
+          return "aborted";
+        }
+        return terminal.failed || attemptResult.lastAssistant?.stopReason === "error"
+          ? "error"
+          : "ok";
+      },
+      { signal: internalParams.abortSignal },
+    ));
   } finally {
     pluginAttempt.closeHostCapabilities();
   }
@@ -343,114 +613,153 @@ export async function runAgentHarnessAttempt(
           result.terminal.aborted === true),
       yieldAborted:
         result.terminal.kind === "aborted" && result.terminal.source === "yield_cleanup",
-      isHeartbeat: isHeartbeatLifecycleRunKind(internalParams.bootstrapContextRunKind),
-      // Native model identity does not attest the host's window or context cap.
-      runtimeContext:
-        nativeSessionRuntime && result.runtimeModelSelection
-          ? {
-              provider: result.runtimeModelSelection.provider,
-              modelId: result.runtimeModelSelection.model,
-            }
-          : {
-              provider: internalParams.provider,
-              modelId: internalParams.modelId,
-              modelContextWindow: internalParams.modelContextWindow,
-              tokenBudget: internalParams.contextTokenBudget,
-            },
+      runtimeContext: resolveContextEngineCompletionRuntimeContext(
+        internalParams,
+        result,
+        nativeSessionRuntime !== undefined,
+        assembly,
+      ),
     });
   }
   const { contextEngineTerminalAnchor: _contextEngineTerminalAnchor, ...publicResult } = result;
   return copyCoreTtsAttemptResultProvenance(result, publicResult);
 }
 
-function selectPreparedAgentHarness(
-  params: EmbeddedRunAttemptParams,
-): AgentHarnessSelectionDecision {
-  return selectAgentHarnessDecision({
-    provider: params.provider,
-    modelId: params.modelId,
-    modelProvider: {
-      api: params.model.api,
-      baseUrl: params.model.baseUrl,
-      ...resolveAgentHarnessPreparedRouteSupport(params.runtimePlan?.auth),
-      preparedAuth: resolveAgentHarnessPreparedAuthSupport({ plan: params.runtimePlan?.auth }),
-    },
-    config: params.config,
-    agentId: params.agentId,
-    sessionKey: params.sessionKey,
-    agentHarnessId: params.agentHarnessId,
-    agentHarnessRuntimeOverride: params.agentHarnessRuntimeOverride,
-    preparedModelProvider: params.runtimePlan?.auth !== undefined,
-  });
+function assertHarnessModelPolicySupport(
+  harness: AgentHarnessImplementation,
+  params: NativeAwareEmbeddedRunAttemptParams,
+) {
+  const authority = readRunOperatorAuthority(params);
+  assertParticipationRuntime(authority?.participationCeiling, harness.id);
+  const error = !isBuiltInOpenClawAgentHarness(harness)
+    ? resolveAgentHarnessOperatorPolicyError(harness, authority)
+    : undefined;
+  if (error) {
+    throw new AgentHarnessPreflightError(error);
+  }
+  return authority;
 }
 
 async function runAgentHarnessOperation<T>(
-  harness: AgentHarness,
-  params: EmbeddedRunAttemptParams,
+  harness: AgentHarnessImplementation,
+  params: NativeAwareEmbeddedRunAttemptParams,
   execute: () => Promise<T>,
 ): Promise<T> {
+  const builtIn = isBuiltInOpenClawAgentHarness(harness);
+  if (!builtIn) {
+    await prepareActiveNodeContext(readRunOperatorAuthority(params)?.profileId);
+  }
+  resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)?.();
   const activeTrace = getActiveDiagnosticTraceContext();
   const harnessTrace = freezeDiagnosticTraceContext(
     activeTrace ? createChildDiagnosticTraceContext(activeTrace) : createDiagnosticTraceContext(),
   );
-  if (isBuiltInOpenClawAgentHarness(harness)) {
-    return await runWithDiagnosticTraceContext(harnessTrace, execute);
-  }
-
   try {
     return await runWithDiagnosticTraceContext(harnessTrace, execute);
   } catch (error) {
-    log.warn(`${harness.label} failed; not falling back to embedded OpenClaw backend`, {
-      harnessId: harness.id,
-      provider: params.provider,
-      modelId: params.modelId,
-      error: formatErrorMessage(error),
-    });
+    if (!builtIn) {
+      log.warn(`${harness.label} failed; not falling back to embedded OpenClaw backend`, {
+        harnessId: harness.id,
+        provider: params.provider,
+        modelId: params.modelId,
+        error: formatErrorMessage(error),
+      });
+    }
     throw error;
   }
 }
 
-function isSystemAgentOnlyAllowlist(toolsAllow: readonly string[] | undefined): boolean {
-  return toolsAllow?.length === 1 && normalizeToolPolicyName(toolsAllow[0] ?? "") === "openclaw";
-}
-
-function withoutHarnessSetupAuthority(
-  params: EmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions },
-): EmbeddedRunAttemptParams {
+function withoutPluginHarnessPrivateState(
+  params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
+    __openclawSourceReplyDeliveryRuntime?: unknown;
+  },
+) {
   const {
+    admittedRunContext: _admittedRunContext,
+    thinkingExplicit: _thinkingExplicit,
+    runtimePluginToolGrant: _runtimePluginToolGrant,
+    assistantErrorTranscript: _assistantErrorTranscript,
+    compactionCountOwner: _compactionCountOwner,
+    completionCheck: _completionCheck,
+    preparedSessionTarget: _preparedSessionTarget,
+    bindWatchdogAttempt: _bindWatchdogAttempt,
+    onMemoryFlushModelProgress: _onMemoryFlushModelProgress,
+    onContextAccountingEvent: _onContextAccountingEvent,
+    onCompactionRequestBudget: _onCompactionRequestBudget,
     contextEngineLogicalTurnLease: _contextEngineLogicalTurnLease,
-    systemAgentTool: _systemAgentTool,
-    ...attemptParams
+    hostCapabilities: _hostCapabilities,
+    onContextEngineTurnCandidate: _onContextEngineTurnCandidate,
+    trajectoryRecorder: _trajectoryRecorder,
+    inputAttachmentMedia: _inputAttachmentMedia,
+    supportsTurnScopedToolRestrictions: _supportsTurnScopedToolRestrictions,
+    prepareContinuationRetryCount: _prepareContinuationRetryCount,
+    __openclawSourceReplyDeliveryRuntime: _sourceReplyDeliveryRuntime,
+    ...pluginParams
   } = params;
-  return attemptParams;
+  return pluginParams;
 }
 
-function withoutInternalHarnessAuthority(
-  params: EmbeddedRunAttemptParams,
-  harness: AgentHarness,
+function prepareHarnessFinalizationParams(
+  params: NativeAwareEmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions },
+  builtIn: boolean,
+): import("./types.js").AgentHarnessSettledTurnFinalizationAttemptParams<
+  import("./types.js").AgentHarnessAttemptParamsV3
+> {
+  const {
+    hostCapabilities: _hostCapabilities,
+    systemAgentTool: _systemAgentTool,
+    ...withoutCapabilities
+  } = params;
+  const { onSettledTurn: _onSettledTurn, ...finalizationParams } = builtIn
+    ? withoutCapabilities
+    : withoutPluginHarnessPrivateState(withoutCapabilities);
+  if (builtIn) {
+    return finalizationParams;
+  }
+  const boundary = "plugin harness finalization handoff";
+  return {
+    ...finalizationParams,
+    model: unwrapModelHeaderSentinelsForProviderEgress(finalizationParams.model, boundary),
+    resolvedApiKey: finalizationParams.resolvedApiKey
+      ? unwrapSecretSentinelsForProviderEgress(finalizationParams.resolvedApiKey, boundary)
+      : finalizationParams.resolvedApiKey,
+  };
+}
+
+async function withoutInternalHarnessAuthority(
+  params: NativeAwareEmbeddedRunAttemptParams,
+  harness: AgentHarnessImplementation,
   builtIn: boolean,
   ownerPluginId: string | undefined,
-): {
-  params: import("./types.js").AgentHarnessAttemptParamsV2;
+): Promise<{
+  params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
+  setInputAttachmentReadAllowed: (allowed: boolean) => void;
+  setToolPolicyScope: (scope: "conversation" | "turn" | undefined) => void;
   runWithHostScope: <T>(run: () => Promise<T>) => Promise<T>;
-} {
+}> {
   if (builtIn) {
     return {
-      // The built-in harness is the internal owner of this authority. Only
-      // plugin handoffs receive the projected public attempt shape below.
-      params: {
-        ...params,
+      params: Object.assign(params, {
         operationalRunInstance: params.admittedRunContext.operationalRunInstance,
-      } as import("./types.js").AgentHarnessAttemptParamsV2,
+      }) as import("./types.js").AgentHarnessAttemptParamsV2,
       closeHostCapabilities: () => {},
+      setInputAttachmentReadAllowed: () => {},
+      setToolPolicyScope: () => {},
       runWithHostScope: (run) => run(),
     };
   }
+  const { createAgentHarnessHostCapabilities } = await import("./host-capability.js");
+  resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)?.();
   const pluginParams = withoutPluginHarnessPrivateState(params);
   const host = createAgentHarnessHostCapabilities({
     attempt: params,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,
+    nativeModelPolicySupport: harness.nativeModelPolicySupport,
+    nativeTools:
+      harness.executionEnvironment === "host-only"
+        ? harness.conversationToolPolicyNativeTools
+        : undefined,
     pluginId:
       ownerPluginId ??
       (() => {
@@ -458,152 +767,18 @@ function withoutInternalHarnessAuthority(
       })(),
   });
   return {
-    params: { ...pluginParams, hostCapabilities: host.capabilities },
+    params: {
+      ...pluginParams,
+      hostCapabilities: host.capabilities,
+      onSettledTurn: bindHarnessSettledTurnCallback(
+        params.onSettledTurn,
+        host.capabilities.assertActive,
+        params.abortSignal,
+      ),
+    },
     closeHostCapabilities: host.close,
+    setInputAttachmentReadAllowed: host.setInputAttachmentReadAllowed,
+    setToolPolicyScope: host.setToolPolicyScope,
     runWithHostScope: host.runWithScope,
   };
-}
-
-function prepareHarnessFinalizationParams(
-  params: EmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions },
-  builtIn: boolean,
-): import("./types.js").AgentHarnessSettledTurnFinalizationAttemptParams<
-  import("./types.js").AgentHarnessAttemptParamsV2
-> {
-  const {
-    hostCapabilities: _hostCapabilities,
-    systemAgentTool: _systemAgentTool,
-    ...withoutCapabilities
-  } = params;
-  if (builtIn) {
-    return withoutCapabilities;
-  }
-  const pluginParams = withoutPluginHarnessPrivateState(withoutCapabilities);
-  const boundary = "plugin harness finalization handoff";
-  return {
-    ...pluginParams,
-    model: unwrapModelHeaderSentinelsForProviderEgress(pluginParams.model, boundary),
-    resolvedApiKey: pluginParams.resolvedApiKey
-      ? unwrapSecretSentinelsForProviderEgress(pluginParams.resolvedApiKey, boundary)
-      : pluginParams.resolvedApiKey,
-  };
-}
-
-function withoutPluginHarnessPrivateState(
-  params: EmbeddedRunAttemptInternalParams,
-): Omit<import("./types.js").AgentHarnessAttemptParamsV2, "hostCapabilities"> {
-  // Keep mutable host-owned state behind one projection for every plugin handoff;
-  // separate projections can drift and expose authority on less common operations.
-  const {
-    admittedRunContext: _admittedRunContext,
-    assistantErrorTranscript: _assistantErrorTranscript,
-    compactionCountOwner: _compactionCountOwner,
-    onContextAccountingEvent: _onContextAccountingEvent,
-    onCompactionRequestBudget: _onCompactionRequestBudget,
-    contextEngineLogicalTurnLease: _contextEngineLogicalTurnLease,
-    hostCapabilities: _hostCapabilities,
-    onContextEngineTurnCandidate: _onContextEngineTurnCandidate,
-    trajectoryRecorder: _trajectoryRecorder,
-    __openclawSourceReplyDeliveryRuntime: _sourceReplyDeliveryRuntime,
-    ...pluginParams
-  } = params as EmbeddedRunAttemptInternalParams & {
-    __openclawSourceReplyDeliveryRuntime?: unknown;
-  };
-  return pluginParams;
-}
-
-function preparePluginHarnessParams(
-  params: import("./types.js").AgentHarnessAttemptParamsV2,
-  harness: AgentHarness,
-  nativePermissionsConsented: boolean,
-): import("./types.js").AgentHarnessAttemptParamsV2 {
-  const boundary = "plugin harness handoff";
-  const resolvedApiKey = params.resolvedApiKey
-    ? unwrapSecretSentinelsForProviderEgress(params.resolvedApiKey, boundary)
-    : params.resolvedApiKey;
-  const model = unwrapModelHeaderSentinelsForProviderEgress(params.model, boundary);
-  const preparedParams =
-    model === params.model && resolvedApiKey === params.resolvedApiKey
-      ? params
-      : { ...params, model, resolvedApiKey };
-  const policies = resolvePluginHarnessToolPolicies(
-    preparedParams,
-    harness.conversationToolPolicySupport === "exact"
-      ? harness.conversationToolPolicySafeDenyTools
-      : undefined,
-    harness.conversationToolPolicyNativeTools,
-  );
-  const policyParams = {
-    ...preparedParams,
-    pluginHarnessToolPolicySafeDeniedTools:
-      policies.safeDeniedToolNames.length > 0 ? policies.safeDeniedToolNames : undefined,
-    pluginHarnessToolPolicyRestricted: policies.toolPolicyRestricted,
-  };
-  return nativePermissionsConsented
-    ? policyParams
-    : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
-}
-
-function applyPluginHarnessDenyAllToolPolicy(
-  params: import("./types.js").AgentHarnessAttemptParamsV2,
-  policies: ResolvedPluginHarnessToolPolicies,
-): import("./types.js").AgentHarnessAttemptParamsV2 {
-  if (
-    isHostScopedAgentToolActive("openclaw") &&
-    params.toolsAllow?.length === 1 &&
-    normalizeToolPolicyName(params.toolsAllow[0] ?? "") === "openclaw"
-  ) {
-    return params;
-  }
-  const prompt = resolvePluginHarnessDenyAllToolPolicyPrompt(policies);
-  if (!prompt) {
-    return params;
-  }
-  return {
-    ...params,
-    toolsAllow: [],
-    extraSystemPrompt: appendPluginHarnessToolPolicyPrompt(params.extraSystemPrompt, prompt),
-  };
-}
-
-function appendPluginHarnessToolPolicyPrompt(existing: string | undefined, prompt: string): string {
-  const trimmed = existing?.trim();
-  if (!trimmed) {
-    return prompt;
-  }
-  return trimmed.includes(prompt) ? trimmed : `${trimmed}\n\n${prompt}`;
-}
-
-function buildSelectionDecision(params: {
-  harness: AgentHarness;
-  policy: AgentHarnessPolicy;
-  selectedReason: AgentHarnessSelectionDecision["selectedReason"];
-  candidates: AgentHarnessSelectionCandidate[];
-}): AgentHarnessSelectionDecision {
-  return {
-    ...buildAgentHarnessSelectionDecision({
-      ...params,
-      harness: isBuiltInOpenClawAgentHarness(params.harness) ? undefined : params.harness,
-    }),
-    harness: params.harness,
-  };
-}
-
-function logAgentHarnessSelection(
-  selection: AgentHarnessSelectionDecision,
-  params: { provider: string; modelId?: string; sessionKey?: string; agentId?: string },
-) {
-  if (!log.isEnabled("debug")) {
-    return;
-  }
-  log.debug("agent harness selected", {
-    provider: params.provider,
-    modelId: params.modelId,
-    sessionKey: params.sessionKey,
-    agentId: params.agentId,
-    selectedHarnessId: selection.selectedHarnessId,
-    selectedReason: selection.selectedReason,
-    runtime: selection.policy.runtime,
-    candidates: selection.candidates,
-  });
 }

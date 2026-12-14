@@ -1,8 +1,7 @@
-// Canonical outbound settlement returns cleanup facts only after custody commits.
+import { settleCronDeliveryInDatabase } from "../../cron/store/run-receipt-delivery.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { transitionOwnedDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite-claim.kernel.js";
 import {
-  completeDeliveryQueueEntryInDatabase,
   completeLoadedDeliveryQueueEntryInDatabase,
   deleteDeliveryQueueEntryInDatabase,
   prepareDeliveryQueueTerminalEntry,
@@ -11,15 +10,15 @@ import {
 import { hasLiveDeliveryQueueClaim } from "../delivery-queue-sqlite.types.js";
 import { collectEntrySpoolPaths } from "./delivery-queue-media-paths.js";
 import { createDeliveryQueueMediaRetentionInDatabase } from "./delivery-queue-media-staging.kernel.js";
-import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-namespaces.js";
+import { outboundDeliveryQueueName } from "./delivery-queue-namespaces.js";
+import { resolveOutboundDeliveryQueueNameInDatabase } from "./delivery-queue-ownership.kernel.js";
 import type {
   AckDeliveryOptions,
   FailPendingDeliveryResult,
 } from "./delivery-queue-settlement.types.js";
 import type { QueuedDelivery } from "./delivery-queue-types.js";
-import { acceptedPreparedOutboundEntries } from "./prepared-batch.js";
+import { preparedOutboundPayloads } from "./prepared-batch.js";
 
-/** Retires an unsent live claim while its adapter preparation still owns resources. */
 export function retireUnsentDeliveryInDatabase(
   database: OpenClawStateDatabase,
   params: {
@@ -30,11 +29,12 @@ export function retireUnsentDeliveryInDatabase(
   terminalOutcome?: "failed",
 ): { spoolPaths: string[]; retention?: string } | undefined {
   const stateDir = params.stateDir;
+  const queueName = resolveOutboundDeliveryQueueNameInDatabase(database, params.id);
   let retired: { spoolPaths: string[]; retention?: string } | undefined;
   transitionOwnedDeliveryQueueEntryInDatabase(
     database,
     {
-      queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+      queueName,
       id: params.id,
       platformSendAttemptId: params.producerClaimId,
     },
@@ -47,16 +47,13 @@ export function retireUnsentDeliveryInDatabase(
       ) {
         return;
       }
-      // The claim and absence of send evidence are checked in the same transaction
-      // that retires custody. A stale snapshot must not erase a dispatched attempt.
       // SAFETY: This namespace's pending rows contain the prepared outbound batch.
       const entry = current as QueuedDelivery;
-      // Completion-bearing rows need resumable projection through failure staging.
       if (terminalOutcome === "failed" && entry.deliveryCompletion) {
         return;
       }
       const artifacts = collectEntrySpoolPaths(
-        acceptedPreparedOutboundEntries(entry.preparedBatch).map((prepared) => prepared.payload),
+        preparedOutboundPayloads(entry.preparedBatch),
         stateDir,
       );
       if (
@@ -64,7 +61,7 @@ export function retireUnsentDeliveryInDatabase(
         terminalizePendingDeliveryQueueEntryInDatabase(
           database,
           prepareDeliveryQueueTerminalEntry({
-            queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+            queueName,
             id: entry.id,
             entry,
             expectedStatus: "pending",
@@ -81,9 +78,7 @@ export function retireUnsentDeliveryInDatabase(
           )
         : undefined;
       if (terminalOutcome !== "failed") {
-        // Cancellation removes custody without recording a successful receipt,
-        // including for stable intents with completion retention.
-        deleteDeliveryQueueEntryInDatabase(database, OUTBOUND_DELIVERY_QUEUE_NAME, entry.id);
+        deleteDeliveryQueueEntryInDatabase(database, queueName, entry.id);
       }
       retired = { spoolPaths: artifacts, retention };
     },
@@ -96,62 +91,75 @@ export function ackDeliveryInDatabase(
   id: string,
   requestedStateDir?: string,
   options?: AckDeliveryOptions,
-): string[] {
+): { spoolPaths: string[]; cronStoreKey?: string } {
   const stateDir = requestedStateDir;
-  // Read the media references before the row goes, then unlink only after the
-  // delete commits. A crash in between leaves an orphan for the retention sweep;
-  // unlinking first could strip media from a row that still has to replay.
+  const queueName = resolveOutboundDeliveryQueueNameInDatabase(database, id);
   let spoolPaths: string[] = [];
-  const settle = (current: QueuedDelivery | null): void => {
-    spoolPaths = current
-      ? collectEntrySpoolPaths(
-          acceptedPreparedOutboundEntries(current.preparedBatch).map(
-            (prepared) => prepared.payload,
-          ),
-          stateDir,
-        )
-      : [];
-    if (current?.completionRetention && options?.suppressCompletionReceipt !== true) {
-      if (options && "expectedPlatformSendAttemptId" in options) {
-        completeLoadedDeliveryQueueEntryInDatabase(
-          database,
-          OUTBOUND_DELIVERY_QUEUE_NAME,
-          id,
-          current,
-        );
-      } else {
-        completeDeliveryQueueEntryInDatabase(database, OUTBOUND_DELIVERY_QUEUE_NAME, id);
-      }
-    } else {
-      deleteDeliveryQueueEntryInDatabase(database, OUTBOUND_DELIVERY_QUEUE_NAME, id);
-    }
-  };
-  // A claimless caller has no owner to assert, so an unclaimed row settles and an
-  // already-missing row is a no-op; either way it must never touch a live claim.
-  const platformSendAttemptId =
-    options && "expectedPlatformSendAttemptId" in options
-      ? (options.expectedPlatformSendAttemptId ?? null)
-      : null;
+  let cronStoreKey: string | undefined;
+  const hasExpectedClaim = Boolean(options && "expectedPlatformSendAttemptId" in options);
   const settled = transitionOwnedDeliveryQueueEntryInDatabase(
     database,
     {
-      queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+      queueName,
       id,
-      platformSendAttemptId,
-      allowMissingEntry: !(options && "expectedPlatformSendAttemptId" in options),
+      platformSendAttemptId: options?.expectedPlatformSendAttemptId ?? null,
+      allowMissingEntry: !hasExpectedClaim,
     },
     (entry) => {
       // SAFETY: Pending rows in this namespace retain the prepared outbound payload.
-      settle(entry as QueuedDelivery);
+      const current = entry as QueuedDelivery;
+      spoolPaths = collectEntrySpoolPaths(
+        preparedOutboundPayloads(current.preparedBatch),
+        stateDir,
+      );
+      const positive =
+        hasExpectedClaim && options?.suppressCompletionReceipt !== true
+          ? options?.confirmedDelivery
+          : undefined;
+      const canonicalTo = positive?.canonicalTo;
+      const custody = current.cronRunReceipt;
+      const cronRunReceipt =
+        positive && custody
+          ? {
+              receiptId: custody.receiptId,
+              storeKey: custody.storeKey,
+              jobId: custody.jobId,
+              startedAtMs: custody.startedAtMs,
+              ...(custody.configRevision !== undefined
+                ? { configRevision: custody.configRevision }
+                : {}),
+              ...(custody.scheduleActivatedAtMs !== undefined
+                ? { scheduleActivatedAtMs: custody.scheduleActivatedAtMs }
+                : {}),
+              ...(positive.directDelivery ? { directDelivery: true as const } : {}),
+              ...(typeof canonicalTo === "string" && canonicalTo !== current.to
+                ? { resolvedTarget: { requestedTo: current.to, canonicalTo } }
+                : {}),
+            }
+          : undefined;
+      if (current.completionRetention && options?.suppressCompletionReceipt !== true) {
+        completeLoadedDeliveryQueueEntryInDatabase(
+          database,
+          queueName,
+          id,
+          current,
+          Date.now(),
+          cronRunReceipt,
+        );
+      } else {
+        deleteDeliveryQueueEntryInDatabase(database, queueName, id);
+      }
+      if (cronRunReceipt) {
+        cronStoreKey = settleCronDeliveryInDatabase(database.db, cronRunReceipt);
+      }
     },
   );
   if (!settled) {
     throw new Error(`Delivery platform claim was lost: ${id}`);
   }
-  return spoolPaths;
+  return { spoolPaths, cronStoreKey };
 }
 
-/** Conditionally dead-letter a freshly re-read pending entry without a claimed state. */
 export function failPendingDeliveryInDatabase(
   database: OpenClawStateDatabase,
   params: {
@@ -162,8 +170,8 @@ export function failPendingDeliveryInDatabase(
   },
   preparedTerminal?: ReturnType<typeof prepareDeliveryQueueTerminalEntry>,
 ): FailPendingDeliveryResult {
-  const terminal = { queueName: OUTBOUND_DELIVERY_QUEUE_NAME, id: params.id, entry: params.entry };
-  // An unmatched claim must remain a no-op; standalone calls validate before opening state.
+  const queueName = outboundDeliveryQueueName(params.entry);
+  const terminal = { queueName, id: params.id, entry: params.entry };
   const prepared =
     params.expectedPlatformSendAttemptId === undefined
       ? (preparedTerminal ?? prepareDeliveryQueueTerminalEntry(terminal))
@@ -180,7 +188,7 @@ export function failPendingDeliveryInDatabase(
     transitionOwnedDeliveryQueueEntryInDatabase(
       database,
       {
-        queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+        queueName,
         id: params.id,
         platformSendAttemptId: params.expectedPlatformSendAttemptId,
       },
@@ -189,8 +197,5 @@ export function failPendingDeliveryInDatabase(
   } else {
     terminalize();
   }
-  if (terminalized) {
-    return { status: "failed" };
-  }
-  return { status: "not_pending" };
+  return { status: terminalized ? "failed" : "not_pending" };
 }

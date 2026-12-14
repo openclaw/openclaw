@@ -3,13 +3,28 @@ import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import { SessionsListParamsSchema } from "./sessions-list.js";
 import { SessionRowSchema } from "./sessions-row.js";
+import { stringLiteralUnion } from "./string-literal-union.js";
 
-/** Searches explicit agent keys, or the complete visible roster selected by scope. */
 export const SessionsSearchParamsSchema = Object.assign(
   closedObject({
     agentId: Type.Optional(NonEmptyString),
     sessionKeys: Type.Optional(Type.Array(NonEmptyString, { minItems: 1, maxItems: 200 })),
-    /** Search the complete visible roster selected by these membership filters. */
+    recall: Type.Optional(
+      closedObject({
+        requesterAgentId: NonEmptyString,
+        requesterSessionKey: NonEmptyString,
+        sandboxed: Type.Optional(Type.Boolean()),
+        visibility: Type.Optional(stringLiteralUnion(["self", "tree", "agent", "all"])),
+        mainSessionKey: Type.Optional(NonEmptyString),
+        restrictToSpawned: Type.Optional(Type.Boolean()),
+        agentToAgent: Type.Optional(
+          closedObject({
+            enabled: Type.Boolean(),
+            allow: Type.Optional(Type.Array(Type.String())),
+          }),
+        ),
+      }),
+    ),
     scope: Type.Optional(
       closedObject(
         Type.Pick(SessionsListParamsSchema, [
@@ -22,6 +37,7 @@ export const SessionsSearchParamsSchema = Object.assign(
           "excludeSubagents",
           "excludeCron",
           "excludeSystem",
+          "excludeDock",
           "configuredAgentsOnly",
           "label",
           "projectId",
@@ -46,28 +62,40 @@ export const SessionsSearchParamsSchema = Object.assign(
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 25 })),
   }),
   {
-    not: {
-      required: ["scope"],
-      anyOf: [{ required: ["agentId"] }, { required: ["sessionKeys"] }],
-    },
+    allOf: [
+      {
+        not: {
+          required: ["scope"],
+          anyOf: [
+            { required: ["agentId"] },
+            { required: ["sessionKeys"] },
+            { required: ["recall"] },
+          ],
+        },
+      },
+      {
+        not: {
+          required: ["recall"],
+          anyOf: [{ required: ["agentId"] }, { required: ["sessionKeys"] }],
+        },
+      },
+    ],
   },
 );
 
-/** One full-text session transcript match with follow-up provenance. */
 export const SessionsSearchHitSchema = closedObject({
   sessionKey: NonEmptyString,
   sessionId: NonEmptyString,
   messageId: NonEmptyString,
-  role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
+  role: stringLiteralUnion(["user", "assistant"]),
   timestamp: Type.Integer({ minimum: 0 }),
   snippet: Type.String(),
+  matchLines: Type.Optional(Type.Array(Type.Integer({ minimum: 0 }), { maxItems: 48 })),
   score: Type.Number(),
 });
 
-/** Full-text search response; indexing marks a still-running first-use reconcile. */
 export const SessionsSearchResultSchema = closedObject({
   results: Type.Array(SessionsSearchHitSchema),
-  /** Scope searches include only the visible rows referenced by returned matches. */
   sessions: Type.Optional(Type.Array(SessionRowSchema, { maxItems: 25 })),
   indexing: Type.Optional(Type.Boolean()),
   archivedTranscriptsExcluded: Type.Optional(Type.Integer({ minimum: 0 })),

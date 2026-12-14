@@ -5,6 +5,8 @@ import net from "node:net";
 import { userInfo } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { WORKER_PROTOCOL_FEATURES } from "../packages/gateway-protocol/src/schema/worker-admission.ts";
+import { createWorkerBundleProducer } from "../src/gateway/worker-environments/bundle.ts";
 import { getFreePort } from "../src/test-utils/ports.ts";
 import { assertPrebuiltUiE2eRuntime } from "../test/vitest/vitest.ui-e2e-prebuilt.global-setup.ts";
 import { desktopReadinessLines } from "./lib/desktop-readiness-proof.mts";
@@ -18,7 +20,11 @@ import {
   readDesktopProofTestReport,
   withDesktopProofCleanup,
 } from "./lib/desktop-resize-proof.mts";
-import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
+import {
+  type ManagedCommandTimeoutObservation,
+  hasUnjoinedWork,
+  runManagedCommand,
+} from "./lib/managed-child-process.mts";
 
 const root = process.cwd();
 const output = path.join(root, ".artifacts/control-ui-e2e/real-gateway/desktop-resize");
@@ -66,7 +72,12 @@ const receipt = {
     packages: [] as Array<{ name: string; version: string; sha256: string }>,
     serverBinarySha256: "",
   },
-  commands: [] as Array<{ label: string; exitCode: number | null; elapsedMs: number }>,
+  commands: [] as Array<{
+    label: string;
+    exitCode: number | null;
+    elapsedMs: number;
+    timeoutObservation?: ManagedCommandTimeoutObservation | null;
+  }>,
   carriers: [] as string[],
   testDiagnostics: [] as Array<{
     carrier: "node" | "ssh";
@@ -93,7 +104,6 @@ const saveReceipt = () =>
   writeFile(path.join(output, "receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`);
 
 function recordFailure(error: unknown) {
-  // Record at the child owner, before another error can mask failed process-tree cleanup.
   receipt.cleanup.unjoinedWork ||= hasUnjoinedWork(error);
   if (receipt.cleanup.unjoinedWork) {
     receipt.cleanup.joined = false;
@@ -130,6 +140,7 @@ async function run(
   const log: Buffer[] = [];
   let bytes = 0;
   let exitCode: number | null = null;
+  let timeoutObservation: ManagedCommandTimeoutObservation | null = null;
   const started = Date.now();
   return withDesktopProofCleanup(
     async () => {
@@ -148,6 +159,12 @@ async function run(
         timeoutMs: options.timeoutMs ?? 30_000,
         signal: options.cleanup ? cap.signal : AbortSignal.any([lifetime.signal, cap.signal]),
         requireProcessTreeExit: true,
+        onTimeout:
+          label === "apt-install"
+            ? (observation) => {
+                timeoutObservation = observation;
+              }
+            : undefined,
         onReady(child) {
           const append = (data: Buffer, target?: Buffer[]) => {
             bytes += data.length;
@@ -167,7 +184,12 @@ async function run(
       return Buffer.concat(stdout);
     },
     async () => {
-      receipt.commands.push({ label, exitCode, elapsedMs: Date.now() - started });
+      receipt.commands.push({
+        label,
+        exitCode,
+        elapsedMs: Date.now() - started,
+        ...(label === "apt-install" ? { timeoutObservation } : {}),
+      });
       await withDesktopProofCleanup(
         async () => {
           if (label === "sshd-config" && exitCode !== 0) {
@@ -308,7 +330,7 @@ async function main() {
   for (const signal of signals) {
     process.once(signal, interrupt);
   }
-  const deadline = setTimeout(interrupt, 12 * 60_000);
+  const deadline = setTimeout(interrupt, 20 * 60_000);
   const watchdog = setInterval(() => void requireSpace(5).catch(interrupt), 10_000);
   let failure: unknown;
   try {
@@ -348,7 +370,7 @@ async function main() {
         "--no-install-recommends",
         ...packages,
       ],
-      { timeoutMs: 300_000 },
+      { timeoutMs: 480_000 },
     );
     for (const name of packages) {
       const version = (await run(`version-${name}`, "dpkg-query", ["-W", "-f=${Version}", name]))
@@ -425,8 +447,6 @@ async function main() {
         XDG_CACHE_HOME: path.join(home, ".cache"),
         XDG_RUNTIME_DIR: home,
       };
-      // Plain Openbox has no session autostart; authentication agents would escape
-      // process-group ownership. The fixture needs only a foreground WM and xterm.
       daemons.push(daemon(`wm-${display}`, "openbox", ["--sm-disable"], env));
       await waitFor(async () =>
         /0x[1-9a-f][a-f0-9]*/iu.test(
@@ -508,7 +528,6 @@ async function main() {
       ].join("\n"),
       { mode: 0o600 },
     );
-    // Ubuntu compiles this privsep path; direct sshd does not create the service runtime directory.
     await run("sshd-runtime-directory", "sudo", [
       "-n",
       "/bin/mkdir",
@@ -521,12 +540,21 @@ async function main() {
       await inspectDesktopSshdRuntimeDirectory("/run/sshd");
     await run("sshd-config", "sudo", ["-n", "/usr/sbin/sshd", "-t", "-f", config]);
     const stop = daemon("sshd", "sudo", ["-n", "/usr/sbin/sshd", "-D", "-e", "-f", config]);
-    // Register teardown before readiness: a failed bootstrap still owns its child.
     sshd = { pid: 0, config, stop };
     await waitFor(() => tcpReady(sshPort));
     sshd.pid = Number((await readFile(pidFile, "utf8")).trim());
     assert(Number.isSafeInteger(sshd.pid) && sshd.pid > 1);
+    const bundle = await createWorkerBundleProducer({
+      packageRoot: root,
+      cacheDir: path.join(privateRoot, "worker-bundles"),
+      protocolFeatures: WORKER_PROTOCOL_FEATURES,
+    }).prepare();
     const fixture = {
+      bootstrapReceipt: {
+        bundleHash: bundle.bundleHash,
+        openclawVersion: bundle.openclawVersion,
+        protocolFeatures: [...bundle.protocolFeatures],
+      },
       ssh: {
         host: "127.0.0.1",
         port: sshPort,
@@ -574,6 +602,7 @@ async function main() {
               "--configLoader",
               "runner",
               "--reporter=json",
+              "--reporter=./scripts/lib/vitest-resource-reporter.mts",
               "--outputFile",
               reportFile,
               "--includeTaskLocation",
@@ -592,11 +621,9 @@ async function main() {
         () =>
           withDesktopProofCleanup(
             async () => {
-              // Terminal JSON may be absent after process termination; collect this independently.
               diagnostic.checkpoint = await readDesktopProofPhase(
                 path.join(diagnosticDirectory, "desktop-phase.json"),
               );
-              // The Gateway owns a detached group; joining Vitest alone cannot retire it.
               const owners = diagnostic.checkpoint.owners;
               const ownersClosed =
                 owners !== null && owners.gateway !== "owned" && owners.endpointTap !== "owned";
@@ -607,7 +634,10 @@ async function main() {
                   checkpoint.owners.endpointTap !== "owned",
               );
               try {
-                diagnostic.report = await readDesktopProofTestReport(reportFile);
+                diagnostic.report = await readDesktopProofTestReport(
+                  reportFile,
+                  path.join(privateRoot, `test-${carrier}.log`),
+                );
                 diagnostic.status = "available";
                 for (const file of diagnostic.report.files) {
                   for (const test of file.assertions) {

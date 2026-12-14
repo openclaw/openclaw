@@ -1,6 +1,5 @@
-// Builds script-disabled npm install commands and env.
 import type { NpmProjectInstallEnvOptions } from "./npm-install-env.js";
-import { createNpmProjectInstallEnv } from "./npm-install-env.js";
+import { createNpmProjectInstallEnv, findExplicitNpmConfigKeys } from "./npm-install-env.js";
 
 type SafeNpmInstallEnvOptions = NpmProjectInstallEnvOptions & {
   ignoreWorkspaces?: boolean;
@@ -12,18 +11,11 @@ type SafeNpmInstallEnvOptions = NpmProjectInstallEnvOptions & {
 type SafeNpmInstallArgsOptions = {
   ignoreWorkspaces?: boolean;
   legacyPeerDeps?: boolean;
-  loglevel?: "error" | "silent";
   noAudit?: boolean;
   noFund?: boolean;
-  omitDev?: boolean;
   omitPeer?: boolean;
 };
 
-/**
- * Creates a project-local npm install environment for untrusted package dirs.
- * It disables lifecycle scripts, global/workspace leakage, prompts, and noisy
- * npm features while preserving caller-supplied process env values.
- */
 export function createSafeNpmInstallEnv(
   env: NodeJS.ProcessEnv,
   options: SafeNpmInstallEnvOptions = {},
@@ -48,20 +40,23 @@ export function createSafeNpmInstallEnv(
       npm_config_yes: "true",
     });
   }
+  const sourcePolicies = findExplicitNpmConfigKeys(nextEnv, ["allow-git", "allow-remote"], options);
+  if (!sourcePolicies.has("allow-git")) {
+    nextEnv.npm_config_allow_git = "all";
+  }
+  if (!sourcePolicies.has("allow-remote")) {
+    nextEnv.npm_config_allow_remote = "all";
+  }
   return nextEnv;
 }
 
-/**
- * Builds npm install argv that mirrors the safe environment defaults.
- * Callers opt into dependency omission, legacy peer resolution, and quiet flags.
- */
 export function createSafeNpmInstallArgs(options: SafeNpmInstallArgsOptions = {}): string[] {
   return [
     "install",
-    ...(options.omitDev ? ["--omit=dev"] : []),
+    "--omit=dev",
     ...(options.omitPeer ? ["--omit=peer"] : []),
     ...(options.legacyPeerDeps ? ["--legacy-peer-deps"] : []),
-    ...(options.loglevel ? [`--loglevel=${options.loglevel}`] : []),
+    "--loglevel=error",
     "--ignore-scripts",
     ...(options.ignoreWorkspaces ? ["--workspaces=false"] : []),
     ...(options.noAudit ? ["--no-audit"] : []),

@@ -9,13 +9,13 @@ import {
   type SandboxContainerEngine,
   type SandboxContainerEngineTarget,
 } from "./container-engine.js";
+import type { ReadOnlyWorkspaceSkillMount } from "./fs-bridge.types.js";
 import { hashTextSha256 } from "./hash.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
+import { mountTargetCoversPodmanInit, PODMAN_INIT_PATH } from "./podman-init-mount.js";
 import type { SandboxConfig, SandboxDockerConfig, SandboxWorkspaceAccess } from "./types.js";
-import type { ReadOnlyWorkspaceSkillMount } from "./workspace-mounts.js";
 
-const SANDBOX_ENGINE_PROBE_TIMEOUT_MS = 5_000;
-const PODMAN_INIT_PATH = "/run/podman-init";
+const SANDBOX_ENGINE_PROBE_TIMEOUT_MS = 30_000;
 const PODMAN_KEEP_ID_MAPPING_MIN_VERSION = [4, 3] as const;
 const PODMAN_GPUS_MIN_VERSION = [5, 0] as const;
 
@@ -75,6 +75,21 @@ function assertPodmanVersionAtLeast(
   );
 }
 
+async function probePodman(args: string[]) {
+  const signal = AbortSignal.timeout(SANDBOX_ENGINE_PROBE_TIMEOUT_MS);
+  try {
+    return await execContainer(PODMAN_SANDBOX_ENGINE, args, { allowFailure: true, signal });
+  } catch (error) {
+    if (!signal.aborted) {
+      throw error;
+    }
+    throw new Error(
+      `Podman did not answer \`podman ${args[0]}\` within ${SANDBOX_ENGINE_PROBE_TIMEOUT_MS / 1000}s. Check that Podman is responsive on the Gateway host (for example, \`podman info\`), then retry.`,
+      { cause: error },
+    );
+  }
+}
+
 async function isPodmanMachineConnection(params: {
   selectedName: string;
   uri: string;
@@ -93,14 +108,7 @@ async function isPodmanMachineConnection(params: {
   if (uri.protocol !== "ssh:" || !loopback || !uri.port || !uri.username) {
     return false;
   }
-  const result = await execContainer(
-    PODMAN_SANDBOX_ENGINE,
-    ["machine", "list", "--format", "json"],
-    {
-      allowFailure: true,
-      signal: AbortSignal.timeout(SANDBOX_ENGINE_PROBE_TIMEOUT_MS),
-    },
-  );
+  const result = await probePodman(["machine", "list", "--format", "json"]);
   if (result.code !== 0) {
     return false;
   }
@@ -148,14 +156,7 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
   machine: boolean;
   target: SandboxContainerEngineTarget;
 }> {
-  const result = await execContainer(
-    PODMAN_SANDBOX_ENGINE,
-    ["system", "connection", "list", "--format", "json"],
-    {
-      allowFailure: true,
-      signal: AbortSignal.timeout(SANDBOX_ENGINE_PROBE_TIMEOUT_MS),
-    },
-  );
+  const result = await probePodman(["system", "connection", "list", "--format", "json"]);
   if (result.code !== 0) {
     const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
     throw new Error(`Failed to inspect the active Podman connection: ${detail}`);
@@ -171,37 +172,49 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
         (entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null,
       )
     : [];
-  const configuredUri = process.env.CONTAINER_HOST?.trim();
-  const configuredName = process.env.CONTAINER_CONNECTION?.trim();
+  const configuredUri = process.env.CONTAINER_HOST;
+  const configuredName = process.env.CONTAINER_CONNECTION;
+  let useConfiguredHost = Boolean(configuredUri);
+  if (configuredUri !== undefined && configuredName) {
+    const client = await probePodman(["--version"]);
+    const version = /^podman(?:-remote)?(?:\.exe)? version (\d+)\.(\d+)\.\d+(?:[-+]\S+)?$/u.exec(
+      client.stdout.trim(),
+    );
+    if (client.code !== 0 || !version) {
+      throw invalidPodmanConfig(
+        "Cannot determine Podman client connection precedence. Unset either CONTAINER_HOST or CONTAINER_CONNECTION, or repair `podman --version`, before using Podman sandboxing.",
+      );
+    }
+    const major = Number(version[1]);
+    useConfiguredHost = major < 4 || (major === 4 && Number(version[2]) < 8);
+  }
   let selected: Record<string, unknown> | undefined;
-  // Podman resolves the explicit URL/CONTAINER_HOST before named or saved destinations.
-  if (configuredUri) {
+  if (useConfiguredHost) {
     selected = connections.find((entry) => entry.URI === configuredUri);
   } else if (configuredName) {
     selected = connections.find((entry) => entry.Name === configuredName);
   } else {
-    // OpenClaw supplies no Podman global connection flag, so Podman's documented
-    // selection order reaches the saved default after the env overrides above.
     selected = connections.find((entry) => entry.Default === true);
   }
   const selectedUri =
-    configuredUri ||
-    (typeof selected?.URI === "string" ? selected.URI : "") ||
+    (useConfiguredHost ? configuredUri : typeof selected?.URI === "string" ? selected.URI : "") ||
     (remoteSocketPath ? `unix://${remoteSocketPath}` : "");
   const unsupportedRemoteError = () =>
     invalidPodmanConfig(
       "Podman sandboxing supports a local Podman engine or Podman Machine, but the active Podman connection is remote or could not be identified. Use the SSH sandbox backend for a remote host.",
     );
-  if (!configuredUri && configuredName && !selected) {
+  if (!useConfiguredHost && configuredName && !selected) {
     throw unsupportedRemoteError();
   }
   if (!selectedUri) {
     throw unsupportedRemoteError();
   }
   if (selectedUri && !selectedUri.startsWith("unix://")) {
-    const identity =
-      process.env.CONTAINER_SSHKEY?.trim() ||
-      (typeof selected?.Identity === "string" ? selected.Identity : "");
+    const identity = useConfiguredHost
+      ? process.env.CONTAINER_SSHKEY || ""
+      : typeof selected?.Identity === "string"
+        ? selected.Identity
+        : "";
     if (
       await isPodmanMachineConnection({
         selectedName: typeof selected?.Name === "string" ? selected.Name : "",
@@ -228,19 +241,21 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
   };
 }
 
-export async function resolvePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo> {
-  const result = await execContainer(
-    PODMAN_SANDBOX_ENGINE,
-    [
-      "info",
-      "--format",
-      "{{.Host.Security.Rootless}}\t{{.Host.ServiceIsRemote}}\t{{.Host.RemoteSocket.Path}}\t{{.Version.Version}}",
-    ],
-    {
-      allowFailure: true,
-      signal: AbortSignal.timeout(SANDBOX_ENGINE_PROBE_TIMEOUT_MS),
-    },
-  );
+let processRuntimeInfo: Promise<PodmanSandboxRuntimeInfo> | undefined;
+
+export function resolvePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo> {
+  return (processRuntimeInfo ??= probePodmanSandboxRuntimeInfo().catch((error: unknown) => {
+    processRuntimeInfo = undefined;
+    throw error;
+  }));
+}
+
+async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo> {
+  const result = await probePodman([
+    "info",
+    "--format",
+    "{{.Host.Security.Rootless}}\t{{.Host.ServiceIsRemote}}\t{{.Host.RemoteSocket.Path}}\t{{.Version.Version}}",
+  ]);
   if (result.code !== 0) {
     const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
     throw new Error(`Failed to inspect Podman user namespace mode: ${detail}`);
@@ -260,9 +275,15 @@ export async function validateSandboxContainerEngineTarget(
   engine: SandboxContainerEngine,
   expectedTarget?: SandboxContainerEngineTarget,
 ): Promise<void> {
+  if (engine.id === "docker" && expectedTarget) {
+    const { assertDockerPersistentTargetCurrent, dockerPersistentTargetFromEngineTarget } =
+      await import("./docker-persistent-target.js");
+    await assertDockerPersistentTargetCurrent(
+      dockerPersistentTargetFromEngineTarget(expectedTarget),
+      AbortSignal.timeout(30_000),
+    );
+  }
   if (engine.id === "podman") {
-    // Podman resolves its active connection for every invocation. Validate once
-    // at the start of each lifecycle sequence so context changes cannot reuse stale approval.
     const runtimeInfo = await resolvePodmanSandboxRuntimeInfo();
     assertPodmanSandboxTarget(expectedTarget, runtimeInfo.target);
   }
@@ -289,18 +310,8 @@ export function bindPodmanSandboxEngine(
 ): SandboxContainerEngine {
   return {
     ...PODMAN_SANDBOX_ENGINE,
-    globalArgs: target.globalArgs,
+    globalArgs: target.globalArgs.length ? target.globalArgs : ["--remote=false"],
   };
-}
-
-function mountTargetCoversPodmanInit(target: string): boolean {
-  const normalizedTarget = path.posix.normalize(target);
-  return (
-    normalizedTarget === "/" ||
-    normalizedTarget === PODMAN_INIT_PATH ||
-    PODMAN_INIT_PATH.startsWith(`${normalizedTarget}/`) ||
-    normalizedTarget.startsWith(`${PODMAN_INIT_PATH}/`)
-  );
 }
 
 function assertPodmanMachineBindSourcesSupported(params: {
@@ -348,17 +359,14 @@ export function resolvePodmanSandboxCreatePolicy(params: {
   cfg: SandboxDockerConfig;
   extraCreateArgs: string[];
 } {
-  const cfg =
+  let cfg =
     params.dockerTmpfsSource === "default"
       ? {
           ...params.cfg,
-          // The shared default includes bare /run, but Podman mounts its init there.
-          // Read-only roots get Podman's native /run tmpfs below; writable roots use /run directly.
           tmpfs: params.cfg.tmpfs.filter((entry) => entry !== "/run"),
         }
       : params.cfg;
   const hasInitMountConflict =
-    // workdir is also the managed workspace bind target, not only the process cwd.
     mountTargetCoversPodmanInit(params.cfg.workdir) ||
     cfg.tmpfs.some((entry) => mountTargetCoversPodmanInit(entry.split(":", 1)[0] || "")) ||
     params.cfg.binds?.some((bind) => {
@@ -367,7 +375,7 @@ export function resolvePodmanSandboxCreatePolicy(params: {
     }) === true;
   if (hasInitMountConflict) {
     throw invalidPodmanConfig(
-      "Podman sandbox configuration would cover Podman's init path at /run/podman-init. Remove the conflicting tmpfs or bind mount so orphaned sandbox processes can be reaped.",
+      `Podman sandbox configuration would cover Podman's init path at ${PODMAN_INIT_PATH}. Remove the conflicting tmpfs or bind mount so orphaned sandbox processes can be reaped.`,
     );
   }
   if (params.runtimeInfo.machine) {
@@ -384,6 +392,21 @@ export function resolvePodmanSandboxCreatePolicy(params: {
   const extraCreateArgs = ["--http-proxy=false"];
   if (params.cfg.readOnlyRoot) {
     extraCreateArgs.push("--read-only-tmpfs=true");
+    const mounted = new Set(
+      [
+        cfg.workdir,
+        ...cfg.tmpfs.map((entry) => entry.split(":", 1)[0]!),
+        ...(cfg.binds ?? []).map((entry) => splitSandboxBindSpec(entry)?.container ?? ""),
+        ...params.readOnlyWorkspaceSkillMounts.map((mount) => mount.containerPath),
+      ].map((target) => path.posix.normalize(target)),
+    );
+    cfg = {
+      ...cfg,
+      tmpfs: [
+        ...cfg.tmpfs,
+        ...["/tmp", "/var/tmp", "/run"].filter((target) => !mounted.has(target)),
+      ],
+    };
   }
   if (params.runtimeInfo.rootless) {
     if (params.cfg.user?.trim()) {
@@ -393,8 +416,6 @@ export function resolvePodmanSandboxCreatePolicy(params: {
         "Rootless Podman sandbox user mapping",
       );
     }
-    // Map the invoking engine user to the selected container identity. Plain
-    // keep-id is insufficient when docker.user differs from the host UID/GID.
     extraCreateArgs.push("--userns", resolvePodmanKeepIdMode(params.cfg.user));
   }
   return { cfg, extraCreateArgs };

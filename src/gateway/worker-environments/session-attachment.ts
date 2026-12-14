@@ -1,3 +1,12 @@
+export class WorkerSessionAlreadyAttachedError extends Error {
+  constructor(
+    readonly sessionId: string,
+    readonly environmentId: string,
+  ) {
+    super(`Session ${sessionId} is already attached to worker environment ${environmentId}`);
+  }
+}
+
 export type WorkerEnvironmentSessionIdentity = {
   sessionId: string;
   sessionKey: string;
@@ -5,7 +14,6 @@ export type WorkerEnvironmentSessionIdentity = {
   sessionLifecycleRevision?: string;
 };
 
-/** A secondary machine owned by a conversation, independent of its execution placement. */
 export type WorkerEnvironmentAttachment = WorkerEnvironmentSessionIdentity & {
   environmentId: string;
   ownerEpoch: number;
@@ -25,7 +33,6 @@ export type WorkerEnvironmentSessionCreateRequest = WorkerEnvironmentSessionIden
   os?: string;
 };
 
-/** Requester presentation must succeed before a newly reserved machine can be allocated. */
 export type WorkerEnvironmentSessionReservationHandler = (reservation: {
   environmentId: string;
   reused: boolean;

@@ -1,18 +1,21 @@
 import type { Message } from "grammy/types";
 import {
-  createChannelIngressResolver,
   defineStableChannelIngressIdentity,
   type ChannelIngressEventInput,
+  type ResolvedChannelMessageIngress,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import { resolveCommandAuthorization } from "openclaw/plugin-sdk/command-auth-native";
+import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-auth-native";
 import type { DmPolicy, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAllowFrom, type NormalizedAllowFrom } from "./bot-access.js";
+import type { TelegramChannelIngressResolver } from "./bot-message-context.types.js";
 import { isTelegramCommandsAllowFromConfigured } from "./bot/helpers.js";
+import { getTelegramRuntime } from "./runtime.js";
 
 const TELEGRAM_CHANNEL_ID = "telegram";
 
 const telegramIngressIdentity = defineStableChannelIngressIdentity({
   key: "telegram-user-id",
+  authentication: "verified",
   normalize: (value) => {
     const normalized = normalizeAllowFrom([value]);
     return normalized.entries[0] ?? (normalized.hasWildcard ? "*" : null);
@@ -20,19 +23,17 @@ const telegramIngressIdentity = defineStableChannelIngressIdentity({
   sensitivity: "pii",
 });
 
-export function createTelegramIngressSubject(senderId: string) {
-  return { stableId: senderId };
-}
-
 export function createTelegramIngressResolver(params: {
   accountId?: string;
   cfg?: Pick<OpenClawConfig, "accessGroups" | "commands">;
+  useDefaultPairingStore?: boolean;
 }) {
-  return createChannelIngressResolver({
+  return getTelegramRuntime().channel.inbound.ingress.createResolver({
     channelId: TELEGRAM_CHANNEL_ID,
     accountId: params.accountId ?? "default",
     identity: telegramIngressIdentity,
     cfg: params.cfg,
+    useDefaultPairingStore: params.useDefaultPairingStore,
   });
 }
 
@@ -41,7 +42,7 @@ export function telegramAllowEntries(allow: NormalizedAllowFrom): string[] {
 }
 
 export function resolveTelegramNativeCommandBody(params: {
-  msg: Pick<Message, "text" | "entities">;
+  msg: Pick<Message, "text" | "entities" | "chat">;
   nativeCommandNames?: ReadonlyMap<string, string>;
   botUsername?: string;
 }): string | undefined {
@@ -52,15 +53,30 @@ export function resolveTelegramNativeCommandBody(params: {
   if (!entity || !text) {
     return undefined;
   }
+  const botUsername = params.botUsername?.toLowerCase();
   const [name, target] = text.slice(1, entity.length).toLowerCase().split("@");
-  if (!name || (target && target !== params.botUsername?.toLowerCase())) {
+  if (!name || (target && target !== botUsername)) {
     return undefined;
   }
   const commandName = params.nativeCommandNames?.get(name);
-  return commandName ? `/${commandName}${text.slice(entity.length)}` : undefined;
+  if (!commandName) {
+    return undefined;
+  }
+  const trailingMention =
+    botUsername && (params.msg.chat.type === "group" || params.msg.chat.type === "supergroup")
+      ? params.msg.entities?.find(
+          (entry) =>
+            entry.type === "mention" &&
+            entry.offset >= entity.length &&
+            text.slice(entry.offset, entry.offset + entry.length).toLowerCase() ===
+              `@${botUsername}` &&
+            !text.slice(entry.offset + entry.length).trim(),
+        )
+      : undefined;
+  return `/${commandName}${text.slice(entity.length, trailingMention?.offset)}`;
 }
 
-function telegramConversation(params: {
+export function telegramConversation(params: {
   isGroup: boolean;
   chatId: string | number;
   resolvedThreadId?: number;
@@ -70,6 +86,36 @@ function telegramConversation(params: {
     id: String(params.chatId),
     ...(params.resolvedThreadId != null ? { threadId: String(params.resolvedThreadId) } : {}),
   };
+}
+
+export function createTelegramAdmittedSenderIngress(params: {
+  accountId: string;
+  cfg: OpenClawConfig;
+  chatId: string | number;
+  isGroup: boolean;
+  senderId: string;
+  threadId?: number;
+  eventKind: Extract<ChannelIngressEventInput["kind"], "reaction" | "button" | "native-command">;
+}): TelegramChannelIngressResolver {
+  const resolver = createTelegramIngressResolver({
+    accountId: params.accountId,
+    cfg: params.cfg,
+    useDefaultPairingStore: false,
+  });
+  let admitted: Promise<ResolvedChannelMessageIngress> | undefined;
+  return (contextBinding) =>
+    (admitted ??= resolver.event({
+      subject: { stableId: params.senderId },
+      conversation: {
+        ...telegramConversation({ ...params, resolvedThreadId: params.threadId }),
+        ...(params.isGroup && params.threadId != null ? { parentId: String(params.chatId) } : {}),
+      },
+      contextBinding,
+      event: { kind: params.eventKind, authMode: "none", mayPair: false },
+      dmPolicy: "open",
+      groupPolicy: "open",
+      command: false,
+    }));
 }
 
 export async function resolveTelegramCommandIngressAuthorization(params: {
@@ -87,10 +133,11 @@ export async function resolveTelegramCommandIngressAuthorization(params: {
   hasControlCommand?: boolean;
   modeWhenAccessGroupsOff?: "allow" | "deny" | "configured";
   includeDmAllowForGroupCommands?: boolean;
+  ownerContext?: Parameters<typeof resolveCommandAuthorizationAsync>[0]["ctx"];
 }) {
-  const ownerAccess = resolveCommandAuthorization({
+  const ownerAccess = await resolveCommandAuthorizationAsync({
     cfg: params.cfg,
-    ctx: {
+    ctx: params.ownerContext ?? {
       Provider: "telegram",
       AccountId: params.accountId,
       ChatType: params.isGroup ? "group" : "direct",
@@ -103,12 +150,11 @@ export async function resolveTelegramCommandIngressAuthorization(params: {
     ? ownerAccess.isAuthorizedSender
     : ownerAccess.senderIsOwner;
   if (commandsAllowFromConfigured || authorizedByConfig) {
-    const authorized = authorizedByConfig;
     const shouldBlockControlCommand =
-      params.allowTextCommands === true && params.hasControlCommand === true && !authorized;
+      params.allowTextCommands === true && params.hasControlCommand === true && !authorizedByConfig;
     return {
       requested: true,
-      authorized,
+      authorized: authorizedByConfig,
       authorizedByConfig,
       senderIsOwner: ownerAccess.senderIsOwner,
       shouldBlockControlCommand,
@@ -129,7 +175,7 @@ export async function resolveTelegramCommandIngressAuthorization(params: {
     accountId: params.accountId,
     cfg: params.cfg,
   }).command({
-    subject: createTelegramIngressSubject(params.senderId),
+    subject: { stableId: params.senderId },
     conversation: telegramConversation(params),
     event: {
       kind: params.eventKind ?? "native-command",
@@ -144,7 +190,11 @@ export async function resolveTelegramCommandIngressAuthorization(params: {
       modeWhenAccessGroupsOff: params.modeWhenAccessGroupsOff ?? "configured",
     },
   });
-  return { ...result.commandAccess, authorizedByConfig, senderIsOwner: ownerAccess.senderIsOwner };
+  return {
+    ...result.commandAccess,
+    authorizedByConfig,
+    senderIsOwner: ownerAccess.senderIsOwner,
+  };
 }
 
 export async function resolveTelegramNativeCommandAdmission(
@@ -154,10 +204,10 @@ export async function resolveTelegramNativeCommandAdmission(
       "accountId" | "cfg" | "dmPolicy" | "isGroup" | "chatId" | "senderId"
     >,
 ): Promise<boolean> {
-  if (resolveTelegramNativeCommandBody(params) === undefined) {
-    return false;
-  }
-  return (await resolveTelegramCommandIngressAuthorization(params)).authorizedByConfig;
+  return (
+    resolveTelegramNativeCommandBody(params) !== undefined &&
+    (await resolveTelegramCommandIngressAuthorization(params)).authorizedByConfig
+  );
 }
 
 export async function resolveTelegramEventIngressAuthorization(params: {
@@ -173,7 +223,7 @@ export async function resolveTelegramEventIngressAuthorization(params: {
   eventKind: Extract<ChannelIngressEventInput["kind"], "reaction" | "button">;
 }) {
   const result = await createTelegramIngressResolver({ accountId: params.accountId }).event({
-    subject: createTelegramIngressSubject(params.senderId),
+    subject: { stableId: params.senderId },
     conversation: telegramConversation(params),
     event: {
       kind: params.eventKind,

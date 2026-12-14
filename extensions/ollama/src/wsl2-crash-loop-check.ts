@@ -1,4 +1,3 @@
-// Ollama plugin module implements wsl2 crash loop check behavior.
 import { access } from "node:fs/promises";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
@@ -43,9 +42,7 @@ async function hasWslCuda(): Promise<boolean> {
     try {
       await access(marker);
       return true;
-    } catch {
-      // Try the next cheap marker.
-    }
+    } catch {}
   }
   return false;
 }
@@ -77,7 +74,5 @@ export async function checkWsl2CrashLoopRisk(logger: PluginLogger): Promise<void
         "  3. Set OLLAMA_KEEP_ALIVE=5m in the Ollama service environment or start ollama serve manually when needed",
       ].join("\n"),
     );
-  } catch {
-    // Advisory only: never break provider registration or model discovery.
-  }
+  } catch {}
 }

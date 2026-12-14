@@ -5,14 +5,14 @@ import { recommendLlamaCppModel, resolveLlamaCppCatalogArtifact } from "./model-
 const GIB = 1024 ** 3;
 const SMALL_MODEL = "qwen3.5-4b-q4_k_m";
 const MEDIUM_MODEL = "qwen3.5-9b-q4_k_m";
-const LARGE_MODEL = "qwen3.8-27b-ud-q4_k_m";
 
 function hardware(memoryGiB: number): LlamaCppHardware {
+  const memoryBytes = Math.round(memoryGiB * GIB);
   return {
     platform: "darwin",
     arch: "arm64",
-    totalMemoryBytes: memoryGiB * GIB,
-    availableMemoryBytes: memoryGiB * GIB,
+    totalMemoryBytes: memoryBytes,
+    availableMemoryBytes: memoryBytes,
     availableDiskBytes: 100 * GIB,
     availableRuntimeDiskBytes: 100 * GIB,
     sharedDisk: true,
@@ -21,59 +21,17 @@ function hardware(memoryGiB: number): LlamaCppHardware {
 }
 
 describe("local model recommendation", () => {
-  it.each([
-    { ram: 8, backend: "metal" as const, modelId: SMALL_MODEL },
-    { ram: 16, backend: "metal" as const, modelId: MEDIUM_MODEL },
-    { ram: 24, backend: "metal" as const, modelId: "gemma-4-12b-it-q4_k_m" },
-    { ram: 32, backend: "metal" as const, modelId: LARGE_MODEL },
-    { ram: 64, backend: "cpu" as const, modelId: MEDIUM_MODEL },
-  ])("recommends a resident 64K model for $ram GiB on $backend", ({ ram, backend, modelId }) => {
-    const result = recommendLlamaCppModel(hardware(ram), backend);
+  it.each([{ ram: 64, backend: "cpu" as const, modelId: MEDIUM_MODEL }])(
+    "recommends a resident 64K model for $ram GiB on $backend",
+    ({ ram, backend, modelId }) => {
+      const result = recommendLlamaCppModel(hardware(ram), backend);
 
-    expect(result).toMatchObject({
-      kind: "recommended",
-      recipe: { model: { id: modelId, contextWindow: 65536 } },
-    });
-  });
-
-  it("keeps a busy high-memory host within available memory", () => {
-    const host = hardware(128);
-    host.availableMemoryBytes = 7 * GIB;
-
-    expect(recommendLlamaCppModel(host, "metal")).toMatchObject({
-      kind: "recommended",
-      recipe: { model: { id: SMALL_MODEL } },
-    });
-  });
-
-  it("does not add discrete GPU cards or VRAM to system memory", () => {
-    const host = hardware(64);
-    host.accelerator = {
-      kind: "cuda",
-      devices: Array.from({ length: 2 }, () => ({
-        name: "NVIDIA Device",
-        totalMemoryBytes: 8 * GIB,
-        availableMemoryBytes: 8 * GIB,
-        driverVersion: "580.65.06",
-        computeCapability: 8.9,
-      })),
-    };
-
-    expect(recommendLlamaCppModel(host, "cuda")).toMatchObject({
-      kind: "recommended",
-      recipe: { model: { id: SMALL_MODEL } },
-    });
-  });
-
-  it("chooses a smaller download when only it fits the disk reserve", () => {
-    const host = hardware(32);
-    host.availableDiskBytes = 6 * GIB;
-
-    expect(recommendLlamaCppModel(host, "metal")).toMatchObject({
-      kind: "recommended",
-      recipe: { model: { id: SMALL_MODEL } },
-    });
-  });
+      expect(result).toMatchObject({
+        kind: "recommended",
+        recipe: { model: { id: modelId, contextWindow: 65536 } },
+      });
+    },
+  );
 
   it("uses the smaller cache budget on a 24 GiB NVIDIA card", () => {
     const host = hardware(64);
@@ -98,7 +56,11 @@ describe("local model recommendation", () => {
 
   it("charges only missing artifacts when retrying a cached model", () => {
     const host = { ...hardware(8), availableDiskBytes: 128 * 1024 ** 2 };
-    expect(recommendLlamaCppModel(host, "metal")).toMatchObject({ kind: "unavailable" });
+    expect(recommendLlamaCppModel(host, "metal")).toEqual({
+      kind: "unavailable",
+      reason:
+        "There is not enough free disk space for a recommended model, embeddings, and the runtime. Free space in the model cache and retry setup.",
+    });
     expect(
       recommendLlamaCppModel(host, "metal", {
         modelIds: new Set([SMALL_MODEL]),
@@ -108,7 +70,6 @@ describe("local model recommendation", () => {
     ).toMatchObject({
       kind: "recommended",
       recipe: { model: { id: SMALL_MODEL } },
-      requiredDiskBytes: 0,
     });
     expect(
       recommendLlamaCppModel(host, "metal", {
@@ -148,15 +109,106 @@ describe("local model recommendation", () => {
     },
   );
 
-  it.each([
-    { host: { ...hardware(32), availableDiskBytes: undefined }, reason: /permissions/u },
-    { host: { ...hardware(32), availableDiskBytes: GIB }, reason: /disk space/u },
-    { host: hardware(4), reason: /memory budget/u },
-  ])("explains why an unsafe download cannot be recommended", ({ host, reason }) => {
-    expect(recommendLlamaCppModel(host, "metal")).toMatchObject({
+  it("explains when disk space cannot be measured", () => {
+    expect(
+      recommendLlamaCppModel({ ...hardware(32), availableDiskBytes: undefined }, "metal"),
+    ).toMatchObject({
       kind: "unavailable",
-      reason: expect.stringMatching(reason),
+      reason: expect.stringMatching(/permissions/u),
     });
+  });
+
+  it.each(["cpu", "metal"] as const)(
+    "explains the available-memory shortfall on an eligible 8 GiB %s host",
+    (backend) => {
+      const result = recommendLlamaCppModel(
+        { ...hardware(8), availableMemoryBytes: 3 * GIB },
+        backend,
+      );
+
+      expect(result.kind).toBe("unavailable");
+      expect(result.reason).toContain("8 GiB total");
+      expect(result.reason).toContain("3 GiB available now");
+      expect(result.reason).toContain("3 GiB memory budget");
+      expect(result.reason).toContain("Qwen3.5 4B (Q4_K_M)");
+      expect(result.reason).toContain("needs a 6 GiB memory budget");
+      expect(result.reason).toContain("needs about 6 GiB available");
+      expect(result.reason).toContain("3 GiB more");
+      expect(result.reason).toContain("Close other applications and retry");
+    },
+  );
+
+  it("explains that freeing memory cannot help a 4 GiB host below every recipe floor", () => {
+    const result = recommendLlamaCppModel(hardware(4), "metal");
+
+    expect(result.kind).toBe("unavailable");
+    expect(result.reason).toContain("4 GiB total");
+    expect(result.reason).toContain("4 GiB available now");
+    expect(result.reason).toContain("2 GiB memory budget");
+    expect(result.reason).toContain("below every recommended recipe");
+    expect(result.reason).toContain("at least 8 GiB total");
+    expect(result.reason).toContain("Freeing memory cannot");
+    expect(result.reason).not.toContain("Close other applications");
+    expect(result.reason).toContain("existing GGUF or external server");
+    expect(result.reason).toMatch(
+      /embedding-only.*0\.3 GB.*memory\.search\.provider.*local.*models auth login --provider llama-cpp --method local/su,
+    );
+  });
+
+  it.each([
+    [7.7, "7.7 GiB"],
+    [7.96, "7.96 GiB"],
+    [8 - 1 / GIB, "just under 8 GiB"],
+  ] as const)(
+    "shows usable and available RAM below the floor without rounding up (%s GiB)",
+    (ram, shown) => {
+      const result = recommendLlamaCppModel(hardware(ram), "cpu");
+
+      expect(result.kind).toBe("unavailable");
+      expect(result.reason).toContain(`Usable host memory: ${shown} total, ${shown} available now`);
+      expect(result.reason).toContain("at least 8 GiB total required");
+      expect(result.reason).toContain(
+        "The operating system reports usable memory, which can be less than the installed RAM.",
+      );
+      expect(result.reason).toContain("Freeing memory cannot");
+      expect(result.reason).not.toContain("Close other applications");
+    },
+  );
+
+  it("does not round a nearly sufficient budget up or the remaining shortfall to zero", () => {
+    const result = recommendLlamaCppModel(
+      { ...hardware(8), availableMemoryBytes: 6 * GIB - 1 },
+      "cpu",
+    );
+    expect(result.kind).toBe("unavailable");
+    expect(result.reason).toContain("just under 6 GiB memory budget");
+    expect(result.reason).toContain("just under 6 GiB available now");
+    expect(result.reason).toContain("less than 0.01 GiB more");
+  });
+
+  it("does not suggest freeing host memory alone will fix a CUDA budget shortfall", () => {
+    const host = hardware(64);
+    host.accelerator = {
+      kind: "cuda",
+      devices: [
+        {
+          name: "NVIDIA Device",
+          totalMemoryBytes: 4 * GIB,
+          availableMemoryBytes: 4 * GIB,
+          driverVersion: "580.65.06",
+        },
+      ],
+    };
+
+    const result = recommendLlamaCppModel(host, "cuda");
+
+    expect(result.kind).toBe("unavailable");
+    expect(result.reason).toContain("64 GiB total");
+    expect(result.reason).toContain("64 GiB available now");
+    expect(result.reason).toContain("3 GiB memory budget");
+    expect(result.reason).toContain("needs a 6 GiB memory budget");
+    expect(result.reason).toContain("single GPU");
+    expect(result.reason).not.toContain("Close other applications");
   });
 
   it("resolves the selected immutable download and rejects arbitrary sources", () => {

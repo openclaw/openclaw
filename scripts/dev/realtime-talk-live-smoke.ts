@@ -1,4 +1,3 @@
-// Realtime Talk Live Smoke script supports OpenClaw repository automation.
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,7 +8,8 @@ import {
   previewForDevToolLog,
   redactJsonValueForDevToolLog,
 } from "../lib/dev-tooling-safety.ts";
-import { toErrorObject as toLintErrorObject } from "../lib/error-format.mts";
+import { CliArgumentError } from "../lib/error-format.mts";
+import { sleep as delay } from "../lib/sleep.mjs";
 
 const OPENAI_REALTIME_MODEL =
   process.env.OPENCLAW_REALTIME_OPENAI_MODEL?.trim() || "gpt-realtime-2.1";
@@ -22,7 +22,6 @@ const OPENAI_AUDIO_CHUNK_BYTES = 960;
 const OPENAI_AUDIO_CHUNK_DELAY_MS = 5;
 const OPENAI_AUDIO_ROUNDTRIP_TIMEOUT_MS = 60_000;
 const OPENAI_AUDIO_TRAILING_SILENCE_MS = 750;
-// Match the shared TalkAudioLevel meter's -50 dBFS floor (TalkPlaybackLevelMeters.swift).
 const OPENAI_BROWSER_SPEECH_MIN_RMS = 10 ** (-50 / 20);
 const OPENAI_BROWSER_SPEECH_MIN_SECONDS = 0.1;
 const GOOGLE_REALTIME_MODEL =
@@ -31,13 +30,6 @@ const GOOGLE_REALTIME_VOICE = process.env.OPENCLAW_REALTIME_GOOGLE_VOICE?.trim()
 const GOOGLE_LIVE_WS_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained";
 
-type RealtimeSmokeCliOptions = {
-  help: boolean;
-  openAIAudioCycles: number;
-  openAIOnly: boolean;
-};
-
-// Keep live stacks behind their owning smoke paths so help and safety helpers stay lightweight.
 type Browser = import("playwright").Browser;
 type RealtimeVoiceBridge = import("../../src/talk/provider-types.ts").RealtimeVoiceBridge;
 type ViteDevServer = Awaited<ReturnType<(typeof import("vite"))["createServer"]>>;
@@ -59,19 +51,9 @@ type OpenAIHttpOptions = {
   timeoutMs?: number;
 };
 
-type OpenAIRealtimeBrowserResponseReader = (
-  response: Response,
-  label: string,
-  maxBytes: number,
-) => Promise<string>;
-
 type OpenAIWebRtcSmokeGlobal = typeof globalThis & {
-  openclawReadBoundedRealtimeResponseText?: OpenAIRealtimeBrowserResponseReader;
+  openclawReadBoundedRealtimeResponseText?: typeof readOpenAIRealtimeBrowserResponseText;
 };
-
-class CliArgumentError extends Error {
-  override name = "CliArgumentError";
-}
 
 function usage(): string {
   return [
@@ -88,7 +70,7 @@ function usage(): string {
   ].join("\n");
 }
 
-function parseRealtimeSmokeArgs(argv = process.argv.slice(2)): RealtimeSmokeCliOptions {
+function parseRealtimeSmokeArgs(argv = process.argv.slice(2)) {
   let openAIAudioCycles = DEFAULT_OPENAI_AUDIO_CYCLES;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -138,19 +120,7 @@ async function readBoundedText(
   maxBytes = OPENAI_HTTP_RESPONSE_MAX_BYTES,
   signal?: AbortSignal,
 ): Promise<string> {
-  return await readBoundedResponseText(response, label, maxBytes, {
-    createTooLargeError: (message: string) => new Error(message),
-    signal,
-  });
-}
-
-async function readBoundedJsonResponse(
-  response: Response,
-  label: string,
-  signal?: AbortSignal,
-): Promise<Record<string, unknown>> {
-  const text = await readBoundedText(response, label, OPENAI_HTTP_RESPONSE_MAX_BYTES, signal);
-  return JSON.parse(text) as Record<string, unknown>;
+  return await readBoundedResponseText(response, label, maxBytes, { signal });
 }
 
 function resolveOpenAIHttpTimeoutMs(
@@ -192,12 +162,6 @@ function printResult(result: SmokeResult): void {
 
 function compareStrings(left: string | undefined, right: string | undefined): number {
   return (left ?? "").localeCompare(right ?? "");
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }
 
 function appendBounded<T>(items: T[], item: T, maxItems: number): void {
@@ -323,7 +287,6 @@ async function createOpenAIClientSecret(
             type: "realtime",
             model: OPENAI_REALTIME_MODEL,
             audio: {
-              // Synthetic microphone input must not compete with the requested spoken marker.
               input: { turn_detection: null },
               output: { voice: OPENAI_REALTIME_VOICE },
             },
@@ -344,7 +307,14 @@ async function createOpenAIClientSecret(
           )}`,
         );
       }
-      return await readBoundedJsonResponse(response, "OpenAI Realtime client secret", signal);
+      return JSON.parse(
+        await readBoundedText(
+          response,
+          "OpenAI Realtime client secret",
+          OPENAI_HTTP_RESPONSE_MAX_BYTES,
+          signal,
+        ),
+      ) as Record<string, unknown>;
     },
   });
   const nested =
@@ -416,7 +386,7 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
     const speechProvider = buildOpenAISpeechProvider();
     const synthesized = await speechProvider.synthesizeTelephony?.({
       text: "Please reply with the single word glacier.",
-      cfg: { plugins: { enabled: true } } as never,
+      cfg: { plugins: { enabled: true } },
       providerConfig: {
         apiKey,
         baseUrl: "https://api.openai.com/v1",
@@ -519,7 +489,6 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
           timeoutMs: OPENAI_AUDIO_ROUNDTRIP_TIMEOUT_MS,
           run: () => roundtrip,
         });
-        // Observe failures immediately; the same promise is awaited after input streaming completes.
         void boundedRoundtrip.catch(() => undefined);
         chunksSent = await sendPcmAudioInChunks(bridge, inputAudio);
         const roundtripError = await boundedRoundtrip;
@@ -806,16 +775,7 @@ async function smokeOpenAIWebRtc(browser: Browser, apiKey: string): Promise<Smok
         details: {
           model: OPENAI_REALTIME_MODEL,
           protocol: "ga-realtime",
-          answerHasAudio: result.answerHasAudio,
-          remoteDescriptionApplied: result.remoteDescriptionApplied,
-          connectionState: result.connectionState,
-          transcriptMarker: result.transcriptMarker,
-          responseDone: result.responseDone,
-          outputAudioBytes: result.outputAudioBytes,
-          outputAudioEnergy: result.outputAudioEnergy,
-          outputAudioSamplesDuration: result.outputAudioSamplesDuration,
-          outputAudioSpeechDuration: result.outputAudioSpeechDuration,
-          outputAudioPeakRms: result.outputAudioPeakRms,
+          ...result,
         },
       };
     } finally {
@@ -971,7 +931,17 @@ async function smokeGoogleLiveBrowserWs(browser: Browser, apiKey: string): Promi
               }
             })().catch((error: unknown) => {
               window.clearTimeout(timeout);
-              reject(toLintErrorObject(error, "Non-Error rejection"));
+              if (error instanceof Error) {
+                reject(error);
+              } else if (typeof error === "string") {
+                reject(new Error(error));
+              } else {
+                const failure = new Error("Non-Error rejection", { cause: error });
+                if ((typeof error === "object" && error !== null) || typeof error === "function") {
+                  Object.assign(failure, error);
+                }
+                reject(failure);
+              }
             });
           });
           ws.addEventListener("error", () => {

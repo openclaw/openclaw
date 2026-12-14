@@ -1,11 +1,8 @@
-// Provides shared JSON schema helpers for generated config metadata.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConfigSchemaResponse as ProtocolConfigSchemaResponse } from "../../packages/gateway-protocol/src/schema/config.js";
-import type { ConfigUiHints } from "../shared/config-ui-hints-types.js";
 
-export type ConfigSchemaResponse = Omit<ProtocolConfigSchemaResponse, "schema" | "uiHints"> & {
+export type ConfigSchemaResponse = Omit<ProtocolConfigSchemaResponse, "schema"> & {
   schema: Record<string, unknown>;
-  uiHints: ConfigUiHints;
 };
 
 export type ConfigJsonSchemaObject = Record<string, unknown> & {
@@ -13,7 +10,11 @@ export type ConfigJsonSchemaObject = Record<string, unknown> & {
   title?: string;
   description?: string;
   properties?: Record<string, ConfigJsonSchemaObject>;
+  patternProperties?: Record<string, ConfigJsonSchemaObject>;
   required?: string[];
+  enum?: unknown[];
+  default?: unknown;
+  deprecated?: boolean;
   additionalProperties?: ConfigJsonSchemaObject | boolean;
   propertyNames?: ConfigJsonSchemaObject | boolean;
   items?: ConfigJsonSchemaObject | ConfigJsonSchemaObject[];
@@ -22,17 +23,10 @@ export type ConfigJsonSchemaObject = Record<string, unknown> & {
   oneOf?: ConfigJsonSchemaObject[];
 };
 
-/** Deep-clone schema payloads before callers mutate plugin or base schema fragments. */
-export function cloneSchema<T>(value: T): T {
-  return structuredClone(value);
-}
-
-/** Narrow unknown JSON-schema fragments to non-array objects. */
 export function asSchemaObject(value: unknown): ConfigJsonSchemaObject | null {
   return asNullableRecord(value);
 }
 
-/** Return whether a schema node exposes nested fields through properties, items, or unions. */
 export function schemaHasChildren(schema: ConfigJsonSchemaObject): boolean {
   if (schema.properties && Object.keys(schema.properties).length > 0) {
     return true;
@@ -51,7 +45,27 @@ export function schemaHasChildren(schema: ConfigJsonSchemaObject): boolean {
   return Boolean(schema.items && typeof schema.items === "object");
 }
 
-/** Find the most specific wildcard UI hint that matches a concrete config path. */
+export function countMatchingHintWildcards(
+  hintParts: readonly string[],
+  targetParts: readonly string[],
+): number | undefined {
+  if (hintParts.length > targetParts.length) {
+    return undefined;
+  }
+  let wildcardCount = 0;
+  for (let index = 0; index < hintParts.length; index += 1) {
+    const hintPart = hintParts[index];
+    if (hintPart === targetParts[index]) {
+      continue;
+    }
+    if (hintPart !== "*") {
+      return undefined;
+    }
+    wildcardCount += 1;
+  }
+  return wildcardCount;
+}
+
 export function findWildcardHintMatch<T>(params: {
   uiHints: Record<string, T>;
   path: string;
@@ -75,34 +89,14 @@ export function findWildcardHintMatch<T>(params: {
       continue;
     }
     const hintParts = params.splitPath(hintPath);
-    if (
-      hintParts.length > targetParts.length ||
-      (!params.includeAncestors && hintParts.length !== targetParts.length)
-    ) {
+    if (!params.includeAncestors && hintParts.length !== targetParts.length) {
       continue;
     }
 
-    let wildcardCount = 0;
-    let matches = true;
-    for (let index = 0; index < hintParts.length; index += 1) {
-      const hintPart = hintParts[index];
-      const targetPart = targetParts[index];
-      if (hintPart === targetPart) {
-        continue;
-      }
-      if (hintPart === "*") {
-        wildcardCount += 1;
-        continue;
-      }
-      matches = false;
-      break;
-    }
-
-    if (!matches) {
+    const wildcardCount = countMatchingHintWildcards(hintParts, targetParts);
+    if (wildcardCount === undefined) {
       continue;
     }
-    // The deepest hint lets an explicit child override an inherited sensitive parent;
-    // choosing the parent instead could either leak the child or over-redact it.
     if (
       !bestMatch ||
       hintParts.length > bestMatch.partCount ||

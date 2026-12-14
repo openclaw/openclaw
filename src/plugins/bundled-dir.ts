@@ -1,4 +1,3 @@
-/** Resolves the bundled plugin directory for source checkouts, dist builds, and tests. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,17 +16,19 @@ import {
   refreshPluginCacheStat,
 } from "./plugin-cache-files.js";
 import { getPluginCache } from "./plugin-cache.js";
+import {
+  resolvePluginRuntimeArtifactPreference,
+  type PluginRuntimeArtifactPreference,
+} from "./plugin-runtime-artifact-selection.js";
 
 const DISABLED_BUNDLED_PLUGINS_DIR = path.join(os.tmpdir(), "openclaw-empty-bundled-plugins");
 const TEST_TRUST_BUNDLED_PLUGINS_DIR_ENV = "OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR";
 
-/** Diagnostic emitted when source-checkout bundled plugins lack dependency installs. */
 type SourceCheckoutDependencyDiagnostic = {
   source: string;
   message: string;
 };
 
-/** Returns true when env disables bundled plugin discovery. */
 export function areBundledPluginsDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = normalizeOptionalLowercaseString(env.OPENCLAW_DISABLE_BUNDLED_PLUGINS);
   return raw === "1" || raw === "true";
@@ -50,12 +51,14 @@ export function isSourceCheckoutRoot(packageRoot: string): boolean {
 }
 
 export function shouldTrustTestBundledPluginsDirOverride(env: NodeJS.ProcessEnv): boolean {
-  const isVitestProcess = isVitestRuntimeEnv(env) || isVitestRuntimeEnv(process.env);
-  return (
-    isVitestProcess &&
-    (isTruthyEnvValue(env[TEST_TRUST_BUNDLED_PLUGINS_DIR_ENV]) ||
-      isTruthyEnvValue(process.env[TEST_TRUST_BUNDLED_PLUGINS_DIR_ENV]))
-  );
+  const separateEnv = env !== process.env;
+  if (
+    !isTruthyEnvValue(env[TEST_TRUST_BUNDLED_PLUGINS_DIR_ENV]) &&
+    !(separateEnv && isTruthyEnvValue(process.env[TEST_TRUST_BUNDLED_PLUGINS_DIR_ENV]))
+  ) {
+    return false;
+  }
+  return isVitestRuntimeEnv(env) || (separateEnv && isVitestRuntimeEnv(process.env));
 }
 
 export function hasUsableBundledPluginTree(pluginsDir: string): boolean {
@@ -79,7 +82,6 @@ export function hasUsableBundledPluginTree(pluginsDir: string): boolean {
 }
 
 function safeRealpathSync(targetPath: string): string | null {
-  // Trusted bundled containment requires native platform canonicalization.
   return pluginCacheRealpathSync(targetPath, true);
 }
 
@@ -94,10 +96,18 @@ function trustedBundledPluginRootsForPackageRoot(packageRoot: string): string[] 
   return roots;
 }
 
-function resolvePackageRootsForBundledPlugins(): string[] {
+function resolvePackageRootsForBundledPlugins(rejectedOverride?: string | null): string[] {
   const argvRoot = resolveOpenClawPackageRootSync({ argv1: process.argv[1] });
+  const safeArgvRoot =
+    argvRoot &&
+    rejectedOverride &&
+    isPluginInPackageBundledRoots({ rootDir: rejectedOverride, packageRoot: argvRoot })
+      ? null
+      : argvRoot;
   const moduleRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
-  return uniqueStrings([argvRoot, moduleRoot].filter((entry): entry is string => Boolean(entry)));
+  return uniqueStrings(
+    [safeArgvRoot, moduleRoot].filter((entry): entry is string => Boolean(entry)),
+  );
 }
 
 export function resolveSourceCheckoutDependencyDiagnostic(
@@ -148,10 +158,10 @@ function resolveTrustedExistingOverride(resolvedOverride: string): string | null
   return realOverride;
 }
 
-/** Checks physical containment in a package's source or compiled plugin trees. */
 export function isPluginInPackageBundledRoots(params: {
   rootDir: string;
   packageRoot: string;
+  directChild?: boolean;
 }): boolean {
   const realPluginRoot = safeRealpathSync(params.rootDir);
   const realPackageRoot = safeRealpathSync(params.packageRoot);
@@ -164,11 +174,12 @@ export function isPluginInPackageBundledRoots(params: {
       (trustedRoot) =>
         trustedRoot !== null &&
         isPathInside(realPackageRoot, trustedRoot) &&
-        isPathInside(trustedRoot, realPluginRoot),
+        (params.directChild
+          ? path.dirname(realPluginRoot) === trustedRoot
+          : isPathInside(trustedRoot, realPluginRoot)),
     );
 }
 
-/** Recognizes compiled bundle ownership only; this never confers plugin trust. */
 export function isForeignBundledPluginRoot(
   rootDir: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -183,7 +194,6 @@ export function isForeignBundledPluginRoot(
     path.basename(extensionsDir) !== "extensions" ||
     !["dist", "dist-runtime"].includes(path.basename(compiledDir))
   ) {
-    // Source extensions remain the documented plugins install --link target.
     return false;
   }
   const packageRoot = path.dirname(compiledDir);
@@ -199,7 +209,6 @@ export function isForeignBundledPluginRoot(
     return false;
   }
   const runningRoots = resolvePackageRootsForBundledPlugins();
-  // Unknown roots (e.g. compiled sibling layouts) cannot establish foreign ownership.
   return (
     runningRoots.length > 0 &&
     !runningRoots.some((runningRoot) =>
@@ -208,14 +217,19 @@ export function isForeignBundledPluginRoot(
   );
 }
 
-export function resolveBundledDirFromPackageRoot(packageRoot: string): string | undefined {
+export function resolveBundledDirFromPackageRoot(
+  packageRoot: string,
+  preference: PluginRuntimeArtifactPreference = "bundled",
+): string | undefined {
   const builtExtensionsDir = path.join(packageRoot, "dist", "extensions");
-  // In pnpm source checkouts, prefer the built bundled plugin runtime when it
-  // exists so dist gateway runs avoid loading TS plugin entrypoints through jiti.
-  // Keep the source tree as the fallback for fresh checkouts before build.
   const runtimeExtensionsDir = path.join(packageRoot, "dist-runtime", "extensions");
   if (isSourceCheckoutRoot(packageRoot)) {
-    return [builtExtensionsDir, runtimeExtensionsDir, path.join(packageRoot, "extensions")].find(
+    const sourceExtensionsDir = path.join(packageRoot, "extensions");
+    const roots =
+      preference === "source"
+        ? [sourceExtensionsDir]
+        : [builtExtensionsDir, runtimeExtensionsDir, sourceExtensionsDir];
+    return roots.find(
       (rootDir) =>
         isPluginInPackageBundledRoots({ rootDir, packageRoot }) &&
         hasUsableBundledPluginTree(rootDir),
@@ -249,47 +263,26 @@ function resolveBundledPluginsDirUncached(env: NodeJS.ProcessEnv): string | unde
     }
   }
 
-  try {
-    const argvRoot = resolveOpenClawPackageRootSync({ argv1: process.argv[1] });
-    const rejectedOverrideUsesArgvRoot = Boolean(
-      argvRoot &&
-      rejectedExistingOverride &&
-      isPluginInPackageBundledRoots({
-        rootDir: rejectedExistingOverride,
-        packageRoot: argvRoot,
-      }),
+  for (const packageRoot of resolvePackageRootsForBundledPlugins(rejectedExistingOverride)) {
+    const bundledDir = resolveBundledDirFromPackageRoot(
+      packageRoot,
+      resolvePluginRuntimeArtifactPreference(),
     );
-    const safeArgvRoot = rejectedOverrideUsesArgvRoot ? null : argvRoot;
-    const moduleRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
-    const packageRoots = uniqueStrings(
-      [safeArgvRoot, moduleRoot].filter((entry): entry is string => Boolean(entry)),
-    );
-    for (const packageRoot of packageRoots) {
-      const bundledDir = resolveBundledDirFromPackageRoot(packageRoot);
-      if (bundledDir) {
-        return bundledDir;
-      }
+    if (bundledDir) {
+      return bundledDir;
     }
-  } catch {
-    // ignore
   }
 
-  // bun --compile: ship a sibling bundled plugin tree next to the executable.
-  try {
-    const execDir = path.dirname(process.execPath);
-    const siblingBuilt = path.join(execDir, "dist", "extensions");
-    if (pluginCacheExistsSync(siblingBuilt)) {
-      return siblingBuilt;
-    }
-    const sibling = path.join(execDir, "extensions");
-    if (pluginCacheExistsSync(sibling)) {
-      return sibling;
-    }
-  } catch {
-    // ignore
+  const execDir = path.dirname(process.execPath);
+  const siblingBuilt = path.join(execDir, "dist", "extensions");
+  if (pluginCacheExistsSync(siblingBuilt)) {
+    return siblingBuilt;
+  }
+  const sibling = path.join(execDir, "extensions");
+  if (pluginCacheExistsSync(sibling)) {
+    return sibling;
   }
 
-  // npm/dev: walk up from this module to find the bundled plugin tree at the package root.
   try {
     let cursor = path.dirname(fileURLToPath(import.meta.url));
     for (let i = 0; i < 6; i += 1) {
@@ -303,9 +296,7 @@ function resolveBundledPluginsDirUncached(env: NodeJS.ProcessEnv): string | unde
       }
       cursor = parent;
     }
-  } catch {
-    // ignore
-  }
+  } catch {}
 
   return undefined;
 }
@@ -320,8 +311,6 @@ export function resolveBundledPluginsDir(env: NodeJS.ProcessEnv = process.env): 
   const cwd = tryProcessCwd();
   const metadata = getPluginCache().metadata;
   const cached = metadata.bundledPluginsDir;
-  // Reuse the selected root, not just its filesystem facts. Management scopes and
-  // Gateway restart acquire a new owner; config activation retains this inventory.
   if (
     cached &&
     cached.moduleUrl === import.meta.url &&

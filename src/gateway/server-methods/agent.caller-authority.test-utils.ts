@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to reuse its existing mocked runtime graph.
 import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAgentCommandExecutionIdentity } from "../../agents/agent-command-execution-identity.js";
@@ -13,6 +12,13 @@ import {
   withPluginRuntimeGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  getRpcSourceIdentity,
+  isRpcSourceQueued,
+} from "../../sessions/session-controller.rpc-sources.js";
+import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import * as userTurn from "../agent-turn/agent-run-user-turn.js";
 import {
   captureGatewayDeviceRevocation,
@@ -20,9 +26,11 @@ import {
   invalidateGatewayDeviceRevocation,
 } from "../device-revocation.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { disconnectStaleSharedGatewayAuthClients } from "../server-shared-auth-generation.js";
-import { agentHandlers } from "./agent.js";
+import { gatewayProfile } from "../server/client-fixtures.test-support.js";
+import { agentRunHandler } from "./agent-run-handler.js";
 import {
   describe1AfterEach1,
   describe1BeforeEach0,
@@ -43,6 +51,7 @@ describe("gateway agent caller authority custody", () => {
     "preserves accepted %s authority through command admission and later tool calls",
     async (kind) => {
       prime();
+      const sourceProfileId = ensureProfileForEmail(`source-${kind}@example.test`).id;
       const context = makeContext();
       context.resolveGatewayContext = () => context;
       const write = vi.fn(({ respond }: GatewayRequestHandlerOptions) =>
@@ -54,7 +63,7 @@ describe("gateway agent caller authority custody", () => {
             name: "agent",
             scope: "operator.write",
             owner: { kind: "core", area: "agents" },
-            handler: expectDefined(agentHandlers.agent, "agent handler missing"),
+            handler: agentRunHandler,
           },
           {
             name: "config.get",
@@ -64,7 +73,7 @@ describe("gateway agent caller authority custody", () => {
               if (kind !== "system") {
                 expect(reader?.internal?.operatorRoleActor).toEqual({
                   kind: "operator",
-                  profileId: `source-${kind}`,
+                  profileId: sourceProfileId,
                 });
                 expect(reader?.authenticatedUserProfile?.profileId).not.toBe("later-maintainer");
               }
@@ -90,7 +99,7 @@ describe("gateway agent caller authority custody", () => {
           operatorRoleActor:
             kind === "system"
               ? { kind: "system" as const }
-              : { kind: "operator" as const, profileId: `source-${kind}` },
+              : { kind: "operator" as const, profileId: sourceProfileId },
         },
       };
       const caller = captureGatewayDeviceRevocation(
@@ -141,12 +150,7 @@ describe("gateway agent caller authority custody", () => {
                           isWebchatConnect: () => false,
                           client: {
                             ...operatorWriteCliClient(["operator.admin"]),
-                            authenticatedUserProfile: {
-                              profileId: "later-maintainer",
-                              displayName: null,
-                              hasAvatar: false,
-                              updatedAt: 1,
-                            },
+                            authenticatedUserProfile: gatewayProfile("later-maintainer"),
                           },
                           hasCurrentClientAuthority: () => false,
                         },
@@ -174,9 +178,16 @@ describe("gateway agent caller authority custody", () => {
                       } else {
                         invalidateGatewayDeviceRevocation(context, `device-${kind}`, "operator");
                       }
-                      await expect(callInProcessGatewayTool("config.get", {})).rejects.toThrow(
-                        "no longer active",
-                      );
+                      await expect(callInProcessGatewayTool("config.get", {})).resolves.toEqual({
+                        visible: true,
+                      });
+                      await expect(
+                        prepareGatewayOperatorRunAuthority({
+                          client,
+                          context,
+                          hasCurrentClientAuthority: caller.isCurrent,
+                        }),
+                      ).rejects.toThrow("Gateway request could not start");
                     }
                   }),
                 { inheritRequestScope: false },
@@ -210,7 +221,7 @@ describe("gateway agent caller authority custody", () => {
         });
         await waitForAgentCommandCall();
         await expectDefined(proof, "command proof missing");
-        await waitForAssertion(() => expect(context.chatAbortControllers.size).toBe(0));
+        await waitForAssertion(() => expect(rpcSourceTesting.size).toBe(0));
         expect(caller.isCurrent()).toBe(false);
       } finally {
         caller.release();
@@ -218,6 +229,142 @@ describe("gateway agent caller authority custody", () => {
       }
     },
   );
+
+  it("finishes admitted guest and staff runs after both callers disconnect and guest access ends", async () => {
+    prime();
+    const context = makeContext();
+    context.resolveGatewayContext = () => context;
+    const registry = createGatewayMethodRegistry([
+      {
+        name: "agent",
+        scope: "operator.write",
+        owner: { kind: "core", area: "agents" },
+        handler: agentRunHandler,
+      },
+    ]);
+    context.getGatewayMethodRegistry = () => registry;
+    const source = new AbortController();
+    const guestConnection = new AbortController();
+    const staffConnection = new AbortController();
+    const actor = {
+      kind: "operator" as const,
+      profileId: ensureProfileForEmail("same-person@example.test").id,
+    };
+    const guestClient = {
+      ...operatorWriteCliClient(),
+      connectionSignal: guestConnection.signal,
+      internal: {
+        operatorRoleActor: actor,
+        operatorAccessAuthority: {
+          signal: source.signal,
+          assertCurrent: () => source.signal.throwIfAborted(),
+        },
+      },
+    };
+    const staffClient = {
+      ...operatorWriteCliClient(["operator.admin"]),
+      connectionSignal: staffConnection.signal,
+      internal: { operatorRoleActor: actor },
+    };
+    const guestRunId = "registered-guest-source";
+    const staffRunId = "registered-staff-source";
+    const finishCommands = createDeferredCore();
+    const finishStaff = createDeferredCore();
+    const commands = new Map<string, AgentCommandGatewayIngressOpts>();
+    getAgentTestMocks().agentCommand.mockImplementation(
+      async (opts: AgentCommandGatewayIngressOpts) => {
+        await opts.onExecutionStarted?.();
+        commands.set(expectDefined(opts.runId, "command run ID missing"), opts);
+        await (opts.runId === staffRunId ? finishStaff.promise : finishCommands.promise);
+        opts.abortSignal?.throwIfAborted();
+        return {
+          payloads: [{ text: "done" }],
+          meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "done" } },
+        };
+      },
+    );
+    const callers: Array<ReturnType<typeof captureGatewayDeviceRevocation>> = [];
+    try {
+      for (const [runId, client, connection] of [
+        [guestRunId, guestClient, guestConnection],
+        [staffRunId, staffClient, staffConnection],
+      ] as const) {
+        const caller = captureGatewayDeviceRevocation(
+          context,
+          { deviceId: runId, role: "operator" },
+          () => true,
+          connection.signal,
+        );
+        callers.push(caller);
+        let accepted = false;
+        await handleGatewayRequest({
+          req: {
+            type: "req",
+            id: runId,
+            method: "agent",
+            params: { message: "hi", sessionKey: "agent:main:main", idempotencyKey: runId },
+          },
+          context,
+          client,
+          isWebchatConnect: () => false,
+          hasCurrentClientAuthority: caller.isCurrent,
+          methodRegistry: registry,
+          respond: (ok, payload) => {
+            if (ok && isRecord(payload) && payload.status === "accepted") {
+              accepted = true;
+              caller.release();
+              connection.abort();
+            }
+          },
+        });
+        expect(accepted).toBe(true);
+      }
+      await waitForAssertion(() => expect(commands.size).toBe(1));
+      const guest = expectDefined(rpcSourceTesting.get(guestRunId), "guest run missing");
+      const staff = expectDefined(rpcSourceTesting.get(staffRunId), "staff run missing");
+      expectDefined(commands.get(guestRunId)?.operatorAuthority, "guest authority missing");
+      expect(guestConnection.signal.aborted).toBe(true);
+      expect(staffConnection.signal.aborted).toBe(true);
+      expect(source.signal.aborted).toBe(false);
+      expect(guest.input.abortSignal.aborted).toBe(false);
+      expect(staff.input.abortSignal.aborted).toBe(false);
+      expect(getRpcSourceIdentity(guest).sessionKey).toBe(getRpcSourceIdentity(staff).sessionKey);
+      expect(isRpcSourceQueued(staff)).toBe(true);
+      expect(commands.has(staffRunId)).toBe(false);
+
+      source.abort(new Error("Guest invitation ended"));
+
+      expect(guest.input.abortSignal.aborted).toBe(false);
+      expect(staff.input.abortSignal.aborted).toBe(false);
+      expect(rpcSourceTesting.get(staffRunId)).toBe(staff);
+      finishCommands.resolve();
+      await waitForAssertion(() => expect(commands.size).toBe(2));
+      expectDefined(commands.get(staffRunId)?.operatorAuthority, "staff authority missing");
+      finishStaff.resolve();
+      await waitForAssertion(() => {
+        expect(rpcSourceTesting.size).toBe(0);
+        expect(context.dedupe.get(`agent:${guestRunId}`)).toMatchObject({
+          ok: true,
+          payload: { runId: guestRunId, status: "ok" },
+        });
+        expect(context.dedupe.get(`agent:${staffRunId}`)).toMatchObject({
+          ok: true,
+          payload: { runId: staffRunId, status: "ok" },
+        });
+      });
+    } finally {
+      finishCommands.resolve();
+      finishStaff.resolve();
+      try {
+        await waitForAssertion(() => expect(rpcSourceTesting.size).toBe(0));
+      } finally {
+        for (const caller of callers) {
+          caller.release();
+        }
+        closeGatewayDeviceRevocation(context);
+      }
+    }
+  });
 
   it("releases the original caller when the acceptance publisher throws", async () => {
     prime();
@@ -246,10 +393,7 @@ describe("gateway agent caller authority custody", () => {
     });
     try {
       await expect(
-        expectDefined(
-          agentHandlers.agent,
-          "agent handler missing",
-        )({
+        agentRunHandler({
           params: { message: "hi", sessionKey: "agent:main:main", idempotencyKey: runId },
           req: { type: "req", id: runId, method: "agent" },
           context,
@@ -268,7 +412,8 @@ describe("gateway agent caller authority custody", () => {
       );
       expect(runtime[Symbol.asyncDispose]).toHaveBeenCalledOnce();
       expect(preparedInput?.recorder?.finishPendingInput).toHaveBeenCalledExactlyOnceWith(
-        "interrupted",
+        "cancelled",
+        "failed",
       );
     } finally {
       caller.release();

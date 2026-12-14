@@ -130,8 +130,8 @@ NODE
   printf -v "$pid_variable" "%s" "$server_pid"
 }
 
-# Exact versions can name different published and candidate bytes. Keep baseline
-# commands on the recorded upstream without losing shell-function state.
+
+
 openclaw_prepublish_plugin_registry_run_published() {
   if [ -z "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_URL:-}" ]; then
     "$@"
@@ -141,29 +141,28 @@ openclaw_prepublish_plugin_registry_run_published() {
   NPM_CONFIG_REGISTRY="$registry" npm_config_registry="$registry" BUN_CONFIG_REGISTRY="$registry" "$@"
 }
 
-# Keep the registry alive for the entire install command, including package
-# lifecycle scripts, then reap it before the build layer or proof exits.
+
+
 openclaw_prepublish_plugin_registry_run_mounted() (
   set -euo pipefail
   local registry_root registry_pid="" command_pid=""
   registry_root="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-prepublish-registry.XXXXXX")"
   cleanup_registry_command() {
-    if [ -n "$command_pid" ]; then
-      kill "$command_pid" >/dev/null 2>&1 || true
-      wait "$command_pid" >/dev/null 2>&1 || true
-    fi
-    if [ -n "$registry_pid" ]; then
-      kill "$registry_pid" >/dev/null 2>&1 || true
-      wait "$registry_pid" >/dev/null 2>&1 || true
-    fi
+    local pid
+    for pid in "$command_pid" "$registry_pid"; do
+      if [ -n "$pid" ]; then
+        kill "$pid" >/dev/null 2>&1 || true
+        wait "$pid" >/dev/null 2>&1 || true
+      fi
+    done
     rm -rf "$registry_root"
   }
   trap cleanup_registry_command EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  # Preserve published tags for unscoped commands; baseline commands use the
-  # published scope because exact candidate versions can overlap published ones.
+
+
   OPENCLAW_NPM_REGISTRY_DIST_TAGS="" OPENCLAW_NPM_REGISTRY_MERGE_UPSTREAM=1 \
     openclaw_prepublish_plugin_registry_start_mounted "$registry_root" registry_pid '[]'
   if [ -n "$registry_pid" ]; then

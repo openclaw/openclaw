@@ -4,6 +4,7 @@ import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { z } from "zod";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 
 type SystemDisk = { path: string; totalBytes: number; availableBytes: number };
 type MountedDisk = { path: string; identity: string };
@@ -22,7 +23,6 @@ const windowsVolumeSchema = z.object({
 });
 const commandOptions = { timeoutMs: 3_000, maxOutputBytes: 1024 * 1024 };
 let snapshot: { expiresAt: number; pending: Promise<SystemDisk[] | undefined> } | undefined;
-// Native filesystem requests outlive response timeouts; never accumulate collections.
 let pendingCollection: Promise<SystemDisk[] | undefined> | undefined;
 
 function visibleLinuxMounts(mounts: Map<string, LinuxMount>): LinuxMount[] {
@@ -36,7 +36,6 @@ function visibleLinuxMounts(mounts: Map<string, LinuxMount>): LinuxMount[] {
   }
   const visiblePaths = new Map<string, LinuxMount>();
   for (const mount of mounts.values()) {
-    // An overmount's parent is the mount immediately below it at the same path.
     if (childPaths.get(mount.identity)?.has(mount.path)) {
       continue;
     }
@@ -45,8 +44,6 @@ function visibleLinuxMounts(mounts: Map<string, LinuxMount>): LinuxMount[] {
     let parent = mounts.get(child.parentId);
     while (parent && parent !== child) {
       const siblings = childPaths.get(parent.identity);
-      // A shallower sibling covers this child's directory; this also hides
-      // descendants of a lower stacked mount, but not children of its top mount.
       for (let end = child.path.lastIndexOf("/"); end >= 0;) {
         const ancestorPath = child.path.slice(0, end) || "/";
         if (ancestorPath !== child.path && siblings?.has(ancestorPath)) {
@@ -99,8 +96,6 @@ async function readMountedDiskPaths(platform: NodeJS.Platform): Promise<MountedD
       if (type === "squashfs" || mountPath === "/boot/efi" || mountPath === "/efi") {
         continue;
       }
-      // Containers expose their writable storage through overlay at /; other
-      // roots must meet the same local-disk predicate as ordinary mounts.
       const localDisk = source.startsWith("/dev/") || type === "zfs";
       if (!localDisk && !(mountPath === "/" && type === "overlay")) {
         continue;
@@ -149,7 +144,6 @@ async function readMountedDisk(
   const device =
     platform === "darwin" ? (await fs.stat(mount.path, { bigint: true })).dev : undefined;
   signal.throwIfAborted();
-  // APFS firmlinks can give / the Data volume device rather than its sealed snapshot.
   if (
     device !== undefined &&
     mount.path !== "/" &&
@@ -160,12 +154,7 @@ async function readMountedDisk(
   signal.throwIfAborted();
   const stats = await fs.statfs(mount.path, { bigint: true });
   signal.throwIfAborted();
-  if (device !== undefined && (await fs.stat(mount.path, { bigint: true })).dev !== device) {
-    return undefined;
-  }
-  // df -kP rounds fractional KiB up; bavail excludes blocks reserved for root.
   const totalBytes = Number(((stats.blocks * stats.frsize + 1023n) / 1024n) * 1024n);
-  // libuv exposes f_bavail as uint64 even when the filesystem reports a deficit.
   const available = BigInt.asIntN(64, stats.bavail) * stats.frsize;
   const availableBytes = available <= 0n ? 0 : Number(((available + 1023n) / 1024n) * 1024n);
   return Number.isSafeInteger(totalBytes) && totalBytes > 0 && Number.isSafeInteger(availableBytes)
@@ -227,16 +216,7 @@ async function collectSystemDisks(
     try {
       const disk = await readMountedDisk(mount, platform, signal);
       signal.throwIfAborted();
-      // A removed mount's directory can resolve to its parent filesystem. Mount
-      // IDs stay valid for Btrfs subvolumes whose stat device differs from mountinfo.
-      const currentPaths = platform === "linux" ? await readMountedDiskPaths(platform) : paths;
-      signal.throwIfAborted();
-      if (
-        disk &&
-        currentPaths?.some(
-          (current) => current.path === mount.path && current.identity === mount.identity,
-        )
-      ) {
+      if (disk) {
         disks.push(disk);
       }
     } catch {
@@ -248,8 +228,6 @@ async function collectSystemDisks(
 
 async function collectDiskSnapshot(): Promise<SystemDisk[] | undefined> {
   if (pendingCollection) {
-    // The previous partial response has expired. Do not republish stale mount
-    // membership or queue more native work behind its blocked filesystem call.
     return undefined;
   }
   const disks: SystemDisk[] = [];
@@ -259,7 +237,6 @@ async function collectDiskSnapshot(): Promise<SystemDisk[] | undefined> {
   });
   pendingCollection = pending;
   try {
-    // macOS previously had separate mount and df command budgets.
     const timeoutMs =
       os.platform() === "darwin" ? commandOptions.timeoutMs * 2 : commandOptions.timeoutMs;
     return await withTimeout(pending, timeoutMs);
@@ -270,7 +247,7 @@ async function collectDiskSnapshot(): Promise<SystemDisk[] | undefined> {
 }
 
 export function readSystemDisks(): Promise<SystemDisk[] | undefined> {
-  const now = Date.now();
+  const now = monotonicNow();
   if (!snapshot || now >= snapshot.expiresAt) {
     const next = {
       expiresAt: Infinity,
@@ -278,7 +255,7 @@ export function readSystemDisks(): Promise<SystemDisk[] | undefined> {
         .then((disks) => disks?.toSorted((left, right) => left.path.localeCompare(right.path)))
         .catch(() => undefined)
         .finally(() => {
-          next.expiresAt = Date.now() + 10_000;
+          next.expiresAt = monotonicNow() + 30_000;
         }),
     };
     snapshot = next;

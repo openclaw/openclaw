@@ -1,4 +1,4 @@
-// Verifies generated config documentation baselines against source metadata.
+import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { SENSITIVE_URL_HINT_TAG } from "@openclaw/net-policy/redact-sensitive-url";
@@ -79,6 +79,14 @@ describe("config doc baseline integration", () => {
     const gatewayToken = requireEntry(byPath, "gateway.auth.token");
     expect(gatewayToken.kind).toBe("core");
     expect(gatewayToken.sensitive).toBe(true);
+    for (const entryPath of [
+      "gateway.auth.trustedProxy.gitCoauthor",
+      "gateway.auth.trustedProxy.gitCoauthor.nameHeader",
+      "gateway.auth.trustedProxy.gitCoauthor.emailHeader",
+      "gateway.auth.trustedProxy.gitCoauthor.emailVerifiedHeader",
+    ]) {
+      expect(requireEntry(byPath, entryPath).kind).toBe("core");
+    }
 
     const telegramToken = requireEntry(byPath, "channels.telegram.botToken");
     expect(telegramToken.kind).toBe("channel");
@@ -168,7 +176,6 @@ describe("config doc baseline integration", () => {
       });
       expect(current.changed).toBe(false);
 
-      // Corrupt the hash file to simulate drift
       await fs.writeFile(
         path.join(tempRoot, "docs/.generated/config-baseline.sha256"),
         "0000000000000000000000000000000000000000000000000000000000000000  config-baseline.json\n",

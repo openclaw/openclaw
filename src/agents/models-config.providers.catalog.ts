@@ -1,4 +1,3 @@
-/** Materializes authored rows and finalizes catalog rows without credential resolution. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeConfiguredProviderCatalogModelRef } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { normalizeProviderCatalogModelIdForConfig } from "../config/model-input.js";
@@ -7,45 +6,23 @@ import {
   materializeConfiguredProviderModelRows,
   mergeNormalizedProviderModel,
 } from "../config/model-provider-rows.js";
+import { projectOmlxModelDefaults } from "../config/omlx-model-defaults.js";
 import type { ModelProviderConfig as ProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  createConfiguredProviderCatalogModelIdNormalizer,
-  type ModelManifestNormalizationContext,
-} from "./model-ref-shared.js";
+import { normalizeModelCostForCatalog } from "./model-cost-normalization.js";
+import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
+import { createConfiguredProviderCatalogModelIdNormalizer } from "./model-selection-normalize.js";
 
 type ModelsConfig = NonNullable<OpenClawConfig["models"]>;
 type ProviderModelConfig = NonNullable<
   NonNullable<ModelsConfig["providers"]>[string]["models"]
 >[number];
 
-function normalizeModelCostForCatalog(model: ProviderModelConfig): ProviderModelConfig {
-  const cost = model.cost;
-  if (
-    !cost ||
-    (["input", "output", "cacheRead", "cacheWrite"] as const).every(
-      (key) => cost[key] !== undefined,
-    )
-  ) {
-    return model;
-  }
-  return {
-    ...model,
-    cost: {
-      ...model.cost,
-      input: cost.input ?? 0,
-      output: cost.output ?? 0,
-      cacheRead: cost.cacheRead ?? 0,
-      cacheWrite: cost.cacheWrite ?? 0,
-    },
-  };
-}
-
 function normalizeProviderModelsForConfig(
   providerKey: string,
   provider: ProviderConfig,
 ): ProviderConfig {
-  if (!Array.isArray(provider.models) || provider.models.length === 0) {
+  if (!provider.models?.length) {
     return provider;
   }
 
@@ -112,18 +89,19 @@ function normalizeProviderModelMap(
   return mutated ? next : providers;
 }
 
-/** Resolves authored aliases once, before discovery consumes configured model membership. */
 export function materializeConfiguredProviderCatalogModels(
   providers: ModelsConfig["providers"],
-  options: ModelManifestNormalizationContext = {},
+  options: ModelManifestNormalizationContext & { useListing?: boolean } = {},
 ): ModelsConfig["providers"] {
   const normalizeModelId = createConfiguredProviderCatalogModelIdNormalizer(options);
   return normalizeProviderModelMap(providers, (providerKey, provider) =>
-    materializeConfiguredProviderModelRows(provider, (id) => normalizeModelId(providerKey, id)),
+    materializeConfiguredProviderModelRows(
+      projectOmlxModelDefaults(providerKey, provider, options.useListing === true),
+      (id) => normalizeModelId(providerKey, id),
+    ),
   );
 }
 
-/** Finalizes emitted rows without applying authored aliases to their identities. */
 export function normalizeProviderCatalogModelsForConfig(
   providers: ModelsConfig["providers"],
 ): ModelsConfig["providers"] {

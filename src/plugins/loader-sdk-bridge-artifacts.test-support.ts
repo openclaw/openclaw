@@ -1,9 +1,13 @@
-// Published plugin compatibility uses the same compiled SDK graph as native execution.
 const currentModuleUrl = import.meta.url;
 export const mcpProviderCatalogEntrypoint = {
   currentModuleUrl,
   sourceWorkerName: "../plugin-sdk/provider-catalog-runtime",
   distWorkerPath: "plugin-sdk/provider-catalog-runtime.js",
+} as const;
+export const mcpPluginToolsServeEntrypoint = {
+  currentModuleUrl,
+  sourceWorkerName: "../mcp/plugin-tools-serve",
+  distWorkerPath: "mcp/plugin-tools-serve.js",
 } as const;
 export const computerUseSdkEntrypoint = {
   currentModuleUrl,

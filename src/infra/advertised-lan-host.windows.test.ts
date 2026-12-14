@@ -1,4 +1,3 @@
-// Windows-native proof that PowerShell preserves localized adapter aliases.
 import { describe, expect, it, vi } from "vitest";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveAdvertisedLanHostCore } from "./advertised-lan-host.js";
@@ -31,7 +30,6 @@ describe.runIf(process.platform === "win32")("advertised LAN host PowerShell con
     } as NetworkInterfacesSnapshot;
 
     await resolveAdvertisedLanHostCore({
-      platform: "win32",
       networkInterfaces: () => interfaces,
       runCommandWithTimeout: captureRunner,
     });
@@ -48,8 +46,6 @@ describe.runIf(process.platform === "win32")("advertised LAN host PowerShell con
         "-Command",
         `[Console]::OutputEncoding=[Text.Encoding]::GetEncoding(437); ${outputPrefix}[pscustomobject]@{InterfaceAlias='réseau-网卡';RouteMetric=1;InterfaceMetric=1} | ConvertTo-Json -Compress`,
       ],
-      // Real spawn: cold PowerShell first-use can exceed the production 3s
-      // fail-open probe budget; only production keeps the short bound.
       { timeoutMs: WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS, maxOutputBytes: 16 * 1024 },
     );
     expect(result).toMatchObject({ code: 0 });
@@ -61,7 +57,6 @@ describe.runIf(process.platform === "win32")("advertised LAN host PowerShell con
 
     await expect(
       resolveAdvertisedLanHostCore({
-        platform: "win32",
         networkInterfaces: () => interfaces,
         runCommandWithTimeout: vi.fn(async () => result),
       }),

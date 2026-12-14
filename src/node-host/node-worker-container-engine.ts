@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { LINUX_CA_BUNDLE_PATHS } from "../bootstrap/node-startup-env.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { runExec } from "../process/exec.js";
@@ -25,9 +26,7 @@ type NodeWorkerContainerExpectedOwner = {
   launchId: string;
 };
 
-const DEFAULT_NODE_WORKER_CONTAINER_IMAGE = "node:24.19.0-slim";
-// Burst launches can delay a healthy daemon's identity response; keep revalidation
-// fail-closed without treating temporary daemon contention as an unavailable engine.
+const DEFAULT_NODE_WORKER_CONTAINER_IMAGE = "node:24.22.1-slim";
 const CONTAINER_REVALIDATION_TIMEOUT_MS = 30_000;
 
 const HOST_LABEL = "openclaw.node-worker.host";
@@ -37,9 +36,6 @@ const CONTAINER_NODE_EXECUTABLE = "node";
 const CONTAINER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const CONTAINER_ID_PATTERN = /^[a-f0-9]{64}$/u;
 const ENCODED_LAUNCH_PATTERN = /^[A-Za-z0-9_-]+$/u;
-// `.State.Running` is false both before a container starts and after it exits.
-// A created or initialized container still owns an admitted workload, so its
-// launch must never be finalized or fenced as if the worker had already ended.
 const OWNED_CONTAINER_STATUSES = new Set([
   "created",
   "initialized",
@@ -81,16 +77,26 @@ function missingContainer(error: unknown): boolean {
 }
 
 async function runContainerCommand(
-  engine: Pick<NodeWorkerContainerEngine, "command" | "env">,
+  engine: Pick<NodeWorkerContainerEngine, "id" | "command" | "env">,
   args: string[],
   timeoutMs = 15_000,
 ): Promise<string> {
-  const result = await runExec(engine.command, args, {
-    ...(engine.env ? { baseEnv: engine.env } : {}),
-    timeoutMs,
-    logOutput: false,
-  });
-  return result.stdout.trim();
+  try {
+    const result = await runExec(engine.command, args, {
+      ...(engine.env ? { baseEnv: engine.env } : {}),
+      timeoutMs,
+      logOutput: false,
+    });
+    return result.stdout.trim();
+  } catch (error) {
+    if (!isRecord(error) || error.timedOut !== true) {
+      throw error;
+    }
+    throw new Error(
+      `Container command timed out after ${timeoutMs} milliseconds: ${engine.id} ${args[0]}`,
+      { cause: error },
+    );
+  }
 }
 
 async function resolveContainerEngineTarget(
@@ -111,8 +117,6 @@ async function resolveContainerEngineTarget(
       throw new Error("Docker context did not report a stable daemon endpoint");
     }
     const pinnedEnv: NodeJS.ProcessEnv = { ...env, DOCKER_HOST: endpoint };
-    // Context names/defaults can be repointed after startup; lifecycle commands
-    // must stay bound to the exact daemon whose durable identity was admitted.
     delete pinnedEnv.DOCKER_CONTEXT;
     const frozenEnv = Object.freeze(pinnedEnv);
     const daemonId = await runContainerCommand(
@@ -182,8 +186,6 @@ async function resolveContainerEngineTarget(
   if (selectedIdentity) {
     pinnedEnv.CONTAINER_SSHKEY = selectedIdentity;
   }
-  // Engine names are not ownership: another context/machine can answer a real
-  // "no such container" while the original workload is still running elsewhere.
   return {
     target: createHash("sha256")
       .update(
@@ -201,11 +203,10 @@ async function resolveContainerEngineTarget(
   };
 }
 
-/** Resolve one working Docker-compatible daemon before advertising worker hosting. */
 export async function resolveNodeWorkerContainerEngine(
   options: { env?: NodeJS.ProcessEnv } = {},
 ): Promise<NodeWorkerContainerEngine> {
-  const env = options.env ? Object.freeze({ ...process.env, ...options.env }) : process.env;
+  const env = options.env ? { ...process.env, ...options.env } : process.env;
   const failures: string[] = [];
   for (const id of ["docker", "podman"] as const) {
     const command = resolveExecutableFromPathEnv(id, env.PATH ?? process.env.PATH ?? "", env);
@@ -237,13 +238,23 @@ export async function resolveNodeWorkerContainerEngine(
   );
 }
 
-/** Create a labeled, stopped container so its durable identity exists before worker admission. */
+function mountField(key: string, value: string): string {
+  const field = `${key}=${value}`;
+  return value.includes(",") ? `"${field.replaceAll('"', '""')}"` : field;
+}
+
+function bindMount(source: string, target: string, options: { readOnly?: boolean } = {}): string {
+  const spec = `type=bind,${mountField("source", source)},${mountField("target", target)}`;
+  return options.readOnly ? `${spec},readonly` : spec;
+}
+
 export async function createNodeWorkerContainer(
   engine: NodeWorkerContainerEngine,
   params: {
     bundleRoot: string;
     bundleEntry: string;
     workspaceDir: string;
+    homeDir?: string;
     gatewayNamespace: string;
     launchId: string;
     env: NodeJS.ProcessEnv;
@@ -269,19 +280,22 @@ export async function createNodeWorkerContainer(
     "--label",
     `${LAUNCH_LABEL}=${encodeLaunchLabel(params.launchId)}`,
     "--mount",
-    `type=bind,source=${bundleDir},target=${bundleDir},readonly`,
+    bindMount(bundleDir, bundleDir, { readOnly: true }),
     "--mount",
-    `type=bind,source=${params.workspaceDir},target=${params.workspaceDir}`,
+    bindMount(params.workspaceDir, params.workspaceDir),
     "--workdir",
     params.workspaceDir,
   ];
+  if (params.homeDir && params.homeDir !== params.workspaceDir) {
+    args.push("--mount", bindMount(params.homeDir, params.homeDir));
+  }
   if (engine.id === "docker" && process.getuid && process.getgid) {
     args.push("--user", `${process.getuid()}:${process.getgid()}`);
   }
   const containerEnv: NodeJS.ProcessEnv = {
     ...params.env,
     PATH: CONTAINER_PATH,
-    HOME: params.workspaceDir,
+    HOME: params.homeDir ?? params.workspaceDir,
   };
   if (containerEnv.NODE_EXTRA_CA_CERTS) {
     let certificatePath: string;
@@ -296,9 +310,18 @@ export async function createNodeWorkerContainer(
       !isPathInside(bundleDir, certificatePath) &&
       !isPathInside(params.workspaceDir, certificatePath)
     ) {
-      throw new Error(
-        "node worker container cannot access NODE_EXTRA_CA_CERTS outside its admitted bundle or session workspace; place the CA certificate in the session workspace",
-      );
+      if (
+        process.platform !== "linux" ||
+        !LINUX_CA_BUNDLE_PATHS.some(
+          (candidate) => candidate === containerEnv.NODE_EXTRA_CA_CERTS,
+        ) ||
+        !fs.statSync(certificatePath).isFile()
+      ) {
+        throw new Error(
+          "node worker container cannot access NODE_EXTRA_CA_CERTS outside its admitted bundle or session workspace; place the CA certificate in the session workspace",
+        );
+      }
+      args.push("--mount", bindMount(certificatePath, certificatePath, { readOnly: true }));
     }
     containerEnv.NODE_EXTRA_CA_CERTS = certificatePath;
   }
@@ -345,14 +368,6 @@ export async function createNodeWorkerContainer(
   return { engine: engine.id, containerId, engineTarget: engine.target };
 }
 
-export function buildNodeWorkerContainerStartArgv(
-  engine: NodeWorkerContainerEngine,
-  containerId: string,
-): string[] {
-  return [engine.command, "start", "--attach", "--interactive", containerId];
-}
-
-/** Inspect the container rather than its disposable Docker client process. */
 export async function inspectNodeWorkerContainer(
   engine: NodeWorkerContainerEngine,
   containerId: string,
@@ -393,7 +408,6 @@ export async function inspectNodeWorkerContainer(
   }
 }
 
-/** Kill the authoritative container before removing its identity from the launch journal. */
 export async function killNodeWorkerContainer(
   engine: NodeWorkerContainerEngine,
   containerId: string,
@@ -407,9 +421,7 @@ export async function killNodeWorkerContainer(
   }
   try {
     await runContainerCommand(engine, ["kill", containerId]);
-  } catch {
-    // Created and already-exited containers cannot be killed; removal still fences both.
-  }
+  } catch {}
   try {
     await runContainerCommand(engine, ["rm", "--force", containerId]);
   } catch (error) {
@@ -423,7 +435,6 @@ export async function killNodeWorkerContainer(
   }
 }
 
-/** List only containers owned by this node-host root, never another local host instance. */
 export async function listNodeWorkerContainers(
   engine: NodeWorkerContainerEngine,
   options: { bundleRoot: string },

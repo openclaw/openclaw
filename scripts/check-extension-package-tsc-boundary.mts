@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
-// Verifies extension packages compile through their package-local TypeScript boundary.
 import type { ChildProcess } from "node:child_process";
 import type { EventEmitter } from "node:events";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -12,7 +12,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import pMap from "p-map";
@@ -21,7 +20,7 @@ import {
   resolveTimerTimeoutMs,
 } from "../packages/normalization-core/src/number-coercion.ts";
 import { collectFilesSync } from "./check-file-utils.ts";
-import { appendBoundedTail } from "./lib/bounded-output-tail.mjs";
+import { appendBoundedTail, formatBoundedTail } from "./lib/bounded-output-tail.mjs";
 import {
   portableRelativePath,
   readArtifactRecord,
@@ -35,6 +34,10 @@ import {
 import { toErrorObject } from "./lib/error-format.mts";
 import { BOUNDARY_CACHE_ROOT, BoundaryInputSnapshot } from "./lib/extension-boundary-inputs.mts";
 import { prepareExtensionBoundaryProjects } from "./lib/extension-boundary-projects.mts";
+import {
+  formatBoundarySelection,
+  resolveExtensionBoundarySelection,
+} from "./lib/extension-boundary-selection.mts";
 import { classifyBundledExtensionSourcePath } from "./lib/extension-source-classifier.mts";
 import {
   runManagedCommand,
@@ -81,16 +84,8 @@ type BoundaryStep = {
   onSuccess?: (result: StepResult) => void;
 };
 type BoundaryCheckParams = { rootDir?: string; processObject?: Pick<EventEmitter, "on" | "off"> };
-const require = createRequire(import.meta.url);
 const repoRoot = resolveRepoRoot(import.meta.url);
-const tscBin = require.resolve("typescript/bin/tsc");
-const nativePackageJsonPath = require.resolve("typescript-native/package.json");
-const nativePackageJson = JSON.parse(readFileSync(nativePackageJsonPath, "utf8"));
-const nativeBin = nativePackageJson.bin?.tsc;
-if (typeof nativeBin !== "string") {
-  throw new Error("typescript-native does not declare the tsc binary");
-}
-const tsgoBin = resolve(dirname(nativePackageJsonPath), nativeBin);
+const compilerWorker = resolve(repoRoot, "scripts/compile-extension-boundary.mts");
 const prepareBoundaryArtifactsArgs = distArtifactEntryArgs(
   resolve(repoRoot, "scripts/prepare-extension-package-boundary-artifacts.mts"),
 );
@@ -111,9 +106,6 @@ function parseMode(argv: string[]): BoundaryMode {
   return mode;
 }
 
-/**
- * Reserve at least two CPU slots per compiler, including explicit CI requests.
- */
 export function resolveCompileConcurrency(
   env: NodeJS.ProcessEnv = process.env,
   availableParallelism = os.availableParallelism(),
@@ -123,10 +115,6 @@ export function resolveCompileConcurrency(
   return raw
     ? Math.min(capacity, parsePositiveInt(raw, "OPENCLAW_EXTENSION_BOUNDARY_CONCURRENCY"))
     : capacity;
-}
-
-function readJsonFile(filePath: string): unknown {
-  return JSON.parse(readFileSync(filePath, "utf8"));
 }
 
 function summarizeOutputSection(name: string, output: string) {
@@ -159,17 +147,6 @@ function formatFailureFooter(params: StepFailureParams = {}) {
   return footerLines.join("\n");
 }
 
-function createStepOutputCapture(): StepOutputCapture {
-  return { text: "", truncatedChars: 0 };
-}
-
-function formatCapturedStepOutput(buffer: StepOutputCapture) {
-  if (buffer.truncatedChars === 0) {
-    return buffer.text;
-  }
-  return `[output truncated ${buffer.truncatedChars} chars; showing tail]\n${buffer.text}`;
-}
-
 function isPositiveFinite(value: number | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
@@ -178,9 +155,6 @@ function isPositiveInteger(value: number | undefined): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0;
 }
 
-/**
- * Formats the successful boundary compile summary.
- */
 export function formatBoundaryCheckSuccessSummary(params: BoundarySummaryParams = {}) {
   const lines = ["extension package boundary check passed"];
   if (params.mode) {
@@ -195,14 +169,14 @@ export function formatBoundaryCheckSuccessSummary(params: BoundarySummaryParams 
   if (Number.isInteger(params.canaryCount)) {
     lines.push(`canary plugins: ${params.canaryCount}`);
   }
-  if (isPositiveFinite(params.prepElapsedMs)) {
-    lines.push(`prep elapsed: ${params.prepElapsedMs}ms`);
-  }
-  if (isPositiveFinite(params.compileElapsedMs)) {
-    lines.push(`compile elapsed: ${params.compileElapsedMs}ms`);
-  }
-  if (isPositiveFinite(params.canaryElapsedMs)) {
-    lines.push(`canary elapsed: ${params.canaryElapsedMs}ms`);
+  for (const [phase, elapsed] of [
+    ["prep", params.prepElapsedMs],
+    ["compile", params.compileElapsedMs],
+    ["canary", params.canaryElapsedMs],
+  ] as const) {
+    if (isPositiveFinite(elapsed)) {
+      lines.push(`${phase} elapsed: ${elapsed}ms`);
+    }
   }
   if (Number.isFinite(params.elapsedMs)) {
     lines.push(`elapsed: ${params.elapsedMs}ms`);
@@ -210,9 +184,6 @@ export function formatBoundaryCheckSuccessSummary(params: BoundarySummaryParams 
   return `${lines.join("\n")}\n`;
 }
 
-/**
- * Formats skipped compile progress for fresh extension canaries.
- */
 export function formatSkippedCompileProgress(params: SkippedCompileParams = {}) {
   const skippedCount = params.skippedCount ?? 0;
   const totalCount = params.totalCount ?? 0;
@@ -227,9 +198,6 @@ export function formatSkippedCompileProgress(params: SkippedCompileParams = {}) 
   return `skipped ${skippedCount} fresh plugin compiles\n`;
 }
 
-/**
- * Formats slow extension compile diagnostics.
- */
 export function formatSlowCompileSummary(params: SlowCompileParams = {}) {
   const compileTimings = Array.isArray(params.compileTimings) ? params.compileTimings : [];
   if (compileTimings.length === 0) {
@@ -246,9 +214,6 @@ export function formatSlowCompileSummary(params: SlowCompileParams = {}) {
   return `${lines.join("\n")}\n`;
 }
 
-/**
- * Formats a failed boundary-check child process step.
- */
 export function formatStepFailure(label: string, params: StepFailureParams = {}) {
   const stdoutSection = summarizeOutputSection("stdout", params.stdout ?? "");
   const stderrSection = summarizeOutputSection("stderr", params.stderr ?? "");
@@ -268,50 +233,24 @@ function attachStepFailureMetadata(error: Error, label: string, params: StepFail
   });
 }
 
-function collectBundledExtensionIds() {
+function collectOptInExtensionIds() {
   return readdirSync(join(repoRoot, "extensions"), { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
-    .toSorted();
-}
-
-function resolveExtensionTsconfigPath(extensionId: string) {
-  return join(repoRoot, "extensions", extensionId, "tsconfig.json");
-}
-
-function readExtensionTsconfig(extensionId: string) {
-  const config = readJsonFile(resolveExtensionTsconfigPath(extensionId));
-  return config && typeof config === "object" && "extends" in config
-    ? { extends: config.extends }
-    : {};
-}
-
-function collectOptInExtensionIds() {
-  return collectBundledExtensionIds().filter((extensionId) => {
-    const tsconfigPath = resolveExtensionTsconfigPath(extensionId);
-    if (!existsSync(tsconfigPath)) {
-      return false;
-    }
-    return readExtensionTsconfig(extensionId).extends === extensionPackageBoundaryBaseConfig;
-  });
-}
-
-function collectCanaryExtensionIds(extensionIds: string[]) {
-  return [
-    ...new Map(
-      extensionIds.map((extensionId) => [
-        JSON.stringify(readExtensionTsconfig(extensionId)),
-        extensionId,
-      ]),
-    ).values(),
-  ];
-}
-
-/** One lifecycle adapter for preparation, compilers, and the negative canary. */
-function abortSiblingSteps(abortController?: AbortController) {
-  if (abortController && !abortController.signal.aborted) {
-    abortController.abort();
-  }
+    .toSorted()
+    .filter((extensionId) => {
+      const tsconfigPath = join(repoRoot, "extensions", extensionId, "tsconfig.json");
+      if (!existsSync(tsconfigPath)) {
+        return false;
+      }
+      const config: unknown = JSON.parse(readFileSync(tsconfigPath, "utf8"));
+      return (
+        config !== null &&
+        typeof config === "object" &&
+        "extends" in config &&
+        config.extends === extensionPackageBoundaryBaseConfig
+      );
+    });
 }
 
 export async function runNodeStepAsync(
@@ -322,8 +261,8 @@ export async function runNodeStepAsync(
 ) {
   const resolvedTimeoutMs = resolveTimerTimeoutMs(timeoutMs, MAX_TIMER_TIMEOUT_MS);
   const startedAt = Date.now();
-  let stdout = createStepOutputCapture();
-  let stderr = createStepOutputCapture();
+  let stdout: StepOutputCapture = { text: "", truncatedChars: 0 };
+  let stderr: StepOutputCapture = { text: "", truncatedChars: 0 };
   let receivedSignal: NodeJS.Signals | undefined;
   let activeChild: ChildProcess | undefined;
   try {
@@ -340,7 +279,6 @@ export async function runNodeStepAsync(
       requireProcessTreeExit: process.platform !== "win32",
       onSignal(signal) {
         receivedSignal = signal;
-        // Boundary cancellation historically stops compiler groups immediately.
         if (activeChild) {
           terminateManagedChild(activeChild, "SIGKILL");
         }
@@ -367,8 +305,8 @@ export async function runNodeStepAsync(
       });
     }
     return {
-      stdout: formatCapturedStepOutput(stdout),
-      stderr: formatCapturedStepOutput(stderr),
+      stdout: formatBoundedTail(stdout),
+      stderr: formatBoundedTail(stderr),
       elapsedMs: Date.now() - startedAt,
     };
   } catch (error) {
@@ -387,8 +325,8 @@ export async function runNodeStepAsync(
                 ? "signal"
                 : "spawn-error";
     const detail = {
-      stdout: formatCapturedStepOutput(stdout),
-      stderr: formatCapturedStepOutput(stderr),
+      stdout: formatBoundedTail(stdout),
+      stderr: formatBoundedTail(stderr),
       kind,
       elapsedMs: Date.now() - startedAt,
       note:
@@ -398,18 +336,14 @@ export async function runNodeStepAsync(
             ? error.message
             : String(error),
     };
-    // Preserve cleanup identity and cause for the checkout ownership boundary.
     original.message = formatStepFailure(label, detail);
     const failure = attachStepFailureMetadata(original, label, detail);
     params.onFailure?.(failure);
-    abortSiblingSteps(params.abortController);
+    params.abortController?.abort();
     throw failure;
   }
 }
 
-/**
- * Runs boundary check steps with bounded concurrency.
- */
 export async function runNodeStepsWithConcurrency(steps: BoundaryStep[], concurrency: number) {
   const abortController = new AbortController();
   let firstFailure: unknown = null;
@@ -431,27 +365,21 @@ export async function runNodeStepsWithConcurrency(steps: BoundaryStep[], concurr
         });
         step.onSuccess?.(result);
       } catch (error) {
-        // Keep the mapper fulfilled so pMap waits for active process-group cleanup.
         firstFailure ??= error;
         failures.push(error);
-        abortSiblingSteps(abortController);
+        abortController.abort();
       }
     },
     { concurrency, stopOnError: false },
   );
   if (firstFailure) {
     const primary = toErrorObject(firstFailure, "Non-Error thrown");
-    // Retain every cleanup failure so the owner cannot release on only the
-    // first compiler error while a later sibling still has unjoined work.
     throw failures.length > 1
       ? new AggregateError(failures, primary.message, { cause: primary })
       : primary;
   }
 }
 
-/**
- * Resolves canary artifact paths for an extension boundary compile.
- */
 export function resolveCanaryArtifactPaths(extensionId: string, rootDir = repoRoot) {
   const extensionRoot = resolve(rootDir, "extensions", extensionId);
   return {
@@ -461,27 +389,19 @@ export function resolveCanaryArtifactPaths(extensionId: string, rootDir = repoRo
   };
 }
 
-/**
- * Removes canary artifacts for one extension.
- */
 function cleanupCanaryArtifacts(extensionId: string, rootDir = repoRoot) {
   const { canaryPath, tsconfigPath } = resolveCanaryArtifactPaths(extensionId, rootDir);
   rmSync(canaryPath, { force: true });
   rmSync(tsconfigPath, { force: true });
+  rmSync(resolveBoundaryInputReceiptPath(`${extensionId}-canary`, rootDir), { force: true });
 }
 
-/**
- * Removes canary artifacts for multiple extensions.
- */
-export function cleanupCanaryArtifactsForExtensions(extensionIds: string[], rootDir = repoRoot) {
+function cleanupCanaryArtifactsForExtensions(extensionIds: string[], rootDir = repoRoot) {
   for (const extensionId of extensionIds) {
     cleanupCanaryArtifacts(extensionId, rootDir);
   }
 }
 
-/**
- * Installs signal/exit cleanup for extension canary artifacts.
- */
 export function installCanaryArtifactCleanup(
   extensionIds: string[],
   params: BoundaryCheckParams = {},
@@ -497,19 +417,50 @@ export function installCanaryArtifactCleanup(
   };
 }
 
-function resolveBoundaryTsBuildInfoPath(extensionId: string) {
-  return resolve(repoRoot, BOUNDARY_CACHE_ROOT, "compile", `${extensionId}.tsbuildinfo`);
+function resolveBoundaryInputReceiptPath(extensionId: string, rootDir = repoRoot) {
+  return resolve(rootDir, BOUNDARY_CACHE_ROOT, "compile", `${extensionId}.inputs.json`);
 }
 function resolveBoundaryTsStampPath(extensionId: string, rootDir = repoRoot) {
   return resolve(rootDir, BOUNDARY_CACHE_ROOT, "compile", `${extensionId}.json`);
 }
-async function runCompileCheck(extensionIds: string[]) {
+async function runCompileCheck(extensionIds: string[], selectedPreparation: boolean) {
+  const sharedSdk = process.env.OPENCLAW_CI_SHARED_SDK === "1";
+  if (extensionIds.length === 0 && !sharedSdk) {
+    return {
+      prepElapsedMs: 0,
+      compileCount: 0,
+      skippedCompileCount: 0,
+      compileElapsedMs: 0,
+      compileTimings: [],
+    };
+  }
   const prepStartedAt = Date.now();
   process.stdout.write(
     `preparing plugin-sdk boundary artifacts for ${extensionIds.length} plugins\n`,
   );
-  await runNodeStepAsync("plugin-sdk boundary prep", prepareBoundaryArtifactsArgs, 420_000);
+  const preparation = await runNodeStepAsync(
+    "plugin-sdk boundary prep",
+    [
+      ...prepareBoundaryArtifactsArgs,
+      ...(extensionIds.length === 0
+        ? ["--mode=package-boundary"]
+        : selectedPreparation
+          ? [`--extensions=${JSON.stringify(extensionIds)}`]
+          : []),
+    ],
+    420_000,
+  );
+  process.stdout.write(preparation.stdout);
   const prepElapsedMs = Date.now() - prepStartedAt;
+  if (extensionIds.length === 0) {
+    return {
+      prepElapsedMs,
+      compileCount: 0,
+      skippedCompileCount: 0,
+      compileElapsedMs: 0,
+      compileTimings: [],
+    };
+  }
   const compileStartedAt = Date.now();
   const availableParallelism = os.availableParallelism();
   const concurrency = resolveCompileConcurrency(process.env, availableParallelism);
@@ -531,11 +482,8 @@ async function runCompileCheck(extensionIds: string[]) {
     recordPath: string;
     config: string;
     args: string[];
-    startedAt: number;
-    tsBuildInfoPath: string;
+    inputReceipt: string;
   }[] = [];
-  // Source bytes are a cold-cache scheduling hint, never a coverage selector.
-  // Include the package's implementation even when its config starts at public barrels.
   const orderedExtensions = projects
     .map((project) =>
       Object.assign(project, {
@@ -547,25 +495,25 @@ async function runCompileCheck(extensionIds: string[]) {
     .toSorted((left, right) => right.sourceBytes - left.sourceBytes);
   const steps = orderedExtensions
     .map(({ extensionId, config }, index) => {
-      const tsBuildInfoPath = resolveBoundaryTsBuildInfoPath(extensionId);
+      const inputReceipt = resolveBoundaryInputReceiptPath(extensionId);
       const args = [
-        tsgoBin,
-        "-p",
-        resolve(repoRoot, config),
-        "--noEmit",
-        "--checkers",
-        String(compilerThreads),
-        "--incremental",
-        "--tsBuildInfoFile",
-        tsBuildInfoPath,
+        compilerWorker,
+        JSON.stringify({
+          configFile: config,
+          inputReceipt: portableRelativePath(repoRoot, inputReceipt),
+          emit: false,
+        }),
       ];
-      before.signature(config, args, []);
       const recordPath = resolveBoundaryTsStampPath(extensionId);
-      mkdirSync(dirname(tsBuildInfoPath), { recursive: true });
+      mkdirSync(dirname(inputReceipt), { recursive: true });
       if (
-        before.matches(readArtifactRecord(recordPath), config, args, [
-          portableRelativePath(repoRoot, tsBuildInfoPath),
-        ])
+        before.matchesReceipt(
+          readArtifactRecord(recordPath),
+          config,
+          args,
+          [portableRelativePath(repoRoot, inputReceipt)],
+          inputReceipt,
+        )
       ) {
         skippedCompileCount += 1;
         if (verboseFreshLogs) {
@@ -576,19 +524,17 @@ async function runCompileCheck(extensionIds: string[]) {
         return null;
       }
       rmSync(recordPath, { force: true });
-      rmSync(tsBuildInfoPath, { force: true });
-      let startedAt = 0;
+      rmSync(inputReceipt, { force: true });
       return {
         label: extensionId,
         onStart() {
-          startedAt = Date.now();
           process.stdout.write(`[${index + 1}/${extensionIds.length}] ${extensionId}\n`);
         },
         onSuccess(result) {
           process.stdout.write(
             `[${index + 1}/${extensionIds.length}] ${extensionId} (${result.elapsedMs}ms)\n`,
           );
-          completed.push({ recordPath, config, args, startedAt, tsBuildInfoPath });
+          completed.push({ recordPath, config, args, inputReceipt });
           compileTimings.push({
             extensionId,
             elapsedMs: result.elapsedMs,
@@ -611,19 +557,16 @@ async function runCompileCheck(extensionIds: string[]) {
   if (steps.length > 0) {
     await runNodeStepsWithConcurrency(steps, concurrency);
     const after = new BoundaryInputSnapshot(repoRoot, metadataInputs);
+    after.prepareConfigs(completed.map((unit) => unit.config));
     const records = completed.map((unit) =>
       Object.assign(unit, {
-        record: after.record(
-          unit.config,
-          unit.args,
-          unit.tsBuildInfoPath,
-          [portableRelativePath(repoRoot, unit.tsBuildInfoPath)],
-          before,
-          unit.startedAt,
-        ),
+        record: after.record(unit.config, unit.args, unit.inputReceipt, [
+          portableRelativePath(repoRoot, unit.inputReceipt),
+        ]),
       }),
     );
     for (const unit of records) {
+      rmSync(unit.inputReceipt.replace(/\.inputs\.json$/u, ".tsbuildinfo"), { force: true });
       writeArtifactRecord(unit.recordPath, unit.record);
     }
   }
@@ -671,7 +614,14 @@ async function runCanaryCheck(extensionIds: string[]) {
 
         const result = await runNodeStepAsync(
           `${extensionId} canary`,
-          [tscBin, "-p", tsconfigPath, "--noEmit"],
+          [
+            compilerWorker,
+            JSON.stringify({
+              configFile: tsconfigPath,
+              inputReceipt: resolveBoundaryInputReceiptPath(`${extensionId}-canary`),
+              emit: false,
+            }),
+          ],
           120_000,
         );
         throw new Error(
@@ -707,53 +657,50 @@ async function runCanaryCheck(extensionIds: string[]) {
   };
 }
 
-/**
- * Runs the extension package TypeScript boundary check.
- */
 async function runBoundaryCheck(argv: string[]) {
   const startedAt = Date.now();
   const mode = parseMode(argv);
   const optInExtensionIds = collectOptInExtensionIds();
-  const canaryExtensionIds = collectCanaryExtensionIds(optInExtensionIds);
-  const cleanupExtensionIds = optInExtensionIds;
+  const canaryExtensionIds = optInExtensionIds.slice(-1);
   const shouldRunCanary = mode === "all" || mode === "canary";
-  const teardownCanaryCleanup = installCanaryArtifactCleanup(cleanupExtensionIds);
-  let prepElapsedMs: number | undefined;
-  let compileCount = 0;
-  let skippedCompileCount = 0;
-  let compileElapsedMs: number | undefined;
-  let compileTimings: CompileTiming[] = [];
-  let canaryElapsedMs: number | undefined;
+  const teardownCanaryCleanup = installCanaryArtifactCleanup(optInExtensionIds);
+  const summary: BoundarySummaryParams & SlowCompileParams = {
+    mode,
+    compileCount: 0,
+    skippedCompileCount: 0,
+    canaryCount: shouldRunCanary ? canaryExtensionIds.length : 0,
+  };
 
   try {
-    cleanupCanaryArtifactsForExtensions(cleanupExtensionIds);
+    cleanupCanaryArtifactsForExtensions(optInExtensionIds);
     if (mode === "all" || mode === "compile") {
-      ({ prepElapsedMs, compileCount, skippedCompileCount, compileElapsedMs, compileTimings } =
-        await runCompileCheck(optInExtensionIds));
+      const selection = resolveExtensionBoundarySelection(repoRoot, optInExtensionIds);
+      const selectionSummary = formatBoundarySelection(selection);
+      process.stdout.write(selectionSummary);
+      if (process.env.GITHUB_STEP_SUMMARY) {
+        appendFileSync(process.env.GITHUB_STEP_SUMMARY, selectionSummary);
+      }
+      Object.assign(
+        summary,
+        await runCompileCheck(
+          selection.selected.map((row) => row.package),
+          selection.mode === "affected" && selection.selected.length < optInExtensionIds.length,
+        ),
+      );
     }
     if (shouldRunCanary) {
-      ({ canaryElapsedMs } = await runCanaryCheck(canaryExtensionIds));
+      Object.assign(summary, await runCanaryCheck(canaryExtensionIds));
     }
     process.stdout.write(
       formatBoundaryCheckSuccessSummary({
-        mode,
-        compileCount,
-        skippedCompileCount,
-        canaryCount: shouldRunCanary ? canaryExtensionIds.length : 0,
-        prepElapsedMs,
-        compileElapsedMs,
-        canaryElapsedMs,
+        ...summary,
         elapsedMs: Date.now() - startedAt,
       }),
     );
-    process.stdout.write(
-      formatSlowCompileSummary({
-        compileTimings,
-      }),
-    );
+    process.stdout.write(formatSlowCompileSummary(summary));
   } finally {
-    teardownCanaryCleanup?.();
-    cleanupCanaryArtifactsForExtensions(cleanupExtensionIds);
+    teardownCanaryCleanup();
+    cleanupCanaryArtifactsForExtensions(optInExtensionIds);
   }
 }
 

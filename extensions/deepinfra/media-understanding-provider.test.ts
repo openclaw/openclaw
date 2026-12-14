@@ -1,4 +1,3 @@
-// Deepinfra tests cover media understanding provider plugin behavior.
 import {
   describeImagesWithModel,
   describeImageWithModel,
@@ -10,10 +9,8 @@ const { transcribeOpenAiCompatibleAudioMock } = vi.hoisted(() => ({
   transcribeOpenAiCompatibleAudioMock: vi.fn(async () => ({ text: "hello", model: "whisper" })),
 }));
 
-vi.mock("openclaw/plugin-sdk/media-understanding", async () => {
-  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/media-understanding")>(
-    "openclaw/plugin-sdk/media-understanding",
-  );
+vi.mock("openclaw/plugin-sdk/provider-http", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/provider-http")>();
   return {
     ...actual,
     transcribeOpenAiCompatibleAudio: transcribeOpenAiCompatibleAudioMock,
@@ -21,7 +18,7 @@ vi.mock("openclaw/plugin-sdk/media-understanding", async () => {
 });
 
 afterAll(() => {
-  vi.doUnmock("openclaw/plugin-sdk/media-understanding");
+  vi.doUnmock("openclaw/plugin-sdk/provider-http");
   vi.resetModules();
 });
 
@@ -31,7 +28,7 @@ describe("deepinfra media understanding provider", () => {
       id: "deepinfra",
       capabilities: ["image", "audio"],
       defaultModels: {
-        image: "moonshotai/Kimi-K2.5",
+        image: "moonshotai/Kimi-K2.6",
         audio: "openai/whisper-large-v3-turbo",
       },
       autoPriority: {

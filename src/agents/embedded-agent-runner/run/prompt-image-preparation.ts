@@ -1,5 +1,5 @@
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
-import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
+import { isImageMediaFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import { detectAndLoadPromptImages } from "./images.js";
@@ -11,21 +11,8 @@ type PromptExecutionAttempt = Pick<
 > & { model: { input?: string[] } };
 type PromptImageResult = Awaited<ReturnType<typeof detectAndLoadPromptImages>>;
 
-function emptyPromptImages(): PromptImageResult {
-  return {
-    images: [],
-    imageFactIndexes: [],
-    detectedRefs: [],
-    failedMediaCount: 0,
-    loadedCount: 0,
-    skippedCount: 0,
-  };
-}
-
-/** Prepares ordered prompt images using the admitted media and filesystem policy. */
 export async function prepareEmbeddedAttemptPromptExecution(input: {
   attempt: PromptExecutionAttempt;
-  /** Prepared run owner; scopes media roots without re-resolving session identity. */
   mediaOwnerAgentId: string;
   effectiveFsWorkspaceOnly: boolean;
   effectiveWorkspace: string;
@@ -40,7 +27,14 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   }
 > {
   if (input.skipPromptSubmission) {
-    return emptyPromptImages();
+    return {
+      images: [],
+      imageFactIndexes: [],
+      detectedRefs: [],
+      failedMediaCount: 0,
+      loadedCount: 0,
+      skippedCount: 0,
+    };
   }
 
   const { attempt } = input;
@@ -53,12 +47,15 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
     imageOrder: attempt.imageOrder,
     media: attempt.media,
     userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
-    maxBytes: MAX_IMAGE_BYTES,
     maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
     workspaceOnly: input.effectiveFsWorkspaceOnly,
     localRoots: input.effectiveFsWorkspaceOnly
       ? undefined
-      : getAgentScopedMediaLocalRoots(attempt.config ?? {}, input.mediaOwnerAgentId),
+      : sessionMediaLocalRoots({
+          cfg: attempt.config,
+          agentId: input.mediaOwnerAgentId,
+          sessionWorkspaceDir: input.effectiveWorkspace,
+        }),
     sandbox:
       input.sandbox?.enabled && input.sandbox.fsBridge
         ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }
@@ -67,14 +64,13 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   if (!input.pluginHarness) {
     return result;
   }
-  if (result.failedMediaCount) {
-    throw new Error(
-      `failed to hydrate ${result.failedMediaCount} structured image attachment(s) for plugin harness input`,
-    );
-  }
+  const message = await attempt.userTurnTranscriptRecorder?.resolveMessage();
+  const media = ((message ? readPersistedMediaFacts(message) : undefined) ?? attempt.media)?.filter(
+    (fact) => !isImageMediaFact(fact),
+  );
   return {
     ...result,
     imageOrder: result.images.length ? result.images.map(() => "inline" as const) : undefined,
-    media: undefined,
+    media: media?.length ? media : undefined,
   };
 }

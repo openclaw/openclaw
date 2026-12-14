@@ -1,3 +1,4 @@
+import { rememberBoundedKey } from "../infra/dedupe.js";
 import type { RealtimeVoiceBridgeEvent } from "../talk/provider-types.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
 
@@ -7,19 +8,23 @@ const AUDIO_DELTA_EVENTS = new Set([
   "response.audio.delta",
   "response.output_audio.delta",
 ]);
-const OUTPUT_MAX_PENDING_MS = 2_000;
+const OUTPUT_MAX_PENDING_MS = 120_000;
+const OUTPUT_MAX_PENDING_FRAMES = 6_000;
 const OUTPUT_MAX_WRITE_MS = 500;
-const OUTPUT_MAX_PENDING_FRAMES = 256;
+const OUTPUT_STALL_MS = 5_000;
+const OUTPUT_STALL_PENDING_MS = 2_000;
 
-/** Serializes native playback writes and fences queued audio across interruption. */
 export function createMeetingRealtimeOutputQueue(params: {
   transport: MeetingRealtimeAudioTransport;
   bytesPerMs: number;
   onFailure: (source: string, error: unknown) => void;
+  onStall: () => void;
 }) {
   let stopped = false;
   let generation = 0;
   let writePhase: "idle" | "scheduled" | "writing" = "idle";
+  let writeStartedAt = 0;
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
   let clearPending = 0;
   let clearAfterActive = false;
   let pendingBytes = 0;
@@ -37,9 +42,16 @@ export function createMeetingRealtimeOutputQueue(params: {
     generation: number;
   }> = [];
   const maxPendingBytes = params.bytesPerMs * OUTPUT_MAX_PENDING_MS;
+  const stallPendingBytes = params.bytesPerMs * OUTPUT_STALL_PENDING_MS;
   const maxWriteBytes = params.bytesPerMs * OUTPUT_MAX_WRITE_MS;
 
+  const isStalled = (incomingBytes = 0) =>
+    writePhase === "writing" &&
+    performance.now() - writeStartedAt >= OUTPUT_STALL_MS &&
+    pendingBytes + incomingBytes > stallPendingBytes;
   const reset = () => {
+    clearTimeout(stallTimer);
+    stallTimer = undefined;
     generation += 1;
     queue.length = 0;
     pendingBytes = 0;
@@ -107,10 +119,15 @@ export function createMeetingRealtimeOutputQueue(params: {
           params.transport.beginOutput?.();
         }
         writePhase = "writing";
+        writeStartedAt = performance.now();
+        stallTimer = setTimeout(() => {
+          if (isStalled()) {
+            params.onStall();
+          }
+        }, OUTPUT_STALL_MS);
         await params.transport.writeOutput(audio);
         if (!stopped && next.generation === generation) {
-          // Native write completion admits audio to playback; it does not mean it was heard.
-          playableUntilMs = Math.max(Date.now(), playableUntilMs);
+          playableUntilMs = Math.max(performance.now(), playableUntilMs);
           for (const entry of batch) {
             playableUntilMs += entry.audio.byteLength / params.bytesPerMs;
             if (entry.audible) {
@@ -125,6 +142,8 @@ export function createMeetingRealtimeOutputQueue(params: {
         }
       })
       .finally(() => {
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
         writePhase = "idle";
         if (next.generation === generation) {
           pendingBytes -= batchBytes;
@@ -144,6 +163,7 @@ export function createMeetingRealtimeOutputQueue(params: {
     enqueue(audio: Buffer, audible: boolean, beginsOutput: boolean): boolean {
       if (
         stopped ||
+        isStalled(audio.byteLength) ||
         audio.byteLength > maxPendingBytes - pendingBytes ||
         pendingFrames >= OUTPUT_MAX_PENDING_FRAMES
       ) {
@@ -157,7 +177,6 @@ export function createMeetingRealtimeOutputQueue(params: {
       return true;
     },
     invalidate(): void {
-      // A node command can complete after a clear; clear once more before new writes.
       clearAfterActive ||= writePhase === "writing";
       reset();
     },
@@ -168,7 +187,7 @@ export function createMeetingRealtimeOutputQueue(params: {
       reset();
     },
     pending: () => ({ pendingBytes, pendingFrames }),
-    hasUnplayedAudibleAudio: () => pendingAudibleFrames > 0 || Date.now() < audibleUntilMs,
+    hasUnplayedAudibleAudio: () => pendingAudibleFrames > 0 || performance.now() < audibleUntilMs,
     getHealth: () => ({ clearCount, lastClearAt }),
   };
 }
@@ -182,14 +201,7 @@ export function createMeetingRealtimeOutputOwner() {
 
   const rememberStale = (responseId: string) => {
     staleResponseIds.delete(responseId);
-    staleResponseIds.add(responseId);
-    while (staleResponseIds.size > STALE_RESPONSE_LIMIT) {
-      const oldest = staleResponseIds.values().next().value;
-      if (!oldest) {
-        break;
-      }
-      staleResponseIds.delete(oldest);
-    }
+    rememberBoundedKey(staleResponseIds, responseId, STALE_RESPONSE_LIMIT);
   };
 
   return {

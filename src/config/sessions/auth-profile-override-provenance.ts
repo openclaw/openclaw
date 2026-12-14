@@ -27,6 +27,8 @@ type AuthProfileOverrideProvenance = Pick<
   SessionEntry,
   "authProfileOverride" | "authProfileOverrideSource" | "authProfileOverrideCompactionCount"
 >;
+type SessionAuthProfileOverrideSnapshot = AuthProfileOverrideProvenance &
+  Pick<SessionEntry, "sessionId">;
 
 export function resolveSessionAuthProfileOverrideSource(
   entry: AuthProfileOverrideProvenance | undefined,
@@ -38,7 +40,6 @@ export function resolveSessionAuthProfileOverrideSource(
   return entry.authProfileOverrideSource || (isAutomatic ? "auto" : "user");
 }
 
-/** Keep person-linked session provenance at user-pin strength in runtime consumers. */
 export function resolveCollapsedSessionAuthPinSource(
   entry: AuthProfileOverrideProvenance | undefined,
 ): "auto" | "user" | undefined {
@@ -46,9 +47,9 @@ export function resolveCollapsedSessionAuthPinSource(
   return source === "user-link" ? "user" : source;
 }
 
-function matchesLoginSnapshot(
-  current: ProviderLoginSessionEntry,
-  snapshot: ProviderLoginSessionEntry,
+export function matchesSessionAuthProfileOverrideSnapshot(
+  current: SessionAuthProfileOverrideSnapshot,
+  snapshot: SessionAuthProfileOverrideSnapshot,
 ): boolean {
   return (
     current.sessionId === snapshot.sessionId &&
@@ -63,7 +64,6 @@ function resolvePersistedModelProvider(entry: ProviderLoginSessionEntry): string
   return provider || undefined;
 }
 
-/** Decide one session-profile adoption from the authoritative row read immediately before write. */
 export function decideProviderLoginSessionAdoption(params: {
   currentModelProvider: string | undefined;
   loginProvider: string;
@@ -94,7 +94,7 @@ export function decideProviderLoginSessionAdoption(params: {
     return { status: "unchanged" };
   }
   if (params.snapshot) {
-    if (!matchesLoginSnapshot(params.current, params.snapshot)) {
+    if (!matchesSessionAuthProfileOverrideSnapshot(params.current, params.snapshot)) {
       return { status: "rejected" };
     }
   } else {
@@ -103,11 +103,7 @@ export function decideProviderLoginSessionAdoption(params: {
       return { status: "rejected" };
     }
   }
-  const needsPatch =
-    params.current.authProfileOverride !== params.nextProfileId ||
-    params.current.authProfileOverrideSource !== "user" ||
-    params.current.authProfileOverrideCompactionCount !== undefined;
-  return needsPatch
+  return !isProviderLoginPatchPersisted(params.current, params.nextProfileId)
     ? {
         status: "patch",
         patch: {
@@ -119,7 +115,6 @@ export function decideProviderLoginSessionAdoption(params: {
     : { status: "unchanged" };
 }
 
-/** A persisted row proves a patch only when it carries the exact login profile we wrote. */
 export function isProviderLoginPatchPersisted(
   persisted: ProviderLoginSessionEntry,
   nextProfileId: string,

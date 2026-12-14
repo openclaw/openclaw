@@ -10,7 +10,6 @@ export function projectedRunIdentity(agentId: string, value: string): string {
   return `${normalizeAgentId(agentId)}\0${value}`;
 }
 
-/** Activity selected by a session key must belong to the agent encoded in that key. */
 export function* iterateProjectedAgentRunSessionKeys(index: ProjectedAgentRunIndex) {
   for (const identity of index.sessionKeys.keys()) {
     const key = identity.slice(identity.indexOf("\0") + 1);
@@ -28,7 +27,71 @@ export function areAgentRunModelsEqual(
   return left?.provider === right?.provider && left?.model === right?.model;
 }
 
-/** Canonicalizes every run-context field consumed by the session projection. */
+function mergeProjectedAgentRunStates(
+  previous: ProjectedAgentRunState | undefined,
+  next: ProjectedAgentRunState | undefined,
+): ProjectedAgentRunState | undefined {
+  return previous === "running" ||
+    next === undefined ||
+    (previous === "queued" && next !== "running")
+    ? previous
+    : next;
+}
+
+export function resolveAgentRunProjectionProgressState(
+  params: {
+    sessionKeys: readonly string[];
+    sessionId?: string;
+    agentId?: string;
+    defaultAgentId?: string;
+  },
+  index: ProjectedAgentRunIndex,
+): ProjectedAgentRunState | undefined {
+  let agentId = params.agentId;
+  if (agentId === undefined) {
+    for (const key of params.sessionKeys) {
+      agentId = parseAgentSessionKey(key)?.agentId;
+      if (agentId !== undefined) {
+        break;
+      }
+    }
+    agentId ??= params.defaultAgentId;
+  }
+  if (!agentId) {
+    return undefined;
+  }
+  const agentPrefix = projectedRunIdentity(agentId, "");
+  const mayAdoptOwnerless =
+    params.defaultAgentId !== undefined &&
+    agentPrefix === projectedRunIdentity(params.defaultAgentId, "");
+  let status: ProjectedAgentRunState | undefined;
+  for (const sessionKey of params.sessionKeys) {
+    status = mergeProjectedAgentRunStates(status, index.sessionKeys.get(agentPrefix + sessionKey));
+    if (status === "running") {
+      return status;
+    }
+    if (mayAdoptOwnerless) {
+      status = mergeProjectedAgentRunStates(status, index.ownerlessSessionKeys.get(sessionKey));
+      if (status === "running") {
+        return status;
+      }
+    }
+  }
+  if (params.sessionId !== undefined) {
+    status = mergeProjectedAgentRunStates(
+      status,
+      index.sessionIds.get(agentPrefix + params.sessionId),
+    );
+    if (mayAdoptOwnerless) {
+      status = mergeProjectedAgentRunStates(
+        status,
+        index.ownerlessSessionIds.get(params.sessionId),
+      );
+    }
+  }
+  return status;
+}
+
 export function projectedAgentRunInputKey(context: Readonly<AgentRunContext>): string {
   const agentId = context.agentId ?? parseAgentSessionKey(context.sessionKey)?.agentId;
   return JSON.stringify([
@@ -61,7 +124,7 @@ export function buildAgentRunProjectionIndex(params: {
     status: ProjectedAgentRunState,
   ) => {
     const previous = index.get(key);
-    if (previous !== "running" && !(previous === "queued" && status === "capacity-wait")) {
+    if (previous !== status && mergeProjectedAgentRunStates(previous, status) === status) {
       index.set(key, status);
     }
   };
@@ -113,7 +176,6 @@ export function buildAgentRunProjectionIndex(params: {
       add(ownerlessSessionIds, context.sessionId, status);
     }
   }
-  // Admission and queue waits have no candidate yet; they must not hide an executing sibling.
   for (const key of pendingModelSessionIds) {
     if (!modelsBySessionId.has(key)) {
       modelsBySessionId.set(key, null);

@@ -1,5 +1,5 @@
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
-// Line plugin module implements setup core behavior.
 import type {
   ChannelSetupAdapter,
   ChannelSetupInput,
@@ -9,13 +9,8 @@ import {
   createSetupInputPresenceValidator,
   patchScopedAccountConfig,
 } from "openclaw/plugin-sdk/setup";
-import { hasLineCredentials, parseLineAllowFromId } from "./account-helpers.js";
-import {
-  DEFAULT_ACCOUNT_ID,
-  listLineAccountIds,
-  normalizeAccountId,
-  resolveLineAccount,
-} from "./setup-runtime-api.js";
+import { hasLineCredentials } from "./account-helpers.js";
+import { resolveLineAccount } from "./accounts.js";
 
 type LineSetupInput = ChannelSetupInput & {
   channelAccessToken?: string;
@@ -49,8 +44,6 @@ export function isLineConfigured(cfg: OpenClawConfig, accountId: string): boolea
   return hasLineCredentials(resolveLineAccount({ cfg, accountId }));
 }
 
-export { parseLineAllowFromId };
-
 const accountCredentialKeys = ["channelAccessToken", "channelSecret", "tokenFile", "secretFile"];
 
 export const lineSetupAdapter: ChannelSetupAdapter = {
@@ -79,14 +72,9 @@ export const lineSetupAdapter: ChannelSetupAdapter = {
   }),
   applyAccountConfig: ({ cfg, accountId, input }) => {
     const typedInput = input as LineSetupInput;
-    // Shipped alias: `--token` writes channelAccessToken; the explicit switch wins.
     const accessToken = typedInput.channelAccessToken ?? typedInput.token;
     const normalizedAccountId = normalizeAccountId(accountId);
     const useEnv = normalizedAccountId === DEFAULT_ACCOUNT_ID && Boolean(typedInput.useEnv);
-    // A credential resolves from the inline value first and only then from its
-    // file, so writing one form has to retire the other. Leaving both behind
-    // makes a rotation onto a file a silent no-op: the stale inline value keeps
-    // winning and setup still reports success.
     const credentials = [
       {
         fileKey: "tokenFile",
@@ -133,8 +121,6 @@ export const lineSetupContract = defineChannelSetupContract({
       sensitive: true,
       cli: { flags: "--channel-access-token <token>", description: "LINE channel access token" },
     },
-    // Shipped alias: released CLIs configured LINE via the shared `--token`
-    // envelope switch; the adapter maps it onto channelAccessToken.
     token: {
       kind: "string",
       sensitive: true,
@@ -163,5 +149,3 @@ export const lineSetupContract = defineChannelSetupContract({
   },
   legacyAdapter: lineSetupAdapter,
 });
-
-export { listLineAccountIds };

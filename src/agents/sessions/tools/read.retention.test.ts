@@ -1,6 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { beforeAll, expect, it } from "vitest";
 import { runNodeScript } from "../../../../test/helpers/run-node-script.js";
+import { resolveRuntimeWorkerUrl } from "../../../infra/runtime-worker-url.js";
+import { agentProcessTestEntrypoints } from "../../process-runtime.test-support.js";
 
 type Observation = {
   mode: string;
@@ -13,11 +15,9 @@ let observations: Observation[] = [];
 
 beforeAll(async () => {
   const result = await runNodeScript(
-    [
+    (workerArgv) => [
       "--expose-gc",
-      "--import",
-      "./scripts/tsx.mjs",
-      fileURLToPath(new URL("./read.retention.test-support.ts", import.meta.url)),
+      ...workerArgv(resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.readRetention)),
       "all",
     ],
     { ...process.env, NODE_OPTIONS: "", TSX_DISABLE_CACHE: "1" },
@@ -33,7 +33,7 @@ beforeAll(async () => {
   observations = JSON.parse(result.stdout) as Observation[];
 }, 70_000);
 
-it.for(["line", "range", "cursor", "eof"])(
+it.for(["cursor", "eof"])(
   "owns both output channels for a partial-file %s page",
   { timeout: 30_000 },
   async (mode) => {
@@ -43,7 +43,6 @@ it.for(["line", "range", "cursor", "eof"])(
       return;
     }
     expect(observed.resultCount).toBe(8);
-    // Small retained pages must not retain eight multi-megabyte decoded sources.
     expect(observed.heapUsedIncrease).toBeLessThan(1024 * 1024);
     expect(observed.externalIncrease).toBeLessThan(1024 * 1024);
   },

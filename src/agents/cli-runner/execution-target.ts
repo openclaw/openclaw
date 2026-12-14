@@ -1,37 +1,62 @@
-import { createAbortError } from "../../infra/abort-signal.js";
 import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
 import { getPluginValueInstance } from "../../plugins/plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "../../plugins/plugin-instance.types.js";
-import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
-import type { CliExecutionTarget, PreparedCliRunContext, RunCliAgentParams } from "./types.js";
+import type { ReplyBackendHandle } from "../../sessions/session-controller.contracts.js";
+import { resolveReplyExpectation } from "../reply-completion.js";
+import type { CliExecutionTarget, RunCliAgentParams } from "./types.js";
 
-/** Capture both the admitted run and any narrower caller-owned execution authority. */
-export function createCliRunCurrentAssertion(
-  params: PreparedCliRunContext["params"],
-  signal = params.abortSignal,
-): () => void {
-  const assertCallerCurrent = params.assertCurrent;
-  const assertAdmitted = resolveAdmittedRunActiveAssertion(params.admittedRunContext, signal);
-  return () => {
-    assertCallerCurrent?.();
-    if (signal?.aborted) {
-      throw createAbortError("CLI run aborted");
-    }
-    if (!assertAdmitted) {
-      throw new Error("CLI run authority is no longer active");
-    }
-    assertAdmitted();
-  };
+export function unsupportedIsolatedCompletionError(
+  backendId: string,
+): Error & { code: "unsupported" } {
+  return Object.assign(
+    new Error(
+      `CLI backend "${backendId}" does not support isolated completion; OpenClaw did not start the run.`,
+    ),
+    { name: "IsolatedCompletionUnsupportedError", code: "unsupported" as const },
+  );
 }
 
-/** Preparation and execution must agree on the owner of private prompt context. */
+export function attachCliReplyBackend(
+  params: RunCliAgentParams,
+  cancel: () => void,
+  capabilities?: Pick<
+    ReplyBackendHandle,
+    | "messageInjectionV2"
+    | "supportsTranscriptCommitWait"
+    | "turnStatus"
+    | "supportsQueueMessageImages"
+  >,
+) {
+  if (!params.replyOperation) {
+    return undefined;
+  }
+  const handle: ReplyBackendHandle = {
+    kind: "cli" as const,
+    runId: params.runId,
+    toolAuthorityFingerprint: params.toolAuthorityFingerprint,
+    terminalReplyExpectation: resolveReplyExpectation(params),
+    supportsUserReplyPromotion: true,
+    sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+    taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
+    cancel,
+    ...capabilities,
+    get turnStatus() {
+      return capabilities?.turnStatus;
+    },
+    get supportsQueueMessageImages() {
+      return capabilities?.supportsQueueMessageImages;
+    },
+  };
+  params.replyOperation.attachBackend(handle);
+  return () => params.replyOperation?.detachBackend(handle);
+}
+
 export function resolveCliExecutionTarget(context: {
   params: Pick<RunCliAgentParams, "sessionEntry" | "controlOperation">;
   backendId: string;
   execute?: CliBackendExecute;
 }): CliExecutionTarget {
   const entry = context.params.sessionEntry;
-  // Claude placement owns its CLI, auth, transcript, and exec tools together.
   if (context.backendId === "claude-cli" && entry?.execHost === "node") {
     const nodeId = entry.execNode?.trim();
     if (!nodeId) {
@@ -47,13 +72,6 @@ export function resolveCliExecutionTarget(context: {
     : { kind: "process" };
 }
 
-/**
- * A plugin hot reload retires the previous backend instance after a bounded call
- * drain and then rejects its calls, which discarded turns that finished later.
- * A retained consumer keeps every plugin call of one prepared turn (execution
- * stream, lifecycle parser, text transforms, cleanup) admitted on that instance
- * until the turn's cleanup releases it; the owner's physical cleanup waits for it.
- */
 export function retainCliPluginExecutionConsumer(
   execute: CliBackendExecute | undefined,
 ): PluginInstanceConsumer | undefined {
@@ -64,7 +82,6 @@ export function retainCliPluginExecutionConsumer(
   try {
     return owner.retainConsumer();
   } catch {
-    // The owner is already retiring; the ordinary call path reports that itself.
     return undefined;
   }
 }

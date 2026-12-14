@@ -1,6 +1,7 @@
 import { hash } from "node:crypto";
 import { type WebClientOptions, WebClient } from "@slack/web-api";
-import type { SlackLookupClientOptions, SlackProxyDispatcher } from "./client-options.js";
+import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import type { SlackProxyDispatcher } from "./client-options.js";
 import {
   resolveSlackLookupClientOptions,
   resolveSlackReadClientOptions,
@@ -9,6 +10,7 @@ import {
   SLACK_DEFAULT_RETRY_OPTIONS,
   SLACK_WRITE_RETRY_OPTIONS,
 } from "./client-options.js";
+import { readLruMapEntry } from "./monitor/lru-map-cache.js";
 
 const SLACK_WRITE_CLIENT_CACHE_MAX = 32;
 const SLACK_STARTUP_AUTH_TIMEOUT_MS = 10_000;
@@ -29,18 +31,20 @@ export {
   SLACK_WRITE_RETRY_OPTIONS,
 } from "./client-options.js";
 
-export function createSlackWebClient(
-  token: string,
-  options: WebClientOptions = {},
-  assertDirectAdapterHandoff?: () => void,
+function createSlackClientFactory<Options extends WebClientOptions>(
+  resolveOptions: (
+    options?: Options,
+    dispatcher?: SlackProxyDispatcher,
+    assertDirectAdapterHandoff?: () => void,
+  ) => WebClientOptions,
 ) {
-  // Shared or mixed-operation clients stay timeout-free unless the caller opts in.
-  // Slack can commit a mutation before a late response, so a default deadline is unsafe here.
-  return new WebClient(
-    token,
-    resolveSlackWebClientOptions(options, undefined, assertDirectAdapterHandoff),
-  );
+  return (token: string, options?: Options, assertDirectAdapterHandoff?: () => void) =>
+    new WebClient(token, resolveOptions(options, undefined, assertDirectAdapterHandoff));
 }
+
+export const createSlackWebClient = createSlackClientFactory(resolveSlackWebClientOptions);
+export const createSlackLookupClient = createSlackClientFactory(resolveSlackLookupClientOptions);
+export const createSlackWriteClient = createSlackClientFactory(resolveSlackWriteClientOptions);
 
 export function createSlackReadClient(
   token: string,
@@ -55,19 +59,17 @@ export function createSlackReadClient(
 }
 
 function createSlackStartupAuthFetch(baseFetch: SlackFetch): SlackFetch {
-  const deadline = Date.now() + SLACK_STARTUP_AUTH_RETRY_BUDGET_MS;
+  const deadline = performance.now() + SLACK_STARTUP_AUTH_RETRY_BUDGET_MS;
   return async (input, init) => {
     const response = await baseFetch(input, init);
     if (response.status !== 429) {
       return response;
     }
     const retryAfter = Number.parseInt(response.headers.get("retry-after") ?? "", 10);
-    const remainingMs = Math.max(0, deadline - Date.now());
+    const remainingMs = Math.max(0, deadline - performance.now());
     if (!Number.isFinite(retryAfter) || retryAfter * 1000 <= remainingMs) {
       return response;
     }
-    // Slack sleeps through Retry-After outside its per-attempt timeout. Wait only
-    // within the startup budget, then let the retry policy terminate the call.
     await new Promise<void>((resolve) => {
       setTimeout(resolve, remainingMs);
     });
@@ -92,28 +94,6 @@ export function createSlackStartupAuthClient(token: string, options: WebClientOp
   });
 }
 
-export function createSlackLookupClient(
-  token: string,
-  options: SlackLookupClientOptions = {},
-  assertDirectAdapterHandoff?: () => void,
-) {
-  return new WebClient(
-    token,
-    resolveSlackLookupClientOptions(options, undefined, assertDirectAdapterHandoff),
-  );
-}
-
-export function createSlackWriteClient(
-  token: string,
-  options: WebClientOptions = {},
-  assertDirectAdapterHandoff?: () => void,
-) {
-  return new WebClient(
-    token,
-    resolveSlackWriteClientOptions(options, undefined, assertDirectAdapterHandoff),
-  );
-}
-
 export function createSlackTokenCacheKey(token: string): string {
   return `sha256:${hash("sha256", token, "base64url")}`;
 }
@@ -131,20 +111,13 @@ export function getSlackWriteClient(
 ): WebClient {
   const resolvedOptions = resolveSlackWriteClientOptions(options);
   const tokenKey = slackWriteClientCacheKey(token, resolvedOptions);
-  const cached = slackWriteClientCache.get(tokenKey);
+  const cached = readLruMapEntry(slackWriteClientCache, tokenKey);
   if (cached) {
-    slackWriteClientCache.delete(tokenKey);
-    slackWriteClientCache.set(tokenKey, cached);
     return cached;
   }
   const client = new WebClient(token, resolvedOptions);
-  if (slackWriteClientCache.size >= SLACK_WRITE_CLIENT_CACHE_MAX) {
-    const oldestTokenKey = slackWriteClientCache.keys().next().value;
-    if (oldestTokenKey) {
-      slackWriteClientCache.delete(oldestTokenKey);
-    }
-  }
   slackWriteClientCache.set(tokenKey, client);
+  pruneMapToMaxSize(slackWriteClientCache, SLACK_WRITE_CLIENT_CACHE_MAX);
   return client;
 }
 
@@ -160,17 +133,16 @@ export function getSlackListenerWriteClient(params: {
   }
   const cached = slackListenerWriteClientCache.get(params.listenerClient);
   if (cached) {
-    // Bolt pools listener clients by authorized team. Reusing one for a
-    // different team is invalid scope, not another write-client key.
-    return cached.teamId === teamId ? cached.client : undefined;
+    if (cached.teamId !== teamId) {
+      return undefined;
+    }
+    return cached.client;
   }
   const headers = Object.fromEntries(
     Object.entries(params.clientOptions?.headers ?? {}).filter(
       ([name]) => name.toLowerCase() !== "authorization",
     ),
   );
-  // Stream writes and upload completion are one-shot. Preserve transport and team
-  // scope, but never inherit its retry policy or request deadline.
   const client = new WebClient(
     token,
     resolveSlackWriteClientOptions({

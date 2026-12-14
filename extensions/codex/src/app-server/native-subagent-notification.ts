@@ -1,54 +1,48 @@
-/**
- * Extracts native Codex subagent completion notifications from trusted
- * contextual and inter-agent messages emitted by the app-server.
- */
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexServerNotification, JsonObject, JsonValue } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
 
+export const NATIVE_SUBAGENT_NOTIFICATION_METHODS = new Set([
+  "thread/started",
+  "thread/closed",
+  "thread/status/changed",
+  "turn/started",
+  "turn/completed",
+  "item/agentMessage/delta",
+  "item/reasoning/summaryTextDelta",
+  "item/started",
+  "item/completed",
+  "rawResponseItem/completed",
+]);
 const CODEX_SUBAGENT_NOTIFICATION_START = "<subagent_notification>";
 const CODEX_SUBAGENT_NOTIFICATION_END = "</subagent_notification>";
 
-/** Terminal status values OpenClaw accepts for Codex native subagent completion. */
-type CodexNativeSubagentCompletionStatus = "succeeded" | "failed" | "cancelled";
-
 type CodexNativeSubagentCompletionDetails = {
-  status: CodexNativeSubagentCompletionStatus;
+  status: "succeeded" | "failed" | "cancelled";
   statusLabel: string;
   result: string;
 };
 
-/** Completion associated with a resolved child thread id. */
 export type CodexNativeSubagentCompletion = CodexNativeSubagentCompletionDetails & {
   childThreadId: string;
 };
 
-/** Completion parsed from a notification payload before agent-path matching resolves the thread. */
 type CodexNativeSubagentNotificationCompletion = CodexNativeSubagentCompletionDetails & {
   agentPath: string;
 };
 
-/** Extracts trusted subagent completion payloads from a Codex server notification. */
-function extractCodexNativeSubagentCompletions(
-  notification: CodexServerNotification,
-): CodexNativeSubagentNotificationCompletion[] {
-  const params = isJsonObject(notification.params) ? notification.params : undefined;
-  if (!params) {
-    return [];
-  }
-  const item = isJsonObject(params.item) ? params.item : undefined;
-  if (!item) {
-    return [];
-  }
-  if (notification.method === "rawResponseItem/completed" && item.role === "user") {
-    return readTrustedContextualCompletions(item);
-  }
-  return [];
-}
+export type CodexNativeSubagentNotification = {
+  threadId?: string;
+  completions: CodexNativeSubagentNotificationCompletion[];
+  receipts: Array<{ id: string; agentPath: string; result?: string }>;
+};
 
-function readTrustedContextualCompletions(
+function extractCodexNativeSubagentCompletions(
   item: JsonObject,
 ): CodexNativeSubagentNotificationCompletion[] {
+  if (item.role !== "user") {
+    return [];
+  }
   const content = item.content;
   const metadata = item.internal_chat_message_metadata_passthrough;
   const kinds = isJsonObject(metadata) ? metadata.content_item_kinds : undefined;
@@ -60,8 +54,6 @@ function readTrustedContextualCompletions(
   ) {
     return [];
   }
-  // Codex classifies each contextual fragment separately. Adjacent user text
-  // cannot borrow the native fragment's classification or forge its receipt.
   return content.flatMap((entry, index) => {
     if (
       kinds[index] !== "multi_agent.subagent_notification" ||
@@ -77,24 +69,42 @@ function readTrustedContextualCompletions(
     ) {
       return [];
     }
-    const completion = parseCodexNativeSubagentNotificationBody(
-      text.slice(CODEX_SUBAGENT_NOTIFICATION_START.length, -CODEX_SUBAGENT_NOTIFICATION_END.length),
-    );
-    return completion ? [completion] : [];
+    let payload: JsonValue;
+    try {
+      payload = JSON.parse(
+        text
+          .slice(CODEX_SUBAGENT_NOTIFICATION_START.length, -CODEX_SUBAGENT_NOTIFICATION_END.length)
+          .trim(),
+      );
+    } catch {
+      return [];
+    }
+    if (!isJsonObject(payload)) {
+      return [];
+    }
+    const agentPath = readString(payload, "agent_path")?.trim();
+    const completion = readCompletionStatus(payload.status);
+    return agentPath && completion ? [{ agentPath, ...completion }] : [];
   });
 }
 
-export const codexNativeSubagentNotifications = {
-  fromNotification: extractCodexNativeSubagentCompletions,
-  deliveredAgentPaths: readDeliveredNativeCompletionPaths,
-};
-
-/** Reads native delivery receipts, leaving status and result ownership with the child lifecycle. */
-function readDeliveredNativeCompletionPaths(notification: CodexServerNotification): string[] {
+export function readCodexNativeSubagentNotification(
+  notification: CodexServerNotification,
+): CodexNativeSubagentNotification {
   const params = isJsonObject(notification.params) ? notification.params : undefined;
   const item = isJsonObject(params?.item) ? params.item : undefined;
-  // V1 wait returns these exact terminal states to the foreground parent.
-  // The wait tool finishing alone says nothing about a still-running child.
+  const completions =
+    item && notification.method === "rawResponseItem/completed"
+      ? extractCodexNativeSubagentCompletions(item)
+      : [];
+  const receipts: CodexNativeSubagentNotification["receipts"] = [];
+  const addReceipt = (agentPath: string, result?: string) => {
+    receipts.push({
+      id: `${notification.method}:${readString(item, "id") ?? JSON.stringify(item)}:${agentPath}`,
+      agentPath,
+      result,
+    });
+  };
   if (
     notification.method === "item/completed" &&
     item?.type === "collabAgentToolCall" &&
@@ -105,57 +115,40 @@ function readDeliveredNativeCompletionPaths(notification: CodexServerNotificatio
     isJsonObject(item.agentsStates)
   ) {
     const receivers = new Set(item.receiverThreadIds);
-    return Object.entries(item.agentsStates).flatMap(([threadId, state]) =>
-      receivers.has(threadId) &&
-      isJsonObject(state) &&
-      ["completed", "errored", "shutdown", "notFound"].includes(readString(state, "status") ?? "")
-        ? [threadId]
-        : [],
-    );
+    for (const [threadId, state] of Object.entries(item.agentsStates)) {
+      if (
+        receivers.has(threadId) &&
+        isJsonObject(state) &&
+        ["completed", "errored", "shutdown", "notFound"].includes(readString(state, "status") ?? "")
+      ) {
+        addReceipt(threadId, readString(state, "message"));
+      }
+    }
+  } else if (
+    notification.method === "rawResponseItem/completed" &&
+    item?.type === "agent_message"
+  ) {
+    const author = readString(item, "author");
+    const recipient = readString(item, "recipient");
+    const content = item.content;
+    if (author && recipient && Array.isArray(content) && content.length === 1) {
+      const part = content[0];
+      const text =
+        isJsonObject(part) && part.type === "input_text" ? readString(part, "text") : undefined;
+      if (
+        text?.startsWith(
+          `Message Type: FINAL_ANSWER\nTask name: ${recipient}\nSender: ${author}\nPayload:\n`,
+        )
+      ) {
+        addReceipt(author, text.split("\nPayload:\n").slice(1).join("\nPayload:\n"));
+      }
+    }
+  } else {
+    for (const completion of completions) {
+      addReceipt(completion.agentPath, completion.result);
+    }
   }
-  if (notification.method !== "rawResponseItem/completed") {
-    return [];
-  }
-  if (!item || readString(item, "type") !== "agent_message") {
-    return extractCodexNativeSubagentCompletions(notification).map(
-      (completion) => completion.agentPath,
-    );
-  }
-  const author = readString(item, "author");
-  const recipient = readString(item, "recipient");
-  const content = item.content;
-  if (!author || !recipient || !Array.isArray(content) || content.length !== 1) {
-    return [];
-  }
-  const part = content[0];
-  if (!isJsonObject(part) || readString(part, "type") !== "input_text") {
-    return [];
-  }
-  const text = readString(part, "text");
-  // Codex's native completion envelope identifies both endpoints outside the
-  // payload. Ordinary messages and quoted completion text are not receipts.
-  return text?.startsWith(
-    `Message Type: FINAL_ANSWER\nTask name: ${recipient}\nSender: ${author}\nPayload:\n`,
-  )
-    ? [author]
-    : [];
-}
-
-function parseCodexNativeSubagentNotificationBody(
-  body: string,
-): CodexNativeSubagentNotificationCompletion | undefined {
-  let payload: JsonValue;
-  try {
-    payload = JSON.parse(body.trim());
-  } catch {
-    return undefined;
-  }
-  if (!isJsonObject(payload)) {
-    return undefined;
-  }
-  const agentPath = readString(payload, "agent_path")?.trim();
-  const completion = readCompletionStatus(payload.status);
-  return agentPath && completion ? { agentPath, ...completion } : undefined;
+  return { threadId: readString(params, "threadId")?.trim(), completions, receipts };
 }
 
 function readCompletionStatus(
@@ -184,4 +177,11 @@ function readCompletionStatus(
   return error === undefined
     ? undefined
     : { status: "failed", statusLabel: "errored", result: error.trim() || "(no output)" };
+}
+
+export function isNoFinalCompletion(completion: CodexNativeSubagentCompletion): boolean {
+  return (
+    completion.status === "succeeded" &&
+    completion.statusLabel === "completed_without_final_message"
+  );
 }

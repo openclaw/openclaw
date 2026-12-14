@@ -1,7 +1,6 @@
-import {
-  parseStrictNonNegativeInteger,
-  parseStrictPositiveInteger,
-} from "openclaw/plugin-sdk/number-runtime";
+import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
+import { collectErrorGraphCandidates, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 
 export type TelegramTarget = {
   chatId: string;
@@ -12,93 +11,88 @@ export type TelegramTarget = {
 
 const TELEGRAM_NUMERIC_CHAT_ID_REGEX = /^-?\d+$/;
 const TELEGRAM_USERNAME_REGEX = /^[A-Za-z0-9_]{5,}$/i;
+const TELEGRAM_TOPIC_SUFFIX_REGEX = /^(.+?):(?:(direct-topic|topic):)?(\d+)$/;
+
+export const TELEGRAM_INVALID_TOPIC_ID_MESSAGE =
+  "Telegram topic ID must be a positive safe integer.";
+
+const TELEGRAM_INTERNAL_PREFIXES_RE = /^(?:telegram|tg):(?:\s*(?:telegram|tg|group):)*/i;
 
 export function stripTelegramInternalPrefixes(to: string): string {
-  let trimmed = to.trim();
-  let strippedTelegramPrefix = false;
-  while (true) {
-    const next = (() => {
-      if (/^(telegram|tg):/i.test(trimmed)) {
-        strippedTelegramPrefix = true;
-        return trimmed.replace(/^(telegram|tg):/i, "").trim();
-      }
-      // Legacy internal form: `telegram:group:<id>` (still emitted by session keys).
-      if (strippedTelegramPrefix && /^group:/i.test(trimmed)) {
-        return trimmed.replace(/^group:/i, "").trim();
-      }
-      return trimmed;
-    })();
-    if (next === trimmed) {
-      return trimmed;
-    }
-    trimmed = next;
-  }
+  return to.trim().replace(TELEGRAM_INTERNAL_PREFIXES_RE, "").trim();
 }
 
 export function normalizeTelegramChatId(raw: string): string | undefined {
   const stripped = stripTelegramInternalPrefixes(raw);
-  if (!stripped) {
-    return undefined;
-  }
-  if (TELEGRAM_NUMERIC_CHAT_ID_REGEX.test(stripped)) {
-    return stripped;
-  }
-  return undefined;
+  return TELEGRAM_NUMERIC_CHAT_ID_REGEX.test(stripped) ? stripped : undefined;
 }
 
 export function isNumericTelegramChatId(raw: string): boolean {
   return TELEGRAM_NUMERIC_CHAT_ID_REGEX.test(raw.trim());
 }
 
+export function resolveTelegramDirectTarget(params: {
+  senderId: string;
+}): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
+  const chatId = normalizeTelegramChatId(params.senderId);
+  if (chatId) {
+    return chatId.startsWith("-") ? undefined : { kind: "direct", to: chatId };
+  }
+  const handle = normalizeTelegramLookupTarget(params.senderId);
+  return handle
+    ? {
+        kind: "unreachable",
+        reason: `Telegram bots cannot open a DM with ${handle} by username; use the numeric user id.`,
+      }
+    : undefined;
+}
+
+function describeTelegramDirectSendFailure(params: { error: unknown }): string | undefined {
+  const message = collectErrorGraphCandidates(params.error, (current) => [
+    current.cause,
+    current.error,
+  ])
+    .map((candidate) => formatErrorMessage(candidate))
+    .join("\n");
+  if (/bot was blocked by the user/i.test(message)) {
+    return "You blocked this Telegram bot. Unblock it in Telegram to get notifications here.";
+  }
+  if (/user is deactivated/i.test(message)) {
+    return "This Telegram account is deactivated.";
+  }
+  if (/bot can't initiate conversation with a user|chat not found/i.test(message)) {
+    return "Telegram won't let this bot message you until you open it in Telegram and press Start.";
+  }
+  return undefined;
+}
+
+export const telegramDirectMessaging = {
+  resolveDirectTarget: resolveTelegramDirectTarget,
+  describeDirectSendFailure: describeTelegramDirectSendFailure,
+};
+
 export function normalizeTelegramOutboundTarget(raw: string): string {
   const trimmed = raw.trim();
   const legacyGroupMatch = /^group:(-?\d+(?::(?:direct-topic|topic):\d+|:\d+)?)$/i.exec(trimmed);
-  if (legacyGroupMatch?.[1]) {
-    return legacyGroupMatch[1];
-  }
-  return raw;
+  return legacyGroupMatch?.[1] ?? raw;
 }
 
 export function normalizeTelegramLookupTarget(raw: string): string | undefined {
   const stripped = stripTelegramInternalPrefixes(raw);
-  if (!stripped) {
-    return undefined;
-  }
-  if (isNumericTelegramChatId(stripped)) {
+  if (TELEGRAM_NUMERIC_CHAT_ID_REGEX.test(stripped)) {
     return stripped;
   }
   const tmeMatch = /^(?:https?:\/\/)?t\.me\/([A-Za-z0-9_]+)$/i.exec(stripped);
   if (tmeMatch?.[1]) {
     return `@${tmeMatch[1]}`;
   }
-  if (stripped.startsWith("@")) {
-    const handle = stripped.slice(1);
-    if (!handle || !TELEGRAM_USERNAME_REGEX.test(handle)) {
-      return undefined;
-    }
-    return `@${handle}`;
-  }
-  if (TELEGRAM_USERNAME_REGEX.test(stripped)) {
-    return `@${stripped}`;
-  }
-  return undefined;
+  const handle = stripped.startsWith("@") ? stripped.slice(1) : stripped;
+  return TELEGRAM_USERNAME_REGEX.test(handle) ? `@${handle}` : undefined;
 }
 
-/**
- * Parse a Telegram delivery target into chatId and optional topic/thread ID.
- *
- * Supported formats:
- * - `chatId` (plain chat ID, t.me link, @username, or internal prefixes like `telegram:...`)
- * - `chatId:topicId` (numeric topic/thread ID)
- * - `chatId:topic:topicId` (explicit topic marker; preferred)
- * - `chatId:direct-topic:topicId` (channel Direct Messages topic)
- */
 function resolveTelegramChatType(chatId: string): "direct" | "group" | "unknown" {
   const trimmed = chatId.trim();
-  if (!trimmed) {
-    return "unknown";
-  }
-  if (isNumericTelegramChatId(trimmed)) {
+  if (TELEGRAM_NUMERIC_CHAT_ID_REGEX.test(trimmed)) {
     return trimmed.startsWith("-") ? "group" : "direct";
   }
   return "unknown";
@@ -106,14 +100,12 @@ function resolveTelegramChatType(chatId: string): "direct" | "group" | "unknown"
 
 export function parseTelegramTarget(to: string): TelegramTarget {
   const normalized = stripTelegramInternalPrefixes(to);
-  const match = /^(.+?):(?:(direct-topic|topic):)?(\d+)$/.exec(normalized);
+  const match = TELEGRAM_TOPIC_SUFFIX_REGEX.exec(normalized);
   const chatId = match?.[1];
   const topicIdText = match?.[3];
   if (chatId && topicIdText) {
     const directTopic = match[2] === "direct-topic";
-    const topicId = directTopic
-      ? parseStrictPositiveInteger(topicIdText)
-      : parseStrictNonNegativeInteger(topicIdText);
+    const topicId = parseStrictPositiveInteger(topicIdText);
     if (topicId !== undefined) {
       return directTopic
         ? { chatId, directMessagesTopicId: topicId, chatType: resolveTelegramChatType(chatId) }
@@ -126,6 +118,27 @@ export function parseTelegramTarget(to: string): TelegramTarget {
   };
 }
 
+export function hasRejectedTelegramTopic(raw: string): boolean {
+  const normalized = stripTelegramInternalPrefixes(raw);
+  const base = TELEGRAM_TOPIC_SUFFIX_REGEX.exec(normalized)?.[1];
+  return (
+    base !== undefined &&
+    normalizeTelegramLookupTarget(base) !== undefined &&
+    parseTelegramTarget(normalized).chatId === normalized
+  );
+}
+
 export function resolveTelegramTargetChatType(target: string): "direct" | "group" | "unknown" {
   return parseTelegramTarget(target).chatType;
+}
+
+export function replaceTelegramTargetChatId(raw: string, chatId: string): string {
+  const target = parseTelegramTarget(raw);
+  return target.directMessagesTopicId != null
+    ? `${chatId}:direct-topic:${target.directMessagesTopicId}`
+    : target.messageThreadId == null
+      ? chatId
+      : raw.includes(":topic:")
+        ? `${chatId}:topic:${target.messageThreadId}`
+        : `${chatId}:${target.messageThreadId}`;
 }

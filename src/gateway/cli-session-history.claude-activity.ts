@@ -1,11 +1,12 @@
+import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { parseCliReseedPrompt } from "../agents/cli-runner/reseed-envelope.js";
 import { INTER_SESSION_PROMPT_PREFIX_BASE } from "../sessions/input-provenance.js";
 import {
+  decodeClaudeCliProjectEntry,
   parseClaudeCliHistoryEntry,
   resolveClaudeCliPromptTextCandidates,
-  resolveClaudeCliTimestampMs,
-  type ClaudeCliProjectEntry,
 } from "./cli-session-history.claude.js";
+import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.types.js";
 
 export type ClaudeCliHistoryLineClassification = {
   humanTurn: boolean;
@@ -44,10 +45,10 @@ function classifyClaudeCliHistoryEntry(params: {
     new Map(),
     { reseedMode: "preserve" },
   );
-  if (parsed?.role !== "user") {
+  if (parsed?.role !== "user" || parsed.display === false) {
     return { humanTurn: false };
   }
-  const occurredAt = resolveClaudeCliTimestampMs(entry.timestamp);
+  const occurredAt = parseDateStringTimestampMs(entry.timestamp);
   return {
     humanTurn: true,
     userText: candidates[0]?.text,
@@ -55,7 +56,6 @@ function classifyClaudeCliHistoryEntry(params: {
   };
 }
 
-/** Classifies one native JSONL row through the same filters used by history import. */
 export function classifyClaudeCliHistoryLine(params: {
   line: string;
   cliSessionId: string;
@@ -63,14 +63,13 @@ export function classifyClaudeCliHistoryLine(params: {
 }): ClaudeCliHistoryLineClassification {
   let entry: ClaudeCliProjectEntry;
   try {
-    entry = JSON.parse(params.line) as ClaudeCliProjectEntry;
+    entry = decodeClaudeCliProjectEntry(params.line);
   } catch {
     return { humanTurn: false };
   }
   return classifyClaudeCliHistoryEntry({ ...params, entry });
 }
 
-/** Applies native history filters to an already-decoded catalog user message. */
 export function classifyClaudeCliHistoryMessage(params: {
   content: unknown;
   timestamp?: unknown;

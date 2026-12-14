@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace.js";
@@ -6,6 +7,7 @@ import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace
 type Awaitable<T> = T | Promise<T>;
 
 export type GatewayPostReadySidecarHandle = {
+  name?: string;
   stop: () => Awaitable<void>;
   preparePluginReload?: (params: {
     previousRegistry: PluginRegistry;
@@ -25,7 +27,6 @@ export function schedulePostReadySidecarTask(params: {
   shouldRun?: () => boolean;
 }): GatewayPostReadySidecarHandle {
   const abortController = new AbortController();
-  // Closing retires producers before received work permits sidecar teardown.
   const isStopped = () => abortController.signal.aborted || params.shouldRun?.() === false;
   const handle = setImmediate(() => {
     void (async () => {
@@ -33,7 +34,6 @@ export function schedulePostReadySidecarTask(params: {
       if (isStopped()) {
         return;
       }
-      // Suspension can defer admission, so eligibility must be checked again inside it.
       await runWithGatewayIndependentRootWorkAdmission(async () => {
         if (isStopped()) {
           return;
@@ -45,12 +45,10 @@ export function schedulePostReadySidecarTask(params: {
     })().catch((err: unknown) => {
       params.log.warn(`${params.name} failed after gateway ready: ${String(err)}`);
     });
-  });
-  handle.unref?.();
+  }).unref();
   return {
+    name: params.name,
     stop: async () => {
-      // Sidecars get both a synchronous stopped predicate and an AbortSignal so
-      // lazy imports and long-running watchers can cooperate with shutdown.
       abortController.abort();
       clearImmediate(handle);
       await params.stop?.();
@@ -59,40 +57,38 @@ export function schedulePostReadySidecarTask(params: {
 }
 
 export function scheduleGatewayGenerationTimer(params: {
+  scheduler: GatewayScheduler;
   delayMs: number;
   origin: string;
   run: (isStopped: () => boolean) => Awaitable<void>;
   onError: (err: unknown) => void;
   shouldRun?: () => boolean;
 }): GatewayPostReadySidecarHandle {
-  let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const isStopped = () => stopped || params.shouldRun?.() === false;
-  timer = setTimeout(() => {
-    timer = undefined;
-    if (isStopped()) {
-      return;
-    }
-    void runWithGatewayIndependentRootWorkAdmission(async () => {
+  const scope = params.scheduler.scope();
+  const { signal } = scope;
+  const isStopped = () => signal.aborted || params.shouldRun?.() === false;
+  scope.schedule({
+    id: params.origin,
+    delayMs: params.delayMs,
+    run: () => {
       if (isStopped()) {
-        return;
+        return undefined;
       }
-      await params.run(isStopped);
-    }, params.origin).catch((err: unknown) => {
-      // Closing must not hide errors from callbacks already admitted before it.
-      if (!stopped) {
-        params.onError(err);
-      }
-    });
-  }, params.delayMs);
-  timer.unref?.();
-  return {
-    stop: () => {
-      stopped = true;
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
+      return runWithGatewayIndependentRootWorkAdmission(
+        async () => {
+          if (isStopped()) {
+            return;
+          }
+          await params.run(isStopped);
+        },
+        params.origin,
+        signal,
+      ).catch((err: unknown) => {
+        if (!signal.aborted) {
+          params.onError(err);
+        }
+      });
     },
-  };
+  });
+  return { name: params.origin, stop: scope.stop };
 }

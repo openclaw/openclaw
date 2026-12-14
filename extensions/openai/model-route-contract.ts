@@ -1,7 +1,18 @@
-// OpenAI model route membership shared by catalog and policy surfaces.
+import manifest from "./openclaw.plugin.json" with { type: "json" };
+
+export const OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS = 272_000;
+export const OPENAI_CODEX_GPT_61_SOL_CONTEXT_TOKENS = 500_000;
 
 export const OPENAI_CHAT_LATEST_MODEL_ID = "chat-latest";
+export const OPENAI_DAYBREAK_MODEL_IDS = [
+  "gpt-daybreak-blue-latest",
+  "gpt-daybreak-red-latest",
+] as const;
 export const OPENAI_GPT_6_ASTRA_MODEL_ID = "gpt-6-astra";
+export const OPENAI_GPT_61_SOL_MODEL_ID = "gpt-6.1-sol";
+export const OPENAI_GPT_6_MODEL_IDS = manifest.modelCatalog.providers.openai.models
+  .map(({ id }) => id)
+  .filter((id) => /^gpt-6(?:\.\d+)?-/.test(id));
 export const OPENAI_GPT_56_MODEL_ID = "gpt-5.6";
 export const OPENAI_GPT_56_SOL_MODEL_ID = "gpt-5.6-sol";
 export const OPENAI_GPT_56_TERRA_MODEL_ID = "gpt-5.6-terra";
@@ -40,9 +51,8 @@ const OPENAI_CODEX_REASONING_EFFORTS_BY_MODEL = new Map<
   [OPENAI_GPT_56_LUNA_MODEL_ID, OPENAI_CODEX_REASONING_EFFORT_ORDER.slice(0, -1)],
 ]);
 
-/** Models with known first-party Platform and ChatGPT transports. */
-const OPENAI_DUAL_ROUTE_MODEL_IDS = [
-  OPENAI_GPT_6_ASTRA_MODEL_ID,
+export const OPENAI_DUAL_ROUTE_MODEL_IDS = [
+  ...OPENAI_GPT_6_MODEL_IDS,
   ...OPENAI_GPT_56_VARIANT_MODEL_IDS,
   OPENAI_GPT_55_MODEL_ID,
   OPENAI_GPT_55_PRO_MODEL_ID,
@@ -51,7 +61,6 @@ const OPENAI_DUAL_ROUTE_MODEL_IDS = [
   OPENAI_GPT_54_MINI_MODEL_ID,
 ] as const;
 
-/** Direct aliases excluded from the ChatGPT catalog. */
 const OPENAI_PLATFORM_ONLY_ROUTE_MODEL_IDS = [
   OPENAI_CHAT_LATEST_MODEL_ID,
   OPENAI_GPT_56_MODEL_ID,
@@ -59,7 +68,6 @@ const OPENAI_PLATFORM_ONLY_ROUTE_MODEL_IDS = [
 
 const OPENAI_SUBSCRIPTION_ONLY_ROUTE_MODEL_IDS = [OPENAI_GPT_53_CODEX_SPARK_MODEL_ID] as const;
 
-/** Modern model refs recognized by the unified OpenAI provider surface. */
 export const OPENAI_PROVIDER_MODERN_MODEL_IDS = [
   ...OPENAI_PLATFORM_ONLY_ROUTE_MODEL_IDS,
   ...OPENAI_DUAL_ROUTE_MODEL_IDS,
@@ -80,8 +88,6 @@ const openAISubscriptionOnlyRouteModelIds = new Set<string>(
 
 export function normalizeOpenAIModelRouteId(value: string | undefined): string {
   const modelId = value?.trim() ?? "";
-  // OpenAI-compatible model ids are case-sensitive. Collapse only the shipped
-  // legacy alias; configured custom ids must retain their authored identity.
   const normalized = modelId.toLowerCase();
   return normalized === OPENAI_GPT_54_LEGACY_MODEL_ID ||
     normalized === `openai/${OPENAI_GPT_54_LEGACY_MODEL_ID}`
@@ -90,15 +96,9 @@ export function normalizeOpenAIModelRouteId(value: string | undefined): string {
 }
 
 function normalizeOpenAIRouteMembershipId(value: string | undefined): string {
-  // Static first-party membership is case-insensitive without changing catalog keys.
   return normalizeOpenAIModelRouteId(value).toLowerCase();
 }
 
-/**
- * Merge live Codex observations with first-party model capabilities.
- * An explicit empty list remains authoritative; partial non-empty observations
- * cannot erase capabilities known by every other OpenAI model surface.
- */
 export function resolveOpenAICodexReasoningEfforts(
   modelId: string | undefined,
   observed: readonly string[] | undefined,
@@ -112,18 +112,12 @@ export function resolveOpenAICodexReasoningEfforts(
   if (observed === undefined || observed.length === 0) {
     return observed ? [] : [...known];
   }
-  const normalizedObserved = observed.map((effort) => effort.trim().toLowerCase()).filter(Boolean);
-  const supported = new Set([...known, ...normalizedObserved]);
-  const knownSet = new Set(known);
-  for (const effort of OPENAI_CODEX_REASONING_EFFORT_ORDER) {
-    if (!knownSet.has(effort)) {
-      supported.delete(effort);
-    }
-  }
-  return [
-    ...OPENAI_CODEX_REASONING_EFFORT_ORDER.filter((effort) => supported.delete(effort)),
-    ...supported,
-  ];
+  const extraEfforts = observed
+    .map((effort) => effort.trim().toLowerCase())
+    .filter(
+      (effort) => effort && !OPENAI_CODEX_REASONING_EFFORT_ORDER.some((level) => level === effort),
+    );
+  return [...known, ...new Set(extraEfforts)];
 }
 
 export function isOpenAIDualRouteModelId(value: string | undefined): boolean {
@@ -136,4 +130,12 @@ export function isOpenAIPlatformOnlyRouteModelId(value: string | undefined): boo
 
 export function isOpenAISubscriptionOnlyRouteModelId(value: string | undefined): boolean {
   return openAISubscriptionOnlyRouteModelIds.has(normalizeOpenAIRouteMembershipId(value));
+}
+
+export function buildOpenAIUnknownModelHint(modelId: string): string | undefined {
+  const normalized = modelId.trim().toLowerCase();
+  if (normalized !== OPENAI_GPT_53_CODEX_SPARK_MODEL_ID) {
+    return undefined;
+  }
+  return "gpt-5.3-codex-spark is available only through ChatGPT/Codex OAuth. Sign in to OpenAI with ChatGPT in OpenClaw and use openai/gpt-5.3-codex-spark with that sign-in; OpenAI API-key auth cannot use this model.";
 }

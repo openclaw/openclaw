@@ -1,8 +1,12 @@
-import { randomUUID } from "node:crypto";
+import fsSync, { type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
-import { hasErrnoCode } from "./errno.js";
+import { hasErrnoCode, isErrno } from "./errno.js";
+import { settleWithCleanup, throwSettledAggregate } from "./error-graph-internal.js";
+import { formatErrorMessage } from "./errors.js";
+import type { PackageUpdateTransaction } from "./package-update-swap-contract.js";
 import { isPathInside } from "./path-guards.js";
 import type { CommandRunner } from "./update-runner-types.js";
 import {
@@ -10,6 +14,28 @@ import {
   relocateRuntimeTree,
   type RuntimeRelocation,
 } from "./update-runtime-relocation.js";
+import { gitRuntimeStagingPath } from "./update-runtime-staging.js";
+import type { UpdateStepResult } from "./update-step-result.js";
+
+function readRuntimeEntry(file: string): BigIntStats | undefined {
+  try {
+    return fsSync.lstatSync(file, { bigint: true });
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function sameRuntimeIdentity(expected: BigIntStats | undefined, current: BigIntStats) {
+  return (
+    expected !== undefined &&
+    expected.dev === current.dev &&
+    expected.ino === current.ino &&
+    (process.platform !== "win32" || (current.dev !== 0n && current.ino !== 0n))
+  );
+}
 
 async function collectRuntimeDirectories(
   root: string,
@@ -43,18 +69,20 @@ async function collectRuntimeDirectories(
   if (result.code !== 0) {
     throw new Error("Cannot enumerate update runtime outputs");
   }
-  return (
-    result.stdout
-      .split("\0")
-      .filter(Boolean)
-      .map((entry) => entry.replace(/\/$/u, ""))
-      // Git's --directory can collapse an excluded subtree to its ignored parent.
-      .filter(
-        (entry) =>
-          ["dist", "dist-runtime", "node_modules"].includes(path.basename(entry)) &&
-          !entry.split("/").some((part) => part.startsWith(".")),
-      )
-  );
+  const directories = result.stdout
+    .split("\0")
+    .filter(Boolean)
+    .flatMap((entry) => {
+      const parts = entry.split("/");
+      const runtimeIndex = parts.findIndex((part) =>
+        ["dist", "dist-runtime", "node_modules"].includes(part),
+      );
+      const runtimeRoot = parts.slice(0, runtimeIndex + 1);
+      return runtimeRoot.length && !runtimeRoot.some((part) => part.startsWith("."))
+        ? [runtimeRoot.join("/")]
+        : [];
+    });
+  return [...new Set(directories)];
 }
 
 async function collectDisposableRuntimeCaches(
@@ -66,8 +94,6 @@ async function collectDisposableRuntimeCaches(
   const overlaps = (left: string, right: string) =>
     isPathInside(left, right) || isPathInside(right, left);
   for (const modulesDir of modulesDirs) {
-    // Only these tool-owned defaults are rebuildable. Package-internal caches
-    // and pnpm's virtual store can contain required runtime code.
     for (const relative of [".cache/jiti", ".vite", ".vite-temp"]) {
       const cache = path.join(modulesDir, relative);
       try {
@@ -78,13 +104,9 @@ async function collectDisposableRuntimeCaches(
         ) {
           caches.add(cache);
         }
-      } catch {
-        // An absent or unresolved tool path is not evidence of a disposable cache.
-      }
+      } catch {}
     }
   }
-  // Decide before fs.cp prunes directories: dependency links may appear after
-  // their targets. A retained cache can itself reference another cache.
   const pending = [...runtimeRoots];
   const visited = new Set<string>();
   while (caches.size > 0 && pending.length > 0) {
@@ -100,8 +122,6 @@ async function collectDisposableRuntimeCaches(
       try {
         targets.push(await fs.realpath(entry));
       } catch {
-        // Verbatim promotion accepts unresolved links. Retain caches when their
-        // dependency ownership cannot be established rather than reject an update.
         caches.clear();
         break;
       }
@@ -122,13 +142,13 @@ async function collectDisposableRuntimeCaches(
   return caches;
 }
 
-/** Stage on the destination filesystem; activation only renames the already validated runtime. */
 export async function prepareGitRuntimePromotion(
   root: string,
   candidateRoot: string,
   runCommand: CommandRunner,
   timeoutMs: number,
   cleanupRoot: string,
+  assertDestination?: (destination: string) => void,
 ) {
   const relocation: RuntimeRelocation = {
     sourceRoot: await fs.realpath(candidateRoot),
@@ -157,8 +177,6 @@ export async function prepareGitRuntimePromotion(
       continue;
     }
     const store = path.resolve(modulesDir, virtualStoreDir);
-    // Own the directory entry, not a symlink's external payload. A sibling store
-    // can be outside the worktree but still inside its disposable preflight tree.
     const sourceRoot = path.join(await fs.realpath(path.dirname(store)), path.basename(store));
     const owned = isPathInside(ownedRoot, sourceRoot);
     const storeRelocation = {
@@ -185,8 +203,6 @@ export async function prepareGitRuntimePromotion(
       copiedRoots.set(sourceRoot, storeRelocation);
     }
   }
-  // A store reached through a symlinked parent retains its physical external owner;
-  // resolve that specific mapping before the encompassing checkout mapping.
   const relocations = [...stores.values(), relocation];
   const roots = [...copiedRoots.values()].filter(
     (entry) =>
@@ -200,8 +216,6 @@ export async function prepareGitRuntimePromotion(
       path.basename(destinationRoot),
     ),
   );
-  // External payloads may survive a moved symlink, but stores inside renamed
-  // directory entries disappear from the candidate's retained dependency links.
   const storeRoots = [...stores.keys()];
   for (const store of stores.keys()) {
     const payload = await fs.realpath(store);
@@ -221,42 +235,131 @@ export async function prepareGitRuntimePromotion(
     roots.map(({ sourceRoot }) => sourceRoot),
     storeRoots,
   );
-  const staged: Array<{ destination: string; temporary: string; previous: boolean }> = [];
+  for (const { destinationRoot } of roots) {
+    assertDestination?.(destinationRoot);
+  }
+  const staged: Array<{
+    destination: string;
+    temporary: string;
+    previous: boolean;
+    activated: boolean;
+    identities?: {
+      parent: BigIntStats;
+      parentPath: string;
+      staging: BigIntStats;
+      previous: BigIntStats | undefined;
+    };
+  }> = [];
   const promoted: typeof staged = [];
   let restoreStarted = false;
-  const cleanup = async () => {
-    // Failed restoration must retain pending originals; successfully restored
-    // entries leave the promoted list before cleanup or another restore attempt.
-    await Promise.all(
-      staged
-        .filter((entry) => !restoreStarted || !promoted.includes(entry))
-        .map((entry) => fs.rm(entry.temporary, { recursive: true, force: true })),
+  const cleanup = async (assertCurrent = () => {}) => {
+    const retiring = staged.filter((entry) => !restoreStarted || !promoted.includes(entry));
+    for (const entry of retiring) {
+      assertDestination?.(entry.destination);
+    }
+    const removed = await Promise.allSettled(
+      retiring.map(async (entry) => {
+        assertCurrent();
+        assertDestination?.(entry.destination);
+        await fs.rm(entry.temporary, { recursive: true, force: true });
+        assertCurrent();
+      }),
     );
+    throwSettledAggregate(removed, "Git runtime backup cleanup did not finish.");
+  };
+  const filter = (source: string, destination: string) => {
+    if (
+      process.platform === "win32" &&
+      fsSync.lstatSync(source).isSymbolicLink() &&
+      fsSync.statSync(source).isDirectory()
+    ) {
+      const target = path.resolve(path.dirname(source), fsSync.readlinkSync(source));
+      fsSync.symlinkSync(target, destination, "junction");
+      return false;
+    }
+    return !disposableCaches.has(source);
   };
   try {
     for (const { sourceRoot, destinationRoot: destination } of roots) {
-      // .artifacts may point at another volume. A sibling of each destination
-      // guarantees rename-only activation, including nested workspace outputs.
-      const temporary = `${destination}.openclaw-update-${randomUUID()}.tmp`;
-      const entry = { destination, temporary, previous: false };
+      assertDestination?.(destination);
+      const temporary = gitRuntimeStagingPath(destination);
+      const entry = { destination, temporary, previous: false, activated: false };
       staged.push(entry);
       await fs.mkdir(temporary, { recursive: true });
       const candidate = path.join(temporary, "candidate");
+      assertDestination?.(destination);
       await fs.cp(sourceRoot, candidate, {
         recursive: true,
         preserveTimestamps: true,
         verbatimSymlinks: true,
-        filter: (source) => !disposableCaches.has(source),
+        filter: process.platform === "win32" || disposableCaches.size > 0 ? filter : undefined,
       });
+      assertDestination?.(destination);
       await relocateRuntimeTree(candidate, sourceRoot, destination, relocations);
     }
   } catch (error) {
-    await cleanup();
-    throw error;
+    return settleWithCleanup(
+      (async () => {
+        throw error;
+      })(),
+      cleanup,
+      "Git runtime preparation and cleanup failed.",
+    );
   }
+  const assertParents = (entry: (typeof staged)[number]) => {
+    const identities = entry.identities;
+    const parent = path.dirname(entry.destination);
+    const parentStat = fsSync.statSync(parent, { bigint: true });
+    const stagingStat = fsSync.lstatSync(entry.temporary, { bigint: true });
+    if (
+      !identities ||
+      !parentStat.isDirectory() ||
+      !stagingStat.isDirectory() ||
+      fsSync.realpathSync.native(parent) !== identities.parentPath ||
+      !sameRuntimeIdentity(identities.parent, parentStat) ||
+      !sameRuntimeIdentity(identities.staging, stagingStat)
+    ) {
+      throw new Error(`Git runtime parent identity changed; retained ${entry.temporary}`);
+    }
+  };
+  const assertPrevious = (entry: (typeof staged)[number]) => {
+    if (
+      entry.previous &&
+      !sameRuntimeIdentity(
+        entry.identities?.previous,
+        fsSync.lstatSync(path.join(entry.temporary, "previous"), { bigint: true }),
+      )
+    ) {
+      throw new Error(`Retained Git runtime identity changed: ${entry.temporary}`);
+    }
+  };
+  const assertRetainedEntry = (entry: (typeof staged)[number], assertCurrent = () => {}) => {
+    assertCurrent();
+    assertDestination?.(entry.destination);
+    assertParents(entry);
+    assertPrevious(entry);
+  };
+  const restoreEntry = async (entry: (typeof staged)[number], assertCurrent = () => {}) => {
+    const guard = () => assertRetainedEntry(entry, assertCurrent);
+    guard();
+    if (entry.activated) {
+      await fs.rm(entry.destination, { recursive: true, force: true });
+      if (entry.previous) {
+        guard();
+      }
+    } else if (readRuntimeEntry(entry.destination)) {
+      throw new Error(
+        `Git runtime destination is occupied during partial recovery: ${entry.destination}`,
+      );
+    }
+    if (entry.previous) {
+      await fs.rename(path.join(entry.temporary, "previous"), entry.destination);
+    }
+    promoted.pop();
+    assertCurrent();
+  };
   return {
-    // Source fences may hide only transaction-owned staging. The same exact
-    // paths preserve pending originals while rollback cleans unrelated files.
+    backupRoot: staged[0]?.temporary ?? root,
     sourceTreeStagingPaths: staged.flatMap(({ temporary }) => {
       const relative = path.relative(relocation.destinationRoot, temporary);
       return relative &&
@@ -267,29 +370,129 @@ export async function prepareGitRuntimePromotion(
         : [];
     }),
     async activate() {
-      for (const entry of staged) {
-        try {
-          await fs.rename(entry.destination, path.join(entry.temporary, "previous"));
-          entry.previous = true;
-        } catch (error) {
-          if (!hasErrnoCode(error, "ENOENT")) {
+      try {
+        for (const entry of staged) {
+          assertDestination?.(entry.destination);
+          const parent = path.dirname(entry.destination);
+          entry.identities = {
+            parent: fsSync.statSync(parent, { bigint: true }),
+            parentPath: fsSync.realpathSync.native(parent),
+            staging: fsSync.lstatSync(entry.temporary, { bigint: true }),
+            previous: readRuntimeEntry(entry.destination),
+          };
+          assertParents(entry);
+          if (
+            entry.identities.previous &&
+            !sameRuntimeIdentity(entry.identities.previous, entry.identities.previous)
+          ) {
+            throw new Error(`Git runtime identity is unavailable: ${entry.destination}`);
+          }
+          try {
+            await fs.rename(entry.destination, path.join(entry.temporary, "previous"));
+            entry.previous = true;
+          } catch (error) {
+            if (!hasErrnoCode(error, "ENOENT") || entry.identities.previous) {
+              throw error;
+            }
+          }
+          promoted.push(entry);
+          try {
+            assertRetainedEntry(entry);
+            await fs.rename(path.join(entry.temporary, "candidate"), entry.destination);
+            entry.activated = true;
+          } catch (error) {
+            if (hasCommandProcessCleanupError(error)) {
+              throw error;
+            }
+            try {
+              await restoreEntry(entry);
+            } catch (restorationError) {
+              throw new AggregateError(
+                [error, restorationError],
+                `Git runtime activation failed (${formatErrorMessage(error)}); partial restoration failed (${formatErrorMessage(restorationError)}).`,
+                { cause: restorationError },
+              );
+            }
             throw error;
           }
         }
-        promoted.push(entry);
-        await fs.rename(path.join(entry.temporary, "candidate"), entry.destination);
+      } catch (error) {
+        restoreStarted = true;
+        throw error;
       }
     },
-    async restore() {
+    async restore(assertCurrent = () => {}) {
       restoreStarted = true;
       for (const entry of promoted.toReversed()) {
-        await fs.rm(entry.destination, { recursive: true, force: true });
-        if (entry.previous) {
-          await fs.rename(path.join(entry.temporary, "previous"), entry.destination);
-        }
-        promoted.pop();
+        await restoreEntry(entry, assertCurrent);
       }
     },
     cleanup,
+  };
+}
+
+export function createGitRuntimeTransaction({
+  root,
+  promotion,
+  assertRollbackSafe,
+  restoreRuntime,
+}: {
+  root: string;
+  promotion: Pick<Awaited<ReturnType<typeof prepareGitRuntimePromotion>>, "backupRoot"> & {
+    cleanup: (assertCurrent?: () => void) => Promise<UpdateStepResult | void>;
+  };
+  assertRollbackSafe: () => Promise<void>;
+  restoreRuntime: PackageUpdateTransaction["rollback"];
+}): PackageUpdateTransaction {
+  let restored: ReturnType<PackageUpdateTransaction["rollback"]> | undefined;
+  let completed: Promise<UpdateStepResult | void> | undefined;
+  const retention = (message: string, warning = false): UpdateStepResult => ({
+    name: "git-runtime-backup-retention",
+    command: "retain previous Git runtime",
+    cwd: root,
+    durationMs: 0,
+    exitCode: 1,
+    stderrTail: message,
+    ...(warning ? { advisory: { kind: "recoverable-maintenance" as const, message } } : {}),
+  });
+  return {
+    backupRoot: promotion.backupRoot,
+    assertRollbackSafe,
+    rollback: (assertCurrent) => {
+      assertCurrent();
+      if (completed) {
+        throw new Error("Git runtime backup retirement has already started.");
+      }
+      return (restored ??= (async () => {
+        await assertRollbackSafe();
+        assertCurrent();
+        return await restoreRuntime(assertCurrent);
+      })());
+    },
+    complete: (outcome, assertCurrent) => {
+      assertCurrent();
+      return (completed ??= (async () => {
+        if (!outcome.activationVerified && (await restored)?.exitCode !== 0) {
+          return retention(
+            `Git recovery is unverified; previous runtime retained at ${promotion.backupRoot}.`,
+          );
+        }
+        try {
+          return await promotion.cleanup(assertCurrent);
+        } catch (error) {
+          assertCurrent();
+          if (
+            hasCommandProcessCleanupError(error) ||
+            !(error instanceof AggregateError ? error.errors : [error]).every(isErrno)
+          ) {
+            throw error;
+          }
+          return retention(
+            `Git verification succeeded; backup cleanup remains pending at ${promotion.backupRoot}: ${formatErrorMessage(error)}`,
+            true,
+          );
+        }
+      })());
+    },
   };
 }

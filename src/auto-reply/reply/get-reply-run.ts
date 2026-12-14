@@ -1,72 +1,132 @@
-/** Prepares and runs auto-reply agent turns, including prompt context and session policy. */
-import { withPreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
+import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withPluginRetentionOwner } from "../../plugins/plugin-retention-diagnostics.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import type { ReplyPayload } from "../types.js";
 import { prepareReplyRunAdmission } from "./get-reply-run-admission.js";
 import { prepareReplyRunContext } from "./get-reply-run-context.js";
 import { executePreparedReplyRun } from "./get-reply-run-execute.js";
 import type { RunPreparedReplyParams } from "./get-reply-run.types.js";
+import { findSelectedCatalogEntry } from "./model-runtime-normalization.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
+import {
+  prepareReplySourceInput,
+  retireUnadoptedReplySource,
+  retargetReplySourceForExecution,
+} from "./reply-source-binding.js";
 
-async function executePreparedReplyContext(
-  context: Exclude<Awaited<ReturnType<typeof prepareReplyRunContext>>, { kind: "reply" }>,
-) {
-  const admission = await prepareReplyRunAdmission(context);
-  if (admission.kind === "reply") {
-    return admission.reply;
+export async function runPreparedReply(
+  inputParams: RunPreparedReplyParams,
+): Promise<ReplyPayload | ReplyPayload[] | undefined> {
+  if (inputParams.opts?.scheduledAutomation?.beforeModelRun?.(inputParams.provider) === false) {
+    inputParams.typing.cleanup();
+    return undefined;
   }
-
-  return executePreparedReplyRun(admission);
+  return withPluginRetentionOwner(
+    { agentId: inputParams.agentId, sessionKey: inputParams.sessionKey },
+    () => runPreparedReplyWithOwner(inputParams),
+  );
 }
 
-/** Runs a prepared reply turn after session, prompt, queue, and policy state are resolved. */
-export async function runPreparedReply(
-  params: RunPreparedReplyParams,
+async function runPreparedReplyWithOwner(
+  inputParams: RunPreparedReplyParams,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
-  const context = await prepareReplyRunContext(params);
-  if (context.kind === "reply") {
-    return context.reply;
-  }
-
-  const dispatchRuntime = getPreparedReplyDispatchRuntime();
-  if (!dispatchRuntime) {
-    return executePreparedReplyContext(context);
-  }
-
-  const { acquireAgentRunPreparedModelRuntime } =
-    await import("../../agents/prepared-model-runtime.js");
-  await using lease = await acquireAgentRunPreparedModelRuntime(
-    {
-      config: dispatchRuntime.config,
-      agentId: dispatchRuntime.agentId,
-      agentDir: dispatchRuntime.agentDir,
-      allowGatewaySubagentBinding: true,
-      workspaceDir: context.workspaceDir,
-      runtimePluginSelections: [
-        {
-          provider: params.provider,
-          modelId: params.model,
-          runtime: context.thinkingRuntime,
-        },
-      ],
-    },
-    {
-      catalogMode: "static",
-      pluginGeneration: dispatchRuntime.pluginGeneration,
-      abortSignal: params.opts?.abortSignal,
-    },
-  );
-  let leaseActive = true;
+  const source = await prepareReplySourceInput(inputParams.ctx, inputParams.cfg, inputParams.opts);
+  const params = { ...inputParams, opts: source.options };
+  const readAdmissionConfig = createRuntimeConfigReader(params.cfg);
   try {
-    return await withPreparedModelRuntimePluginGenerationScope(
-      lease.pluginGeneration,
-      () =>
-        withPluginRuntimeGenerationScope(lease.snapshot, () =>
-          executePreparedReplyContext(context),
-        ),
-      () => (leaseActive ? lease.snapshot : undefined),
+    retargetReplySourceForExecution({
+      ctx: params.ctx,
+      options: params.opts,
+      sessionKey: params.sessionKey,
+      sessionId: params.sessionId,
+      storePath:
+        params.storePath ??
+        resolveSessionStorePathCore(params.cfg.session?.store, { agentId: params.agentId }),
+      agentId: params.agentId,
+    });
+    const context = await prepareReplyRunContext(params);
+    if (context.kind === "reply") {
+      return context.reply;
+    }
+
+    const dispatchRuntime = getPreparedReplyDispatchRuntime();
+    if (!dispatchRuntime) {
+      return await executePreparedReplyContext(context, readAdmissionConfig);
+    }
+
+    const { acquireAgentRunPreparedModelRuntime } =
+      await import("../../agents/prepared-model-runtime.js");
+    const preparedRuntime = await acquireAgentRunPreparedModelRuntime(
+      {
+        config: dispatchRuntime.config,
+        readPolicyConfig: dispatchRuntime.readPolicyConfig,
+        agentId: dispatchRuntime.agentId,
+        agentDir: dispatchRuntime.agentDir,
+        allowGatewaySubagentBinding: true,
+        workspaceDir: dispatchRuntime.workspaceDir,
+        preserveWorkspaceDirOnRefresh: false,
+        runtimePluginSelections: [
+          {
+            provider: params.provider,
+            modelId: params.model,
+            runtime: context.thinkingRuntime,
+          },
+        ],
+      },
+      {
+        catalogMode: "static",
+        selectedPluginGeneration: dispatchRuntime.pluginGeneration,
+        abortSignal: params.opts?.abortSignal,
+      },
+    );
+    await using lease = scopePreparedModelRuntimeLease(preparedRuntime);
+    return await lease.run(() =>
+      withPluginRuntimeGenerationScope(lease.snapshot, () =>
+        executePreparedReplyContext(context, readAdmissionConfig),
+      ),
     );
   } finally {
-    leaseActive = false;
+    if (source.created) {
+      retireUnadoptedReplySource(source.input);
+    }
   }
+}
+
+async function executePreparedReplyContext(
+  context: Extract<Awaited<ReturnType<typeof prepareReplyRunContext>>, { kind: "ready" }>,
+  readAdmissionConfig: () => OpenClawConfig,
+) {
+  const { params, thinkingRuntime } = context;
+  const thinkingModel = params.preparedThinkingCatalog
+    ? findSelectedCatalogEntry({
+        catalog: params.preparedThinkingCatalog,
+        provider: params.provider,
+        model: params.model,
+      })
+    : findModelInCatalog(params.modelState.allowedModelCatalog, params.provider, params.model);
+  const preparedModelProfile = prepareProvisionalModelProfile({
+    sessionEntry: params.sessionEntry,
+    config: params.cfg,
+    agentId: params.agentId,
+    provider: params.provider,
+    modelId: params.model,
+    wireModelId: thinkingModel?.id,
+    modelParams: thinkingModel?.params,
+    runtime: thinkingRuntime,
+    policy: resolveProviderModelProfilePolicy({ provider: params.provider }),
+    previous: params.preparedModelProfile,
+  });
+  const admission = await prepareReplyRunAdmission({
+    ...context,
+    params: { ...params, preparedModelProfile },
+  });
+  return admission.kind === "reply"
+    ? admission.reply
+    : executePreparedReplyRun(admission, readAdmissionConfig);
 }

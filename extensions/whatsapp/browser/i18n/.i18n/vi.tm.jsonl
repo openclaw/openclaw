@@ -1,0 +1,4 @@
+{"source_path":"extensions/whatsapp/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"vi"}
+["channels.whatsapp.logoutNamedTitle","Log out of {name} on WhatsApp?","Đăng xuất khỏi {name} trên WhatsApp?","2026-11-30T03:18:55.580Z"]
+["channels.whatsapp.waitingForScan","Waiting for a scan. The code refreshes on its own.","Đang chờ quét mã. Mã sẽ tự động làm mới.","2026-12-06T01:13:38.194Z"]
+["common.details","Details","Chi tiết","2026-11-03T21:10:18.981Z"]

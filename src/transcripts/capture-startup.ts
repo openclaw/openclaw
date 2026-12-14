@@ -1,11 +1,17 @@
-import type { TranscriptSessionDescriptor } from "./provider-types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { throwSettledAggregate } from "../infra/error-graph-internal.js";
+import type { ActiveTranscriptsSession } from "./capture-types.js";
+import type { TranscriptSessionDescriptor } from "./types.js";
 
 export class TranscriptStartError extends Error {
   constructor(
     readonly code: "id-conflict" | "admitted-start-failed",
     cause: unknown,
-    // Only failed provider startup retains an admission that its owning service may retry.
-    readonly retry?: { session: TranscriptSessionDescriptor; revision: string },
+    readonly retry?: {
+      session: TranscriptSessionDescriptor;
+      revision: string;
+      discardOnAbandon: boolean;
+    },
   ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = "TranscriptStartError";
@@ -26,6 +32,7 @@ export function retainTranscriptStartRetry(
   return {
     session: retry.session,
     revision: retry.revision,
+    discardOnAbandon: retry.discardOnAbandon,
     assertCurrent: () => {
       if (!pendingStartRetries.has(owner)) {
         throw new TranscriptStartError(
@@ -38,12 +45,12 @@ export function retainTranscriptStartRetry(
   };
 }
 
+export type TranscriptStartRetry = ReturnType<typeof retainTranscriptStartRetry>;
+
 export function revokeTranscriptStartRetries(
   stateDir: string,
   session: TranscriptSessionDescriptor,
 ) {
-  // Repeated historical stop preserves stoppedAt and summary inputs. Revoke
-  // pending process authority explicitly instead of rewriting that history.
   for (const owner of pendingStartRetries) {
     if (
       owner.stateDir === stateDir &&
@@ -53,4 +60,55 @@ export function revokeTranscriptStartRetries(
       pendingStartRetries.delete(owner);
     }
   }
+}
+
+export const activeSessions = new Map<string, ActiveTranscriptsSession>();
+export const startingSessions = new Map<string, ActiveTranscriptsSession>();
+
+const capturePolicyTransitions = new Map<string, symbol>();
+
+export function assertTranscriptCaptureEnabled(ctx: { config?: OpenClawConfig; stateDir: string }) {
+  if (ctx.config?.transcripts?.enabled === false || capturePolicyTransitions.has(ctx.stateDir)) {
+    throw new Error("transcripts are disabled");
+  }
+}
+
+export function createStartupAbortScope(parent?: AbortSignal) {
+  const controller = new AbortController();
+  const abortFromParent = () => controller.abort(parent?.reason);
+  if (parent?.aborted) {
+    abortFromParent();
+  } else {
+    parent?.addEventListener("abort", abortFromParent, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    abort: () => controller.abort(),
+    detach: () => parent?.removeEventListener("abort", abortFromParent),
+  };
+}
+
+export function prepareTranscriptCaptureDisable(stateDir: string) {
+  const transition = Symbol("capture-policy");
+  capturePolicyTransitions.set(stateDir, transition);
+  const entries = [...new Set([...startingSessions.values(), ...activeSessions.values()])].filter(
+    (entry) => entry.directCapture?.stateDir === stateDir,
+  );
+  for (const entry of entries) {
+    entry.cleanupPending = true;
+    entry.abortStartup?.();
+  }
+  return {
+    async drain() {
+      const results = await Promise.allSettled(
+        entries.map(async (entry) => entry.directCapture?.drain()),
+      );
+      throwSettledAggregate(results, "Transcript capture policy drainage failed");
+    },
+    resume: () => {
+      if (capturePolicyTransitions.get(stateDir) === transition) {
+        capturePolicyTransitions.delete(stateDir);
+      }
+    },
+  };
 }

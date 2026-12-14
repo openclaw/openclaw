@@ -1,9 +1,3 @@
-/**
- * Shared config-schema primitives for channel plugins with DM/group policy knobs.
- *
- * Canonical config-schema module: internal/bundled code imports this subpath;
- * the primitives/bundled/legacy facades are re-export shells over it.
- */
 export {
   AllowFromListSchema,
   ChannelGroupEntrySchema,
@@ -47,6 +41,7 @@ export {
   ChannelSendReadReceiptsSchema,
   ChannelStreamingProgressSchema,
   ChannelStreamingPreviewSchema,
+  ChannelThreadBindingsSchema,
   UnifiedStreamingModeSchema,
 } from "../config/zod-schema.channel-messaging-common.js";
 export { ChannelImplicitMentionsSchema } from "../config/zod-schema.implicit-mentions.js";

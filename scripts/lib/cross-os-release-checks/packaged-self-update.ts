@@ -11,7 +11,11 @@ import type {
   LaneResult,
   LaneState,
 } from "./config.ts";
-import { buildPackagedUpgradeUpdateArgs, buildRealUpdateEnv, updateTimeoutMs } from "./config.ts";
+import {
+  buildPackagedUpgradeUpdateArgs,
+  buildRealUpdateEnv,
+  resolvePackagedUpgradeTimeouts,
+} from "./config.ts";
 import { readInstalledMetadata, verifyInstalledCandidate } from "./install.ts";
 import { installLaneCompanions } from "./lane-companions.ts";
 import { hasChildExited, reserveGatewayPortForLane, runCommand, stopGateway } from "./process.ts";
@@ -25,7 +29,6 @@ import {
   waitForGateway,
 } from "./runtime.ts";
 
-// Preserve a real baseline conversation across the published updater's migration.
 export async function runPackagedSelfUpdateTransition(
   params: LaneBaseParams & {
     lane: LaneState;
@@ -121,7 +124,6 @@ export async function runPackagedSelfUpdateTransition(
       await cli("baseline-turn", buildReleaseAgentTurnArgs(baselineSession));
     });
     const baselineKey = await history("baseline", baselineSession);
-    // These operator settings must survive Doctor; onboarding after migration would hide loss.
     const configBefore = await cli("config-before", ["config", "get", "agents.defaults", "--json"]);
     const defaultsBefore = JSON.parse(configBefore.stdout);
     await runTimedLanePhase(lane, "stop-baseline-and-backup", async () => {
@@ -141,19 +143,24 @@ export async function runPackagedSelfUpdateTransition(
     });
     const schemaBefore = JSON.parse(await assertion("schema-before", ["schema", "15"]));
     await runTimedLanePhase(lane, "packaged-self-update", async () => {
-      const update = await cli("self-update", buildPackagedUpgradeUpdateArgs(params.candidateUrl), {
-        env: buildRealUpdateEnv(env),
-        check: false,
-        timeoutMs: updateTimeoutMs(),
-      });
+      const timeouts = resolvePackagedUpgradeTimeouts(
+        lane.phaseTimings.find((phase) => phase.name === "install-baseline")!.durationMs,
+      );
+      const update = await cli(
+        "self-update",
+        buildPackagedUpgradeUpdateArgs(params.candidateUrl, timeouts.stepTimeoutSeconds),
+        {
+          env: buildRealUpdateEnv(env),
+          check: false,
+          timeoutMs: timeouts.wrapperTimeoutMs,
+        },
+      );
       writeFileSync(log("self-update.json"), update.stdout);
       writeFileSync(log("self-update.err"), update.stderr);
       assert.equal(update.exitCode, 0, "packaged self-update failed");
       assert.equal(JSON.parse(update.stdout).status, "ok", "packaged self-update did not complete");
       verifyInstalledCandidate(readInstalledMetadata(lane.prefixDir), params.build);
     });
-    // The 9.2 driver retains published schema 15 during its terminal grace period.
-    // Applied content must already be 16; publication is owned by the product.
     const schemaAfterUpdate = JSON.parse(await assertion("schema-after-update", ["schema", "16"]));
     const configAfter = await cli("config-after", ["config", "get", "agents.defaults", "--json"]);
     assert.deepEqual(

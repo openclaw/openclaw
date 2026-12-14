@@ -1,10 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
 import { createServer as createHttpsServer } from "node:https";
-import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import type { TlsOptions } from "node:tls";
 import type {
+  ClosedPermanentPortal,
   PortalOpenResult,
   PortalSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
@@ -12,10 +17,18 @@ import {
   isValidPortalIngressDomain,
   portalIngressConflictsWithOrigin,
 } from "../../config/gateway-portal-ingress.js";
-import type { GatewayPortalIngressConfig } from "../../config/types.gateway.js";
+import type {
+  GatewayPortalIngressConfig,
+  GatewayPortalPermanentConfig,
+} from "../../config/types.gateway.js";
 import { resolveAdvertisedLanHostCore } from "../../infra/advertised-lan-host.js";
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { closeHttpServers } from "../../infra/http-server-lifecycle.js";
 import { claimTailscaleServePort, type TailscaleRouteClaim } from "../../infra/tailscale.js";
+import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
+import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
+import { isLoopbackHost } from "../net.js";
 import { listenGatewayHttpServer } from "../server/http-listen.js";
 import { getTailscalePublishedOrigin } from "../tailscale-published-origin.js";
 import {
@@ -23,10 +36,12 @@ import {
   handlePortalProxyUpgrade,
   type PortalTarget,
 } from "./portal-http-proxy.js";
-import { createPortalIngress, portalIngressHostname } from "./portal-ingress.js";
+import {
+  closedPermanentPortal,
+  indexPermanentPortals,
+  permanentPortalSummary,
+} from "./portal-permanent.js";
 import { resolvePortalTlsHostname } from "./portal-tls-hostname.js";
-
-const PORTAL_PORT_ALLOCATION_ATTEMPTS = 10;
 
 type PortalEntry = {
   id: string;
@@ -34,7 +49,9 @@ type PortalEntry = {
   description?: string;
   path?: string;
   origin?: string;
+  permanent?: string;
   target: PortalTarget;
+  resourceOwnerKey?: string;
   token: string;
   cookieNamespace: string;
   listenPort: number;
@@ -49,35 +66,13 @@ type PortalRuntimeEntry = {
   upgradedSockets: Set<Duplex>;
   onClose?: () => Promise<void> | void;
   claim?: TailscaleRouteClaim;
-  detachIngressOwner?: () => void;
+  detachOwner?: () => void;
   ingressSignal?: AbortSignal;
   revoked?: boolean;
-  responses: Set<import("node:http").ServerResponse>;
+  responses: Set<ServerResponse>;
 };
 
-type GatewayPortalOpenParams = {
-  targetPort: number;
-  target?: PortalTarget;
-  /** Revalidated before metadata mutation or publication after asynchronous listener startup. */
-  assertCurrent?: () => void;
-  /** Ownership transfers to open; unused targets are released even when it rejects or reuses a portal. */
-  onClose?: () => Promise<void> | void;
-  origin?: string;
-  title?: string;
-  description?: string;
-  path?: string;
-};
-
-export type GatewayPortalService = {
-  open: (params: GatewayPortalOpenParams) => Promise<PortalOpenResult>;
-  list: () => PortalSummary[];
-  listWorkerPortals: (environmentId: string, ownerEpoch: number) => PortalSummary[];
-  close: (id: string, assertCurrent?: () => void) => Promise<void>;
-  closeWorkerPortals: (environmentId: string, ownerEpoch?: number) => Promise<void>;
-  closeAll: () => Promise<void>;
-};
-
-function removeServers(shared: HttpServer[], owned: readonly HttpServer[]): void {
+function removePortalServers(shared: HttpServer[], owned: readonly HttpServer[]): void {
   for (const server of owned) {
     const index = shared.indexOf(server);
     if (index >= 0) {
@@ -86,25 +81,110 @@ function removeServers(shared: HttpServer[], owned: readonly HttpServer[]): void
   }
 }
 
-async function closeServers(servers: readonly HttpServer[]): Promise<void> {
-  await Promise.all(
-    servers.map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          if (!server.listening) {
-            resolve();
-            return;
-          }
-          server.close(() => resolve());
-          server.closeAllConnections();
-        }),
-    ),
-  );
+type GatewayPortalOpenParams = {
+  targetPort: number;
+  target?: PortalTarget;
+  assertCurrent?: () => void;
+  ownerSignal?: AbortSignal;
+  resourceOwnerKey?: string;
+  onClose?: () => Promise<void> | void;
+  origin?: string;
+  title?: string;
+  description?: string;
+  path?: string;
+};
+
+export type GatewayPortalService = Omit<
+  ReturnType<typeof createGatewayPortalService>,
+  "startIngress" | "startPermanent"
+>;
+
+type PortalOperationOwner = {
+  environmentId: string;
+  ownerEpoch: number;
+  resourceOwnerKey?: string;
+  assertCurrent(): void;
+  ownershipError: string;
+  prepareTarget(port: number): Promise<{
+    connect: () => Promise<Duplex>;
+    close: () => Promise<void> | void;
+    assertCurrent?: () => void;
+    ownerSignal?: AbortSignal;
+    origin?: string;
+  }>;
+};
+
+export function createPortalOperations(
+  service: GatewayPortalService,
+  owner?: PortalOperationOwner,
+  onChanged?: () => void,
+) {
+  const list = () => {
+    owner?.assertCurrent();
+    const portals = owner
+      ? service.listWorkerPortals(owner.environmentId, owner.ownerEpoch, owner.resourceOwnerKey)
+      : service.list();
+    owner?.assertCurrent();
+    return { portals };
+  };
+  return {
+    list,
+    async close(rawId: string) {
+      const id = rawId.trim();
+      if (owner && !list().portals.some((portal) => portal.id === id)) {
+        throw new Error(owner.ownershipError);
+      }
+      await service.close(id, owner?.assertCurrent.bind(owner));
+      onChanged?.();
+      owner?.assertCurrent();
+      return { closed: true };
+    },
+    async open(request: { port: number; title?: string; description?: string; path?: string }) {
+      owner?.assertCurrent();
+      const connection = await owner?.prepareTarget(request.port);
+      try {
+        owner?.assertCurrent();
+        connection?.assertCurrent?.();
+        connection?.ownerSignal?.throwIfAborted();
+      } catch (error) {
+        await connection?.close();
+        throw error;
+      }
+      const opened = await service.open({
+        targetPort: request.port,
+        ...(owner && connection
+          ? {
+              target: {
+                kind: "worker" as const,
+                environmentId: owner.environmentId,
+                ownerEpoch: owner.ownerEpoch,
+                remotePort: request.port,
+                connect: connection.connect,
+              },
+              assertCurrent: owner.assertCurrent.bind(owner),
+              onClose: connection.close,
+              resourceOwnerKey: owner.resourceOwnerKey,
+              ownerSignal: connection.ownerSignal,
+              origin: connection.origin,
+            }
+          : {}),
+        ...(request.title !== undefined ? { title: request.title } : {}),
+        ...(request.description !== undefined ? { description: request.description } : {}),
+        ...(request.path !== undefined ? { path: request.path } : {}),
+      });
+      onChanged?.();
+      owner?.assertCurrent();
+      return opened;
+    },
+  };
+}
+
+export function redactPortalSummary(summary: PortalSummary): PortalSummary {
+  const { tokenQuery: _tokenQuery, url: _url, ...redacted } = summary;
+  return redacted;
 }
 
 async function formatPortalHost(host: string): Promise<string> {
-  // Wildcard listeners already accept LAN connections. Publish their actual LAN
-  // address here rather than asking clients to reconstruct it from the Gateway URL.
   const lanHost =
     host === "0.0.0.0" || host === "::"
       ? await resolveAdvertisedLanHostCore().catch(() => null)
@@ -113,20 +193,140 @@ async function formatPortalHost(host: string): Promise<string> {
   return openableHost.includes(":") ? `[${openableHost}]` : openableHost;
 }
 
-/** Creates the gateway-lifetime registry and per-portal transport listeners. */
+function createPortalIngress(params: {
+  port: number;
+  httpServers: HttpServer[];
+  request: (req: IncomingMessage, res: ServerResponse) => void;
+  upgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
+}): { start: () => Promise<number>; close: () => Promise<void> } {
+  const server = createHttpServer(params.request);
+  server.on("upgrade", params.upgrade);
+  let startup: Promise<number> | undefined;
+  let closed = false;
+  return {
+    start: () => {
+      if (closed) {
+        return Promise.reject(new Error("Portal ingress is closed"));
+      }
+      if (!startup) {
+        params.httpServers.push(server);
+        startup = (async () => {
+          try {
+            await listenGatewayHttpServer({
+              httpServer: server,
+              bindHost: "127.0.0.1",
+              port: params.port,
+              retryEaddrinuse: false,
+              serviceName: "portal ingress",
+              endpointScheme: "http",
+            });
+            const address = server.address();
+            if (!address || typeof address === "string") {
+              throw new Error("Portal ingress did not resolve its listener port");
+            }
+            return address.port;
+          } catch (error) {
+            removePortalServers(params.httpServers, [server]);
+            throw error;
+          }
+        })();
+      }
+      return startup;
+    },
+    close: async () => {
+      closed = true;
+      await startup?.catch(() => undefined);
+      removePortalServers(params.httpServers, [server]);
+      await closeHttpServers([server], { force: true });
+    },
+  };
+}
+
+function portalIngressHostname(host: string | undefined): string | undefined {
+  if (!host || !/^[a-z0-9.-]+(?::443)?$/iu.test(host)) {
+    return undefined;
+  }
+  return host.toLowerCase().replace(/:443$/u, "");
+}
+
+function createPortalProxyHandlers(
+  resolveRuntime: (req: IncomingMessage) => PortalRuntimeEntry | undefined,
+  tls: boolean,
+  getGatewayIdentityHeaders?: () => readonly string[],
+) {
+  return {
+    request: (req: IncomingMessage, res: ServerResponse) => {
+      const runtime = resolveRuntime(req);
+      if (!runtime) {
+        res.writeHead(404);
+        res.end("Unknown portal");
+        return;
+      }
+      runtime.responses.add(res);
+      res.once("close", () => runtime.responses.delete(res));
+      handlePortalProxyRequest({
+        req,
+        res,
+        target: runtime.portal,
+        tls,
+        identityHeaders: getGatewayIdentityHeaders?.(),
+      });
+    },
+    upgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      const runtime = resolveRuntime(req);
+      if (!runtime) {
+        socket.once("error", () => socket.destroy());
+        rejectWebSocketUpgrade(socket, {
+          status: 404,
+          body: { contentType: "text/plain; charset=utf-8", text: "Unknown portal" },
+        });
+        return;
+      }
+      handlePortalProxyUpgrade({
+        req,
+        socket,
+        head,
+        target: runtime.portal,
+        upgradedSockets: runtime.upgradedSockets,
+        tls,
+        identityHeaders: getGatewayIdentityHeaders?.(),
+      });
+    },
+  };
+}
+
 export function createGatewayPortalService(params: {
   httpBindHosts: readonly string[];
   tlsOptions?: TlsOptions;
   httpServers: HttpServer[];
+  getGatewayIdentityHeaders?: () => readonly string[];
   ingress?: GatewayPortalIngressConfig;
   managedTailscale?: boolean;
   gatewayOrigins?: readonly string[];
-}): GatewayPortalService & { startIngress: () => Promise<void> } {
+  permanent?: GatewayPortalPermanentConfig;
+}) {
   const entries = new Map<string, PortalRuntimeEntry>();
+  const permanent = indexPermanentPortals(params.permanent);
+  const closedPermanentPorts = new Set<number>();
+  const permanentRetry: {
+    timer?: ReturnType<typeof setTimeout>;
+    delayMs: number;
+    started: boolean;
+    failing: boolean;
+    onChanged: () => void;
+    warn: (message: string) => void;
+  } = { delayMs: 0, started: false, failing: false, onChanged: () => {}, warn: () => {} };
   const operations = new Map<string, Promise<void>>();
   let closed = false;
+  const isGatewayListener = (target: PortalTarget) =>
+    target.kind === "local" &&
+    params.httpServers.some((server) => {
+      const address = server.address();
+      return address !== null && typeof address !== "string" && address.port === target.port;
+    });
   const isAvailable = (runtime: PortalRuntimeEntry) =>
     !closed &&
+    !isGatewayListener(runtime.portal.target) &&
     !runtime.revoked &&
     !runtime.ingressSignal?.aborted &&
     (!runtime.claim || runtime.claim.isActive());
@@ -147,7 +347,6 @@ export function createGatewayPortalService(params: {
     if (!hostname || closed) {
       return undefined;
     }
-    // The portal registry is the only routing authority; unknown and retired hosts have no target.
     for (const runtime of entries.values()) {
       if (isAvailable(runtime) && runtime.portal.publicOrigin === `https://${hostname}`) {
         return runtime;
@@ -159,32 +358,11 @@ export function createGatewayPortalService(params: {
     ? createPortalIngress({
         port: params.ingress.port,
         httpServers: params.httpServers,
-        request: (req, res) => {
-          const runtime = lookupIngress(req.headers.host);
-          if (!runtime) {
-            res.writeHead(404);
-            res.end("Unknown portal");
-            return;
-          }
-          runtime.responses.add(res);
-          res.once("close", () => runtime.responses.delete(res));
-          handlePortalProxyRequest({ req, res, target: runtime.portal, tls: true });
-        },
-        upgrade: (req, socket, head) => {
-          const runtime = lookupIngress(req.headers.host);
-          if (!runtime) {
-            socket.destroy();
-            return;
-          }
-          handlePortalProxyUpgrade({
-            req,
-            socket,
-            head,
-            target: runtime.portal,
-            upgradedSockets: runtime.upgradedSockets,
-            tls: true,
-          });
-        },
+        ...createPortalProxyHandlers(
+          (req) => lookupIngress(req.headers.host),
+          true,
+          params.getGatewayIdentityHeaders,
+        ),
       })
     : undefined;
 
@@ -201,38 +379,39 @@ export function createGatewayPortalService(params: {
       tokenQuery,
       url: openableUrl.toString(),
       publicUrl,
+      exposure: {
+        kind:
+          isLoopbackHost(openableUrl.hostname) ||
+          (!ingress && !params.managedTailscale && params.httpBindHosts.every(isLoopbackHost))
+            ? "loopback-only"
+            : "non-loopback",
+        browserReachability: "unverified",
+      },
       ...(portal.path ? { path: portal.path } : {}),
       ...(portal.description ? { description: portal.description } : {}),
       ...(portal.origin ? { origin: portal.origin } : {}),
+      ...(portal.permanent
+        ? {
+            permanent: permanentPortalSummary(
+              portal.permanent,
+              portal.target.kind === "local" ? permanent.get(portal.target.port) : undefined,
+            ),
+          }
+        : {}),
       createdAtMs: portal.createdAtMs,
     };
   };
 
-  const serialize = async <T>(id: string, operation: () => Promise<T>): Promise<T> => {
-    const previous = operations.get(id) ?? Promise.resolve();
-    const result = previous.then(operation, operation);
-    const completion = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    operations.set(id, completion);
-    try {
-      return await result;
-    } finally {
-      if (operations.get(id) === completion) {
-        operations.delete(id);
-      }
-    }
-  };
+  const serialize = <T>(id: string, operation: () => Promise<T>): Promise<T> =>
+    enqueueKeyedTask({ tails: operations, key: id, task: operation });
 
   const closeEntry = async (id: string): Promise<void> => {
     const runtime = entries.get(id);
     if (!runtime) {
       return;
     }
-    // Remove authority before asynchronous teardown so no request can rediscover a closing portal.
     entries.delete(id);
-    removeServers(params.httpServers, runtime.servers);
+    removePortalServers(params.httpServers, runtime.servers);
     for (const socket of runtime.upgradedSockets) {
       socket.destroy();
     }
@@ -241,10 +420,9 @@ export function createGatewayPortalService(params: {
       response.destroy();
     }
     runtime.responses.clear();
-    runtime.detachIngressOwner?.();
-    // Release every owned resource even if a route owner reports a teardown error.
+    runtime.detachOwner?.();
     const cleanup = await Promise.allSettled([
-      closeServers(runtime.servers),
+      closeHttpServers(runtime.servers, { force: true }),
       Promise.resolve().then(() => runtime.claim?.stop()),
       Promise.resolve().then(() => runtime.onClose?.()),
     ]);
@@ -262,43 +440,100 @@ export function createGatewayPortalService(params: {
         (left, right) => left.createdAtMs - right.createdAtMs || left.id.localeCompare(right.id),
       );
 
-  return {
+  const ensurePermanent = async () => {
+    permanentRetry.timer = undefined;
+    let changed = false;
+    let failure: unknown;
+    for (const port of permanent.keys()) {
+      const runtime = entries.get(`p${port}`);
+      if (closed || closedPermanentPorts.has(port) || (runtime && isAvailable(runtime))) {
+        continue;
+      }
+      try {
+        await service.open({ targetPort: port });
+        changed = true;
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (changed) {
+      permanentRetry.onChanged();
+    }
+    if (failure === undefined || closed) {
+      permanentRetry.delayMs = 0;
+      permanentRetry.failing = false;
+      return;
+    }
+    if (!permanentRetry.failing) {
+      permanentRetry.warn(`permanent portal unavailable, retrying: ${formatErrorMessage(failure)}`);
+    }
+    permanentRetry.failing = true;
+    permanentRetry.delayMs = Math.min(Math.max(permanentRetry.delayMs * 2, 1_000), 30_000);
+    schedulePermanent(permanentRetry.delayMs);
+  };
+  function schedulePermanent(delayMs: number) {
+    if (!permanentRetry.started || closed || permanentRetry.timer) {
+      return;
+    }
+    permanentRetry.timer = setTimeout(() => void ensurePermanent(), delayMs);
+    permanentRetry.timer.unref?.();
+  }
+
+  const service = {
     startIngress: async () => {
       await ingress?.start();
     },
-    open: async (input) => {
+    startPermanent: (options: { onChanged: () => void; warn: (message: string) => void }) => {
+      if (permanent.size === 0 || permanentRetry.started) {
+        return;
+      }
+      Object.assign(permanentRetry, options, { started: true });
+      schedulePermanent(0);
+    },
+    open: async (input: GatewayPortalOpenParams) => {
       const target: PortalTarget = input.target ?? { kind: "local", port: input.targetPort };
       const targetPort = target.kind === "local" ? target.port : target.remotePort;
+      const resourceOwnerSuffix =
+        input.resourceOwnerKey === undefined
+          ? ""
+          : `-owner-${sha256HexPrefixCore(input.resourceOwnerKey, 32)}`;
       const id =
         target.kind === "local"
           ? `p${targetPort}`
-          : `p${targetPort}-worker-${sha256HexPrefixCore(target.environmentId, 32)}-${target.ownerEpoch}`;
+          : `p${targetPort}${resourceOwnerSuffix}-worker-${sha256HexPrefixCore(target.environmentId, 32)}-${target.ownerEpoch}`;
       return await serialize(id, async () => {
         let releaseTarget = input.onClose;
         try {
           if (closed) {
             throw new Error("portals unavailable");
           }
+          if (isGatewayListener(target)) {
+            throw new Error(
+              "Portal target cannot be a Gateway-owned listener. Choose your app’s port.",
+            );
+          }
           input.assertCurrent?.();
+          input.ownerSignal?.throwIfAborted();
           let existing = entries.get(id);
           if (existing && !isAvailable(existing)) {
             await closeEntry(id);
             input.assertCurrent?.();
+            input.ownerSignal?.throwIfAborted();
             if (closed) {
               throw new Error("portals unavailable");
             }
             existing = undefined;
           }
+          const permanentEntry = target.kind === "local" ? permanent.get(targetPort) : undefined;
+          if (existing?.portal.permanent) {
+            return summarize(existing.portal);
+          }
           if (existing) {
             existing.portal.title = input.title?.trim() || existing.portal.title;
-            if (input.description !== undefined) {
-              existing.portal.description = input.description;
-            }
-            if (input.path !== undefined) {
-              existing.portal.path = input.path;
-            }
-            if (input.origin !== undefined) {
-              existing.portal.origin = input.origin;
+            for (const key of ["description", "path", "origin"] as const) {
+              if (input[key] !== undefined) {
+                existing.portal[key] = input[key];
+              }
             }
             return summarize(existing.portal);
           }
@@ -325,9 +560,23 @@ export function createGatewayPortalService(params: {
           const tlsOptions = managed ? undefined : params.tlsOptions;
           const portal: PortalEntry = {
             id,
-            title: input.title?.trim() || `Port ${targetPort}`,
-            ...(input.description ? { description: input.description } : {}),
-            ...(input.path ? { path: input.path } : {}),
+            ...(input.resourceOwnerKey !== undefined
+              ? { resourceOwnerKey: input.resourceOwnerKey }
+              : {}),
+            ...(permanentEntry
+              ? {
+                  title: permanentEntry.title ?? `Port ${targetPort}`,
+                  permanent: permanentEntry.name,
+                  ...(permanentEntry.description
+                    ? { description: permanentEntry.description }
+                    : {}),
+                  ...(permanentEntry.path ? { path: permanentEntry.path } : {}),
+                }
+              : {
+                  title: input.title?.trim() || `Port ${targetPort}`,
+                  ...(input.description ? { description: input.description } : {}),
+                  ...(input.path ? { path: input.path } : {}),
+                }),
             ...(input.origin ? { origin: input.origin } : {}),
             target,
             token: randomBytes(32).toString("hex"),
@@ -335,53 +584,26 @@ export function createGatewayPortalService(params: {
             listenPort: 0,
             createdAtMs: Date.now(),
             publicOrigin: "",
-            // Every HTTPS portal can be embedded from another site, not only wildcard ingress.
             partitionedCookies: Boolean(ingress || managed || tlsOptions),
           };
           const upgradedSockets = new Set<Duplex>();
-          const responses = new Set<import("node:http").ServerResponse>();
-          const handler = (
-            req: import("node:http").IncomingMessage,
-            res: import("node:http").ServerResponse,
-          ) => {
-            const runtime = entries.get(id);
-            if (!runtime || runtime.portal !== portal || !isAvailable(runtime)) {
-              res.writeHead(404);
-              res.end("Unknown portal");
-              return;
-            }
-            responses.add(res);
-            res.once("close", () => responses.delete(res));
-            handlePortalProxyRequest({
-              req,
-              res,
-              target: portal,
-              tls: Boolean(managed || tlsOptions),
-            });
-          };
+          const responses = new Set<ServerResponse>();
+          const { request, upgrade } = createPortalProxyHandlers(
+            () => {
+              const runtime = entries.get(id);
+              return runtime?.portal === portal && isAvailable(runtime) ? runtime : undefined;
+            },
+            Boolean(managed || tlsOptions),
+            params.getGatewayIdentityHeaders,
+          );
           const servers = ingress
             ? []
             : bindHosts.map(() =>
-                tlsOptions ? createHttpsServer(tlsOptions, handler) : createHttpServer(handler),
+                tlsOptions ? createHttpsServer(tlsOptions, request) : createHttpServer(request),
               );
           for (const server of servers) {
-            server.on("upgrade", (req, socket, head) => {
-              const runtime = entries.get(id);
-              if (!runtime || runtime.portal !== portal || !isAvailable(runtime)) {
-                socket.destroy();
-                return;
-              }
-              handlePortalProxyUpgrade({
-                req,
-                socket,
-                head,
-                target: portal,
-                upgradedSockets,
-                tls: Boolean(managed || tlsOptions),
-              });
-            });
+            server.on("upgrade", upgrade);
           }
-          // Registration precedes every bind so whole-gateway cleanup owns partial startup.
           params.httpServers.push(...servers);
           let claim: TailscaleRouteClaim | undefined;
           try {
@@ -397,29 +619,22 @@ export function createGatewayPortalService(params: {
               if (!primaryServer || !primaryHost) {
                 throw new Error("Missing primary portal HTTP server");
               }
-              for (let attempt = 0; attempt < PORTAL_PORT_ALLOCATION_ATTEMPTS; attempt += 1) {
-                await listenGatewayHttpServer({
-                  httpServer: primaryServer,
-                  bindHost: primaryHost,
-                  port: 0,
-                  retryEaddrinuse: false,
-                  serviceName: "portal",
-                  endpointScheme: tlsOptions ? "https" : "http",
-                });
-                const address = primaryServer.address() as AddressInfo | null;
-                if (!address || typeof address === "string") {
-                  throw new Error("Portal listener failed to resolve its port");
-                }
-                if (target.kind === "worker" || address.port !== targetPort) {
-                  portal.listenPort = address.port;
-                  break;
-                }
-                // A proxy cannot share its target port: it would dial itself and fail auth.
-                await closeServers([primaryServer]);
+              await listenGatewayHttpServer({
+                httpServer: primaryServer,
+                bindHost: primaryHost,
+                port: 0,
+                retryEaddrinuse: false,
+                serviceName: "portal",
+                endpointScheme: tlsOptions ? "https" : "http",
+              });
+              const address = primaryServer.address();
+              if (!address || typeof address === "string") {
+                throw new Error("Portal listener failed to resolve its port");
               }
-              if (portal.listenPort === 0) {
+              if (target.kind === "local" && address.port === targetPort) {
                 throw new Error(`Portal listener repeatedly allocated target port ${targetPort}`);
               }
+              portal.listenPort = address.port;
               for (const [index, host] of bindHosts.entries()) {
                 if (index === 0) {
                   continue;
@@ -438,8 +653,6 @@ export function createGatewayPortalService(params: {
                 });
               }
               if (managed) {
-                // The backend ephemeral port selects a distinct external HTTPS port; Tailscale
-                // atomically rejects occupied routes rather than adopting or replacing them.
                 const httpsPort = portal.listenPort;
                 const gatewayUrl = new URL(managed.origin);
                 if (httpsPort === Number(gatewayUrl.port || 443)) {
@@ -462,7 +675,7 @@ export function createGatewayPortalService(params: {
                 }
                 gatewayUrl.port = String(httpsPort);
                 if (params.gatewayOrigins?.includes(gatewayUrl.origin)) {
-                  throw new Error("Portal HTTPS origin conflicts with the Control UI");
+                  throw new Error("Portal HTTPS origin conflicts with the web app");
                 }
                 portal.publicOrigin = gatewayUrl.origin;
               } else {
@@ -476,17 +689,17 @@ export function createGatewayPortalService(params: {
             if (closed) {
               throw new Error("portals unavailable");
             }
-            // A queued successor must not discover a portal created by a now-revoked turn.
             input.assertCurrent?.();
+            input.ownerSignal?.throwIfAborted();
             if (managed && (managed.signal.aborted || !claim?.isActive())) {
               throw new Error("Private portal ingress lost before publication");
             }
           } catch (error) {
-            removeServers(params.httpServers, servers);
+            removePortalServers(params.httpServers, servers);
             for (const socket of upgradedSockets) {
               socket.destroy();
             }
-            await Promise.all([closeServers(servers), claim?.stop()]);
+            await Promise.all([closeHttpServers(servers, { force: true }), claim?.stop()]);
             throw error;
           }
           const runtime: PortalRuntimeEntry = {
@@ -499,23 +712,42 @@ export function createGatewayPortalService(params: {
             ingressSignal: managed?.signal,
           };
           entries.set(id, runtime);
-          if (claim && managed) {
+          const ownerSignals = [input.ownerSignal, managed?.signal].filter(
+            (signal): signal is AbortSignal => signal !== undefined,
+          );
+          if (claim || ownerSignals.length) {
             const retire = () => {
-              // Capture this exact lifetime: an old claim must never close a reopened portal.
               if (entries.get(id) === runtime) {
                 runtime.revoked = true;
                 void serialize(id, async () => {
                   if (entries.get(id) === runtime) {
                     await closeEntry(id);
                   }
-                }).catch(() => undefined);
+                })
+                  .catch(() => undefined)
+                  .finally(() => {
+                    if (portal.permanent) {
+                      schedulePermanent(0);
+                    }
+                  });
               }
             };
-            managed.signal.addEventListener("abort", retire, { once: true });
-            runtime.detachIngressOwner = () => managed.signal.removeEventListener("abort", retire);
-            void claim.exited.then(retire, retire);
+            for (const signal of ownerSignals) {
+              signal.addEventListener("abort", retire, { once: true });
+            }
+            runtime.detachOwner = () => {
+              for (const signal of ownerSignals) {
+                signal.removeEventListener("abort", retire);
+              }
+            };
+            if (claim) {
+              void claim.exited.then(retire, retire);
+            }
           }
           releaseTarget = undefined;
+          if (permanentEntry) {
+            closedPermanentPorts.delete(targetPort);
+          }
           return summarize(portal);
         } finally {
           await releaseTarget?.();
@@ -523,24 +755,29 @@ export function createGatewayPortalService(params: {
       });
     },
     list: () => summarizeEntries(entries.values()),
-    listWorkerPortals: (environmentId, ownerEpoch) =>
+    listClosedPermanent: (): ClosedPermanentPortal[] =>
+      [...closedPermanentPorts].flatMap((port) => closedPermanentPortal(port, permanent.get(port))),
+    listWorkerPortals: (environmentId: string, ownerEpoch: number, resourceOwnerKey?: string) =>
       summarizeEntries(
         [...entries.values()].filter(
           ({ portal }) =>
             portal.target.kind === "worker" &&
             portal.target.environmentId === environmentId &&
-            portal.target.ownerEpoch === ownerEpoch,
+            portal.target.ownerEpoch === ownerEpoch &&
+            (resourceOwnerKey === undefined || portal.resourceOwnerKey === resourceOwnerKey),
         ),
       ),
-    close: async (id, assertCurrent) => {
-      await serialize(id, () => {
+    close: (id: string, assertCurrent?: () => void) =>
+      serialize(id, () => {
         assertCurrent?.();
+        const portal = entries.get(id)?.portal;
+        if (portal?.permanent && portal.target.kind === "local") {
+          closedPermanentPorts.add(portal.target.port);
+        }
         return closeEntry(id);
-      });
-    },
-    closeWorkerPortals: async (environmentId, ownerEpoch) => {
+      }),
+    closeWorkerPortals: async (environmentId: string, ownerEpoch?: number) => {
       const environmentSuffix = `-worker-${sha256HexPrefixCore(environmentId, 32)}-`;
-      // Include in-flight opens so teardown fences a listener still awaiting its bind.
       const ids = [...new Set([...entries.keys(), ...operations.keys()])].filter((id) => {
         const separator = id.indexOf(environmentSuffix);
         return (
@@ -553,6 +790,7 @@ export function createGatewayPortalService(params: {
     },
     closeAll: async () => {
       closed = true;
+      clearTimeout(permanentRetry.timer);
       const ids = new Set([...entries.keys(), ...operations.keys()]);
       try {
         await Promise.all([...ids].map((id) => serialize(id, () => closeEntry(id))));
@@ -561,4 +799,5 @@ export function createGatewayPortalService(params: {
       }
     },
   };
+  return service;
 }

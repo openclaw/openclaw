@@ -3,15 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const draftStream = vi.hoisted(() => ({
   update: vi.fn(),
   flush: vi.fn(async () => {}),
-  stop: vi.fn(async () => undefined),
   discardPending: vi.fn(async () => {}),
+  seal: vi.fn(async () => {}),
+  clear: vi.fn(async () => {}),
   deleteCurrentMessage: vi.fn(async () => {}),
-  finalizeLive: vi.fn(async () => true),
   reset: vi.fn(),
   eventId: vi.fn<() => string | undefined>(() => undefined),
-  content: vi.fn(() => undefined),
-  matchesPreparedText: vi.fn(() => false),
-  mustDeliverFinalNormally: vi.fn(() => false),
 }));
 
 vi.mock("./handler-runtime.js", () => ({

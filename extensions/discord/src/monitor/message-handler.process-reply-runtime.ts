@@ -1,24 +1,29 @@
-// Discord plugin module owns the reply pipeline, draft preview, and delivery correlation setup.
+import { logTypingFailure } from "openclaw/plugin-sdk/channel-feedback";
 import {
   createChannelMessageReplyPipeline,
+  createTypingCallbacks,
   resolveChannelStreamingBlockEnabled,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
+import {
+  isReplyPayloadStatusNotice,
+  stripImplicitReplyToId,
+} from "openclaw/plugin-sdk/reply-reference";
 import type { ReplyDispatchKind, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { getSessionEntry, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { readLatestAssistantTextByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { resolveDiscordMaxLinesPerMessage } from "../accounts.js";
 import { discordInboundEventDelivery } from "../inbound-event-delivery.js";
 import type { RequestClient } from "../internal/discord.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import { createDiscordDraftPreviewController } from "./message-handler.draft-preview.js";
-import type { DiscordMessagePreflightContext } from "./message-handler.preflight.js";
+import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { formatDiscordReplySkip } from "./reply-delivery.js";
-import { createDiscordReplyTypingFeedback } from "./reply-typing-feedback.js";
+import { sendTyping } from "./typing.js";
 
 type DiscordMessageProcessContext = NonNullable<
   Awaited<ReturnType<typeof buildDiscordMessageProcessContext>>
@@ -48,7 +53,8 @@ export function createDiscordBeforePayloadDelivery(params: {
   draftPreview: ReturnType<typeof createDiscordDraftPreviewController>;
   isFallbackOnlyToolWarningFinal: (payload: ReplyPayload) => boolean;
 }) {
-  return (payload: ReplyPayload, info: { kind: ReplyDispatchKind }): ReplyPayload | null => {
+  return (incoming: ReplyPayload, info: { kind: ReplyDispatchKind }): ReplyPayload | null => {
+    const payload = stripImplicitReplyToId(incoming);
     if (params.abortSignal?.aborted) {
       logVerbose(
         formatDiscordReplySkip({
@@ -60,7 +66,7 @@ export function createDiscordBeforePayloadDelivery(params: {
       );
       return null;
     }
-    if (payload.isReasoning || payload.isCommentary) {
+    if (payload.isReasoning || payload.isCommentary || isReplyPayloadStatusNotice(payload)) {
       return payload;
     }
     if (
@@ -73,7 +79,7 @@ export function createDiscordBeforePayloadDelivery(params: {
       return null;
     }
     if (info.kind === "final" && !params.isFallbackOnlyToolWarningFinal(payload)) {
-      params.draftPreview.markFinalReplyStarted();
+      params.draftPreview.freezeProgress();
     }
     return payload;
   };
@@ -82,6 +88,7 @@ export function createDiscordBeforePayloadDelivery(params: {
 export function createDiscordMessageReplyRuntime(params: {
   ctx: DiscordMessagePreflightContext;
   processContext: DiscordMessageProcessContext;
+  replyReference: Pick<DiscordMessageProcessContext["replyPlan"]["replyReference"], "peek">;
   sourceRepliesAreToolOnly: boolean;
   shouldDisableCoreTypingKeepalive: boolean;
   isRoomEvent: boolean;
@@ -94,7 +101,6 @@ export function createDiscordMessageReplyRuntime(params: {
     cfg,
     discordConfig,
     accountId,
-    token,
     guildHistories,
     historyLimit,
     textLimit,
@@ -102,20 +108,19 @@ export function createDiscordMessageReplyRuntime(params: {
     isDirectMessage,
     route,
   } = ctx;
-  const { ctxPayload, deliverTarget, replyReference } = processContext;
-  const typingChannelId = deliverTarget.startsWith("channel:")
-    ? deliverTarget.slice("channel:".length)
+  const { ctxPayload, replyPlan } = processContext;
+  const deliverChannelId = replyPlan.deliverTarget.startsWith("channel:")
+    ? replyPlan.deliverTarget.slice("channel:".length)
     : messageChannelId;
-  let typingFeedback: ReturnType<typeof createDiscordReplyTypingFeedback> | undefined;
+  let typingFeedback: ReturnType<typeof createTypingCallbacks> | undefined;
   const getTypingFeedback = () =>
-    (typingFeedback ??= createDiscordReplyTypingFeedback({
-      cfg,
-      token,
-      accountId,
-      channelId: typingChannelId,
-      rest: params.feedbackRest,
-      log: logVerbose,
+    (typingFeedback ??= createTypingCallbacks({
+      start: () => sendTyping({ rest: params.feedbackRest, channelId: deliverChannelId }),
+      onStartError: (error) => {
+        logTypingFailure({ log: logVerbose, channel: "discord", target: deliverChannelId, error });
+      },
       keepaliveIntervalMs: params.shouldDisableCoreTypingKeepalive ? undefined : 0,
+      maxDurationMs: 20 * 60_000,
     }));
 
   const { onModelSelected, ...replyPipeline } = createChannelMessageReplyPipeline({
@@ -123,8 +128,6 @@ export function createDiscordMessageReplyRuntime(params: {
     agentId: route.agentId,
     channel: "discord",
     accountId: route.accountId,
-    // The core lifecycle reaches this callback only after reply admission.
-    // Silent pre-dispatch outcomes therefore never allocate or emit feedback.
     typingCallbacks: {
       onReplyStart: () => getTypingFeedback().onReplyStart(),
       onIdle: () => typingFeedback?.onIdle?.(),
@@ -145,6 +148,7 @@ export function createDiscordMessageReplyRuntime(params: {
     createChannelHistoryWindow({ historyMap: guildHistories }).clear({
       historyKey: messageChannelId,
       limit: historyLimit,
+      capturedEntries: processContext.capturedHistory,
     });
   };
   const beginDeliveryCorrelation = () =>
@@ -168,7 +172,7 @@ export function createDiscordMessageReplyRuntime(params: {
     }
     try {
       const storePath = resolveStorePath(cfg.session?.store, { agentId: route.agentId });
-      const sessionEntry = getSessionEntry({
+      const sessionEntry = await getSessionEntryAsync({
         agentId: route.agentId,
         sessionKey,
         storePath,
@@ -192,11 +196,9 @@ export function createDiscordMessageReplyRuntime(params: {
     }
   };
 
-  const deliverChannelId = deliverTarget.startsWith("channel:")
-    ? deliverTarget.slice("channel:".length)
-    : messageChannelId;
   const draftPreview = createDiscordDraftPreviewController({
     groupThread: Boolean(ctxPayload.GroupThread),
+    isRoomEvent: params.isRoomEvent,
     cfg,
     discordConfig,
     accountId,
@@ -205,10 +207,7 @@ export function createDiscordMessageReplyRuntime(params: {
     textLimit,
     deliveryRest: params.deliveryRest,
     deliverChannelId,
-    replyReference,
-    tableMode,
-    maxLinesPerMessage,
-    chunkMode,
+    replyReference: params.replyReference,
     log: logVerbose,
   });
   const resolvedBlockStreamingEnabled = resolveChannelStreamingBlockEnabled(discordConfig);
@@ -222,7 +221,6 @@ export function createDiscordMessageReplyRuntime(params: {
     beginQueuedDeliveryCorrelation: beginDeliveryCorrelation,
     endDeliveryCorrelation,
     resolveCurrentTurnTranscriptFinalText,
-    deliverChannelId,
     draftPreview,
     resolvedBlockStreamingEnabled,
   };

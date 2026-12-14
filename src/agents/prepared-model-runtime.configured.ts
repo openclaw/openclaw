@@ -13,18 +13,21 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasConfiguredSecretInput } from "../config/types.secrets.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PreparedProviderStaticCatalog } from "../plugins/provider-discovery.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
-import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
-import { resolveAgentEntry } from "./agent-scope-config.js";
+import { dedupeByKey } from "../shared/dedupe-by-key.js";
+import { readAgentDatabaseReadAdmissionRefusal } from "../state/agent-database-admission.js";
+import { getOrLoadAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { resolveAgentEntry, toAgentEntriesRecord } from "./agent-scope-config.js";
 import {
   listAgentIds,
   resolveAgentDir,
   resolveSubagentSpawnModelFallbacksOverride,
   resolveAgentWorkspaceDir,
 } from "./agent-scope.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
 import {
   buildInlineProviderModels,
   completeInlineProviderModel,
@@ -35,6 +38,7 @@ import { resolveConfiguredModelHarnessRuntime } from "./harness-runtimes.js";
 import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import {
   resolveDefaultModelForAgent,
   resolveSubagentConfiguredModelSelection,
@@ -48,7 +52,6 @@ import type {
 import type { AuthStorageData } from "./sessions/auth-storage.js";
 import { resolveEffectiveAgentRuntime } from "./thinking-runtime.js";
 
-/** Collects scoped config refs and optional exact selections for a read-only request. */
 export function collectPreparedModelRuntimeConfiguredRefs(
   config: OpenClawConfig,
   agentId: string | undefined,
@@ -61,11 +64,16 @@ export function collectPreparedModelRuntimeConfiguredRefs(
           ...config,
           agents: {
             ...(config.agents?.defaults ? { defaults: config.agents.defaults } : {}),
-            list: entry ? [entry] : [],
+            entries: toAgentEntriesRecord(entry ? [entry] : []),
           },
         }
       : config,
   );
+  for (const ref of refs) {
+    if (ref.capability === "decision") {
+      ref.value = splitTrailingAuthProfile(ref.value).model;
+    }
+  }
   for (const [index, selection] of runtimePluginSelections.entries()) {
     refs.push({
       path: `runtimePluginSelections.${index}`,
@@ -94,11 +102,19 @@ export function collectPreparedModelRuntimeProviderIds(
     for (const providerId of Object.keys(credentials)) {
       addProviderId(providerId);
     }
+    for (const [providerId, providerConfig] of Object.entries(config.models?.providers ?? {})) {
+      if (hasConfiguredSecretInput(providerConfig.apiKey)) {
+        addProviderId(providerId);
+      }
+    }
   }
   for (const ref of configuredModelRefs) {
     const separator = ref.value.indexOf("/");
     if (separator > 0) {
       addProviderId(ref.value.slice(0, separator));
+    }
+    if (ref.capability === "decision") {
+      continue;
     }
     addProviderId(
       resolveConfiguredModelHarnessRuntime({
@@ -111,26 +127,6 @@ export function collectPreparedModelRuntimeProviderIds(
     );
   }
   return [...providerIds].toSorted((left, right) => left.localeCompare(right));
-}
-
-function hasConfiguredInlineProviderModel(
-  config: OpenClawConfig,
-  provider: string,
-  modelId: string,
-  matchesStaticModelId: StaticModelIdMatcher,
-): boolean {
-  return Object.entries(config.models?.providers ?? {}).some(
-    ([providerId, providerConfig]) =>
-      normalizeProviderId(providerId) === provider &&
-      (providerConfig.models ?? []).some((model) =>
-        matchesStaticModelId({
-          candidateId: model.id,
-          rowProvider: providerId,
-          provider,
-          modelId,
-        }),
-      ),
-  );
 }
 
 export function collectConfiguredProviderIdsNeedingStaticCatalog(params: {
@@ -149,15 +145,19 @@ export function collectConfiguredProviderIdsNeedingStaticCatalog(params: {
       continue;
     }
     const { provider, modelId } = parsed;
-    if (
-      hasConfiguredInlineProviderModel(
-        params.config,
-        provider,
-        modelId,
-        params.matchesStaticModelId,
-      ) ||
-      params.resolveStaticCatalogModel({ provider, modelId })
-    ) {
+    const configuredInline = Object.entries(params.config.models?.providers ?? {}).some(
+      ([providerId, providerConfig]) =>
+        normalizeProviderId(providerId) === provider &&
+        (providerConfig.models ?? []).some((model) =>
+          params.matchesStaticModelId({
+            candidateId: model.id,
+            rowProvider: providerId,
+            provider,
+            modelId,
+          }),
+        ),
+    );
+    if (configuredInline || params.resolveStaticCatalogModel({ provider, modelId })) {
       continue;
     }
     providerIds.add(provider);
@@ -179,15 +179,16 @@ export function prepareConfiguredRuntimeModels(params: {
   matchesStaticModelId: StaticModelIdMatcher;
 }): PreparedConfiguredRuntimeModel[] {
   const prepared: PreparedConfiguredRuntimeModel[] = [];
-  const seen = new Set<string>();
-  for (const { modelId, provider } of params.configuredModelRefs) {
-    const key = buildModelCatalogMergeKey(provider, modelId);
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    // Match request-time fallback precedence exactly: manifest/runtime-discovery rows win,
-    // and the provider-static catalog fills only models absent from that surface.
+  for (const { modelId, provider } of dedupeByKey(params.configuredModelRefs, (ref) =>
+    buildModelCatalogMergeKey(ref.provider, ref.modelId),
+  )) {
+    const matches = (candidate: Pick<InlineModelEntry, "id" | "provider">) =>
+      params.matchesStaticModelId({
+        candidateId: candidate.id,
+        rowProvider: candidate.provider,
+        provider,
+        modelId,
+      });
     let model =
       params.resolveStaticCatalogModel({ provider, modelId }) ??
       findPreparedProviderStaticCatalogModel({
@@ -197,28 +198,12 @@ export function prepareConfiguredRuntimeModels(params: {
         modelId,
         matchesStaticModelId: params.matchesStaticModelId,
       }) ??
-      params.providerStaticModels.find((candidate) =>
-        params.matchesStaticModelId({
-          candidateId: candidate.id,
-          rowProvider: candidate.provider,
-          provider,
-          modelId,
-        }),
-      );
+      params.providerStaticModels.find(matches);
     if (!model) {
-      const inlineModel = params.inlineProviderModels.find((candidate) =>
-        params.matchesStaticModelId({
-          candidateId: candidate.id,
-          rowProvider: candidate.provider,
-          provider,
-          modelId,
-        }),
-      );
+      const inlineModel = params.inlineProviderModels.find(matches);
       const providerConfig =
         inlineModel &&
         findNormalizedProviderValue(params.config.models?.providers, inlineModel.provider);
-      // Excluding an implicit catalog must not discard an authored transport definition.
-      // Missing authored API metadata remains unresolved, matching request-time inline lookup.
       if (inlineModel?.api && providerConfig) {
         model = completeInlineProviderModel(inlineModel, providerConfig);
       }
@@ -230,7 +215,6 @@ export function prepareConfiguredRuntimeModels(params: {
   return prepared;
 }
 
-/** Resolve concrete runtime capabilities once while materializing agent facts. */
 export function prepareRuntimeCapabilityModels(params: {
   config: OpenClawConfig;
   agentId?: string;
@@ -313,27 +297,65 @@ export function listConfiguredOwnerInputs(
   defaultWorkspaceDir?: string,
   allowGatewaySubagentBinding?: boolean,
   preservedWorkspaceByAgentDir?: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  pluginMetadataSnapshot?: PluginMetadataSnapshot,
 ): PreparedModelRuntimeInput[] {
   const compatibilityAgentId = tryResolveLegacyCompatibilityAgentId(config);
   const inheritedAuthDir = resolveLegacyInheritedAuthDir(config);
+  const statePath = resolveOpenClawStateSqlitePath();
   return listAgentIds(config)
-    .filter((agentId) => !readAgentDatabaseAdmissionRefusal(agentId))
+    .filter((agentId) => {
+      const deletion = getOrLoadAgentDeletionJournalStatus(statePath, agentId, () => undefined);
+      return (
+        deletion !== "pending" &&
+        deletion !== "complete" &&
+        !readAgentDatabaseReadAdmissionRefusal(agentId)
+      );
+    })
     .map((agentId) => {
       const agentDir = resolveAgentDir(config, agentId);
       const launchWorkspaceDir =
         preservedWorkspaceByAgentDir?.get(agentId)?.get(agentDir) ??
         (agentId === compatibilityAgentId ? defaultWorkspaceDir : undefined);
       const preserveWorkspaceDirOnRefresh =
-        launchWorkspaceDir && !resolveAgentEntry(config, agentId)?.workspace?.trim();
+        launchWorkspaceDir &&
+        !resolveAgentEntry(config, agentId)?.workspace?.trim() &&
+        !config.agents?.defaults?.workspace?.trim();
+      const workspaceDir = preserveWorkspaceDirOnRefresh
+        ? launchWorkspaceDir
+        : resolveAgentWorkspaceDir(config, agentId);
+      const configured = resolveDefaultModelForAgent({
+        cfg: config,
+        agentId,
+        manifestPlugins: pluginMetadataSnapshot,
+      });
+      const subagentModel = resolveSubagentConfiguredModelSelection({
+        cfg: config,
+        agentId,
+        includeAgentPrimary: false,
+      });
       const input: PreparedModelRuntimeInput = {
         agentId,
         agentDir,
         config,
         inheritedAuthDir,
-        workspaceDir: preserveWorkspaceDirOnRefresh
-          ? launchWorkspaceDir
-          : resolveAgentWorkspaceDir(config, agentId),
-        runtimePluginSelections: resolveConfiguredRuntimePluginSelections(config, agentId),
+        workspaceDir,
+        runtimePluginSelections: resolveModelCandidateChain({
+          cfg: config,
+          agentId,
+          manifestPlugins: [],
+          provider: configured?.provider,
+          model: configured?.model,
+          requestedRouteResolution: "resolved",
+          fallbacksOverride: [
+            ...resolveConfiguredModelFallbacks({ cfg: config, agentId }),
+            ...(subagentModel ? [subagentModel] : []),
+            ...(resolveSubagentSpawnModelFallbacksOverride(config, agentId) ?? []),
+          ],
+        }).map((candidate) => ({
+          provider: candidate.provider,
+          modelId: candidate.model,
+          agentId,
+        })),
       };
       if (allowGatewaySubagentBinding === true) {
         input.allowGatewaySubagentBinding = true;
@@ -343,35 +365,4 @@ export function listConfiguredOwnerInputs(
       }
       return input;
     });
-}
-
-function resolveConfiguredRuntimePluginSelections(
-  config: OpenClawConfig,
-  agentId: string,
-): PreparedModelRuntimeInput["runtimePluginSelections"] {
-  const configured = resolveDefaultModelForAgent({ cfg: config, agentId });
-  const subagentModel = resolveSubagentConfiguredModelSelection({
-    cfg: config,
-    agentId,
-    includeAgentPrimary: false,
-  });
-  return resolveModelCandidateChain({
-    cfg: config,
-    agentId,
-    manifestPlugins: [],
-    provider: configured.provider || DEFAULT_PROVIDER,
-    model: configured.model || DEFAULT_MODEL,
-    requestedRouteResolution: "resolved",
-    // Session policy can narrow either configured chain after admission waits. Prepare
-    // their owners once so nested execution never expands an already frozen generation.
-    fallbacksOverride: [
-      ...resolveConfiguredModelFallbacks({ cfg: config, agentId }),
-      ...(subagentModel ? [subagentModel] : []),
-      ...(resolveSubagentSpawnModelFallbacksOverride(config, agentId) ?? []),
-    ],
-  }).map((candidate) => ({
-    provider: candidate.provider,
-    modelId: candidate.model,
-    agentId,
-  }));
 }

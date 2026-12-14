@@ -4,14 +4,11 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { openRootFileSync } from "./boundary-file-read.js";
 import { sha256FileSync } from "./crypto-digest.js";
 
-/** SQLite main database plus every journal-mode sidecar that can contain database pages. */
 const SQLITE_DATABASE_FILE_SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
 export const SQLITE_SIDECAR_SUFFIXES = SQLITE_DATABASE_FILE_SUFFIXES.slice(1);
-// SQLite WAL format: https://sqlite.org/fileformat2.html#walformat defines a 32-byte header.
 const SQLITE_WAL_HEADER_BYTES = 32;
 const APPLE_DOUBLE_MAGIC = Buffer.from([0x00, 0x05, 0x16, 0x07]);
 
-/** AppleDouble files start with 00 05 16 07; the `._*.sqlite` name alone is not enough. */
 export function isAppleDoubleMetadataFile(pathname: string): boolean {
   const basename = path.basename(pathname);
   if (!basename.startsWith("._") || !basename.endsWith(".sqlite")) {
@@ -55,9 +52,37 @@ type CopiedSqliteSidecar = {
   sourcePath: string;
 };
 
-/** Resolves the main database and all possible journal-mode sidecar paths. */
 export function resolveSqliteDatabaseFilePaths(pathname: string): string[] {
   return SQLITE_DATABASE_FILE_SUFFIXES.map((suffix) => `${pathname}${suffix}`);
+}
+
+const SQLITE_HEADER_BYTES = 100;
+const SQLITE_HEADER_WAL_VERSION_OFFSET = 18;
+
+export function readOnlyOpenWouldCreateSqliteSidecars(pathname: string): boolean {
+  if (fs.existsSync(`${pathname}-wal`) && fs.existsSync(`${pathname}-shm`)) {
+    return false;
+  }
+  if (fs.existsSync(`${pathname}-journal`)) {
+    return true;
+  }
+  const header = Buffer.alloc(SQLITE_HEADER_BYTES);
+  const fd = fs.openSync(pathname, "r");
+  try {
+    if (fs.readSync(fd, header, 0, SQLITE_HEADER_BYTES, 0) < SQLITE_HEADER_BYTES) {
+      return true;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return header[SQLITE_HEADER_WAL_VERSION_OFFSET] === 2;
+}
+
+export function hasOrphanedSqliteSidecars(pathname: string): boolean {
+  return (
+    !fs.existsSync(pathname) &&
+    SQLITE_SIDECAR_SUFFIXES.some((suffix) => fs.existsSync(`${pathname}${suffix}`))
+  );
 }
 
 function findMatchingOrphanedSidecarCopy(
@@ -98,7 +123,6 @@ function copyOrphanedSidecar(sourcePath: string, epochMs: number): string {
   }
 }
 
-/** Preserve durable orphan sidecars before SQLite creates a replacement main database. */
 export function quarantineOrphanedSqliteSidecars(pathname: string): void {
   if (fs.existsSync(pathname)) {
     return;

@@ -1,4 +1,3 @@
-// Retained raw update artifacts never enter sanitized backup or support exports.
 import fs from "node:fs";
 import path from "node:path";
 import { openRootFileSync, readFileDescriptorBoundedSync } from "./boundary-file-read.js";
@@ -91,11 +90,7 @@ function resolveCapturePath(
       try {
         stat = fs.lstatSync(entry);
       } catch (error) {
-        if (
-          hasErrnoCode(error, "ENOENT") ||
-          hasErrnoCode(error, "ENOTDIR") ||
-          hasErrnoCode(error, "ELOOP")
-        ) {
+        if (["ENOENT", "ENOTDIR", "ELOOP"].some((code) => hasErrnoCode(error, code))) {
           return undefined;
         }
         throw new Error("Private update capture marker is unreadable; export refused.", {
@@ -110,7 +105,6 @@ function resolveCapturePath(
         activeLinks.add(entry);
         const link = fs.readlinkSync(entry);
         const targetEntries = new Map<string, boolean>();
-        // Keep target components in filesystem order: an earlier link changes what '..' means.
         const target = resolve(
           path.isAbsolute(link) ? link : current.path + path.sep + link,
           targetEntries,
@@ -147,7 +141,6 @@ function isPairedCapturePath(directory: string): boolean {
   );
 }
 
-/** One admission decision over real ancestors and safely resolved link targets. */
 export function isUpdateCapturePath(sourcePath: string, stateDir: string): boolean {
   const entries = new Map<string, boolean>();
   resolveCapturePath(sourcePath, entries);
@@ -155,7 +148,6 @@ export function isUpdateCapturePath(sourcePath: string, stateDir: string): boole
   const resolvedRoot = resolveCapturePath(captureRoot)?.path;
   let captured = false;
   for (const [entryPath, realDirectory] of entries) {
-    // Logical names establish legacy ownership; only real directories can carry markers.
     if (realDirectory) {
       captured = hasPrivacyMarker(entryPath) || captured;
     }

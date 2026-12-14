@@ -52,7 +52,7 @@ ZIP_NAME=$(basename "$ZIP")
 ZIP_BASE="${ZIP_NAME%.zip}"
 VERSION=${SPARKLE_RELEASE_VERSION:-}
 if [[ -z "$VERSION" ]]; then
-  # Accept legacy calver suffixes like -1 and prerelease forms like -alpha.1 / -beta.1 / .beta.1.
+
   if [[ "$ZIP_NAME" =~ ^OpenClaw-([0-9]+(\.[0-9]+){1,2}([-.][0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?)\.zip$ ]]; then
     VERSION="${BASH_REMATCH[1]}"
   else
@@ -61,7 +61,7 @@ if [[ -z "$VERSION" ]]; then
   fi
 fi
 
-# Bash 3.2 treats an empty array as unset under nounset, so keep a required option.
+
 APPCAST_ARGS=(--embed-release-notes)
 if [[ "$VERSION" == *-alpha.* || "$VERSION" == *.alpha.* ]]; then
   echo "Alpha releases do not ship via Sparkle: $VERSION" >&2
@@ -104,8 +104,10 @@ if [[ -z "$GENERATE_APPCAST" ]]; then
   exit 1
 fi
 
+
 "$GENERATE_APPCAST" \
   --ed-key-file "$PRIVATE_KEY_FILE" \
+  -o "$TMP_DIR/appcast.xml" \
   --download-url-prefix "$DOWNLOAD_URL_PREFIX" \
   --link "$FEED_URL" \
   "${APPCAST_ARGS[@]}" \

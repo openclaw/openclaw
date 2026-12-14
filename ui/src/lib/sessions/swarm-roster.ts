@@ -1,25 +1,17 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+  fetchChildSessionRows,
+} from "./child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot, SessionRowObservation } from "./index.ts";
-import { fetchPagedSessionRows } from "./paged-session-rows.ts";
 import {
   normalizeAgentId,
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "./session-key.ts";
-
-const SWARM_SESSION_PAGE_SIZE = 10_000;
-
-function childQuery(parentKey: string) {
-  return {
-    spawnedBy: parentKey,
-    limit: SWARM_SESSION_PAGE_SIZE,
-    includeGlobal: false,
-    includeUnknown: false,
-    configuredAgentsOnly: true,
-  };
-}
 
 function readSwarmEnabled(value: unknown): boolean | undefined {
   if (typeof value === "boolean") {
@@ -45,12 +37,6 @@ export function isSwarmEnabledInConfig(config: unknown, agentId?: string): boole
   return agentEnabled ?? globalEnabled ?? true;
 }
 
-function isNewerSessionRow(candidate: GatewaySessionRow, current: GatewaySessionRow): boolean {
-  // Equal persisted timestamps intentionally prefer the later row source,
-  // while Map replacement preserves each key's first insertion position.
-  return (candidate.updatedAt ?? 0) >= (current.updatedAt ?? 0);
-}
-
 export function mergeSwarmSessionRows(
   ...rowSources: readonly (readonly GatewaySessionRow[])[]
 ): GatewaySessionRow[] {
@@ -58,7 +44,7 @@ export function mergeSwarmSessionRows(
   for (const rows of rowSources) {
     for (const row of rows) {
       const current = merged.get(row.key);
-      if (!current || isNewerSessionRow(row, current)) {
+      if (!current || (row.updatedAt ?? 0) >= (current.updatedAt ?? 0)) {
         merged.set(row.key, row);
       }
     }
@@ -67,38 +53,37 @@ export function mergeSwarmSessionRows(
 }
 
 export async function hydrateSwarmSessionRows(params: {
-  sessions: Pick<SessionCapability, "list" | "inheritRow">;
+  sessions: Pick<SessionCapability, "refreshList" | "listSnapshot" | "inheritRow">;
   parentKey: string;
   isCurrent: () => boolean;
   initialResult?: SessionsListResult;
 }): Promise<GatewaySessionRow[] | null> {
-  const childRows = await fetchPagedSessionRows({
-    list: (offset) => params.sessions.list({ ...childQuery(params.parentKey), offset }),
-    initialResult: params.initialResult,
-    isCurrent: params.isCurrent,
-    missingResultError: "child session list returned no result",
-    mapPageRows: (rows) => {
-      const runtimeSampledAt = Date.now();
-      return rows.map((row) => params.sessions.inheritRow({ ...row, runtimeSampledAt }, row));
-    },
-  });
-  return childRows;
+  const rows = await fetchChildSessionRows({ ...params, pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE });
+  const runtimeSampledAt = Date.now();
+  return rows?.map((row) => params.sessions.inheritRow({ ...row, runtimeSampledAt }, row)) ?? null;
 }
 
 type SwarmHydrationParams = {
-  sessions: Pick<SessionCapability, "list" | "inheritRow" | "observeRow" | "observeList">;
+  sessions: Pick<
+    SessionCapability,
+    "refreshList" | "listSnapshot" | "inheritRow" | "observeRow" | "observeList"
+  >;
   agentId?: string;
-  readParent: () => Promise<GatewaySessionRow | null>;
+  readParent: (refresh?: boolean) => Promise<GatewaySessionRow | null>;
   parentKey: string;
   sourceEpoch: number;
   currentRows: () => readonly GatewaySessionRow[];
-  onRows: (rows: GatewaySessionRow[]) => void;
 };
 
 type SwarmRead = "parent" | "children";
 
 export class SwarmRosterHydrator {
+  private readonly listeners = new Set<() => void>();
   rows: GatewaySessionRow[] = [];
+  hydrated = false;
+  pendingChildRead = false;
+  childrenRead = false;
+  childrenUnavailable = false;
   private key = "";
   private generation = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -116,9 +101,25 @@ export class SwarmRosterHydrator {
   private children: ReturnType<SessionCapability["observeList"]> | null = null;
   private childResult: SessionsListResult | null = null;
   private childRows: GatewaySessionRow[] = [];
+  private childrenLoading = false;
+  private childReadVersion = 0;
+  private requiredChildReadVersion = 0;
   private parentRequest: Promise<void> | null = null;
   private parentRefreshQueued = false;
+  private parentRefreshForced = false;
   private publishingParentRead = false;
+  private readonly requestedChildren = new Set<string>();
+
+  subscribe(notify: () => void): () => void {
+    this.listeners.add(notify);
+    return () => this.listeners.delete(notify);
+  }
+
+  private publish(): void {
+    for (const notify of this.listeners) {
+      notify();
+    }
+  }
 
   update(params: SwarmHydrationParams): void {
     const key = `${params.sourceEpoch}:${params.agentId ?? ""}:${params.parentKey}`;
@@ -131,18 +132,16 @@ export class SwarmRosterHydrator {
     }
     this.params = params;
     if (changed) {
-      // The seed only fills the initial frame. The observed child query owns all
-      // subsequent membership and field updates, including removals and denials.
       this.childRows = params
         .currentRows()
         .filter((row) => !areUiSessionKeysEquivalent(row.key, params.parentKey));
       this.rows = this.childRows;
-      params.onRows(this.rows);
+      this.publish();
     }
     if (this.children || this.timer !== null) {
       return;
     }
-    this.timer = setTimeout(() => this.connect(), 250);
+    this.timer = setTimeout(() => this.connect(), 0);
   }
 
   dispose(): void {
@@ -176,22 +175,54 @@ export class SwarmRosterHydrator {
         },
       },
     );
-    this.children = params.sessions.observeList(childQuery(params.parentKey), (snapshot) => {
-      if (isCurrent()) {
-        this.applyChildren(snapshot);
-      }
-    });
-    // Parent counts remain independent of the optional child-name page.
+    this.children = params.sessions.observeList(
+      childSessionListQuery(params.parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      (snapshot) => {
+        if (isCurrent()) {
+          this.applyChildren(snapshot);
+        }
+      },
+    );
     void this.readParent();
-    void this.children.refresh().catch(() => {
-      if (isCurrent()) {
-        this.retry("children");
+    this.refreshChildren(true);
+  }
+
+  private refreshChildren(join = false): void {
+    const generation = this.generation;
+    const read =
+      join && this.params
+        ? this.params.sessions.refreshList(
+            childSessionListQuery(this.params.parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+          )
+        : this.children?.refresh();
+    void read?.catch(() => {
+      if (generation === this.generation) {
+        this.childrenFailed();
       }
     });
   }
 
+  private refreshNewChildren(): void {
+    if (!this.childrenRead) {
+      return;
+    }
+    const held = new Set(this.childRows.map((row) => row.key));
+    const unasked = (this.parentRow?.childSessions ?? []).filter(
+      (key) => !held.has(key) && !this.requestedChildren.has(key),
+    );
+    if (unasked.length === 0) {
+      return;
+    }
+    for (const key of unasked) {
+      this.requestedChildren.add(key);
+    }
+    this.hydrated = false;
+    this.requiredChildReadVersion = this.childReadVersion + 1;
+    this.pendingChildRead = true;
+    this.refreshChildren();
+  }
+
   private applyParent(parent: GatewaySessionRow | null): void {
-    const previous = this.parentRow;
     const summary = JSON.stringify([
       parent?.sessionId,
       parent?.childSessions,
@@ -199,27 +230,18 @@ export class SwarmRosterHydrator {
       parent?.swarm?.otherActiveGroups,
     ]);
     const changed = this.parentSummary !== summary;
-    // Roster/event summaries omit members. Equal summary facts retain the detailed
-    // read's membership; changed groups are re-read through the same row observation.
-    this.parentRow =
-      parent && !changed && previous?.swarm && parent.swarm
-        ? {
-            ...parent,
-            swarm: {
-              ...parent.swarm,
-              groups: parent.swarm.groups.map((group) => ({
-                ...group,
-                children:
-                  group.children ??
-                  previous.swarm?.groups.find((entry) => entry.groupId === group.groupId)?.children,
-              })),
-            },
-          }
-        : parent;
+    this.parentRow = parent;
     this.parentSummary = summary;
     this.rows = this.parentRow ? mergeSwarmSessionRows(this.childRows, [this.parentRow]) : [];
-    this.params?.onRows(this.rows);
-    if (parent && changed && this.parent && !this.publishingParentRead) {
+    this.refreshNewChildren();
+    this.publish();
+    if (
+      parent &&
+      changed &&
+      parent.swarm?.groups.some((group) => group.children === undefined) &&
+      this.parent &&
+      !this.publishingParentRead
+    ) {
       void this.readParent();
     }
   }
@@ -233,6 +255,14 @@ export class SwarmRosterHydrator {
     retry.attempts = 0;
   }
 
+  private childrenFailed(): void {
+    if (!this.childrenUnavailable) {
+      this.childrenUnavailable = true;
+      this.publish();
+    }
+    this.retry("children");
+  }
+
   private retry(owner: SwarmRead): void {
     const retry = this.retries[owner];
     if (!this.params || retry.timer !== null) {
@@ -244,19 +274,16 @@ export class SwarmRosterHydrator {
       retry.timer = null;
       if (owner === "parent") {
         void this.readParent();
-      } else {
-        void this.children?.refresh().catch(() => {
-          if (generation === this.generation) {
-            this.retry(owner);
-          }
-        });
+      } else if (generation === this.generation) {
+        this.refreshChildren();
       }
     }, delay);
   }
 
-  private readParent(): Promise<void> {
+  private readParent(refresh = false): Promise<void> {
     if (this.parentRequest) {
       this.parentRefreshQueued = true;
+      this.parentRefreshForced ||= refresh;
       return this.parentRequest;
     }
     const params = this.params;
@@ -268,39 +295,31 @@ export class SwarmRosterHydrator {
     const isCurrent = () => generation === this.generation && parent === this.parent;
     const reconcile = parent.captureReconcile();
     const publish = (row: GatewaySessionRow | undefined) => {
-      // The describe publishes synchronously through its observation. Only external
-      // summaries should queue replacement work behind this same read.
       this.publishingParentRead = true;
+      let outcome: ReturnType<typeof reconcile>;
       try {
-        return reconcile(row);
+        outcome = reconcile(row);
       } finally {
         this.publishingParentRead = false;
       }
+      if (outcome.status === "current") {
+        this.recovered("parent");
+      }
     };
     const request = Promise.resolve()
-      .then(() => params.readParent())
+      .then(() => params.readParent(refresh))
       .then((row) => {
         if (!isCurrent()) {
           return;
         }
-        const outcome = publish(row ?? undefined);
-        if (outcome.status === "invalidated") {
-          this.parentRefreshQueued = true;
-        } else if (outcome.status === "current") {
-          this.recovered("parent");
-        }
+        publish(row ?? undefined);
       })
       .catch((error: unknown) => {
         if (!isCurrent()) {
           return;
         }
         if (error instanceof GatewayRequestError && error.code === "INVALID_REQUEST") {
-          const outcome = publish(undefined);
-          if (outcome.status === "invalidated") {
-            this.parentRefreshQueued = true;
-          } else if (outcome.status === "current") {
-            this.recovered("parent");
-          }
+          publish(undefined);
         } else {
           this.retry("parent");
         }
@@ -311,8 +330,10 @@ export class SwarmRosterHydrator {
         }
         this.parentRequest = null;
         if (this.parentRefreshQueued) {
+          const queuedRefresh = this.parentRefreshForced;
           this.parentRefreshQueued = false;
-          void this.readParent();
+          this.parentRefreshForced = false;
+          void this.readParent(queuedRefresh);
         }
       });
     this.parentRequest = request;
@@ -320,19 +341,24 @@ export class SwarmRosterHydrator {
   }
 
   private applyChildren(snapshot: SessionListSnapshot): void {
+    if (snapshot.loading && !this.childrenLoading) {
+      this.childReadVersion += 1;
+    }
+    this.childrenLoading = snapshot.loading;
     const params = this.params;
     const result = snapshot.result;
-    if (snapshot.error && !snapshot.loading) {
-      this.retry("children");
+    if ((snapshot.error || snapshot.readSucceeded === false) && !snapshot.loading) {
+      this.childrenFailed();
       return;
     }
     if (!params || snapshot.loading || !result || result === this.childResult) {
       return;
     }
     this.childResult = result;
+    const observedParent = this.parent?.row;
     const previousChildren = new Map(this.childRows.map((row) => [row.key, row]));
     const described = new Map(
-      this.parentRow?.swarm?.groups.flatMap((group) =>
+      observedParent?.swarm?.groups.flatMap((group) =>
         (group.children ?? []).map(
           (child) => [child.sessionKey, { ...child, groupId: group.groupId }] as const,
         ),
@@ -340,25 +366,61 @@ export class SwarmRosterHydrator {
     );
     const changedMembers = result.sessions.filter((row) => {
       const previous = previousChildren.get(row.key);
-      return previous?.swarmGroupId !== row.swarmGroupId || previous?.status !== row.status;
+      return previous?.swarmGroupId !== row.swarmGroupId;
     });
+    const initialGroupSizes = new Map<string, number>();
+    const initialUnlistedActiveGroups = new Set<string>();
+    if (!this.childrenRead) {
+      for (const row of result.sessions) {
+        if (row.swarmGroupId) {
+          initialGroupSizes.set(
+            row.swarmGroupId,
+            (initialGroupSizes.get(row.swarmGroupId) ?? 0) + 1,
+          );
+          if (
+            (row.status === "running" || row.status === "queued") &&
+            !observedParent?.swarm?.groups.some((group) => group.groupId === row.swarmGroupId)
+          ) {
+            initialUnlistedActiveGroups.add(row.swarmGroupId);
+          }
+        }
+      }
+    }
     const currentKeys = new Set(result.sessions.map((row) => row.key));
     const removedMember = [...described.keys()].some(
       (key) => previousChildren.has(key) && !currentKeys.has(key),
     );
-    // Reuse a parent read that already observed this child change. Equal aggregate
-    // counts alone cannot prove unchanged membership outside the primary page.
+    const initialGroupGrowth = observedParent?.swarm?.groups.some(
+      (group) =>
+        (initialGroupSizes.get(group.groupId) ?? 0) >
+        group.queued + group.running + group.done + group.failed,
+    );
     const missingDetail = changedMembers.some((row) => {
       const member = described.get(row.key);
-      return (
-        row.swarmGroupId &&
-        (member?.groupId !== row.swarmGroupId || (row.status && member?.status !== row.status))
-      );
+      if (!member && !this.childrenRead) {
+        const group = observedParent?.swarm?.groups.find(
+          (candidate) => candidate.groupId === row.swarmGroupId,
+        );
+        if (
+          !group ||
+          group.children?.length !== group.queued + group.running + group.done + group.failed
+        ) {
+          return false;
+        }
+      }
+      return row.swarmGroupId && member?.groupId !== row.swarmGroupId;
     });
-    if (this.parentRow && (removedMember || missingDetail)) {
-      void this.readParent();
+    if (
+      observedParent &&
+      (removedMember ||
+        missingDetail ||
+        initialGroupGrowth ||
+        initialUnlistedActiveGroups.size > (observedParent.swarm?.otherActiveGroups ?? 0))
+    ) {
+      void this.readParent(true);
     }
     const generation = this.generation;
+    const childReadVersion = this.childReadVersion;
     const isCurrent = () => generation === this.generation && this.childResult === result;
     void hydrateSwarmSessionRows({
       sessions: params.sessions,
@@ -373,12 +435,19 @@ export class SwarmRosterHydrator {
         const parent = this.parentRow;
         this.childRows = rows;
         this.rows = parent ? mergeSwarmSessionRows(this.childRows, [parent]) : [];
-        this.recovered("children");
-        params.onRows(this.rows);
+        this.childrenRead = true;
+        this.childrenUnavailable = false;
+        this.hydrated = true;
+        this.pendingChildRead = childReadVersion < this.requiredChildReadVersion;
+        if (!this.pendingChildRead) {
+          this.recovered("children");
+        }
+        this.refreshNewChildren();
+        this.publish();
       })
       .catch(() => {
         if (isCurrent()) {
-          this.retry("children");
+          this.childrenFailed();
         }
       });
   }
@@ -396,9 +465,18 @@ export class SwarmRosterHydrator {
     this.children = null;
     this.childResult = null;
     this.childRows = [];
+    this.childrenLoading = false;
+    this.childReadVersion = 0;
+    this.requiredChildReadVersion = 0;
     this.parentRequest = null;
     this.parentRefreshQueued = false;
+    this.parentRefreshForced = false;
+    this.childrenRead = false;
+    this.childrenUnavailable = false;
+    this.requestedChildren.clear();
     this.rows = [];
+    this.hydrated = false;
+    this.pendingChildRead = false;
     this.key = key;
     this.generation += 1;
     this.recovered("parent");

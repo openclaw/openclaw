@@ -1,8 +1,3 @@
-/**
- * Model selection resolution facade.
- *
- * This module resolves configured fallbacks and explicit model selections.
- */
 import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentModelFallbacksOverride } from "./agent-scope.js";
@@ -23,7 +18,6 @@ export {
   resolveModelRefFromString,
 } from "./model-selection-shared.js";
 
-/** Resolves legacy provider/model pairs whose model field may still contain an alias. */
 export function resolveModelAliasFromPair(
   params: Omit<Parameters<typeof resolveModelRefFromString>[0], "raw"> & {
     provider: string;
@@ -50,7 +44,6 @@ export function resolveModelAliasFromPair(
     : null;
 }
 
-/** Resolve agent-owned fallback overrides without loading the full selection facade. */
 export function resolveConfiguredModelFallbacks(params: {
   cfg: OpenClawConfig;
   agentId?: string;
@@ -64,32 +57,12 @@ export function resolveConfiguredModelFallbacks(params: {
   return resolveAgentModelFallbackValues(params.cfg.agents?.defaults?.model);
 }
 
-/** Resolves a raw model string into an allowed model ref or an explanatory error. */
 export function resolveAllowedModelRefCore(
   params: Omit<Parameters<typeof getModelRefStatus>[0], "ref"> & { raw: string },
 ): ReturnType<typeof resolveAllowedModelRefFromAliasIndex> {
-  const aliasIndex = buildModelAliasIndex({
-    cfg: params.cfg,
-    defaultProvider: params.defaultProvider,
-    agentId: params.agentId,
-    manifestPlugins: params.manifestPlugins,
-  });
   return resolveAllowedModelRefFromAliasIndex({
-    cfg: params.cfg,
-    raw: params.raw,
-    defaultProvider: params.defaultProvider,
-    agentId: params.agentId,
-    aliasIndex,
-    manifestPlugins: params.manifestPlugins,
-    getStatus: (ref) =>
-      getModelRefStatus({
-        cfg: params.cfg,
-        catalog: params.catalog,
-        ref,
-        defaultProvider: params.defaultProvider,
-        defaultModel: params.defaultModel,
-        agentId: params.agentId,
-        manifestPlugins: params.manifestPlugins,
-      }),
+    ...params,
+    aliasIndex: buildModelAliasIndex(params),
+    getStatus: (ref) => getModelRefStatus({ ...params, ref }),
   });
 }

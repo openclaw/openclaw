@@ -1,5 +1,3 @@
-/** Loads capability providers through the canonical scoped plugin loader. */
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withBundledPluginEnablementCompat } from "./bundled-compat.js";
 import { getGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery.js";
@@ -9,9 +7,8 @@ import {
 } from "./loader-runtime-load.js";
 import type { PluginLoadOptions } from "./loader.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
+import { pluginRuntimeLoaderLogger } from "./runtime/load-context.js";
 import type { PluginRuntime } from "./runtime/types.js";
-
-const log = createSubsystemLogger("plugins");
 
 function createCapabilityRegistrationRuntime(
   config: NonNullable<PluginLoadOptions["config"]>,
@@ -61,7 +58,6 @@ function prepareBundledCapabilityRuntime(params: BundledCapabilityRuntimeParams)
 } {
   const { pluginIds: requestedPluginIds, ...loadOptions } = params;
   const env = params.env ?? process.env;
-  // Only the speech owner may opt into legacy global-disable compatibility before capture.
   const config =
     params.config?.plugins?.enabled === false
       ? params.config
@@ -108,19 +104,11 @@ function prepareBundledCapabilityRuntime(params: BundledCapabilityRuntimeParams)
       onlyPluginIds: [...requestedPluginIds],
       cache: false,
       activate: false,
-      // Channel setup entries cannot register providers; keep their runtime entry in discovery mode.
       channelPluginLoadIntent: "full",
       manifestRegistry: scopedManifestRegistry,
-      logger: {
-        info: (message) => log.info(message),
-        warn: (message) => log.warn(message),
-        error: (message) => log.error(message),
-        debug: (message) => log.debug(message),
-      },
+      logger: pluginRuntimeLoaderLogger,
     },
     overrides: {
-      // Discovery needs the current config, but not the full host runtime graph. The registry
-      // still supplies its scoped lazy methods around this narrow base runtime.
       runtime: createCapabilityRegistrationRuntime(config),
       moduleLoader: {
         installNativeSdkResolver: false,

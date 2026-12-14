@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ModelCostConfig,
   ModelCostRates,
@@ -7,8 +8,6 @@ import type {
   Usage,
 } from "./types.js";
 
-// Pricing is a model snapshot. Weak keys release the sorted schedule with its owner;
-// a config/catalog reload supplies a new schedule rather than mutating active tiers.
 const sortedPricingTiers = new WeakMap<RawPricingTier[], PricingTier[]>();
 
 const finiteOrZero = (value: number | undefined): number =>
@@ -84,12 +83,9 @@ function selectPricingRates(cost: RawModelCostConfig, promptTokens: number): Mod
   const matched = sorted.find(
     (tier) => promptTokens >= tier.range[0] && promptTokens < tier.range[1],
   );
-  // Preserve whole-request pricing for gaps and overflow: nearest lower tier,
-  // otherwise the first tier. Never blend the buckets across tiers.
   return matched ?? sorted.findLast((tier) => promptTokens >= tier.range[0]) ?? sorted[0] ?? cost;
 }
 
-/** Price one model call, selecting its tier before billing the separate token buckets. */
 export function calculateUsageCost(
   usage: Partial<Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h">>,
   pricing: RawModelCostConfig,
@@ -105,10 +101,31 @@ export function calculateUsageCost(
     input: (input * rates.input) / 1_000_000,
     output: (output * rates.output) / 1_000_000,
     cacheRead: (cacheRead * rates.cacheRead) / 1_000_000,
-    // One-hour writes are a subset, priced at twice the selected input rate.
     cacheWrite: (cacheWrite5m * rates.cacheWrite + cacheWrite1h * rates.input * 2) / 1_000_000,
     total: 0,
   };
   cost.total = cost.input + cost.output + cost.cacheRead + cost.cacheWrite;
   return cost;
+}
+
+export type EmbeddingUsage = {
+  promptTokens: number;
+  totalTokens: number;
+};
+
+export function extractEmbeddingUsage(payload: unknown): EmbeddingUsage | undefined {
+  const usage = asOptionalRecord(asOptionalRecord(payload)?.usage);
+  const promptTokens = normalizeUsageCount(usage?.prompt_tokens);
+  const totalTokens = normalizeUsageCount(usage?.total_tokens);
+  if (promptTokens === undefined && totalTokens === undefined) {
+    return undefined;
+  }
+  return {
+    promptTokens: promptTokens ?? totalTokens ?? 0,
+    totalTokens: totalTokens ?? promptTokens ?? 0,
+  };
+}
+
+function normalizeUsageCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }

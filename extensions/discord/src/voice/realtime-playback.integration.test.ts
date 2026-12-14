@@ -331,7 +331,6 @@ it("plays every frame of a burst through the real Opus encoder before releasing 
   } = fixture;
   try {
     playback.enqueueExactSpeechMessage("first answer");
-    // Seventeen 400 ms provider chunks exceed the PCM stream's normal backpressure threshold.
     const pcm = Buffer.alloc(24_000 * 2 * 0.4);
     for (let sample = 0; sample < pcm.length / 2; sample += 1) {
       pcm.writeInt16LE(
@@ -355,12 +354,10 @@ it("plays every frame of a burst through the real Opus encoder before releasing 
     playback.handleResponseDone({ status: "completed" });
     await encoderFinished;
 
-    // PCM encoding can finish while the Discord resource still has audible frames to play.
     expect(player.state.status).not.toBe(voiceSdk.AudioPlayerStatus.Idle);
     expect(playback.retainedExactSpeechTexts()).toEqual(["first answer", "second answer"]);
     await voiceSdk.entersState(player, voiceSdk.AudioPlayerStatus.Idle, 12_000);
 
-    // The real AudioResource counts source packets only, excluding its silence padding.
     expect(resource.playbackDuration).toBe(6_800);
     expect(playback.retainedExactSpeechTexts()).toEqual(["second answer"]);
     expect(playback.isOutputAudioActive()).toBe(false);
@@ -748,7 +745,6 @@ it.each([
       expect(fixture.sendUserMessage.mock.calls).toEqual(
         admission === "exact speech" ? [["old answer"]] : [],
       );
-      // A delayed or repeated native announcement cannot reopen cancelled output.
       fixture.callbacks.onEvent?.(nativeResponse);
       fixture.callbacks.onAudio(Buffer.alloc(24_000));
       expect(play).not.toHaveBeenCalled();
@@ -894,7 +890,7 @@ it("does not replay heard exact speech when a later native response has no audio
     );
 
     fixture.playback.resetProviderContinuity("provider-reconnect");
-    fixture.playback.drainQueuedExactSpeechMessages("provider-ready");
+    fixture.playback.drainQueuedExactSpeechMessages();
     expect(fixture.sendUserMessage.mock.calls).toEqual([["already heard"]]);
   } finally {
     fixture.close();
@@ -1033,8 +1029,6 @@ it("clears active direct output for room controls without muting continuous repl
     fixture.playback.speakControlResult("Stopped.");
     await vi.waitFor(() => expect(fixture.playback.isOutputAudioActive()).toBe(false));
     expect(fixture.sendUserMessage).toHaveBeenCalledWith("Stopped.");
-    // Continuous control speech has no response-created boundary. A local
-    // buffer clear must not mute the still-admitted provider stream.
     sender.sendAudio(tone);
     await vi.waitFor(() => expect(fixture.playback.isOutputAudioActive()).toBe(true));
   } finally {

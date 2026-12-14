@@ -12,7 +12,6 @@ export type RunSkillUsage = Readonly<{
 
 const skillUsageByRun = new Map<string, Map<string, RunSkillUsage>>();
 
-/** Records the skills the foreground run demonstrably invoked or read. */
 export function recordRunSkillUsage(params: RunSkillUsage & { runId?: string }): void {
   const runId = params.runId;
   if (!runId) {
@@ -30,27 +29,6 @@ export function recordRunSkillUsage(params: RunSkillUsage & { runId?: string }):
   pruneMapToMaxSize(skillUsageByRun, MAX_TRACKED_SKILL_USAGE_RUNS);
 }
 
-/** Checks whether this run demonstrably used one writable workspace skill. */
-export function hasRunWorkspaceSkillUsage(params: {
-  runId: string | undefined;
-  name: string;
-  skillFile: string;
-}): boolean {
-  if (!params.runId) {
-    return false;
-  }
-  for (const usage of skillUsageByRun.get(params.runId)?.values() ?? []) {
-    if (
-      usage.source === "workspace" &&
-      (usage.skillFile === params.skillFile || (!usage.skillFile && usage.name === params.name))
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Transfers one completed run's usage receipt to its terminal side effects. */
 export function consumeRunSkillUsage(runId: string | undefined): RunSkillUsage[] {
   if (!runId) {
     return [];

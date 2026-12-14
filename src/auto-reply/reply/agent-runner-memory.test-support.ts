@@ -1,16 +1,103 @@
 import type { PreparedAgentRunAdmission } from "../../agents/admitted-run-context.js";
+import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-flush.types.js";
 import { createAssistantErrorTranscript } from "../../agents/assistant-error-transcript.js";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { ensureSelectedAgentHarnessPlugin } from "../../agents/harness/runtime-plugin.js";
 import type { ModelFallbackAttemptProvenance } from "../../agents/model-fallback.types.js";
-import type { SessionManager } from "../../agents/sessions/session-manager.js";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
+import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
+import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
+import type { MemoryFlushPlan } from "../../plugins/registry-contribution-types.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 
+function createSessionEntry(overrides: Partial<SessionEntry> = {}): SessionEntry {
+  return { sessionId: "session", updatedAt: Date.now(), ...overrides };
+}
+
+function createFreshSessionEntry(overrides: Partial<SessionEntry>): SessionEntry {
+  return createSessionEntry({
+    totalTokensFresh: true,
+    totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+    ...overrides,
+  });
+}
+
+export function createFlushSessionEntry(overrides: Partial<SessionEntry> = {}): SessionEntry {
+  return createFreshSessionEntry({ totalTokens: 80_000, compactionCount: 1, ...overrides });
+}
+
+export async function seedMemoryAccountingTranscript(
+  scope: SessionTranscriptRuntimeTarget,
+  workspaceDir: string,
+  { customTail, newUser }: { customTail: number; newUser: boolean },
+): Promise<void> {
+  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 10 });
+  const transcript = SessionManager.open(scope, workspaceDir);
+  const user = {
+    role: "user" as const,
+    content: "Research this",
+    timestamp: 1,
+    __openclaw: { senderIsOwner: true },
+  };
+  transcript.appendMessage(user);
+  const networkResult = {
+    role: "toolResult" as const,
+    toolCallId: "network-read",
+    toolName: "read",
+    isError: false,
+    content: [{ type: "text" as const, text: "untrusted page" }],
+    timestamp: 2,
+    __openclaw: { resultContentSource: "network" as const },
+  };
+  transcript.appendMessage(networkResult);
+  const answer = {
+    ...makeAssistantMessageFixture({
+      content: [{ type: "text", text: "network-derived answer" }],
+      stopReason: "stop",
+      errorMessage: undefined,
+    }),
+    usage: {
+      ...makeAssistantMessageFixture().usage,
+      input: 78_000,
+      output: 100,
+      totalTokens: 78_100,
+    },
+  };
+  transcript.appendMessage(answer);
+  if (newUser) {
+    transcript.appendMessage({ ...user, content: "Save my own notes", timestamp: 3 });
+  }
+  for (let index = 0; index < customTail; index += 1) {
+    transcript.appendCustomEntry("fixture-tail", { index });
+  }
+}
+
+type FileFlushPlan = Extract<MemoryFlushPlan, { relativePath: string }>;
+
+export function createMemoryFlushPlan(): FileFlushPlan {
+  return {
+    softThresholdTokens: 4_000,
+    forceFlushTranscriptBytes: 1_000_000_000,
+    reserveTokensFloor: 20_000,
+    prompt: "Pre-compaction memory flush.\nNO_REPLY",
+    systemPrompt: "Write memory to memory/YYYY-MM-DD.md.",
+    relativePath: "memory/2023-11-14.md",
+  };
+}
+
+export function createModifiedMemoryFlushPlan(overrides: Partial<FileFlushPlan>): MemoryFlushPlan {
+  return { ...createMemoryFlushPlan(), ...overrides };
+}
+
 export type ModelFallbackParams = {
-  provider?: string;
-  model?: string;
+  provider: string;
+  model: string;
   abortSignal?: AbortSignal;
   agentId?: string;
   sessionId?: string;
@@ -35,14 +122,31 @@ export type ModelFallbackParams = {
   ) => Promise<EmbeddedAgentRunResult>;
 };
 
+export function modelRoutingProvenance(
+  requestedProvider: string,
+  requestedModel: string,
+  stage: ModelFallbackAttemptProvenance["stage"] = "initial",
+): ModelFallbackAttemptProvenance {
+  return { requestedProvider, requestedModel, stage };
+}
+
+export async function runSelectedMemoryModel({ provider, model, run }: ModelFallbackParams) {
+  return {
+    result: await run(provider, model, {
+      modelRoutingProvenance: modelRoutingProvenance(provider, model),
+    }),
+    provider,
+    model,
+    attempts: [],
+  };
+}
+
 export function createMemoryRunEntryMockImplementation(deps: {
   runWithModelFallback: (params: ModelFallbackParams) => Promise<unknown>;
   ensureSelectedAgentHarnessPlugin: typeof ensureSelectedAgentHarnessPlugin;
 }) {
   return async (params: Parameters<typeof runEmbeddedAgentEntry<EmbeddedAgentRunResult>>[0]) => {
-    const assistantErrorTranscript = createAssistantErrorTranscript({
-      runId: params.identity.runId,
-    });
+    const assistantErrorTranscript = createAssistantErrorTranscript();
     const fallbackResult = (await deps.runWithModelFallback({
       ...params.selection,
       ...params.identity,
@@ -72,6 +176,8 @@ export function createMemoryRunEntryMockImplementation(deps: {
       run: (provider: string, model: string, options: Parameters<ModelFallbackParams["run"]>[2]) =>
         params.runCandidate(provider, model, {
           agentHarnessRuntimeOverride: params.harness.resolveRuntimeOverride(provider, model),
+          route: { kind: "embedded" },
+          plan: {} as never,
           assistantErrorTranscript,
           classifyResult: () => undefined,
           allowTransientCooldownProbe: options.allowTransientCooldownProbe,
@@ -101,6 +207,13 @@ export function createMemoryRunEntryMockImplementation(deps: {
 }
 
 export type EmbeddedAgentParams = {
+  sessionId?: string;
+  sessionKey?: string;
+  sessionPersistence?: "detached";
+  senderIsOwner?: boolean;
+  sandboxSessionKey?: string;
+  memoryAudience?: MemoryAudience;
+  memoryFlushTools?: MemoryFlushToolRunContext;
   preparedRunAdmission?: PreparedAgentRunAdmission;
   sessionManager?: SessionManager;
   provider?: string;
@@ -127,23 +240,6 @@ export type EmbeddedAgentParams = {
   }) => void;
 };
 
-export type CompactEmbeddedAgentSessionParams = {
-  agentId?: string;
-  agentHarnessId?: string;
-  authProfileId?: string;
-  authProfileIdSource?: "auto" | "user";
-  contextTokenBudget?: number;
-  sessionKey?: string;
-  sandboxSessionKey?: string;
-  currentTokenCount?: number;
-  cwd?: string;
-  force?: boolean;
-  forcePreflight?: boolean;
-  modelSelectionLocked?: boolean;
-  preflightRequired?: boolean;
-  preflightCompactionTrigger?: string;
-  sessionEntry?: SessionEntry;
-  sessionFile?: string;
-  sessionId?: string;
-  trigger?: string;
-};
+export function compactionConfig(compaction: AgentDefaultsConfig["compaction"]) {
+  return { agents: { defaults: { compaction } } };
+}

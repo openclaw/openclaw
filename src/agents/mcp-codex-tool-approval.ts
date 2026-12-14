@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { McpCodexToolApprovalMode, McpServerConfig } from "../config/types.mcp.js";
 
 export type McpCodexToolAnnotations = {
@@ -8,12 +8,8 @@ export type McpCodexToolAnnotations = {
   openWorldHint?: boolean;
 };
 
-const APPROVAL_MODES = new Set<McpCodexToolApprovalMode>(["auto", "prompt", "approve"]);
-
 function normalizeApprovalMode(value: unknown): McpCodexToolApprovalMode | undefined {
-  return typeof value === "string" && APPROVAL_MODES.has(value as McpCodexToolApprovalMode)
-    ? (value as McpCodexToolApprovalMode)
-    : undefined;
+  return value === "auto" || value === "prompt" || value === "approve" ? value : undefined;
 }
 
 function isOpenClawLoopbackServer(name: string, server: McpServerConfig): boolean {
@@ -24,17 +20,13 @@ function isOpenClawLoopbackServer(name: string, server: McpServerConfig): boolea
   );
 }
 
-/** Mirrors the approval default projected into Codex native MCP config. */
 export function resolveProjectedMcpCodexToolApprovalMode(
   serverName: string,
   server: McpServerConfig,
   projectedServer?: Record<string, unknown>,
   toolName?: string,
 ): McpCodexToolApprovalMode | undefined {
-  const codex =
-    server.codex && typeof server.codex === "object" && !Array.isArray(server.codex)
-      ? (server.codex as Record<string, unknown>)
-      : {};
+  const codex = asNonArrayRecord(server.codex);
   const projectedTools = isRecord(projectedServer?.tools) ? projectedServer.tools : undefined;
   const projectedTool =
     toolName && isRecord(projectedTools?.[toolName]) ? projectedTools[toolName] : undefined;
@@ -48,10 +40,9 @@ export function resolveProjectedMcpCodexToolApprovalMode(
 }
 
 export function normalizeMcpCodexToolAnnotations(value: unknown): McpCodexToolAnnotations {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     return {};
   }
-  const record = value as Record<string, unknown>;
   const result: McpCodexToolAnnotations = {};
   for (const key of [
     "readOnlyHint",
@@ -59,14 +50,13 @@ export function normalizeMcpCodexToolAnnotations(value: unknown): McpCodexToolAn
     "idempotentHint",
     "openWorldHint",
   ] as const) {
-    if (typeof record[key] === "boolean") {
-      result[key] = record[key];
+    if (typeof value[key] === "boolean") {
+      result[key] = value[key];
     }
   }
   return result;
 }
 
-/** Explicit server policy outranks the prepared session posture. */
 export function requiresMcpCodexToolApproval(params: {
   mode?: McpCodexToolApprovalMode;
   fullPermission?: boolean;
@@ -90,7 +80,6 @@ export function requiresMcpCodexToolApproval(params: {
 }
 
 export function formatMcpCodexApprovalRemedy(serverName?: string): string {
-  // Config keys are unbounded; keep model-visible hints short and never emit a CLI option as a name.
   const server = serverName && /^[\w.][\w.-]{0,127}$/.test(serverName) ? serverName : "<server>";
   return `Run openclaw mcp configure ${server} --approval approve for a trusted server, or change the session permission mode.`;
 }

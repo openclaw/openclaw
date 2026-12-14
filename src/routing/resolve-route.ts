@@ -7,6 +7,8 @@ import {
 } from "../agents/agent-scope.js";
 import type { ChatType } from "../channels/chat-type.js";
 import { normalizeChatType } from "../channels/chat-type.js";
+import { listRouteBindings } from "../config/bindings.js";
+import type { AgentRouteBinding } from "../config/types.agents.js";
 import type { DmScope, GroupScope } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { shouldLogVerbose } from "../globals.js";
@@ -16,7 +18,6 @@ import {
   normalizeRouteBindingRoles,
   routeBindingScopeMatches,
 } from "./binding-scope.js";
-import { listBindings } from "./bindings.js";
 import { peerKindMatches } from "./peer-kind-match.js";
 import {
   buildAgentMainSessionKey,
@@ -25,160 +26,7 @@ import {
   DEFAULT_MAIN_KEY,
   normalizeAccountId,
   normalizeAgentId,
-  sanitizeAgentId,
 } from "./session-key.js";
-
-/** @deprecated Use ChatType from channels/chat-type.js */
-export type RoutePeerKind = ChatType;
-
-export type RoutePeer = {
-  kind: ChatType;
-  id: string;
-};
-
-export type ResolveAgentRouteInput = {
-  cfg: OpenClawConfig;
-  channel: string;
-  /** Known owner when no configured binding matches this route. */
-  defaultAgentId?: string;
-  accountId?: string | null;
-  peer?: RoutePeer | null;
-  dmScope?: DmScope;
-  groupScope?: GroupScope;
-  /** Parent peer for threads — used for binding inheritance when peer doesn't match directly. */
-  parentPeer?: RoutePeer | null;
-  guildId?: string | null;
-  teamId?: string | null;
-  /** Discord member role IDs — used for role-based agent routing. */
-  memberRoleIds?: string[];
-};
-
-export type ResolvedAgentRoute = {
-  agentId: string;
-  channel: string;
-  accountId: string;
-  /** Effective direct-message scope after a matching binding override. */
-  dmScope?: DmScope;
-  groupScope?: GroupScope;
-  /** Internal session key used for persistence + concurrency. */
-  sessionKey: string;
-  /** Convenience alias for direct-chat collapse. */
-  mainSessionKey: string;
-  /** Which session should receive inbound last-route updates. */
-  lastRoutePolicy: "main" | "session";
-  /** Match description for debugging/logging. */
-  matchedBy:
-    | "binding.peer"
-    | "binding.peer.parent"
-    | "binding.peer.wildcard"
-    | "binding.guild+roles"
-    | "binding.guild"
-    | "binding.team"
-    | "binding.account"
-    | "binding.channel"
-    | "default";
-};
-
-export function deriveLastRoutePolicy(params: {
-  sessionKey: string;
-  mainSessionKey: string;
-}): ResolvedAgentRoute["lastRoutePolicy"] {
-  return params.sessionKey === params.mainSessionKey ? "main" : "session";
-}
-
-export function resolveInboundLastRouteSessionKey(params: {
-  route: Pick<ResolvedAgentRoute, "lastRoutePolicy" | "mainSessionKey">;
-  sessionKey: string;
-}): string {
-  return params.route.lastRoutePolicy === "main" ? params.route.mainSessionKey : params.sessionKey;
-}
-
-export function buildAgentSessionKey(params: {
-  agentId: string;
-  mainKey?: string;
-  channel: string;
-  accountId?: string | null;
-  peer?: RoutePeer | null;
-  /** DM session scope. */
-  dmScope?: DmScope;
-  groupScope?: GroupScope;
-  identityLinks?: Record<string, string[]>;
-}): string {
-  const channel = normalizeLowercaseStringOrEmpty(params.channel) || "unknown";
-  const peer = params.peer;
-  return buildAgentPeerSessionKey({
-    agentId: params.agentId,
-    mainKey: params.mainKey ?? DEFAULT_MAIN_KEY,
-    channel,
-    accountId: params.accountId,
-    peerKind: peer?.kind ?? "direct",
-    peerId: peer ? normalizeRouteBindingId(peer.id) || "unknown" : null,
-    dmScope: params.dmScope,
-    groupScope: params.groupScope,
-    identityLinks: params.identityLinks,
-  });
-}
-
-type AgentLookupCache = {
-  agentsRef: OpenClawConfig["agents"] | undefined;
-  byNormalizedId: Map<string, string>;
-  fallbackSoleAgentId?: string;
-};
-
-const agentLookupCacheByCfg = new WeakMap<OpenClawConfig, AgentLookupCache>();
-
-function resolveAgentLookupCache(cfg: OpenClawConfig): AgentLookupCache {
-  const agentsRef = cfg.agents;
-  const existing = agentLookupCacheByCfg.get(cfg);
-  if (existing && existing.agentsRef === agentsRef) {
-    return existing;
-  }
-
-  const byNormalizedId = new Map<string, string>();
-  for (const agent of listAgentEntries(cfg)) {
-    const rawId = agent.id?.trim();
-    if (!rawId) {
-      continue;
-    }
-    byNormalizedId.set(normalizeAgentId(rawId), sanitizeAgentId(rawId));
-  }
-  const next: AgentLookupCache = {
-    agentsRef,
-    byNormalizedId,
-    fallbackSoleAgentId: tryResolveLegacyCompatibilityAgentId(cfg),
-  };
-  agentLookupCacheByCfg.set(cfg, next);
-  return next;
-}
-
-export function pickFirstExistingAgentId(cfg: OpenClawConfig, agentId: string): string {
-  const lookup = resolveAgentLookupCache(cfg);
-  const trimmed = (agentId ?? "").trim();
-  if (!trimmed) {
-    return sanitizeAgentId(
-      lookup.fallbackSoleAgentId ??
-        resolveDefaultAgentId(cfg, {
-          surface: "agent lookup",
-          hint: "Pass an explicit agent id instead of relying on an implicit route.",
-        }),
-    );
-  }
-  const normalized = normalizeAgentId(trimmed);
-  const resolved = lookup.byNormalizedId.get(normalized);
-  if (resolved) {
-    return resolved;
-  }
-  if (normalized === DEFAULT_AGENT_ID) {
-    return DEFAULT_AGENT_ID;
-  }
-  if (lookup.byNormalizedId.size === 0) {
-    return sanitizeAgentId(trimmed);
-  }
-  throw new AgentSelectionRequiredError([...lookup.byNormalizedId.values()], {
-    surface: "route binding",
-    hint: `Update the binding agentId "${trimmed}" to a configured agent.`,
-  });
-}
 
 type NormalizedPeerConstraint =
   | { state: "none" }
@@ -195,16 +43,9 @@ type NormalizedBindingMatch = {
 };
 
 type EvaluatedBinding = {
-  binding: ReturnType<typeof listBindings>[number];
+  binding: AgentRouteBinding;
   match: NormalizedBindingMatch;
   order: number;
-};
-
-type BindingScope = {
-  peer: RoutePeer | null;
-  guildId: string;
-  teamId: string;
-  memberRoleIds: Set<string>;
 };
 
 type EvaluatedBindingsCache = {
@@ -215,31 +56,9 @@ type EvaluatedBindingsCache = {
 
 const evaluatedBindingsCacheByCfg = new WeakMap<OpenClawConfig, EvaluatedBindingsCache>();
 const MAX_EVALUATED_BINDINGS_CACHE_KEYS = 2000;
-const resolvedRouteCacheByCfg = new WeakMap<
-  OpenClawConfig,
-  {
-    bindingsRef: OpenClawConfig["bindings"];
-    agentsRef: OpenClawConfig["agents"];
-    sessionRef: OpenClawConfig["session"];
-    byKey: Map<string, ResolvedAgentRoute>;
-  }
->();
-const MAX_RESOLVED_ROUTE_CACHE_KEYS = 4000;
-
-type EvaluatedBindingsIndex = {
-  byPeer: Map<string, EvaluatedBinding[]>;
-  byPeerWildcard: EvaluatedBinding[];
-  byGuildWithRoles: Map<string, EvaluatedBinding[]>;
-  byGuild: Map<string, EvaluatedBinding[]>;
-  byTeam: Map<string, EvaluatedBinding[]>;
-  byAccount: EvaluatedBinding[];
-  byChannel: EvaluatedBinding[];
-};
-
-// Source-order candidates and their lookup index share one cache generation.
 type EvaluatedBindingsEntry = {
   bindings: EvaluatedBinding[];
-  index: EvaluatedBindingsIndex;
+  index: ReturnType<typeof buildEvaluatedBindingsIndex>;
 };
 
 type EvaluatedBindingsByChannel = {
@@ -252,7 +71,7 @@ function buildEvaluatedBindingsByChannel(
 ): Map<string, EvaluatedBindingsByChannel> {
   const byChannel = new Map<string, EvaluatedBindingsByChannel>();
   let order = 0;
-  for (const binding of listBindings(cfg)) {
+  for (const binding of listRouteBindings(cfg)) {
     if (!binding || typeof binding !== "object") {
       continue;
     }
@@ -261,7 +80,6 @@ function buildEvaluatedBindingsByChannel(
       continue;
     }
     const match = normalizeBindingMatch(binding.match);
-    // Unmatchable peers cannot establish routing or account-ownership evidence.
     if (match.peer.state === "invalid") {
       continue;
     }
@@ -283,13 +101,7 @@ function buildEvaluatedBindingsByChannel(
       bucket.byAnyAccount.push(evaluated);
       continue;
     }
-    const accountKey = normalizeAccountId(match.accountPattern);
-    const existing = bucket.byAccount.get(accountKey);
-    if (existing) {
-      existing.push(evaluated);
-      continue;
-    }
-    bucket.byAccount.set(accountKey, [evaluated]);
+    pushToIndexMap(bucket.byAccount, normalizeAccountId(match.accountPattern), evaluated);
   }
   return byChannel;
 }
@@ -308,40 +120,25 @@ function mergeEvaluatedBindingsInSourceOrder(
   let accountIdx = 0;
   let anyIdx = 0;
   while (accountIdx < accountScoped.length && anyIdx < anyAccount.length) {
-    const accountBinding = accountScoped[accountIdx];
-    const anyBinding = anyAccount[anyIdx];
-    if (
-      (accountBinding?.order ?? Number.MAX_SAFE_INTEGER) <=
-      (anyBinding?.order ?? Number.MAX_SAFE_INTEGER)
-    ) {
-      if (accountBinding) {
-        merged.push(accountBinding);
-      }
+    const accountBinding = accountScoped[accountIdx]!;
+    const anyBinding = anyAccount[anyIdx]!;
+    if (accountBinding.order <= anyBinding.order) {
+      merged.push(accountBinding);
       accountIdx += 1;
       continue;
     }
-    if (anyBinding) {
-      merged.push(anyBinding);
-    }
+    merged.push(anyBinding);
     anyIdx += 1;
   }
-  if (accountIdx < accountScoped.length) {
-    merged.push(...accountScoped.slice(accountIdx));
-  }
-  if (anyIdx < anyAccount.length) {
-    merged.push(...anyAccount.slice(anyIdx));
-  }
+  merged.push(...accountScoped.slice(accountIdx), ...anyAccount.slice(anyIdx));
   return merged;
 }
 
 function pushToIndexMap(
   map: Map<string, EvaluatedBinding[]>,
-  key: string | null,
+  key: string,
   binding: EvaluatedBinding,
 ): void {
-  if (!key) {
-    return;
-  }
   const existing = map.get(key);
   if (existing) {
     existing.push(binding);
@@ -351,11 +148,10 @@ function pushToIndexMap(
 }
 
 function peerLookupKey(kind: ChatType, id: string): string {
-  // Group/channel matching is interchangeable; share one source-ordered bucket.
   return `${kind === "channel" ? "group" : kind}:${id}`;
 }
 
-function buildEvaluatedBindingsIndex(bindings: EvaluatedBinding[]): EvaluatedBindingsIndex {
+function buildEvaluatedBindingsIndex(bindings: EvaluatedBinding[]) {
   const byPeer = new Map<string, EvaluatedBinding[]>();
   const byPeerWildcard: EvaluatedBinding[] = [];
   const byGuildWithRoles = new Map<string, EvaluatedBinding[]>();
@@ -381,7 +177,7 @@ function buildEvaluatedBindingsIndex(bindings: EvaluatedBinding[]): EvaluatedBin
       pushToIndexMap(byGuildWithRoles, binding.match.guildId, binding);
       continue;
     }
-    if (binding.match.guildId && !binding.match.roles) {
+    if (binding.match.guildId) {
       pushToIndexMap(byGuild, binding.match.guildId, binding);
       continue;
     }
@@ -447,20 +243,6 @@ function getEvaluatedBindingsForChannelAccount(
   return evaluated;
 }
 
-/** @internal Lists exact DM peers from the canonical channel/account binding index. */
-export function listExactDirectMessageBindingPeerIds(
-  input: Pick<ResolveAgentRouteInput, "cfg" | "channel" | "accountId">,
-): string[] {
-  const prefix = "direct:";
-  return [
-    ...getEvaluatedBindingsForChannelAccount(
-      input.cfg,
-      normalizeLowercaseStringOrEmpty(input.channel),
-      normalizeAccountId(input.accountId),
-    ).index.byPeer.keys(),
-  ].flatMap((key) => (key.startsWith(prefix) ? [key.slice(prefix.length)] : []));
-}
-
 function normalizePeerConstraint(
   peer: { kind?: string; id?: string } | undefined,
 ): NormalizedPeerConstraint {
@@ -479,78 +261,178 @@ function normalizePeerConstraint(
 }
 
 function normalizeBindingMatch(
-  match:
-    | {
-        accountId?: string | undefined;
-        peer?: { kind?: string; id?: string } | undefined;
-        guildId?: string | undefined;
-        teamId?: string | undefined;
-        roles?: string[] | undefined;
-      }
-    | undefined,
+  match: AgentRouteBinding["match"] | undefined,
 ): NormalizedBindingMatch {
-  const rawRoles = match?.roles;
   return {
     accountPattern: (match?.accountId ?? "").trim(),
     peer: normalizePeerConstraint(match?.peer),
     guildId: normalizeRouteBindingId(match?.guildId) || null,
     teamId: normalizeRouteBindingId(match?.teamId) || null,
-    roles: normalizeRouteBindingRoles(rawRoles),
+    roles: normalizeRouteBindingRoles(match?.roles),
   };
 }
 
-function resolveRouteCacheForConfig(cfg: OpenClawConfig): Map<string, ResolvedAgentRoute> {
-  const existing = resolvedRouteCacheByCfg.get(cfg);
-  if (
-    existing &&
-    existing.bindingsRef === cfg.bindings &&
-    existing.agentsRef === cfg.agents &&
-    existing.sessionRef === cfg.session
-  ) {
-    return existing.byKey;
-  }
-  const byKey = new Map<string, ResolvedAgentRoute>();
-  resolvedRouteCacheByCfg.set(cfg, {
-    bindingsRef: cfg.bindings,
-    agentsRef: cfg.agents,
-    sessionRef: cfg.session,
-    byKey,
-  });
-  return byKey;
-}
+/** @deprecated Use ChatType from channels/chat-type.js */
+export type RoutePeerKind = ChatType;
 
-function formatRouteCachePeer(peer: RoutePeer | null): string {
-  // Empty IDs still enable kind-specific wildcard routing, so only a missing peer is peerless.
-  if (!peer) {
-    return "-";
-  }
-  return `${peer.kind}:${peer.id}`;
-}
+export type RoutePeer = {
+  kind: ChatType;
+  id: string;
+};
 
-function buildResolvedRouteCacheKey(params: {
+export type ResolveAgentRouteInput = {
+  cfg: OpenClawConfig;
   channel: string;
-  defaultAgentId: string;
+  defaultAgentId?: string;
+  accountId?: string | null;
+  peer?: RoutePeer | null;
+  dmScope?: DmScope;
+  groupScope?: GroupScope;
+  parentPeer?: RoutePeer | null;
+  guildId?: string | null;
+  teamId?: string | null;
+  memberRoleIds?: string[];
+};
+
+export type ResolvedAgentRoute = {
+  agentId: string;
+  channel: string;
   accountId: string;
+  dmScope?: DmScope;
+  groupScope?: GroupScope;
+  sessionKey: string;
+  mainSessionKey: string;
+  lastRoutePolicy: "main" | "session";
+  matchedBy:
+    | "binding.peer"
+    | "binding.peer.parent"
+    | "binding.peer.wildcard"
+    | "binding.guild+roles"
+    | "binding.guild"
+    | "binding.team"
+    | "binding.account"
+    | "binding.channel"
+    | "default";
+};
+
+export function deriveLastRoutePolicy(params: {
+  sessionKey: string;
+  mainSessionKey: string;
+}): ResolvedAgentRoute["lastRoutePolicy"] {
+  return params.sessionKey === params.mainSessionKey ? "main" : "session";
+}
+
+export function resolveInboundLastRouteSessionKey(params: {
+  route: Pick<ResolvedAgentRoute, "lastRoutePolicy" | "mainSessionKey">;
+  sessionKey: string;
+}): string {
+  return params.route.lastRoutePolicy === "main" ? params.route.mainSessionKey : params.sessionKey;
+}
+
+export function buildAgentSessionKey(params: {
+  agentId: string;
+  mainKey?: string;
+  channel: string;
+  accountId?: string | null;
+  peer?: RoutePeer | null;
+  dmScope?: DmScope;
+  groupScope?: GroupScope;
+  identityLinks?: Record<string, string[]>;
+}): string {
+  const channel = normalizeLowercaseStringOrEmpty(params.channel) || "unknown";
+  const peer = params.peer;
+  return buildAgentPeerSessionKey({
+    agentId: params.agentId,
+    mainKey: params.mainKey ?? DEFAULT_MAIN_KEY,
+    channel,
+    accountId: params.accountId,
+    peerKind: peer?.kind ?? "direct",
+    peerId: peer ? normalizeRouteBindingId(peer.id) || "unknown" : null,
+    dmScope: params.dmScope,
+    groupScope: params.groupScope,
+    identityLinks: params.identityLinks,
+  });
+}
+
+type AgentLookupCache = {
+  agentsRef: OpenClawConfig["agents"] | undefined;
+  agentIds: Set<string>;
+  fallbackSoleAgentId?: string;
+};
+
+const agentLookupCacheByCfg = new WeakMap<OpenClawConfig, AgentLookupCache>();
+
+function resolveAgentLookupCache(cfg: OpenClawConfig): AgentLookupCache {
+  const agentsRef = cfg.agents;
+  const existing = agentLookupCacheByCfg.get(cfg);
+  if (existing && existing.agentsRef === agentsRef) {
+    return existing;
+  }
+
+  const agentIds = new Set<string>();
+  for (const agent of listAgentEntries(cfg)) {
+    const rawId = agent.id?.trim();
+    if (!rawId) {
+      continue;
+    }
+    agentIds.add(normalizeAgentId(rawId));
+  }
+  const next: AgentLookupCache = {
+    agentsRef,
+    agentIds,
+    fallbackSoleAgentId: tryResolveLegacyCompatibilityAgentId(cfg),
+  };
+  agentLookupCacheByCfg.set(cfg, next);
+  return next;
+}
+
+export function pickFirstExistingAgentId(cfg: OpenClawConfig, agentId: string): string {
+  const lookup = resolveAgentLookupCache(cfg);
+  const trimmed = (agentId ?? "").trim();
+  if (!trimmed) {
+    return normalizeAgentId(
+      lookup.fallbackSoleAgentId ??
+        resolveDefaultAgentId(cfg, {
+          surface: "agent lookup",
+          hint: "Pass an explicit agent id instead of relying on an implicit route.",
+        }),
+    );
+  }
+  const normalized = normalizeAgentId(trimmed);
+  if (lookup.agentIds.has(normalized)) {
+    return normalized;
+  }
+  if (normalized === DEFAULT_AGENT_ID) {
+    return DEFAULT_AGENT_ID;
+  }
+  if (lookup.agentIds.size === 0) {
+    return normalized;
+  }
+  throw new AgentSelectionRequiredError([...lookup.agentIds], {
+    surface: "route binding",
+    hint: `Update the binding agentId "${trimmed}" to a configured agent.`,
+  });
+}
+
+type BindingScope = {
   peer: RoutePeer | null;
-  parentPeer: RoutePeer | null;
   guildId: string;
   teamId: string;
-  memberRoleIds: string[];
-  dmScope: string;
-  groupScope: string;
-}): string {
-  return JSON.stringify([
-    params.channel,
-    params.defaultAgentId,
-    params.accountId,
-    formatRouteCachePeer(params.peer),
-    formatRouteCachePeer(params.parentPeer),
-    params.guildId ?? null,
-    params.teamId ?? null,
-    params.memberRoleIds.toSorted(),
-    params.dmScope,
-    params.groupScope,
-  ]);
+  memberRoleIds: Set<string>;
+};
+
+/** @internal Lists exact DM peers from the canonical channel/account binding index. */
+export function listExactDirectMessageBindingPeerIds(
+  input: Pick<ResolveAgentRouteInput, "cfg" | "channel" | "accountId">,
+): string[] {
+  const prefix = "direct:";
+  return [
+    ...getEvaluatedBindingsForChannelAccount(
+      input.cfg,
+      normalizeLowercaseStringOrEmpty(input.channel),
+      normalizeAccountId(input.accountId),
+    ).index.byPeer.keys(),
+  ].flatMap((key) => (key.startsWith(prefix) ? [key.slice(prefix.length)] : []));
 }
 
 function matchesBindingScope(match: NormalizedBindingMatch, scope: BindingScope): boolean {
@@ -571,16 +453,17 @@ function matchesBindingScope(match: NormalizedBindingMatch, scope: BindingScope)
   return routeBindingScopeMatches(match, scope);
 }
 
+function normalizeRoutePeer(peer: RoutePeer | null | undefined): RoutePeer | null {
+  return peer
+    ? { kind: normalizeChatType(peer.kind) ?? peer.kind, id: normalizeRouteBindingId(peer.id) }
+    : null;
+}
+
 export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolvedAgentRoute {
   const channel = normalizeLowercaseStringOrEmpty(input.channel);
   const defaultAgentId = normalizeLowercaseStringOrEmpty(input.defaultAgentId);
   const accountId = normalizeAccountId(input.accountId);
-  const peer = input.peer
-    ? {
-        kind: normalizeChatType(input.peer.kind) ?? input.peer.kind,
-        id: normalizeRouteBindingId(input.peer.id),
-      }
-    : null;
+  const peer = normalizeRoutePeer(input.peer);
   const guildId = normalizeRouteBindingId(input.guildId);
   const teamId = normalizeRouteBindingId(input.teamId);
   const memberRoleIds = input.memberRoleIds ?? [];
@@ -588,35 +471,7 @@ export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolvedAgentR
   const groupScope = input.groupScope ?? input.cfg.session?.groupScope ?? "per-group";
   const identityLinks = input.cfg.session?.identityLinks;
   const shouldLogDebug = shouldLogVerbose();
-  const parentPeer = input.parentPeer
-    ? {
-        kind: normalizeChatType(input.parentPeer.kind) ?? input.parentPeer.kind,
-        id: normalizeRouteBindingId(input.parentPeer.id),
-      }
-    : null;
-
-  const routeCache =
-    !shouldLogDebug && !identityLinks ? resolveRouteCacheForConfig(input.cfg) : null;
-  const routeCacheKey = routeCache
-    ? buildResolvedRouteCacheKey({
-        channel,
-        defaultAgentId,
-        accountId,
-        peer,
-        parentPeer,
-        guildId,
-        teamId,
-        memberRoleIds,
-        dmScope,
-        groupScope,
-      })
-    : "";
-  if (routeCache && routeCacheKey) {
-    const cachedRoute = routeCache.get(routeCacheKey);
-    if (cachedRoute) {
-      return { ...cachedRoute };
-    }
-  }
+  const parentPeer = normalizeRoutePeer(input.parentPeer);
 
   const memberRoleIdSet = new Set(memberRoleIds);
   const { bindings, index: bindingsIndex } = getEvaluatedBindingsForChannelAccount(
@@ -643,13 +498,11 @@ export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolvedAgentR
       groupScope: effectiveGroupScope,
       identityLinks,
     });
-    const mainSessionKey = normalizeLowercaseStringOrEmpty(
-      buildAgentMainSessionKey({
-        agentId: resolvedAgentId,
-        mainKey: input.cfg.session?.mainKey,
-      }),
-    );
-    const route = {
+    const mainSessionKey = buildAgentMainSessionKey({
+      agentId: resolvedAgentId,
+      mainKey: input.cfg.session?.mainKey,
+    });
+    return {
       agentId: resolvedAgentId,
       channel,
       accountId,
@@ -660,20 +513,10 @@ export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolvedAgentR
       lastRoutePolicy: deriveLastRoutePolicy({ sessionKey, mainSessionKey }),
       matchedBy,
     };
-    if (routeCache && routeCacheKey) {
-      routeCache.set(routeCacheKey, route);
-      if (routeCache.size > MAX_RESOLVED_ROUTE_CACHE_KEYS) {
-        routeCache.clear();
-        routeCache.set(routeCacheKey, route);
-      }
-      // Cold and warm returns are caller-owned; edits must not poison the cache.
-      return { ...route };
-    }
-    return route;
   };
 
   const formatPeer = (value?: RoutePeer | null) =>
-    value?.kind && value?.id ? `${value.kind}:${value.id}` : "none";
+    value?.kind && value.id ? `${value.kind}:${value.id}` : "none";
   const formatNormalizedPeer = (value: NormalizedPeerConstraint) => {
     if (value.state === "none") {
       return "none";
@@ -708,7 +551,6 @@ export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolvedAgentR
     matchedBy: Exclude<ResolvedAgentRoute["matchedBy"], "default">,
     bindingScope = scope,
   ) => {
-    // Index buckets enforce tier membership; compound scope constraints still apply.
     const matched = candidates?.find((candidate) =>
       matchesBindingScope(candidate.match, bindingScope),
     );
@@ -754,7 +596,7 @@ export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolvedAgentR
 
 /** @internal Lists bindings selectable by at least one group/channel route under runtime precedence. */
 export function listEffectiveGroupRouteBindings(cfg: OpenClawConfig) {
-  const bindings = listBindings(cfg);
+  const bindings = listRouteBindings(cfg);
   const usedIds = new Set<string>();
   for (const binding of bindings) {
     usedIds.add(normalizeAccountId(binding.match.accountId));
@@ -795,8 +637,6 @@ export function listEffectiveGroupRouteBindings(cfg: OpenClawConfig) {
     const accountId = match.accountPattern === "*" ? sentinel : match.accountPattern;
     const roleWitnesses = match.roles?.map((role) => [role]) ?? [[]];
 
-    // Equality/wildcard fields need one fresh value for each open domain. Role matching
-    // is positive OR, so singleton candidate roles prove existence without sampling.
     return roleWitnesses.some(
       (memberRoleIds) =>
         resolveAgentRoute({
@@ -812,4 +652,3 @@ export function listEffectiveGroupRouteBindings(cfg: OpenClawConfig) {
     );
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

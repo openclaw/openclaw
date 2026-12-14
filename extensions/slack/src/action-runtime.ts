@@ -16,26 +16,32 @@ import {
   createLazyRuntimeMethodBinder,
   createLazyRuntimeModule,
 } from "openclaw/plugin-sdk/lazy-runtime";
-import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
-import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runtime-group-policy";
+import {
+  formatChannelMediaLimitExceeded,
+  resolveChannelMediaLimit,
+} from "openclaw/plugin-sdk/media-store";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedSlackAccount } from "./accounts.js";
+import { listSlackReadableConversations } from "./action-channel-list.js";
 import type { SlackActionContext } from "./action-context.js";
+import { resolveSlackReadAsToken, resolveSlackReadPolicyTeamId } from "./action-read-params.js";
 import {
-  resolveSlackAutoThreadId,
+  hasSlackRequesterAccount,
+  isSlackDmTargetConfigured,
+  isSlackResolvedReadTargetAllowed,
+  resolveSlackChannelReadPolicy,
+  resolveSlackDmReadAllowed,
+} from "./action-read-policy.js";
+import {
+  resolveSlackThreadTsFromContext,
   SLACK_PRIVATE_ACTION_DELIVERY_RESULT,
 } from "./action-threading.js";
+import { hasSlackNativeDataBlock } from "./blocks-fallback.js";
 import { parseSlackBlocksInput } from "./blocks-input.js";
 import type { SlackConversationInfo } from "./channel-type.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
-import { buildSlackChannelIdCandidates } from "./group-policy.js";
-import { getSlackInstallationKind } from "./installation-identity-state.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
-import { resolveSlackChannelConfig } from "./monitor/channel-config.js";
-import { isSlackChannelAllowedByPolicy } from "./monitor/policy.js";
-import { hasSlackNativeDataBlock } from "./native-data-blocks.js";
-import { mergeSlackSendResults } from "./send-results.js";
-import type { SlackSendResult } from "./send.js";
+import * as slackResults from "./send-results.js";
 import { formatSlackTarget } from "./target-parsing.js";
 import { parseSlackTarget, resolveSlackChannelId, slackContextTargetsMatch } from "./targets.js";
 
@@ -56,19 +62,32 @@ const messagingActions = new Set([
 const reactionsActions = new Set(["react", "reactions"]);
 const pinActions = new Set(["pinMessage", "unpinMessage", "listPins"]);
 const SLACK_REACTION_RESULT_LIMIT = 100;
+const SLACK_INLINE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+
+function readSlackResultLimit(params: Record<string, unknown>) {
+  return Math.min(
+    readPositiveIntegerParam(params, "limit", {
+      message: "limit must be a positive integer.",
+    }) ?? SLACK_REACTION_RESULT_LIMIT,
+    SLACK_REACTION_RESULT_LIMIT,
+  );
+}
 
 const loadSlackActionsRuntime = createLazyRuntimeModule(() => import("./actions.js"));
 const bindSlackAction = createLazyRuntimeMethodBinder(loadSlackActionsRuntime);
 
-const loadSlackAccountsRuntime = createLazyRuntimeModule(() => import("./accounts.runtime.js"));
+const loadSlackAccountsRuntime = createLazyRuntimeModule(() => import("./accounts.js"));
 const loadSlackChannelTypeRuntime = createLazyRuntimeModule(() => import("./channel-type.js"));
 const bindSlackChannelType = createLazyRuntimeMethodBinder(loadSlackChannelTypeRuntime);
 
 export const slackActionRuntime = {
+  createSlackChannel: bindSlackAction((runtime) => runtime.createSlackChannel),
   deleteSlackMessage: bindSlackAction((runtime) => runtime.deleteSlackMessage),
   downloadSlackFile: bindSlackAction((runtime) => runtime.downloadSlackFile),
-  editSlackMessage: bindSlackAction((runtime) => runtime.editSlackMessage),
+  applySlackMessageEdit: bindSlackAction((runtime) => runtime.applySlackMessageEdit),
   getSlackMemberInfo: bindSlackAction((runtime) => runtime.getSlackMemberInfo),
+  listSlackConversations: bindSlackAction((runtime) => runtime.listSlackConversations),
+  resolveSlackTokenWorkspace: bindSlackAction((runtime) => runtime.resolveSlackTokenWorkspace),
   listSlackEmojis: bindSlackAction((runtime) => runtime.listSlackEmojis),
   listSlackPins: bindSlackAction((runtime) => runtime.listSlackPins),
   listSlackReactions: bindSlackAction((runtime) => runtime.listSlackReactions),
@@ -79,126 +98,14 @@ export const slackActionRuntime = {
   readSlackMessages: bindSlackAction((runtime) => runtime.readSlackMessages),
   removeOwnSlackReactions: bindSlackAction((runtime) => runtime.removeOwnSlackReactions),
   removeSlackReaction: bindSlackAction((runtime) => runtime.removeSlackReaction),
-  resolveSlackConversationName: bindSlackAction((runtime) => runtime.resolveSlackConversationName),
   resolveSlackConversationInfo: bindSlackChannelType(
     (runtime) => runtime.resolveSlackConversationInfo,
   ),
-  resolveSlackChannelType: async (params: {
-    cfg: OpenClawConfig;
-    accountId?: string | null;
-    channelId: string;
-  }) => (await loadSlackChannelTypeRuntime()).resolveSlackChannelType(params),
   sendSlackMessage: bindSlackAction((runtime) => runtime.sendSlackMessage),
   unpinSlackMessage: bindSlackAction((runtime) => runtime.unpinSlackMessage),
 };
 
 export type { SlackActionContext } from "./action-context.js";
-
-function resolveThreadTsFromContext(
-  explicitThreadTs: string | undefined,
-  targetChannel: string,
-  context: SlackActionContext | undefined,
-  opts?: { suppressImplicitThread?: boolean },
-): string | undefined {
-  if (explicitThreadTs) {
-    return explicitThreadTs;
-  }
-  if (opts?.suppressImplicitThread) {
-    return undefined;
-  }
-  const threadTs = resolveSlackAutoThreadId({ to: targetChannel, toolContext: context });
-  if (isSingleUseReplyToMode(context?.replyToMode ?? "off") && !context?.hasRepliedRef) {
-    return undefined;
-  }
-  // Planning stays pure so failed sends cannot consume a thread before delivery.
-  return threadTs;
-}
-
-function readSlackBlocksParam(params: Record<string, unknown>) {
-  return slackActionRuntime.parseSlackBlocksInput(params.blocks);
-}
-
-function isImageContentType(value: string | undefined): boolean {
-  return value?.trim().toLowerCase().startsWith("image/") === true;
-}
-
-function hasPotentialSlackNamedPolicy(params: {
-  channels: ResolvedSlackAccount["config"]["channels"];
-  allowNameMatching?: boolean;
-  decision: "allow" | "deny";
-}): boolean {
-  if (params.allowNameMatching !== true) {
-    return false;
-  }
-  return Object.entries(params.channels ?? {}).some(([key, entry]) => {
-    if (entry == null || key === "*") {
-      return false;
-    }
-    const named = !/^(?:channel:)?[CDG][A-Z0-9]+$/i.test(key);
-    const entryAllows = entry.enabled !== false;
-    return named && (params.decision === "allow" ? entryAllows : !entryAllows);
-  });
-}
-
-function resolveSlackDmReadAllowed(account: ResolvedSlackAccount): boolean {
-  const dmPolicy = account.config.dmPolicy ?? "pairing";
-  return account.config.dm?.enabled !== false && dmPolicy !== "disabled";
-}
-
-function normalizeConfiguredSlackDmUserId(value: unknown): string | undefined {
-  const target = parseSlackTarget(String(value), { defaultKind: "user" });
-  if (target?.kind !== "user") {
-    return undefined;
-  }
-  const userId = target.id.trim().toLowerCase();
-  return /^[uw][a-z0-9]+$/i.test(userId) ? userId : undefined;
-}
-
-async function isSlackDmTargetConfigured(params: {
-  account: ResolvedSlackAccount;
-  cfg: OpenClawConfig;
-  channelId: string;
-  userId?: string;
-}): Promise<boolean> {
-  const defaultTo = params.account.config.defaultTo?.trim();
-  if (
-    defaultTo &&
-    slackContextTargetsMatch(params.channelId, {
-      currentChannelId: defaultTo,
-    })
-  ) {
-    return true;
-  }
-  const userId = normalizeConfiguredSlackDmUserId(params.userId);
-  if (!userId) {
-    return false;
-  }
-  const { resolveSlackAccountAllowFrom } = await loadSlackAccountsRuntime();
-  const configuredUsers = [
-    ...(resolveSlackAccountAllowFrom({
-      cfg: params.cfg,
-      accountId: params.account.accountId,
-    }) ?? []),
-    ...Object.keys(params.account.config.dms ?? {}),
-    ...(defaultTo ? [defaultTo] : []),
-  ];
-  return configuredUsers.some((entry) => normalizeConfiguredSlackDmUserId(entry) === userId);
-}
-
-function isCurrentSlackReadTarget(params: {
-  account: ResolvedSlackAccount;
-  target: string;
-  context?: SlackActionContext;
-}): boolean {
-  const requesterAccountId = params.context?.requesterAccountId?.trim();
-  return Boolean(
-    normalizeOptionalLowercaseString(params.context?.currentChannelProvider) === "slack" &&
-    requesterAccountId &&
-    normalizeAccountId(requesterAccountId) === normalizeAccountId(params.account.accountId) &&
-    params.context &&
-    slackContextTargetsMatch(params.target, params.context),
-  );
-}
 
 function assertSlackMemberInfoAllowed(params: {
   account: ResolvedSlackAccount;
@@ -208,12 +115,9 @@ function assertSlackMemberInfoAllowed(params: {
   if (params.context?.conversationReadOrigin === "direct-operator") {
     return;
   }
-  const requesterAccountId = params.context?.requesterAccountId?.trim();
   const requesterSenderId = normalizeOptionalLowercaseString(params.context?.requesterSenderId);
   if (
-    normalizeOptionalLowercaseString(params.context?.currentChannelProvider) !== "slack" ||
-    !requesterAccountId ||
-    normalizeAccountId(requesterAccountId) !== normalizeAccountId(params.account.accountId) ||
+    !hasSlackRequesterAccount(params.account, params.context) ||
     !requesterSenderId ||
     requesterSenderId !== normalizeOptionalLowercaseString(params.userId)
   ) {
@@ -221,100 +125,30 @@ function assertSlackMemberInfoAllowed(params: {
   }
 }
 
-function resolveSlackChannelReadPolicy(params: {
-  account: ResolvedSlackAccount;
-  cfg: OpenClawConfig;
-  channelId: string;
-  teamId?: string;
-  channelName?: string;
-  conversationReadOrigin?: ConversationReadInvocationOrigin;
-  metadataResolved?: boolean;
-  currentConversation?: boolean;
-}) {
-  const channels = params.account.config.channels;
-  const channelKeys = Object.keys(channels ?? {});
-  const channelConfig = resolveSlackChannelConfig({
-    teamId: params.teamId,
-    allowUnscoped: getSlackInstallationKind(params.account.accountId) !== "enterprise",
-    channelId: params.channelId,
-    channelName: params.channelName,
-    channels,
-    channelKeys,
-    allowNameMatching: params.account.config.dangerouslyAllowNameMatching,
-    defaultRequireMention: params.account.config.requireMention,
-  });
-  const channelAllowed = channelConfig?.allowed !== false;
-  const channelExplicitlyDisabled = !channelAllowed && channelConfig?.matchSource === "direct";
-  const channelWildcardDisabled = !channelAllowed && channelConfig?.matchSource === "wildcard";
-  const { groupPolicy } = resolveOpenProviderRuntimeGroupPolicy({
-    providerConfigPresent: params.cfg.channels?.slack !== undefined,
-    groupPolicy: params.account.config.groupPolicy,
-    defaultGroupPolicy: params.cfg.channels?.defaults?.groupPolicy,
-  });
-  const policyAllowed = isSlackChannelAllowedByPolicy({
-    groupPolicy,
-    channelAllowlistConfigured: channelKeys.length > 0,
-    channelAllowed,
-  });
-  const delegatedChannelAllowed =
-    policyAllowed && !(!channelAllowed && (groupPolicy !== "open" || channelConfig?.matchSource));
-  const directChannelAllowed =
-    groupPolicy !== "disabled" && !channelExplicitlyDisabled && !channelWildcardDisabled;
-  const baseChannelAllowed =
-    params.conversationReadOrigin === "direct-operator" || params.currentConversation
-      ? directChannelAllowed
-      : delegatedChannelAllowed;
-  const allowNameMatching = params.account.config.dangerouslyAllowNameMatching;
-  const shouldResolveName =
-    !params.metadataResolved &&
-    !params.channelName &&
-    ((baseChannelAllowed &&
-      channelConfig?.matchSource !== "direct" &&
-      hasPotentialSlackNamedPolicy({
-        channels,
-        allowNameMatching,
-        decision: "deny",
-      })) ||
-      (!baseChannelAllowed &&
-        groupPolicy !== "disabled" &&
-        !channelExplicitlyDisabled &&
-        hasPotentialSlackNamedPolicy({
-          channels,
-          allowNameMatching,
-          decision: "allow",
-        })));
-  return {
-    channelAllowed: baseChannelAllowed,
-    channelExplicitlyDisabled,
-    groupDmAllowed:
-      params.account.config.dm?.enabled !== false &&
-      params.account.config.dm?.groupEnabled === true &&
-      (params.currentConversation ||
-        isSlackGroupDmTargetConfigured(params.account, params.channelId, params.teamId)),
-    shouldResolveName,
-  };
-}
-
 async function assertSlackReadTargetAllowed(params: {
   account: ResolvedSlackAccount;
   cfg: OpenClawConfig;
   channelId: string;
   teamId?: string;
+  policyTeamId?: string;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   context?: SlackActionContext;
+  token?: string;
 }) {
+  const policy = { ...params, teamId: params.policyTeamId ?? params.teamId };
   const deny = () => {
     throw new Error("Slack read target channel is not allowed.");
   };
-  const currentConversation = isCurrentSlackReadTarget({
-    account: params.account,
-    target: formatSlackTarget({
-      teamId: params.teamId,
-      kind: "channel",
-      id: params.channelId,
-    }),
-    context: params.context,
+  const target = formatSlackTarget({
+    teamId: params.teamId,
+    kind: "channel",
+    id: params.channelId,
   });
+  const currentConversation = Boolean(
+    hasSlackRequesterAccount(params.account, params.context) &&
+    params.context &&
+    slackContextTargetsMatch(target, params.context),
+  );
   const directOperator = params.conversationReadOrigin === "direct-operator";
   if (/^D/i.test(params.channelId)) {
     if (!resolveSlackDmReadAllowed(params.account)) {
@@ -329,6 +163,7 @@ async function assertSlackReadTargetAllowed(params: {
       channelId: params.channelId,
       teamId: params.teamId,
       operation: "read",
+      ...(params.token ? { token: params.token } : {}),
       assertDirectAdapterHandoff: params.context?.assertDirectAdapterHandoff,
     });
     if (
@@ -343,10 +178,7 @@ async function assertSlackReadTargetAllowed(params: {
     return;
   }
 
-  const preliminary = resolveSlackChannelReadPolicy({
-    ...params,
-    currentConversation,
-  });
+  const preliminary = resolveSlackChannelReadPolicy({ ...policy, currentConversation });
   if (preliminary.channelExplicitlyDisabled) {
     deny();
   }
@@ -365,6 +197,7 @@ async function assertSlackReadTargetAllowed(params: {
     channelId: params.channelId,
     teamId: params.teamId,
     operation: "read",
+    ...(params.token ? { token: params.token } : {}),
     ...(preliminary.shouldResolveName ? { requireFreshName: true } : {}),
     assertDirectAdapterHandoff: params.context?.assertDirectAdapterHandoff,
   });
@@ -375,72 +208,15 @@ async function assertSlackReadTargetAllowed(params: {
   ) {
     deny();
   }
-  const resolved = resolveSlackChannelReadPolicy({
-    ...params,
-    channelName: info.name,
-    metadataResolved: true,
-    currentConversation,
-  });
-  if (resolved.channelExplicitlyDisabled) {
+  if (!(await isSlackResolvedReadTargetAllowed({ ...policy, info, currentConversation }))) {
     deny();
   }
-  if (info.type === "dm") {
-    if (
-      !resolveSlackDmReadAllowed(params.account) ||
-      (!directOperator &&
-        !currentConversation &&
-        !(await isSlackDmTargetConfigured({
-          ...params,
-          userId: info.user,
-        })))
-    ) {
-      deny();
-    }
-    return;
-  }
-  const allowed =
-    info.type === "channel"
-      ? resolved.channelAllowed
-      : info.type === "group"
-        ? resolved.groupDmAllowed
-        : resolved.channelAllowed && resolved.groupDmAllowed;
-  if (!allowed) {
-    deny();
-  }
-}
-
-function isSlackGroupDmTargetConfigured(
-  account: ResolvedSlackAccount,
-  channelId: string,
-  teamId?: string,
-): boolean {
-  const entries = account.config.dm?.groupChannels ?? [];
-  if (entries.length === 0) {
-    return true;
-  }
-  const candidates = new Set(
-    buildSlackChannelIdCandidates(channelId, teamId, {
-      allowUnscoped: getSlackInstallationKind(account.accountId) !== "enterprise",
-    }).map((candidate) => candidate.toLowerCase()),
-  );
-  const target = channelId.trim().toLowerCase();
-  return entries.some((entry) => {
-    const candidate = String(entry).trim().toLowerCase();
-    return (
-      candidate === "*" ||
-      candidates.has(candidate) ||
-      candidate === target ||
-      candidate === `slack:${target}` ||
-      candidate === `channel:${target}` ||
-      candidate === `group:${target}` ||
-      candidate === `mpim:${target}`
-    );
-  });
 }
 
 type SlackActionChannelTarget = {
   channelId: string;
   teamId?: string;
+  policyTeamId?: string;
 };
 
 function resolveTrustedCurrentSlackTeamId(params: {
@@ -448,12 +224,7 @@ function resolveTrustedCurrentSlackTeamId(params: {
   target?: NonNullable<ReturnType<typeof parseSlackTarget>>;
   context?: SlackActionContext;
 }): string | undefined {
-  const requesterAccountId = params.context?.requesterAccountId?.trim();
-  if (
-    normalizeOptionalLowercaseString(params.context?.currentChannelProvider) !== "slack" ||
-    !requesterAccountId ||
-    normalizeAccountId(requesterAccountId) !== normalizeAccountId(params.account.accountId)
-  ) {
+  if (!hasSlackRequesterAccount(params.account, params.context)) {
     return undefined;
   }
 
@@ -527,8 +298,12 @@ export async function handleSlackAction(
   const isActionEnabled = createActionGate(actionConfig);
   const botToken = account.botToken?.trim();
 
-  const buildActionOpts = (operation: "read" | "write", teamId?: string) => {
-    const token = resolveSlackOperationToken(account, operation);
+  if (action === "createChannel" && !isActionEnabled("channels", false)) {
+    throw new Error("Slack channel creation is disabled.");
+  }
+
+  const buildActionOpts = (operation: "read" | "write", teamId?: string, readToken?: string) => {
+    const token = readToken ?? resolveSlackOperationToken(account, operation);
     if (!token && account.identity === "user") {
       throw new Error(`Slack operation token missing for account "${account.accountId}".`);
     }
@@ -542,16 +317,35 @@ export async function handleSlackAction(
     };
   };
 
-  const assertReadTargetAllowed = async (target: SlackActionChannelTarget) => {
+  const assertReadTargetAllowed = async (target: SlackActionChannelTarget, token?: string) => {
     await assertSlackReadTargetAllowed({
       account,
       cfg,
       channelId: target.channelId,
       teamId: target.teamId,
+      policyTeamId: target.policyTeamId,
       conversationReadOrigin: context?.conversationReadOrigin,
       context,
+      token,
     });
   };
+
+  if (action === "createChannel") {
+    const teamId =
+      readStringParam(params, "teamId") ?? resolveTrustedCurrentSlackTeamId({ account, context });
+    const inviteUserId =
+      normalizeOptionalLowercaseString(context?.currentChannelProvider) === "slack" &&
+      context?.requesterAccountId &&
+      normalizeAccountId(context.requesterAccountId) === normalizeAccountId(account.accountId)
+        ? context?.requesterSenderId
+        : undefined;
+    assertSlackDetachedTargetAllowed(account.accountId, teamId);
+    const result = await slackActionRuntime.createSlackChannel(
+      readStringParam(params, "name", { required: true }),
+      { ...buildActionOpts("write", teamId), inviteUserId },
+    );
+    return jsonResult({ ok: true, ...result });
+  }
 
   if (reactionsActions.has(action)) {
     if (!isActionEnabled("reactions")) {
@@ -583,12 +377,7 @@ export async function handleSlackAction(
       return jsonResult({ ok: true, added: emoji });
     }
     await assertReadTargetAllowed(target);
-    const limit = Math.min(
-      readPositiveIntegerParam(params, "limit", {
-        message: "limit must be a positive integer.",
-      }) ?? SLACK_REACTION_RESULT_LIMIT,
-      SLACK_REACTION_RESULT_LIMIT,
-    );
+    const limit = readSlackResultLimit(params);
     const reactions = await slackActionRuntime.listSlackReactions(channelId, messageId, readOpts);
     return jsonResult({
       ok: true,
@@ -604,7 +393,23 @@ export async function handleSlackAction(
     if (!isActionEnabled("messages")) {
       throw new Error("Slack messages are disabled.");
     }
-    const sentResults: SlackSendResult[] = [];
+    const sentResults: slackResults.SlackSendResult[] = [];
+    const buildSendOpts = (destination: string, forceDocument: boolean) => {
+      const threadTs = resolveSlackThreadTsFromContext(
+        readStringParam(params, "threadTs"),
+        destination,
+        context,
+        { suppressImplicitThread: params.topLevel === true || params.threadTs === null },
+      );
+      return {
+        ...buildActionOpts("write"),
+        mediaAccess: context?.mediaAccess,
+        mediaLocalRoots: context?.mediaLocalRoots,
+        mediaReadFile: context?.mediaReadFile,
+        threadTs,
+        ...(forceDocument ? { forceDocument: true } : {}),
+      };
+    };
     const sendSlackMessage = async (
       target: string,
       content: string,
@@ -624,7 +429,6 @@ export async function handleSlackAction(
             }
           : {}),
       });
-      // Injected adapters may expose only their complete delivery result.
       if (replyReference) {
         replyReference.value = true;
       }
@@ -651,7 +455,7 @@ export async function handleSlackAction(
           allowEmpty: true,
         });
         const mediaUrl = readStringParam(params, "mediaUrl");
-        const blocks = readSlackBlocksParam(params);
+        const blocks = slackActionRuntime.parseSlackBlocksInput(params.blocks);
         const replyBroadcast = readBooleanParam(params, "replyBroadcast");
         const textIsSlackMrkdwn = readBooleanParam(params, "textIsSlackMrkdwn");
         const textIsSlackPlainText = readBooleanParam(params, "textIsSlackPlainText");
@@ -681,22 +485,7 @@ export async function handleSlackAction(
             "Slack replyBroadcast is only supported for text or block thread replies.",
           );
         }
-        const threadTs = resolveThreadTsFromContext(
-          readStringParam(params, "threadTs"),
-          destination,
-          context,
-          {
-            suppressImplicitThread: params.topLevel === true || params.threadTs === null,
-          },
-        );
-        const baseSendOpts = {
-          ...buildActionOpts("write"),
-          mediaAccess: context?.mediaAccess,
-          mediaLocalRoots: context?.mediaLocalRoots,
-          mediaReadFile: context?.mediaReadFile,
-          threadTs: threadTs ?? undefined,
-          ...(forceDocument ? { forceDocument: true } : {}),
-        };
+        const baseSendOpts = buildSendOpts(destination, forceDocument);
         const sendOpts = {
           ...baseSendOpts,
           ...(replyBroadcast ? { replyBroadcast } : {}),
@@ -706,11 +495,7 @@ export async function handleSlackAction(
           ...(nativeDataFallbackBaseText !== undefined ? { nativeDataFallbackBaseText } : {}),
         };
         const sendContentAndBlocks = async () => {
-          const shouldSplitLongContent =
-            content && content.length > SLACK_TEXT_LIMIT && !hasSlackNativeDataBlock(blocks);
-          if (content && shouldSplitLongContent) {
-            // Reuse the resolved thread for both sends. Invoking the action twice
-            // could consume replyToMode=first and move the full text off-thread.
+          if (content && content.length > SLACK_TEXT_LIMIT && !hasSlackNativeDataBlock(blocks)) {
             const { replyBroadcast: _replyBroadcast, ...blockSendOpts } = sendOpts;
             await sendSlackMessage(destination, "", {
               ...blockSendOpts,
@@ -733,15 +518,8 @@ export async function handleSlackAction(
           for (const [index, message] of preparedMessages.entries()) {
             await sendSlackMessage(destination, message.text, {
               ...baseSendOpts,
+              ...message,
               ...(index === 0 && replyBroadcast ? { replyBroadcast: true } : {}),
-              ...(message.blocks ? { blocks: message.blocks } : {}),
-              ...(message.authoredTextPlacement
-                ? { authoredTextPlacement: message.authoredTextPlacement }
-                : {}),
-              ...(Object.hasOwn(message, "nativeDataFallbackBaseText")
-                ? { nativeDataFallbackBaseText: message.nativeDataFallbackBaseText }
-                : {}),
-              ...(message.textIsSlackPlainText ? { textIsSlackPlainText: true } : {}),
             });
           }
         } else if (blocks) {
@@ -749,12 +527,12 @@ export async function handleSlackAction(
         } else {
           await sendSlackMessage(destination, content ?? "", {
             ...sendOpts,
-            mediaUrl: mediaUrl ?? undefined,
+            mediaUrl,
             blocks,
           });
         }
 
-        return jsonResult({ ok: true, result: mergeSlackSendResults(sentResults) });
+        return slackResults.slackActionSendResult(sentResults);
       }
       case "uploadFile": {
         const to = readStringParam(params, "to", { required: true });
@@ -776,65 +554,62 @@ export async function handleSlackAction(
             "Slack replyBroadcast is only supported for text or block thread replies.",
           );
         }
-        const threadTs = resolveThreadTsFromContext(
-          readStringParam(params, "threadTs"),
-          destination,
-          context,
-          {
-            suppressImplicitThread: params.topLevel === true || params.threadTs === null,
-          },
-        );
-        const result = await sendSlackMessage(destination, initialComment ?? "", {
-          ...buildActionOpts("write"),
+        await sendSlackMessage(destination, initialComment ?? "", {
+          ...buildSendOpts(destination, forceDocument),
           mediaUrl: filePath,
-          mediaAccess: context?.mediaAccess,
-          mediaLocalRoots: context?.mediaLocalRoots,
-          mediaReadFile: context?.mediaReadFile,
-          threadTs: threadTs ?? undefined,
-          ...(forceDocument ? { forceDocument: true } : {}),
           ...(filename ? { uploadFileName: filename } : {}),
           ...(title ? { uploadTitle: title } : {}),
         });
 
-        return jsonResult({ ok: true, result });
+        return slackResults.slackActionSendResult(sentResults);
       }
-      case "editMessage": {
+      case "editMessage":
+      case "deleteMessage": {
         const target = resolveChannelTarget();
-        const { channelId } = target;
-        const messageId = readStringParam(params, "messageId", {
-          required: true,
-        });
-        const content = readStringParam(params, "content", {
-          allowEmpty: true,
-        });
-        const blocks = readSlackBlocksParam(params);
+        const { channelId, teamId } = target;
+        const messageId = readStringParam(params, "messageId", { required: true });
+        if (action === "deleteMessage") {
+          await assertReadTargetAllowed(target);
+          await slackActionRuntime.deleteSlackMessage(
+            channelId,
+            messageId,
+            buildActionOpts("write", teamId),
+          );
+          return slackResults.slackPostMutationResult(target, account.accountId, messageId);
+        }
+        const content = readStringParam(params, "content", { allowEmpty: true });
+        const blocks = slackActionRuntime.parseSlackBlocksInput(params.blocks);
         if (!content && !blocks) {
           throw new Error("Slack editMessage requires content or blocks.");
         }
         await assertReadTargetAllowed(target);
-        const writeOpts = buildActionOpts("write", target.teamId);
-        await slackActionRuntime.editSlackMessage(channelId, messageId, content ?? "", {
-          ...writeOpts,
-          blocks,
-        });
-        return jsonResult({ ok: true });
-      }
-      case "deleteMessage": {
-        const target = resolveChannelTarget();
-        const { channelId } = target;
-        const messageId = readStringParam(params, "messageId", {
-          required: true,
-        });
-        await assertReadTargetAllowed(target);
-        const writeOpts = buildActionOpts("write", target.teamId);
-        await slackActionRuntime.deleteSlackMessage(channelId, messageId, writeOpts);
-        return jsonResult({ ok: true });
+        const text = await slackActionRuntime.applySlackMessageEdit(
+          channelId,
+          messageId,
+          content ?? "",
+          {
+            ...buildActionOpts("write", teamId),
+            blocks,
+            preparedEditText: context?.preparedEditText,
+          },
+        );
+        return slackResults.slackPostMutationResult(target, account.accountId, messageId, text);
       }
       case "readMessages": {
         const target = resolveChannelTarget();
         const { channelId } = target;
-        await assertReadTargetAllowed(target);
-        const readOpts = buildActionOpts("read", target.teamId);
+        const readToken = resolveSlackReadAsToken(account, params);
+        const policyTeamId = await resolveSlackReadPolicyTeamId({
+          account,
+          targetTeamId: target.teamId,
+          selectedToken: readToken ?? resolveSlackOperationToken(account, "read"),
+          lookup: () =>
+            slackActionRuntime.resolveSlackTokenWorkspace(
+              buildActionOpts("read", undefined, readToken),
+            ),
+        });
+        await assertReadTargetAllowed({ ...target, policyTeamId }, readToken);
+        const readOpts = buildActionOpts("read", target.teamId, readToken);
         const limit = readPositiveIntegerParam(params, "limit", {
           message: "limit must be a positive integer.",
         });
@@ -845,23 +620,19 @@ export async function handleSlackAction(
         const result = await slackActionRuntime.readSlackMessages(channelId, {
           ...readOpts,
           limit,
-          before: before ?? undefined,
-          after: after ?? undefined,
-          threadId: threadId ?? undefined,
-          messageId: messageId ?? undefined,
+          before,
+          after,
+          threadId,
+          messageId,
+          includeUserProfiles: true,
         });
-        const messages = result.messages.map((message) =>
-          withNormalizedTimestamp(
-            message as Record<string, unknown>,
-            (message as { ts?: unknown }).ts,
-          ),
-        );
+        const messages = result.messages.map((m) => withNormalizedTimestamp(m, m.ts));
         return jsonResult({
           ok: true,
           channelId,
           ...(threadId ? { threadId } : {}),
+          ...result,
           messages,
-          hasMore: result.hasMore,
         });
       }
       case "downloadFile": {
@@ -879,31 +650,40 @@ export async function handleSlackAction(
         const { channelId } = target;
         await assertReadTargetAllowed(target);
         const threadId = readStringParam(params, "threadId") ?? readStringParam(params, "replyTo");
-        const maxBytes = account.config?.mediaMaxMb
-          ? account.config.mediaMaxMb * 1024 * 1024
-          : 20 * 1024 * 1024;
-        const readToken = resolveSlackOperationToken(account, "read");
+        const mediaLimit = resolveChannelMediaLimit({
+          cfg,
+          channel: "slack",
+          accountId: account.accountId,
+        });
+        const overLimitReason = formatChannelMediaLimitExceeded(mediaLimit);
+        let overLimit = false;
         const readOpts = buildActionOpts("read", target.teamId);
         const downloaded = await slackActionRuntime.downloadSlackFile(fileId, {
           ...readOpts,
-          ...(readToken && !readOpts.token ? { token: readToken } : {}),
-          maxBytes,
+          maxBytes: mediaLimit.maxBytes,
+          overLimitReason,
+          onOverLimit: () => {
+            overLimit = true;
+          },
           channelId,
-          threadId: threadId ?? undefined,
+          threadId,
         });
         if (!downloaded) {
           return jsonResult({
             ok: false,
-            error:
-              "File could not be downloaded. Confirm the fileId came from the requested Slack channel or explicit thread and that the file is accessible and within the size limit.",
+            error: overLimit
+              ? `File could not be downloaded: ${overLimitReason}.`
+              : "File could not be downloaded. Confirm the fileId came from the requested Slack channel or explicit thread and that the file is accessible.",
           });
         }
-        if (!isImageContentType(downloaded.contentType)) {
+        const isImage = downloaded.contentType?.trim().toLowerCase().startsWith("image/");
+        if (!isImage || downloaded.size > SLACK_INLINE_IMAGE_MAX_BYTES) {
           return jsonResult({
             ok: true,
             fileId,
             path: downloaded.path,
             contentType: downloaded.contentType,
+            ...(downloaded.fileName ? { fileName: downloaded.fileName } : {}),
             placeholder: downloaded.placeholder,
             media: {
               mediaUrl: downloaded.path,
@@ -920,6 +700,7 @@ export async function handleSlackAction(
             fileId,
             path: downloaded.path,
             ...(downloaded.contentType ? { contentType: downloaded.contentType } : {}),
+            ...(downloaded.fileName ? { fileName: downloaded.fileName } : {}),
             media: { outbound: false },
           },
           imageSanitization: { maxDimensionPx: cfg.agents?.defaults?.imageMaxDimensionPx },
@@ -938,31 +719,23 @@ export async function handleSlackAction(
     const { channelId } = target;
     const readOpts = buildActionOpts("read", target.teamId);
     const writeOpts = buildActionOpts("write", target.teamId);
-    if (action === "pinMessage") {
+    if (action === "pinMessage" || action === "unpinMessage") {
       const messageId = readStringParam(params, "messageId", {
         required: true,
       });
       await assertReadTargetAllowed(target);
-      await slackActionRuntime.pinSlackMessage(channelId, messageId, writeOpts);
-      return jsonResult({ ok: true });
-    }
-    if (action === "unpinMessage") {
-      const messageId = readStringParam(params, "messageId", {
-        required: true,
-      });
-      await assertReadTargetAllowed(target);
-      await slackActionRuntime.unpinSlackMessage(channelId, messageId, writeOpts);
+      const updatePin =
+        action === "pinMessage"
+          ? slackActionRuntime.pinSlackMessage
+          : slackActionRuntime.unpinSlackMessage;
+      await updatePin(channelId, messageId, writeOpts);
       return jsonResult({ ok: true });
     }
     await assertReadTargetAllowed(target);
     const pins = await slackActionRuntime.listSlackPins(channelId, readOpts);
+    pins.length = Math.min(pins.length, readPositiveIntegerParam(params, "limit") ?? pins.length);
     const normalizedPins = pins.map((pin) => {
-      const message = pin.message
-        ? withNormalizedTimestamp(
-            pin.message as Record<string, unknown>,
-            (pin.message as { ts?: unknown }).ts,
-          )
-        : pin.message;
+      const message = pin.message && withNormalizedTimestamp(pin.message, pin.message.ts);
       return message ? Object.assign({}, pin, { message }) : pin;
     });
     return jsonResult({ ok: true, pins: normalizedPins });
@@ -987,12 +760,7 @@ export async function handleSlackAction(
     if (!isActionEnabled("emojiList")) {
       throw new Error("Slack emoji list is disabled.");
     }
-    const limit = Math.min(
-      readPositiveIntegerParam(params, "limit", {
-        message: "limit must be a positive integer.",
-      }) ?? SLACK_REACTION_RESULT_LIMIT,
-      SLACK_REACTION_RESULT_LIMIT,
-    );
+    const limit = readSlackResultLimit(params);
     const teamId = resolveTrustedCurrentSlackTeamId({ account, context });
     assertSlackDetachedTargetAllowed(account.accountId, teamId);
     const result = await slackActionRuntime.listSlackEmojis(buildActionOpts("read", teamId));
@@ -1007,6 +775,30 @@ export async function handleSlackAction(
     return jsonResult({ ok: true, emojis });
   }
 
+  if (action === "channelList") {
+    if (!isActionEnabled("channelInfo")) {
+      throw new Error("Slack channel list is disabled.");
+    }
+    const requestedTeamId =
+      readStringParam(params, "teamId") ?? resolveTrustedCurrentSlackTeamId({ account, context });
+    assertSlackDetachedTargetAllowed(account.accountId, requestedTeamId);
+    const readAsToken = resolveSlackReadAsToken(account, params);
+    const readToken = readAsToken ?? resolveSlackOperationToken(account, "read");
+    const listOpts = buildActionOpts("read", requestedTeamId, readAsToken);
+    return jsonResult(
+      await listSlackReadableConversations({
+        account,
+        cfg,
+        params,
+        context,
+        readToken,
+        requestedTeamId,
+        listConversations: (options) =>
+          slackActionRuntime.listSlackConversations({ ...listOpts, ...options }),
+        lookupWorkspace: () => slackActionRuntime.resolveSlackTokenWorkspace(listOpts),
+      }),
+    );
+  }
+
   throw new Error(`Unknown action: ${action}`);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

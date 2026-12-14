@@ -1,4 +1,3 @@
-// Common helper supports OpenClaw script workflows.
 export * from "./filesystem.ts";
 export * from "./env-limits.ts";
 export * from "./host-command.ts";
@@ -8,7 +7,6 @@ export {
   extractPackageJsonFromTgz,
   packOpenClaw,
   packageBuildCommitFromTgz,
-  packageVersionFromTgz,
   resolveOpenClawRegistryVersion,
 } from "./package-artifact.ts";
 export * from "./parallels-vm.ts";

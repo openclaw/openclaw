@@ -26,7 +26,7 @@ metadata:
 
 Use `gog` for Gmail/Calendar/Drive/Contacts/Sheets/Docs. Requires OAuth setup.
 
-Prefer an already-authorized host account: run the requested `gog` command first. Enter setup only after an authentication error. Never ask for passwords, client secrets, or refresh tokens in chat.
+Use the already-authorized account intended for the task. If multiple accounts could match, resolve the target before a send or write. Enter setup only after an authentication error. Never ask for passwords, client secrets, or refresh tokens in chat.
 
 Setup (once)
 
@@ -128,5 +128,4 @@ Notes
 - For scripting, prefer `--json` plus `--no-input`.
 - Sheets values can be passed via `--values-json` (recommended) or as inline rows.
 - Docs supports export/cat/copy. In-place edits require a Docs API client (not in gog).
-- Confirm before sending mail or creating events.
 - `gog gmail search` returns one row per thread; use `gog gmail messages search` when you need every individual email returned separately.

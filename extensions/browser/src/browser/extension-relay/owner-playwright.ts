@@ -3,8 +3,6 @@ import { connectOverCdpTransport } from "../pw-session-cdp-transport.js";
 import type { RelayOperationReference } from "./owner-client.js";
 import { getBorrowedRelayCdpAccess, type BorrowedRelayAccess } from "./relay-access.js";
 
-// Navigation recovery gets its own reference-bound connection. DOM references remain
-// on the ordinary cached Page/Frame and are never copied into this operation cache.
 const operationConnections = new WeakMap<RelayOperationReference, Promise<Browser>>();
 
 export async function closeRelayOperationConnection(
@@ -40,6 +38,7 @@ export async function connectRelayBrowser(
       timeout: 5_000,
       headers: {},
       preparedTransport: transport,
+      noDefaults: true,
     });
     try {
       if (
@@ -57,9 +56,7 @@ export async function connectRelayBrowser(
   if (reference) {
     operationConnections.set(reference, pending);
     void pending.catch(() => {
-      if (operationConnections.get(reference) === pending) {
-        operationConnections.delete(reference);
-      }
+      operationConnections.delete(reference);
     });
   }
   return await pending;

@@ -1,10 +1,5 @@
-/**
- * Test helpers for Browser CLI manage command suites.
- */
 import type { Command } from "commander";
-import { vi } from "vitest";
 import { mockBrowserGateway } from "./browser-cli.test-support.js";
-import * as cliCoreApiModule from "./core-api.js";
 
 const gatewayMock = mockBrowserGateway();
 gatewayMock.mockImplementation(async (_method, _opts, request) =>
@@ -23,19 +18,12 @@ gatewayMock.mockImplementation(async (_method, _opts, request) =>
     : {},
 );
 
-const { createBrowserProgram, getBrowserCliRuntime } =
+const { createBrowserProgram, mockBrowserCliRuntime } =
   await import("./browser-cli.test-support.js");
-const browserCliRuntime = getBrowserCliRuntime();
-vi.spyOn(cliCoreApiModule.defaultRuntime, "log").mockImplementation(browserCliRuntime.log);
-vi.spyOn(cliCoreApiModule.defaultRuntime, "writeJson").mockImplementation(
-  browserCliRuntime.writeJson,
-);
-vi.spyOn(cliCoreApiModule.defaultRuntime, "error").mockImplementation(browserCliRuntime.error);
-vi.spyOn(cliCoreApiModule.defaultRuntime, "exit").mockImplementation(browserCliRuntime.exit);
+mockBrowserCliRuntime();
 
 const { registerBrowserManageCommands } = await import("./browser-cli-manage.js");
 
-/** Creates a Browser CLI program with manage commands registered. */
 export function createBrowserManageProgram(params?: { withParentTimeout?: boolean }): Command {
   const { program, browser, parentOpts } = createBrowserProgram();
   if (params?.withParentTimeout) {
@@ -45,12 +33,10 @@ export function createBrowserManageProgram(params?: { withParentTimeout?: boolea
   return program;
 }
 
-/** Returns the Gateway mock used by manage command tests. */
 export function getBrowserManageGatewayMock() {
   return gatewayMock;
 }
 
-/** Finds the first mocked Browser manage request for a route path. */
 export function findBrowserManageCall(path: string) {
   return gatewayMock.mock.calls.find((call) => call[2].path === path);
 }

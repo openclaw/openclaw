@@ -1,36 +1,42 @@
-import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
-import type { Worker } from "node:worker_threads";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
+import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as queue from "../../shared/store-writer-queue.js";
+import { closeCachedOpenClawAgentDatabase } from "../../state/openclaw-agent-db-lifecycle.js";
+import { clearOpenClawAgentDatabaseValidationCache } from "../../state/openclaw-agent-db-validation-cache.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
+  getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
   resolveIncognitoOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseForTest,
+} from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { readSessionArchiveContentSync } from "./archive-compression.js";
+import { drainSessionDiskBudgetWorkers } from "./disk-budget-runtime.js";
 import * as diskBudget from "./disk-budget.js";
 import { appendTranscriptMessage, resetSessionEntryLifecycle } from "./session-accessor.js";
 import * as archiveStore from "./session-accessor.sqlite-archive-store.js";
 import * as archives from "./session-accessor.sqlite-archive.js";
 import { patchSessionEntryCore, replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
-import * as reclamation from "./session-accessor.sqlite-reclamation.js";
+import * as entryEviction from "./session-accessor.sqlite-lifecycle.js";
+import * as reclamation from "./session-accessor.sqlite-reclamation-run.js";
 import {
   joinSessionHistoryBudgetSweeps,
   type SessionHistoryBudgetQueueObservation,
 } from "./session-history-budget.test-support.js";
-import * as entryEviction from "./session-history-entry-eviction.runtime.js";
 import {
   enforceSqliteSessionHistoryDiskBudget,
   inspectSqliteSessionHistoryDiskBudget,
@@ -42,22 +48,17 @@ import { resolveMaintenanceConfigFromInput } from "./store-maintenance.js";
 const states: OpenClawTestState[] = [];
 const work: Promise<unknown>[] = [];
 const releaseGates: Array<() => void> = [];
-const workers: Worker[] = [];
-const workerChannel = channel("worker_threads");
-const trackWorker = (message: unknown) => workers.push((message as { worker: Worker }).worker);
-beforeEach(() => workerChannel.subscribe(trackWorker));
 afterEach(async () => {
   for (const release of releaseGates.splice(0)) {
     release();
   }
   await Promise.allSettled(work.splice(0));
   vi.restoreAllMocks();
+  await drainSessionDiskBudgetWorkers();
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
+  await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
-  workerChannel.unsubscribe(trackWorker);
-  // Archive/reclamation promises above already joined their Workers; the measurement pool is idle.
-  await Promise.all(workers.splice(0).map((worker) => worker.terminate()));
   vi.unstubAllEnvs();
   for (const state of states.splice(0).toReversed()) {
     await state.cleanup();
@@ -65,13 +66,52 @@ afterEach(async () => {
 });
 
 function readRow(databasePath: string, sql: string, ...values: SQLInputValue[]) {
-  // Independent read-only evidence must not register, lease, or warm an agent owner.
   const database = openNodeSqliteDatabase(databasePath, { readOnly: true });
   try {
     return database.prepare(sql).get(...values);
   } finally {
     database.close();
   }
+}
+
+function historyRow(
+  databasePath: string,
+  table: "session_windows" | "session_transcript_archives",
+  sessionId: string,
+) {
+  return readRow(databasePath, `SELECT session_id FROM ${table} WHERE session_id = ?`, sessionId);
+}
+
+function currentRow(databasePath: string, sessionKey: string) {
+  return readRow(
+    databasePath,
+    "SELECT current_session_id FROM session_nodes WHERE session_key = ?",
+    sessionKey,
+  );
+}
+
+async function makeState(scenario: "minimal" | "empty" = "minimal") {
+  const state = await createOpenClawTestState({ layout: "state-only", scenario });
+  states.push(state);
+  return state;
+}
+
+function budgetConfig(maxDiskBytes = 1, highWaterBytes = maxDiskBytes) {
+  return resolveMaintenanceConfigFromInput({ mode: "enforce", maxDiskBytes, highWaterBytes });
+}
+
+function budgetCalls(spy: SessionHistoryBudgetQueueObservation) {
+  return spy.mock.calls.filter(
+    ([params]) => params.label === "enforceSqliteSessionHistoryDiskBudget",
+  );
+}
+
+function assertHistory(databasePath: string, sessionId: string) {
+  expect(historyRow(databasePath, "session_windows", sessionId)).toEqual({ session_id: sessionId });
+}
+
+function assertCurrent(databasePath: string, sessionKey: string, sessionId: string) {
+  expect(currentRow(databasePath, sessionKey)).toEqual({ current_session_id: sessionId });
 }
 
 function observeFirstSweep(spy: SessionHistoryBudgetQueueObservation) {
@@ -99,12 +139,7 @@ it.each([
 ] as const)(
   "retains $layout ownership for actual $trigger budget work on $victim",
   async ({ layout, trigger, victim }) => {
-    const state = await createOpenClawTestState({
-      prefix: "budget-owner-",
-      layout: "state-only",
-      scenario: "minimal",
-    });
-    states.push(state);
+    const state = await makeState();
     const successor = state.path("successor-state");
     fs.mkdirSync(successor);
     const agentId = layout === "shared" ? "secondary" : "main";
@@ -113,7 +148,6 @@ it.each([
         ? path.join(state.sessionsDir(), "sessions.json")
         : state.path("custom", layout === "shared" ? "shared.sqlite" : "sessions.json");
     fs.mkdirSync(path.dirname(storePath), { recursive: true });
-    // The exact shared locator has a main schema owner but secondary logical rows.
     if (layout === "shared") {
       openOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
     }
@@ -140,8 +174,6 @@ it.each([
         buildNextEntry: () => ({ sessionId: currentId, updatedAt: 2 }),
       });
     } else {
-      // Keep the old generation referenced by a cap-archived node: only the entry
-      // eviction stage can reclaim it, not the unreferenced-history stage.
       replaceSessionEntrySync(scope, {
         sessionId: originalId,
         updatedAt: 1,
@@ -150,69 +182,49 @@ it.each([
       });
       replaceSessionEntrySync(
         { ...scope, sessionKey: protectedKey },
-        {
-          sessionId: currentId,
-          updatedAt: 2,
-        },
+        { sessionId: currentId, updatedAt: 2 },
       );
     }
-    // Join seed-triggered real default-budget work; do not use a warn/no-retention drain.
     await joinSessionHistoryBudgetSweeps(queueSpy, work);
     queueSpy.mockClear();
     const target = resolveSqliteTargetFromSessionStorePath(storePath, { agentId, env: state.env });
     const databasePath = target.path;
-    expect(
-      readRow(
-        databasePath,
-        "SELECT session_id FROM session_windows WHERE session_id = ?",
-        originalId,
-      ),
-    ).toEqual({ session_id: originalId });
-    expect(
-      readRow(
-        databasePath,
-        "SELECT current_session_id FROM session_nodes WHERE session_key = ?",
-        protectedKey,
-      ),
-    ).toEqual({ current_session_id: currentId });
-    // Forget both the handle and process validation, exposing registration as well as lease drift.
-    closeOpenClawAgentDatabasesForTest(state.root);
+    assertHistory(databasePath, originalId);
+    assertCurrent(databasePath, protectedKey, currentId);
+    const databaseOptions = {
+      agentId: target.agentId ?? "main",
+      path: databasePath,
+      env: state.env,
+    };
+    const forgetCachedDatabase = () => {
+      const cached = getOpenClawAgentDatabaseIfOpen(databaseOptions);
+      if (cached) {
+        closeCachedOpenClawAgentDatabase(cached);
+      }
+      clearOpenClawAgentDatabaseValidationCache(state.root);
+      expect(getOpenClawAgentDatabaseIfOpen(databaseOptions)).toBeUndefined();
+    };
+    forgetCachedDatabase();
 
     let capEntryCalls = 0;
-    const deleteEntry = entryEviction.deleteDiskBudgetArchivedSessionEntry;
-    vi.spyOn(entryEviction, "deleteDiskBudgetArchivedSessionEntry").mockImplementation(
+    const deleteEntry = entryEviction.deleteDiskBudgetSessionEntryLifecycle;
+    vi.spyOn(entryEviction, "deleteDiskBudgetSessionEntryLifecycle").mockImplementation(
       async (...args) => {
         if (victim === "cap-entry" && args[0].target.canonicalKey === sessionKey) {
           capEntryCalls += 1;
-          expect(
-            readRow(
-              databasePath,
-              "SELECT current_session_id FROM session_nodes WHERE session_key = ?",
-              sessionKey,
-            ),
-          ).toEqual({ current_session_id: originalId });
-          // The pass has warmed A while pruning. Clear it before the REAL lazy
-          // loader so a missing scope handoff cannot hide behind its cached handle.
-          closeOpenClawAgentDatabasesForTest(state.root);
+          assertCurrent(databasePath, sessionKey, originalId);
+          forgetCachedDatabase();
         }
         return await deleteEntry(...args);
       },
     );
     const order: string[] = [];
-    const materialize = archives.materializeSessionStateDeletePlans;
-    vi.spyOn(archives, "materializeSessionStateDeletePlans").mockImplementation(async (plans) => {
-      const result = await materialize(plans);
-      if (victim === "history" && plans.some((plan) => plan.sessionId === originalId)) {
-        expect(
-          result.find((plan) => plan.sessionId === originalId)?.archive?.bytes.byteLength,
-        ).toBeGreaterThan(0);
-        expect(
-          readRow(
-            databasePath,
-            "SELECT session_id FROM session_windows WHERE session_id = ?",
-            originalId,
-          ),
-        ).toEqual({ session_id: originalId });
+    const materialize = archives.materializeSessionHistoryEvictionPlan;
+    vi.spyOn(archives, "materializeSessionHistoryEvictionPlan").mockImplementation(async (plan) => {
+      const result = await materialize(plan);
+      if (victim === "history" && plan.sessionId === originalId) {
+        expect(result?.archive?.bytes.byteLength).toBeGreaterThan(0);
+        assertHistory(databasePath, originalId);
         order.push("materialized while source exists");
       }
       return result;
@@ -221,13 +233,7 @@ it.each([
     vi.spyOn(reclamation, "runSqliteSessionReclamation").mockImplementation(async (params) => {
       const result = await reclaim(params);
       if (params.plan.kind === "history-eviction" && params.plan.sessionId === originalId) {
-        expect(
-          readRow(
-            databasePath,
-            "SELECT session_id FROM session_windows WHERE session_id = ?",
-            originalId,
-          ),
-        ).toBeUndefined();
+        expect(historyRow(databasePath, "session_windows", originalId)).toBeUndefined();
         expect(
           readRow(
             databasePath,
@@ -246,13 +252,7 @@ it.each([
             sessionKey,
           ),
         ).toBeUndefined();
-        expect(
-          readRow(
-            databasePath,
-            "SELECT session_id FROM session_windows WHERE session_id = ?",
-            originalId,
-          ),
-        ).toBeUndefined();
+        expect(historyRow(databasePath, "session_windows", originalId)).toBeUndefined();
         order.push("cap-archived entry durably deleted");
       }
       return result;
@@ -262,7 +262,7 @@ it.each([
       const result = await publish(...args);
       const saved = result.find((archive) => archive.sessionId === originalId);
       if (saved) {
-        expect(readSessionArchiveContentSync(saved.archivedPath)).toContain(marker);
+        expect(readSessionArchiveText(saved.archivedPath)).toContain(marker);
         order.push("archive file published");
       }
       return result;
@@ -282,19 +282,11 @@ it.each([
       }
       return usage;
     });
-    // Pure observation: preserve runQueuedStoreWrite and its callback/promise exactly.
-    const maintenanceConfig = resolveMaintenanceConfigFromInput({
-      mode: "enforce",
-      maxDiskBytes: 1,
-      highWaterBytes: 1,
-    });
+    const maintenanceConfig = budgetConfig();
     let moveRelativeCwd: (() => void) | undefined;
     let sweep: Promise<unknown>;
     if (trigger === "patch") {
-      // Seed writes used the normal 30-minute throttle. Advance wall-clock time
-      // past it so the ordinary patch kick (which has no force flag) is eligible.
-      const afterThrottle = Date.now() + 31 * 60 * 1000;
-      vi.spyOn(Date, "now").mockReturnValue(afterThrottle);
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60 * 1000);
       const updaterStarted = createDeferred();
       const finishUpdater = createDeferred();
       releaseGates.push(() => finishUpdater.resolve());
@@ -308,14 +300,7 @@ it.each([
         { skipMaintenance: true, maintenanceConfig },
       );
       work.push(patch);
-      await Promise.race([
-        updaterStarted.promise,
-        patch.then(() => {
-          throw new Error("Patch ended without entering updater");
-        }),
-      ]);
-      // The patch began in A, but its late budget kick occurs while ambient is B.
-      // Capturing B inside kick alone is insufficient: the patch must forward A.
+      await awaitGateBeforeSettlement(updaterStarted.promise, patch, "Patch ended before updater");
       vi.stubEnv("OPENCLAW_STATE_DIR", successor);
       finishUpdater.resolve();
       await expect(patch).resolves.toMatchObject({
@@ -328,7 +313,6 @@ it.each([
       if (trigger === "relative-kick") {
         const cwd = vi.spyOn(process, "cwd").mockReturnValue(state.root);
         suppliedEnv = { ...state.env, OPENCLAW_STATE_DIR: "state" };
-        // state-only layout is <root>/state; the physical store locator stays absolute.
         expect(path.join(state.root, "state")).toBe(state.stateDir);
         expect(path.isAbsolute(storePath)).toBe(true);
         moveRelativeCwd = () => {
@@ -356,17 +340,10 @@ it.each([
           : enforceSqliteSessionHistoryDiskBudget(input);
       work.push(sweep);
     }
-    await Promise.race([
-      measured.promise,
-      sweep.then(() => {
-        throw new Error("Sweep ended without entering real measurement");
-      }),
-    ]);
+    await awaitGateBeforeSettlement(measured.promise, sweep, "Sweep ended before measurement");
     vi.stubEnv("OPENCLAW_STATE_DIR", successor);
     moveRelativeCwd?.();
-    // Patch commit reopened A. Remove its handle and validation before allowing
-    // the REAL first measurement to return to enforcement/preview.
-    closeOpenClawAgentDatabasesForTest(state.root);
+    forgetCachedDatabase();
     release.resolve();
     if (trigger === "inspect") {
       await expect(sweep).resolves.toMatchObject({
@@ -387,89 +364,94 @@ it.each([
       );
     }
     expect(capEntryCalls).toBe(victim === "cap-entry" ? 1 : 0);
-    // A one-byte high water can legitimately prune the new derived archive afterward.
-    const oldWindow = readRow(
-      databasePath,
-      "SELECT session_id FROM session_windows WHERE session_id = ?",
-      originalId,
+    expect(historyRow(databasePath, "session_windows", originalId)).toEqual(
+      trigger === "inspect" ? { session_id: originalId } : undefined,
     );
-    if (trigger === "inspect") {
-      expect(oldWindow).toEqual({ session_id: originalId });
-    } else {
-      expect(oldWindow).toBeUndefined();
-    }
     if (victim === "cap-entry") {
-      expect(
-        readRow(
-          databasePath,
-          "SELECT session_id FROM session_transcript_archives WHERE session_id = ?",
-          originalId,
-        ),
-      ).toBeUndefined();
+      expect(historyRow(databasePath, "session_transcript_archives", originalId)).toBeUndefined();
     }
-    expect(
-      readRow(
-        databasePath,
-        "SELECT current_session_id FROM session_nodes WHERE session_key = ?",
-        protectedKey,
-      ),
-    ).toEqual({ current_session_id: currentId });
+    assertCurrent(databasePath, protectedKey, currentId);
     expect(readRow(databasePath, "SELECT agent_id FROM schema_meta")).toEqual({ agent_id: "main" });
 
-    // Do not open B to inspect it: that would create the failure under test.
-    const successorFiles = fs.readdirSync(successor, { recursive: true }).map(String).toSorted();
+    const successorFiles = listDirectoryTreeStrictSync(successor)
+      .map((walkEntry) => walkEntry.relativePath)
+      .map(String)
+      .toSorted();
     const successorStatePath = resolveOpenClawStateSqlitePath({
       OPENCLAW_STATE_DIR: trigger === "relative-kick" ? path.join(successor, "state") : successor,
     });
-    const successorLeases = fs.existsSync(successorStatePath)
-      ? readRow(successorStatePath, "SELECT count(*) AS count FROM agent_database_leases")
-      : undefined;
-    const successorRegistration = fs.existsSync(successorStatePath)
-      ? readRow(successorStatePath, "SELECT agent_id, path FROM agent_databases LIMIT 1")
-      : undefined;
+    const successorRow = (sql: string) =>
+      fs.existsSync(successorStatePath) ? readRow(successorStatePath, sql) : undefined;
     expect
-      .soft(successorRegistration, "budget admission must not register A's file in B")
-      .toBeUndefined();
-    expect
-      .soft(successorLeases, "budget admission must not claim a runtime lease in B")
-      .toBeUndefined();
-    expect(
-      successorFiles,
-      "absolute file ownership must retain the originating shared-state owner",
-    ).toEqual([]);
+      .soft(
+        {
+          registration: successorRow("SELECT agent_id, path FROM agent_databases LIMIT 1"),
+          leases: successorRow("SELECT count(*) AS count FROM agent_database_leases"),
+          files: successorFiles,
+        },
+        "budget work must not register, lease or create files under the successor state",
+      )
+      .toEqual({ registration: undefined, leases: undefined, files: [] });
   },
 );
 
+it("measures the disk budget after a committed patch but not after unchanged entry attempts", async () => {
+  const state = await makeState();
+  const storePath = path.join(state.sessionsDir(), "sessions.json");
+  const scope = {
+    agentId: "main",
+    env: state.env,
+    storePath,
+    sessionKey: "agent:main:budget-noop",
+  };
+  const queueSpy = vi.spyOn(queue, "runQueuedStoreWrite");
+  replaceSessionEntrySync(scope, { sessionId: "budget-noop", updatedAt: 1, label: "unchanged" });
+  await joinSessionHistoryBudgetSweeps(queueSpy, work);
+  queueSpy.mockClear();
+  const measureSpy = vi.spyOn(diskBudget, "measureSessionPhysicalDiskUsage");
+  const options = {
+    skipMaintenance: true,
+    preserveActivity: true,
+    maintenanceConfig: budgetConfig(1024 * 1024 * 1024, 512 * 1024 * 1024),
+  };
+  try {
+    for (const update of [() => null, () => ({ label: "unchanged" })]) {
+      await expect(patchSessionEntryCore(scope, update, options)).resolves.toMatchObject({
+        sessionId: "budget-noop",
+        updatedAt: 1,
+        label: "unchanged",
+      });
+    }
+    await joinSessionHistoryBudgetSweeps(queueSpy, work);
+    expect(budgetCalls(queueSpy)).toEqual([]);
+    expect(measureSpy).not.toHaveBeenCalled();
+
+    await expect(
+      patchSessionEntryCore(scope, () => ({ label: "committed" }), options),
+    ).resolves.toMatchObject({ sessionId: "budget-noop", label: "committed" });
+    await joinSessionHistoryBudgetSweeps(queueSpy, work);
+    expect(measureSpy).toHaveBeenCalledExactlyOnceWith(storePath);
+  } finally {
+    await joinSessionHistoryBudgetSweeps(queueSpy, work);
+  }
+});
+
 it("skips an originating incognito budget kick without disk or background work", async () => {
-  const state = await createOpenClawTestState({ layout: "state-only", scenario: "empty" });
-  states.push(state);
+  const state = await makeState("empty");
   const successor = state.path("successor-state");
   fs.mkdirSync(successor);
   const sentinel = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
-  const memory = openOpenClawAgentDatabase({ agentId: "main", env: state.env, path: sentinel });
   const queueSpy = vi.spyOn(queue, "runQueuedStoreWrite");
   const measureSpy = vi.spyOn(diskBudget, "measureSessionPhysicalDiskUsage");
   kickSessionHistoryDiskBudgetMaintenance({
     agentId: "main",
     storePath: sentinel,
     force: true,
-    maintenanceConfig: resolveMaintenanceConfigFromInput({
-      mode: "enforce",
-      maxDiskBytes: 1,
-      highWaterBytes: 1,
-    }),
+    maintenanceConfig: budgetConfig(),
   });
   vi.stubEnv("OPENCLAW_STATE_DIR", successor);
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-  expect(
-    queueSpy.mock.calls.filter(
-      ([params]) => params.label === "enforceSqliteSessionHistoryDiskBudget",
-    ),
-  ).toEqual([]);
+  expect(budgetCalls(queueSpy)).toEqual([]);
   expect(measureSpy).not.toHaveBeenCalled();
-  expect(memory.db.isOpen).toBe(true);
   expect(fs.existsSync(path.dirname(sentinel))).toBe(false);
   expect(fs.readdirSync(successor)).toEqual([]);
 });

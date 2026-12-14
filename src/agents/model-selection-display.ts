@@ -1,9 +1,5 @@
-/**
- * Formats selected model references for UI/session display.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 
-/** Inputs used to choose the visible model ref/name for status surfaces. */
 type ModelDisplaySelectionParams = {
   runtimeProvider?: unknown;
   runtimeModel?: unknown;
@@ -12,43 +8,23 @@ type ModelDisplaySelectionParams = {
   fallbackModel?: unknown;
 };
 
-/** Resolves the most specific provider/model ref for display. */
 export function resolveModelDisplayRef(params: ModelDisplaySelectionParams): string | undefined {
-  const runtimeModel = normalizeOptionalString(params.runtimeModel);
-  const runtimeProvider = normalizeOptionalString(params.runtimeProvider);
-  if (runtimeModel) {
-    if (runtimeModel.includes("/")) {
-      return runtimeModel;
+  for (const [modelKey, providerKey] of [
+    ["runtimeModel", "runtimeProvider"],
+    ["overrideModel", "overrideProvider"],
+  ] as const) {
+    const model = normalizeOptionalString(params[modelKey]);
+    const provider = normalizeOptionalString(params[providerKey]);
+    if (model) {
+      return provider && !model.includes("/") ? `${provider}/${model}` : model;
     }
-    if (runtimeProvider) {
-      return `${runtimeProvider}/${runtimeModel}`;
+    if (provider) {
+      return provider;
     }
-    return runtimeModel;
   }
-  if (runtimeProvider) {
-    return runtimeProvider;
-  }
-
-  const overrideModel = normalizeOptionalString(params.overrideModel);
-  const overrideProvider = normalizeOptionalString(params.overrideProvider);
-  if (overrideModel) {
-    if (overrideModel.includes("/")) {
-      return overrideModel;
-    }
-    if (overrideProvider) {
-      return `${overrideProvider}/${overrideModel}`;
-    }
-    return overrideModel;
-  }
-  if (overrideProvider) {
-    return overrideProvider;
-  }
-
-  const fallbackModel = normalizeOptionalString(params.fallbackModel);
-  return fallbackModel || undefined;
+  return normalizeOptionalString(params.fallbackModel);
 }
 
-/** Resolves the model name shown in compact status output. */
 export function resolveModelDisplayName(params: ModelDisplaySelectionParams): string {
   const modelRef = resolveModelDisplayRef(params);
   if (!modelRef) {
@@ -61,7 +37,6 @@ export function resolveModelDisplayName(params: ModelDisplaySelectionParams): st
   return modelRef;
 }
 
-/** Inputs used to resolve model/provider values for session info. */
 type SessionInfoModelSelectionParams = {
   currentProvider?: unknown;
   currentModel?: unknown;
@@ -73,19 +48,15 @@ type SessionInfoModelSelectionParams = {
   overrideModel?: unknown;
 };
 
-/** Resolves session-info model selection from entry, override, and fallback data. */
 export function resolveSessionInfoModelSelection(params: SessionInfoModelSelectionParams): {
   modelProvider?: string;
   model?: string;
 } {
   const fallbackProvider =
     normalizeOptionalString(params.currentProvider) ??
-    normalizeOptionalString(params.defaultProvider) ??
-    undefined;
+    normalizeOptionalString(params.defaultProvider);
   const fallbackModel =
-    normalizeOptionalString(params.currentModel) ??
-    normalizeOptionalString(params.defaultModel) ??
-    undefined;
+    normalizeOptionalString(params.currentModel) ?? normalizeOptionalString(params.defaultModel);
 
   if (params.entryProvider !== undefined || params.entryModel !== undefined) {
     return {
@@ -95,16 +66,10 @@ export function resolveSessionInfoModelSelection(params: SessionInfoModelSelecti
   }
 
   const overrideModel = normalizeOptionalString(params.overrideModel);
-  if (overrideModel) {
-    const overrideProvider = normalizeOptionalString(params.overrideProvider);
-    return {
-      modelProvider: overrideProvider || fallbackProvider,
-      model: overrideModel,
-    };
-  }
-
   return {
-    modelProvider: fallbackProvider,
-    model: fallbackModel,
+    modelProvider: overrideModel
+      ? normalizeOptionalString(params.overrideProvider) || fallbackProvider
+      : fallbackProvider,
+    model: overrideModel ?? fallbackModel,
   };
 }

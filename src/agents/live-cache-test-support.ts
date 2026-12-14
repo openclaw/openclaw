@@ -1,15 +1,12 @@
 import { parseStrictInteger } from "@openclaw/normalization-core/number-coercion";
-/**
- * Shared helpers for live prompt-cache integration tests.
- */
-import { getRuntimeConfig } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { isTruthyEnvValue } from "../infra/env.js";
-import { completeSimple } from "../llm/stream.js";
+import type { completeSimple } from "../llm/stream.js";
 import type { Api, AssistantMessage, Model } from "../llm/types.js";
-import { discoverAuthStorage, discoverModels } from "./agent-model-discovery.js";
+import { discoverAuthStorageFacts, discoverModelsAsync } from "./agent-model-discovery.js";
 import { resolveDefaultAgentDir } from "./agent-scope.js";
 import { collectProviderApiKeys } from "./live-auth-keys.js";
-import { isLiveTestEnabled } from "./live-test-helpers.js";
+import { completeSimpleWithTimeout, isLiveTestEnabled } from "./live-test-helpers.js";
 import {
   getApiKeyForModelCore,
   isMissingProviderAuthError,
@@ -19,9 +16,6 @@ import {
 import { normalizeProviderId, parseModelRef } from "./model-selection.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "./stream-message-shared.js";
 
-// Shared helpers for live prompt-cache regression tests. They resolve real
-// provider credentials/models, wrap live calls with timeouts, and build stable
-// cacheable prompts.
 export const LIVE_CACHE_TEST_ENABLED =
   isLiveTestEnabled() && isTruthyEnvValue(process.env.OPENCLAW_LIVE_CACHE_TEST);
 
@@ -48,12 +42,10 @@ export class LiveCachePrerequisiteSkip extends Error {
   }
 }
 
-/** Return whether an error is a live-cache prerequisite skip. */
 export function isLiveCachePrerequisiteSkip(error: unknown): error is LiveCachePrerequisiteSkip {
   return error instanceof LiveCachePrerequisiteSkip;
 }
 
-/** Convert missing provider auth failures into skip errors for live tests. */
 export function toLiveCachePrerequisiteSkip(
   provider: "anthropic" | "openai",
   error: unknown,
@@ -72,12 +64,10 @@ function toInt(value: string | undefined, fallback: number): number {
   return parseStrictInteger(trimmed) ?? fallback;
 }
 
-/** Write a namespaced live-cache progress line to stderr. */
 export function logLiveCache(message: string): void {
   process.stderr.write(`[live-cache] ${message}\n`);
 }
 
-/** Wrap a live-cache operation with periodic progress logging. */
 export async function withLiveCacheHeartbeat<T>(
   operation: Promise<T>,
   context: string,
@@ -107,7 +97,6 @@ export async function withLiveCacheHeartbeat<T>(
   }
 }
 
-/** Run completeSimple with abort and hard-timeout guards for live tests. */
 export async function completeSimpleWithLiveTimeout<TApi extends Api>(
   model: Model<TApi>,
   context: Parameters<typeof completeSimple<TApi>>[1],
@@ -118,36 +107,18 @@ export async function completeSimpleWithLiveTimeout<TApi extends Api>(
     toInt(process.env.OPENCLAW_LIVE_MODEL_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
   ),
 ): Promise<AssistantMessage> {
-  const controller = new AbortController();
-  const abortTimer = setTimeout(() => controller.abort(), timeoutMs);
-  abortTimer.unref?.();
-  let hardTimer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    hardTimer = setTimeout(() => {
-      reject(new Error(`${progressContext} timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    hardTimer.unref?.();
-  });
-  try {
-    return await withLiveCacheHeartbeat(
-      Promise.race([
-        completeSimple(model, context, {
-          ...options,
-          signal: controller.signal,
-        }),
-        timeout,
-      ]),
-      progressContext,
-    );
-  } finally {
-    clearTimeout(abortTimer);
-    if (hardTimer) {
-      clearTimeout(hardTimer);
-    }
-  }
+  return withLiveCacheHeartbeat(
+    completeSimpleWithTimeout(
+      model,
+      context,
+      options,
+      timeoutMs,
+      `${progressContext} timed out after ${timeoutMs}ms`,
+    ),
+    progressContext,
+  );
 }
 
-/** Build deterministic prompt text large enough to exercise provider prompt caches. */
 export function buildStableCachePrefix(tag: string, sections = 160): string {
   const lines = [
     `Stable cache prefix for ${tag}.`,
@@ -162,7 +133,6 @@ export function buildStableCachePrefix(tag: string, sections = 160): string {
   return lines.join("\n");
 }
 
-/** Build a zero-usage assistant history turn for cache fixture setup. */
 export function buildAssistantHistoryTurn(
   text: string,
   model?: Pick<Model, "api" | "provider" | "id">,
@@ -180,7 +150,6 @@ export function buildAssistantHistoryTurn(
   });
 }
 
-/** Compute cache-hit ratio from OpenClaw usage counters. */
 export function computeCacheHitRate(usage: {
   input?: number;
   cacheRead?: number;
@@ -196,7 +165,6 @@ export function computeCacheHitRate(usage: {
   return cacheRead / totalPrompt;
 }
 
-/** Resolve a live provider model pool from env keys or configured auth storage. */
 export async function resolveLiveDirectModelPool(params: {
   provider: "anthropic" | "openai";
   api: "anthropic-messages" | "openai-responses";
@@ -204,18 +172,16 @@ export async function resolveLiveDirectModelPool(params: {
   preferredModelIds: readonly string[];
 }): Promise<LiveResolvedModelPool> {
   const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
-  const cfg = getRuntimeConfig();
+  const cfg = await captureRuntimeConfigAsyncReader()();
   const agentDir = resolveDefaultAgentDir(cfg);
-  const authStorage = discoverAuthStorage(agentDir);
-  const modelRegistry = discoverModels(authStorage, agentDir, { config: cfg });
+  const { authStorage } = await discoverAuthStorageFacts(agentDir);
+  const modelRegistry = await discoverModelsAsync(authStorage, agentDir, { config: cfg });
   const rawModel = process.env[params.envVar]?.trim();
   const parsed = rawModel ? parseModelRef(rawModel, params.provider) : null;
   const modelIds = rawModel ? [parsed?.model ?? rawModel] : params.preferredModelIds;
   let resolvedModel: Model | undefined;
   if (!parsed || normalizeProviderId(parsed.provider) === params.provider) {
     for (const modelId of modelIds) {
-      // Built-in metadata now belongs to provider catalogs, not the persisted registry.
-      // Preserve authored overrides without loading provider runtime hooks for metadata-only probes.
       const { model } = await resolveModelAsync(params.provider, modelId, agentDir, cfg, {
         authStorage,
         modelRegistry,
@@ -239,8 +205,6 @@ export async function resolveLiveDirectModelPool(params: {
   }
   const liveKeys = collectProviderApiKeys(params.provider);
   if (liveKeys.length > 0) {
-    // Explicit live env keys win because live regression lanes often inject
-    // short-lived provider credentials outside profile storage.
     logLiveCache(`resolved ${params.provider} model ${resolvedModel.id} from live env key`);
     return {
       apiKeys: liveKeys,
@@ -281,17 +245,35 @@ export async function resolveLiveDirectModelPool(params: {
   };
 }
 
-/** Resolve the first live direct model fixture for a provider. */
 export async function resolveLiveDirectModel(
   params: Parameters<typeof resolveLiveDirectModelPool>[0],
 ): Promise<LiveResolvedModel> {
   return (await resolveLiveDirectModelPool(params)).fixture;
 }
 
-/** Return a copy of a live direct fixture with a specific API key. */
 export function withLiveDirectModelApiKey(
   fixture: LiveResolvedModel,
   apiKey: string,
 ): LiveResolvedModel {
   return { ...fixture, apiKey };
+}
+
+export function resolveLiveCacheModel(
+  provider: "openai" | "anthropic",
+): Promise<LiveResolvedModel> {
+  return resolveLiveDirectModel(
+    provider === "openai"
+      ? {
+          provider: "openai",
+          api: "openai-responses",
+          envVar: "OPENCLAW_LIVE_OPENAI_CACHE_MODEL",
+          preferredModelIds: ["gpt-5.6-luna", "gpt-5.5", "gpt-5.4-mini", "gpt-5.4"],
+        }
+      : {
+          provider: "anthropic",
+          api: "anthropic-messages",
+          envVar: "OPENCLAW_LIVE_ANTHROPIC_CACHE_MODEL",
+          preferredModelIds: ["claude-sonnet-5", "claude-haiku-4-5"],
+        },
+  );
 }

@@ -6,6 +6,7 @@ import {
   pluginEnvelopeHas,
   readEmbeddedMessageDeliveryFact,
 } from "./embedded-agent-message-delivery.js";
+import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-status.js";
 import {
   isMessageToolConversationCreateActionName,
   isMessageToolSendActionName,
@@ -16,8 +17,40 @@ import { normalizeToolPolicyName } from "./tool-policy.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
 
 const EXPLICIT_MESSAGE_ROUTE_KEYS = ["channel", "target", "to", "channelId", "provider"];
-export function resolveMessageToolSourceReplyFinal(args: unknown): boolean {
-  return (asOptionalRecord(args) ?? {}).final !== false;
+type ToolCallSiblingScope = {
+  assistantMessage?: { content?: readonly unknown[] } | null;
+  toolCallId?: string;
+};
+
+function hasNonMessageSiblingToolCall(scope: ToolCallSiblingScope | undefined): boolean {
+  const content = scope?.assistantMessage?.content;
+  if (!content || !scope?.toolCallId) {
+    return false;
+  }
+  const calls = content
+    .map((block) => asOptionalRecord(block))
+    .filter((call) => call?.type === "toolCall");
+  return (
+    calls.some((call) => call?.name === "message" && call.id === scope.toolCallId) &&
+    calls.some(
+      (call) =>
+        call?.id !== scope.toolCallId &&
+        typeof call?.name === "string" &&
+        normalizeToolPolicyName(call.name) !== "message",
+    )
+  );
+}
+
+export function resolveMessageToolSourceReplyFinal(
+  args: unknown,
+  finalByDefault = true,
+  siblings?: ToolCallSiblingScope,
+): boolean {
+  const request = asOptionalRecord(args);
+  if (request?.final !== undefined) {
+    return request.final !== false;
+  }
+  return finalByDefault && (request?.action !== "send" || !hasNonMessageSiblingToolCall(siblings));
 }
 
 function resultConfirmsCurrentSourceRoute(value: unknown): boolean {
@@ -34,7 +67,7 @@ function hasExplicitMessageRoute(args: Record<string, unknown>): boolean {
 function isMessageToolSourceReplyActionName(action: unknown): boolean {
   return (
     isMessageToolSendActionName(action) ||
-    ["reply", "thread-reply", "poll"].includes(normalizeStatus(action) ?? "")
+    ["reply", "thread-reply", "poll"].includes(normalizeMessageDeliveryStatus(action) ?? "")
   );
 }
 
@@ -43,16 +76,12 @@ export function readMessageToolSourceReplyText(args: unknown): string | undefine
   if (!isMessageToolSourceReplyActionName(record.action)) {
     return undefined;
   }
-  if (normalizeStatus(record.action) === "poll") {
+  if (normalizeMessageDeliveryStatus(record.action) === "poll") {
     return readStringValue(record.pollQuestion) ?? readStringValue(record.poll_question);
   }
   return ["content", "message", "text", "body"]
     .map((key) => readStringValue(record[key]))
     .find((value) => value !== undefined);
-}
-
-function normalizeStatus(value: unknown): string | undefined {
-  return typeof value === "string" ? value.trim().toLowerCase() : undefined;
 }
 
 export function isDeliveredMessagingToolResult(params: {
@@ -70,7 +99,6 @@ export function isDeliveredMessagingToolResult(params: {
   const normalizedToolName = normalizeToolPolicyName(params.toolName ?? "message");
   if (normalizedToolName === "conversations_send" || normalizedToolName === "conversations_turn") {
     const status = readToolResultDetails(params.result)?.status;
-    // Waiting for a peer reply can fail after the channel send has succeeded.
     return (
       status === "sent" ||
       (normalizedToolName === "conversations_turn" &&
@@ -80,23 +108,17 @@ export function isDeliveredMessagingToolResult(params: {
   if (!isPluginNativeMessagingTool(normalizedToolName)) {
     return false;
   }
-  const action = normalizeStatus(args.action);
+  const action = normalizeMessageDeliveryStatus(args.action);
   const results = [params.result, params.hookResult];
-  if (
-    results.some((result) => pluginEnvelopeHas(result, "dryRun")) ||
-    (params.requirePluginDeliveryId &&
-      !results.some((result) => pluginEnvelopeHas(result, "deliveryId")))
-  ) {
+  const hasSignal = (signal: Parameters<typeof pluginEnvelopeHas>[1]) =>
+    results.some((result) => pluginEnvelopeHas(result, signal));
+  if (hasSignal("dryRun") || (params.requirePluginDeliveryId && !hasSignal("deliveryId"))) {
     return false;
   }
-  if (results.some((result) => pluginEnvelopeHas(result, "partial"))) {
+  if (hasSignal("partial")) {
     return true;
   }
-  if (
-    action &&
-    isMessageToolConversationCreateActionName(action) &&
-    results.some((result) => pluginEnvelopeHas(result, "conversation"))
-  ) {
+  if (action && isMessageToolConversationCreateActionName(action) && hasSignal("conversation")) {
     return true;
   }
   if (action === "broadcast" && results.some(pluginBroadcastHasDelivery)) {
@@ -108,18 +130,16 @@ export function isDeliveredMessagingToolResult(params: {
   ) {
     return false;
   }
-  const nonDelivery = results.some((result) => pluginEnvelopeHas(result, "nonDelivery"));
-  const noOp = results.some((result) => pluginEnvelopeHas(result, "noOp"));
-  if (
+  const nonDelivery = hasSignal("nonDelivery");
+  const noOp = hasSignal("noOp");
+  return (
     !nonDelivery &&
     !noOp &&
-    isMessagingToolDeliveryAction(normalizedToolName, args) &&
-    action !== "broadcast" &&
-    results.some((result) => pluginEnvelopeHas(result, "ok"))
-  ) {
-    return true;
-  }
-  return !nonDelivery && !noOp && results.some((result) => pluginEnvelopeHas(result, "delivery"));
+    ((isMessagingToolDeliveryAction(normalizedToolName, args) &&
+      action !== "broadcast" &&
+      hasSignal("ok")) ||
+      hasSignal("delivery"))
+  );
 }
 
 export function isDeliveredMessageToolOnlySourceReplyResult(params: {
@@ -139,17 +159,33 @@ export function isDeliveredMessageToolOnlySourceReplyResult(params: {
     deliveryFact?.sourceReplyDelivered === true ||
     resultConfirmsCurrentSourceRoute(params.result) ||
     resultConfirmsCurrentSourceRoute(params.hookResult);
-  if (params.sourceReplyDeliveryMode !== "message_tool_only" && !confirmedCurrentSourceRoute) {
+  if (
+    params.sourceReplyDeliveryMode !== "message_tool_only" &&
+    !confirmedCurrentSourceRoute &&
+    params.allowExplicitSourceRoute !== true
+  ) {
     return false;
   }
   if (normalizeToolPolicyName(params.toolName) !== "message") {
     return false;
   }
   const args = asOptionalRecord(params.args) ?? {};
+  if (
+    args.dryRun === true ||
+    (params.isError && !deliveryFact?.sourceReplyDelivered) ||
+    deliveryFact?.partialDelivery ||
+    [params.result, params.hookResult].some((result) => pluginEnvelopeHas(result, "partial"))
+  ) {
+    return false;
+  }
   const sourceRouteReplyAction =
     (params.allowExplicitSourceRoute === true || confirmedCurrentSourceRoute) &&
     isMessageToolSourceReplyActionName(args.action);
-  if (!isMessageToolSendActionName(args.action) && !sourceRouteReplyAction) {
+  if (
+    deliveryFact?.sourceReplyDelivered !== true &&
+    !isMessageToolSendActionName(args.action) &&
+    !sourceRouteReplyAction
+  ) {
     return false;
   }
   if (
@@ -161,8 +197,6 @@ export function isDeliveredMessageToolOnlySourceReplyResult(params: {
   }
   return (
     params.deliveryConfirmed ??
-    (deliveryFact
-      ? deliveryFact.status === "settled" && (!params.isError || deliveryFact.partialDelivery)
-      : isDeliveredMessagingToolResult(params))
+    (deliveryFact ? deliveryFact.status === "settled" : isDeliveredMessagingToolResult(params))
   );
 }

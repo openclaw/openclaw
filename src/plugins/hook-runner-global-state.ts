@@ -1,4 +1,3 @@
-// Internal state and live registry view for the global hook runner.
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { GlobalHookRunnerRegistry } from "./hook-registry.types.js";
 import type { HookRunner } from "./hooks.js";
@@ -9,7 +8,7 @@ import type {
 } from "./registry-types.js";
 import { getActivePluginRegistry } from "./runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
-import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 
 type TrustedPolicyHookRunnerRegistry = GlobalHookRunnerRegistry & {
   trustedToolPolicies?: PluginTrustedToolPolicyRegistryRegistration[];
@@ -22,7 +21,6 @@ type HookRunnerGlobalState = {
 
 const hookRunnerGlobalStateKey = Symbol.for("openclaw.plugins.hook-runner-global-state");
 
-// Lifecycle resets mutate this shared slot in place, including across source/built copies.
 export const hookRunnerGlobalState = resolveGlobalSingleton<HookRunnerGlobalState>(
   hookRunnerGlobalStateKey,
   () => ({
@@ -46,8 +44,6 @@ function resolveRootHookRegistry(
   if (!initializedRegistry || initializedRegistry === activeRegistry) {
     return activeRegistry ?? initializedRegistry;
   }
-  // SDK consumers can initialize an isolated hook registry while a process root
-  // exists. Preserve both sources, with the explicit initialization on top.
   return overlayHookRegistries(activeRegistry, initializedRegistry);
 }
 
@@ -62,8 +58,6 @@ function overlayHookRegistries(
     return overlayRegistry;
   }
 
-  // Each higher-precedence source overlays only the contributions it carries. A
-  // partial or failed source must not hide unrelated fail-closed hooks or policy.
   const overlayPluginIds = new Set(overlayRegistry.plugins.map((plugin) => plugin.id));
   const overlayLegacyHookEvents = new Map<string, Set<string>>();
   for (const hook of overlayRegistry.hooks) {
@@ -122,39 +116,33 @@ function overlayHookRegistries(
 
 function resolveHookRegistry(state: HookRunnerGlobalState): TrustedPolicyHookRunnerRegistry | null {
   const generationRegistry = getPluginRuntimeGenerationRegistry();
-  if (generationRegistry) {
+  if (generationRegistry && !isPluginRegistryRetired(generationRegistry)) {
     return generationRegistry;
   }
+  const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? null;
   return overlayHookRegistries(
     resolveRootHookRegistry(state),
-    getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? null,
+    requestRegistry && !isPluginRegistryRetired(requestRegistry) ? requestRegistry : null,
   );
 }
 
-export function createLiveHookRegistryFacade(
-  state: HookRunnerGlobalState,
-): TrustedPolicyHookRunnerRegistry {
-  // The runner object stays stable while these getters select the current request
-  // handle or process root on every dispatch.
+export function createLiveHookRegistryFacade(): TrustedPolicyHookRunnerRegistry {
   return {
     get hooks() {
-      return resolveHookRegistry(state)?.hooks ?? [];
+      return resolveHookRegistry(hookRunnerGlobalState)?.hooks ?? [];
     },
     get typedHooks() {
-      return resolveHookRegistry(state)?.typedHooks ?? [];
+      return resolveHookRegistry(hookRunnerGlobalState)?.typedHooks ?? [];
     },
     get plugins() {
-      return resolveHookRegistry(state)?.plugins ?? [];
+      return resolveHookRegistry(hookRunnerGlobalState)?.plugins ?? [];
     },
     get trustedToolPolicies() {
-      return resolveHookRegistry(state)?.trustedToolPolicies ?? [];
+      return resolveHookRegistry(hookRunnerGlobalState)?.trustedToolPolicies ?? [];
     },
   };
 }
 
-/** Get the registry view that backs global hook dispatch. */
 export function getGlobalHookRunnerRegistry(): TrustedPolicyHookRunnerRegistry | null {
-  return resolveHookRegistry(hookRunnerGlobalState)
-    ? createLiveHookRegistryFacade(hookRunnerGlobalState)
-    : null;
+  return resolveHookRegistry(hookRunnerGlobalState) ? createLiveHookRegistryFacade() : null;
 }

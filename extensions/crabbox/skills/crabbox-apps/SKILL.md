@@ -35,6 +35,21 @@ project was synchronized.
    `environmentId` and `dock: "right"`. Verify the app is ready before claiming
    success. An allocated machine or a blank desktop alone is insufficient.
 
+## Existing direct native desktop (not Team-attached)
+
+From the checkout root that claimed the lease, start the bundled helper with
+ordinary `exec`, `background: true`, and no guessed `timeoutSeconds`:
+
+```sh
+node "{baseDir}/scripts/direct-portal.mjs" <provider> <canonical-lease-id>
+```
+
+Use the allocated provider and ID. The foreground bridge keeps its original exec
+grant, stops at the broker’s total lease limit or confirmed release, and still
+obeys any shorter caller or session limit. Use **Open VNC** on the existing
+authenticated Crabbox lease page; the bridge deliberately redacts viewer URLs.
+Keep the process handle to stop just the bridge. Do not use daemon mode or open a second box.
+
 ## Web apps
 
 1. When the `portal` tool is available, open a portal for the environment and
@@ -51,6 +66,39 @@ If an essential tool or desktop capability is unavailable, report the missing
 capability and the actual completed state. A portal that the user's browser
 cannot reach is not a completed preview. Preserve the separate-origin portal
 transport; never expose arbitrary application scripts on the Gateway origin.
+
+## Apps that call a model API
+
+Cloud-agent inference already uses Gateway-held authentication. An application
+inside the lease making its own API calls needs a separate protected route.
+For an exclusively owned coordinator-backed Linux lease, use the host CLI:
+
+```sh
+openclaw crabbox run --id <lease-id> --model <provider/model> -- <command> <args>
+```
+
+Run from the credential-owning host and the local project directory that owns
+the lease. Prepare source and dependencies first: the command skips sync and
+hydration, and its bridge permits only the model host. A lease ID does not
+override Crabbox's repository claim. Require no active egress session and a
+Crabbox binary supporting `egress run --upstream-proxy-env`. Crabbox owns the
+foreground bridge, remote command, and session cleanup.
+
+The provider must have a configured API-key SecretRef and an OpenAI-compatible
+HTTPS endpoint on port 443. Auth-profile/OAuth credentials, custom headers, and
+request transport overrides are unsupported. The CLI injects a sentinel as
+`OPENAI_API_KEY`, plus `OPENAI_BASE_URL`, `OPENAI_MODEL`, proxy settings, and
+public CA trust. The actual key and upstream proxy credentials stay on the host.
+Use a client that honors the proxy and CA environment; Node.js needs
+`NODE_USE_ENV_PROXY` support, while Python's default `urllib.request` opener
+honors the environment. Custom SDK clients may need explicit proxy/trust setup.
+
+Keep this command alive for the full app lifetime. Do not detach the app or
+copy a key into the box. Ordinary tool `exec` and `background` do not acquire
+this model grant. Cancellation revokes access before cleanup; if settlement is
+uncertain, inspect the named session and remote process before reusing the lease.
+This path needs no Gateway restart or persistent egress setting. See the
+[setup, runnable example, and recovery guide](https://docs.openclaw.ai/gateway/secrets/secret-store-and-egress#model-credentials-for-crabbox-commands).
 
 ## Follow-ups and cleanup
 

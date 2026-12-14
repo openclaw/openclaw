@@ -1,4 +1,5 @@
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { summarizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -68,32 +69,16 @@ type DiscordTranscriptsGlobalState = {
   nextRecordingEpoch: bigint;
 };
 
-// Capability publication can load the Discord source graph through a separate
-// runtime path from the channel monitor. Keep their transient ownership state
-// process-global so published providers see the live voice managers.
-const DISCORD_TRANSCRIPTS_STATE_KEY = Symbol.for("openclaw.discordTranscriptsState");
-let discordTranscriptsState: DiscordTranscriptsGlobalState | undefined;
-
-function resolveDiscordTranscriptsGlobalState(): DiscordTranscriptsGlobalState {
-  if (!discordTranscriptsState) {
-    // SAFETY: globalThis is an object; this view only adds a symbol-keyed property.
-    const globalStore = globalThis as Record<PropertyKey, unknown>;
-    // SAFETY: this module is the sole writer for the process-global symbol.
-    discordTranscriptsState = (globalStore[DISCORD_TRANSCRIPTS_STATE_KEY] as
-      | DiscordTranscriptsGlobalState
-      | undefined) ?? {
-      managersByAccountId: new Map(),
-      captures: new Map(),
-      managerWaiters: new Set(),
-      captureEpochReaders: new Map(),
-      nextRecordingEpoch: 0n,
-    };
-    globalStore[DISCORD_TRANSCRIPTS_STATE_KEY] = discordTranscriptsState;
-  }
-  return discordTranscriptsState;
-}
-
-const TRANSCRIPTS_STATE = resolveDiscordTranscriptsGlobalState();
+const TRANSCRIPTS_STATE = resolveGlobalSingleton<DiscordTranscriptsGlobalState>(
+  Symbol.for("openclaw.discordTranscriptsState"),
+  () => ({
+    managersByAccountId: new Map(),
+    captures: new Map(),
+    managerWaiters: new Set(),
+    captureEpochReaders: new Map(),
+    nextRecordingEpoch: 0n,
+  }),
+);
 const managersByAccountId = TRANSCRIPTS_STATE.managersByAccountId;
 const captures = TRANSCRIPTS_STATE.captures;
 const managerWaiters = TRANSCRIPTS_STATE.managerWaiters;
@@ -119,8 +104,6 @@ function publishAccountCaptureEpochs(accountId: string): void {
   }
 }
 
-/** Registration changes publish synchronously, before callbacks or transport awaits.
- * A worker stamps each raw packet; delayed decode can resolve only that same lease. */
 export function bindDiscordCaptureReceipts(
   source: CaptureSource,
   manager: DiscordTranscriptsManager,
@@ -140,8 +123,6 @@ export function bindDiscordCaptureReceipts(
         return undefined;
       }
       const capture = captures.get(key);
-      // Already accepted audio may finish across a manager handoff. The source
-      // registration, not the replaceable transport, owns its continuing lease.
       return capture?.recordingEpoch === epoch ? capture : undefined;
     },
     close() {
@@ -162,8 +143,10 @@ function notifyCaptureRetired(capture: CaptureRegistration | undefined): void {
   if (!capture?.onStatus) {
     return;
   }
-  // Registration revocation owns terminal state; replaceable voice transports do not.
-  // Persistence failures remain retryable in core without blocking the next capture.
+  const warn = (error: unknown) =>
+    logger.warn(
+      `discord voice: transcripts terminal notification failed: ${formatErrorMessage(error)}`,
+    );
   try {
     void Promise.resolve(
       capture.onStatus({
@@ -171,15 +154,9 @@ function notifyCaptureRetired(capture: CaptureRegistration | undefined): void {
         sessionId: capture.sessionId,
         source: { providerId: "discord-voice", ...capture.source },
       }),
-    ).catch((error: unknown) =>
-      logger.warn(
-        `discord voice: transcripts terminal notification failed: ${formatErrorMessage(error)}`,
-      ),
-    );
+    ).catch(warn);
   } catch (error) {
-    logger.warn(
-      `discord voice: transcripts terminal notification failed: ${formatErrorMessage(error)}`,
-    );
+    warn(error);
   }
 }
 
@@ -218,7 +195,6 @@ export function setDiscordTranscriptsVoiceManager(
     const manager = params.manager;
     managersByAccountId.set(params.accountId, manager);
     publishAccountCaptureEpochs(params.accountId);
-    // Account restart replaces transport authority, not an explicitly started subscription.
     for (const capture of captures.values()) {
       if (capture.started && capture.source.accountId === params.accountId) {
         void manager
@@ -259,8 +235,6 @@ const resolveDiscordTranscriptsAccountId: NonNullable<
         resolveDiscordVoiceEnabled(account.config.voice),
       )
     : [];
-  // Configuration owns capability; the manager map is transient readiness state.
-  // Falling back to it only supports direct provider calls that have no config.
   const capableAccountIds = (
     cfg
       ? configuredVoiceAccounts
@@ -270,8 +244,6 @@ const resolveDiscordTranscriptsAccountId: NonNullable<
   ).toSorted();
 
   if (requestedAccountId) {
-    // A provider can be called directly without config while its manager is starting.
-    // With config, reject accounts that can never register a voice manager.
     if (!cfg || capableAccountIds.includes(requestedAccountId)) {
       return { ok: true, value: requestedAccountId };
     }
@@ -353,8 +325,7 @@ async function waitForManager(
         resolve();
       },
     };
-    const timer = setTimeout(waiter.resolve, startupWaitMs);
-    timer.unref?.();
+    const timer = setTimeout(waiter.resolve, startupWaitMs).unref();
     request.abortSignal?.addEventListener("abort", waiter.resolve, { once: true });
     managerWaiters.add(waiter);
   });
@@ -397,19 +368,13 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
       }
       const account = resolveDiscordAccount({ cfg, accountId: callerAccountId });
       const access = await authorizeDiscordVoiceIngress({
+        ...target,
         readPolicy: manager?.readPolicy,
         cfg,
         discordConfig: account.config,
         accountId: account.accountId,
-        guild: target.guild,
         guildId,
         channelId,
-        ...(target.channelName ? { channelName: target.channelName } : {}),
-        channelSlug: target.channelSlug,
-        ...(target.parentId ? { parentId: target.parentId } : {}),
-        ...(target.parentName ? { parentName: target.parentName } : {}),
-        ...(target.parentSlug ? { parentSlug: target.parentSlug } : {}),
-        scope: target.scope,
         memberRoleIds: [...caller.roleIds],
         admissionAllowFrom: resolveDiscordVoiceAccess({
           cfg,
@@ -549,7 +514,6 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
         logger.warn(`discord voice: ${capture.warning}`);
       },
       onUtterance: (utterance) => {
-        // Received audio may finish after transport replacement, but never after source revocation.
         if (capture.isCurrent()) {
           return request.onUtterance(utterance);
         }
@@ -560,7 +524,6 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
     notifyCaptureRetired(previous);
     try {
       let channelName = previous?.channelName;
-      // An admitted source transfers atomically; replacing its sink does not reacquire transport.
       if (!previous?.started) {
         const joined = await manager.startTranscriptsCapture(source);
         if (!joined.ok) {
@@ -615,7 +578,6 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
     if (capture?.sessionId !== request.sessionId) {
       return { ok: false, error: "Transcripts session is not active in this voice channel." };
     }
-    // Revoke before any await: retained callbacks and pending joins lose this exact capture.
     captures.delete(key);
     publishCaptureEpoch(key);
     notifyCaptureRetired(capture);

@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import path from "node:path";
 import { stableStringify } from "@openclaw/normalization-core";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { createConfigIO } from "../config/io.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
@@ -21,7 +21,9 @@ import {
   type LegacyStateMigrationMode,
   type LegacyStateMigrationEndpoint,
   type LegacyStateMigrationPlan,
+  type LegacyStateMigrationStep,
   type LegacyStateMigrationStepPlan,
+  type LegacyStateMigrationStepReceipt,
 } from "./state-migrations.types.js";
 
 export type PreparedLegacyStateMigrationStep = Omit<LegacyStateMigrationStepPlan, "outcome">;
@@ -38,6 +40,30 @@ export function migrationStepPlan(
     reversibility: step.reversibility,
     ...(step.refusal ? { refusal: step.refusal } : {}),
   };
+}
+
+export function createBlockedLegacyStateMigrationStepReceipts(params: {
+  steps: readonly LegacyStateMigrationStep[];
+  blocker: LegacyStateMigrationStepReceipt;
+  onStepReceipt?: (receipt: LegacyStateMigrationStepReceipt) => void;
+}): LegacyStateMigrationStepReceipt[] {
+  const originatingRefusal =
+    params.blocker.originatingRefusal ??
+    (params.blocker.refusal && { stepId: params.blocker.id, ...params.blocker.refusal });
+  return params.steps.map((step) => {
+    const message = `Migration step "${step.id}" was not run because prior step "${params.blocker.id}" refused execution.`;
+    const independentRefusal = step.inspectRefusal?.();
+    const receipt: LegacyStateMigrationStepReceipt = {
+      ...migrationStepPlan(step),
+      outcome: "refused",
+      changes: [],
+      warnings: independentRefusal ? [independentRefusal.message, message] : [message],
+      refusal: independentRefusal ?? { code: "blocked-by-prior-refusal", message },
+      ...(originatingRefusal ? { originatingRefusal: { ...originatingRefusal } } : {}),
+    };
+    params.onStepReceipt?.(receipt);
+    return receipt;
+  });
 }
 
 export function closeMigrationPlanTail(
@@ -58,7 +84,7 @@ export function closeMigrationPlanTail(
 }
 
 function digest(value: unknown): string {
-  return `sha256:${createHash("sha256").update(stableStringify(value)).digest("hex")}`;
+  return `sha256:${sha256Hex(stableStringify(value))}`;
 }
 
 export async function captureLegacyStateSnapshotIdentity(
@@ -83,8 +109,7 @@ export async function captureLegacyStateSnapshotIdentity(
           const parsed: unknown = JSON.parse(stdout);
           if (
             !isRecord(parsed) ||
-            !Array.isArray(parsed.warnings) ||
-            !parsed.warnings.every((warning) => typeof warning === "string") ||
+            !isStringArray(parsed.warnings) ||
             (parsed.configDigest !== undefined && typeof parsed.configDigest !== "string") ||
             (parsed.stateDigest !== undefined && typeof parsed.stateDigest !== "string")
           ) {
@@ -102,14 +127,10 @@ export async function captureLegacyStateSnapshotIdentity(
         }
       },
     );
-    // Include inventories can exceed OS argv limits. The owned pipe carries the
-    // same request without imposing a new limit on accepted configuration.
     child.stdin?.once("error", (error) => {
       inputError = error;
     });
     child.stdin?.end(input);
-    // A failed launch/output may report before close. Settle all owned pipes
-    // before the planner can continue or return its refusal.
     child.once("close", () => {
       if (inputError) {
         result = undefined;
@@ -216,8 +237,6 @@ export function createLegacyStateMigrationCallerEnv(params: {
   snapshot: LegacyStateMigrationPlan["snapshot"];
 }): NodeJS.ProcessEnv {
   const env = { ...(params.env ?? process.env) };
-  // Direct execution treats an explicit state root as authoritative and skips
-  // default-root relocation. Preserve that caller fact until discovery is complete.
   for (const key of ["OPENCLAW_HOME", "OPENCLAW_OAUTH_DIR", "STATE_DIRECTORY"]) {
     delete env[key];
   }
@@ -242,16 +261,15 @@ export function createLegacyStateMigrationPlan(params: {
   snapshot: LegacyStateMigrationPlan["snapshot"];
   steps: readonly PreparedLegacyStateMigrationStep[];
   warnings?: readonly string[];
+  advisoryWarnings?: readonly string[];
   refusal?: { code: string; message: string };
 }): LegacyStateMigrationPlan {
-  // This planner does not own staged package bytes. Keep every result closed until
-  // the staged-candidate owner adds and revalidates its immutable artifact identity.
   const artifact = {
     outcome: "deferred" as const,
     refusal: {
       code: "candidate-artifact-digest-required" as const,
       message:
-        "Candidate artifact content identity must be supplied by the staged-candidate owner.",
+        "Diagnostic plan only: this planner cannot verify the candidate package, so it never authorizes migration. `openclaw update` verifies the staged candidate and checks config and database compatibility before activation.",
     },
   };
   const candidate = {
@@ -284,23 +302,21 @@ export function createLegacyStateMigrationPlan(params: {
             : "planned",
     };
   });
-  const warnings = [...(params.warnings ?? [])];
-  const candidateRefusal =
-    candidate.artifact.outcome === "deferred" ? candidate.artifact.refusal : undefined;
+  const warnings = [...(params.warnings ?? []), ...(params.advisoryWarnings ?? [])];
   const refusal =
     params.refusal ??
-    (warnings.length > 0
+    (params.warnings?.length
       ? {
           code: "migration-planning-warning",
-          message: warnings.join("\n"),
+          message: params.warnings.join("\n"),
         }
-      : candidateRefusal);
+      : candidate.artifact.refusal);
   const plan = {
     schemaVersion: LEGACY_STATE_MIGRATION_PLAN_SCHEMA_VERSION,
     mutationAllowed: false as const,
-    outcome: refusal ? ("refused" as const) : ("planned" as const),
+    outcome: "refused" as const,
     warnings,
-    ...(refusal ? { refusal } : {}),
+    refusal,
     mode: params.mode,
     candidate,
     snapshot,

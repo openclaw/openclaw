@@ -1,4 +1,5 @@
 import type { MeetingBrowserAudioCaptureRequest } from "./browser-audio-capture-source.js";
+import type { MeetingBrowserParticipationAdapter } from "./participation-types.js";
 import type {
   MeetingBrowserCandidateTab,
   MeetingBrowserHealth,
@@ -83,11 +84,12 @@ export type MeetingPlatformRuntimeMetadata = {
   };
 };
 
-export type MeetingBrowserAdapter<
+type MeetingBrowserAdapter<
   Mode extends string,
   Health extends MeetingBrowserHealth,
   Transcript extends MeetingTranscriptSnapshot,
 > = {
+  participation?: MeetingBrowserParticipationAdapter;
   allowsMicrophone(mode: Mode): boolean;
   buildStatusJoinScript(params: MeetingBrowserStatusScriptParams<Mode>): string;
   buildAudioCaptureScript?(params: MeetingBrowserAudioCaptureRequest): string;
@@ -125,8 +127,6 @@ export type MeetingBrowserAdapter<
   }): string[];
 };
 
-// The platform owns DOM knowledge and platform wire values. Core owns browser
-// lifecycle, polling, and transport mechanics so another meeting plugin can reuse them.
 export interface MeetingPlatformAdapter<
   Session,
   Mode extends string,
@@ -163,3 +163,44 @@ export interface MeetingPlatformAdapter<
     buildPlan(params: DialInParams): DialInPlan;
   };
 }
+
+export type MeetingPlatformAdapterOptions<
+  Session,
+  Mode extends string,
+  Health extends MeetingBrowserHealth,
+  Transcript extends MeetingTranscriptSnapshot,
+  CreateParams = never,
+  CreateResult = never,
+  DialInParams = never,
+  DialInPlan = never,
+> = Omit<
+  MeetingPlatformAdapter<
+    Session,
+    Mode,
+    Health,
+    Transcript,
+    CreateParams,
+    CreateResult,
+    DialInParams,
+    DialInPlan
+  >,
+  "agentConsult" | "browser" | "session"
+> & {
+  agentConsult: MeetingPlatformRuntimeMetadata["agentConsult"];
+  browser: Omit<
+    MeetingBrowserAdapter<Mode, Health, Transcript>,
+    "captions" | "classifyManualAction" | "parseLeaveResult" | "parseStatus" | "permissionNotes"
+  > & {
+    captions: Omit<MeetingBrowserAdapter<Mode, Health, Transcript>["captions"], "parseTranscript">;
+    permissionNotes?: MeetingBrowserAdapter<Mode, Health, Transcript>["permissionNotes"];
+  };
+  parsing: {
+    classifyManualActionReason(reason: string): MeetingManualActionCategory;
+    displayName: string;
+    invalidTranscriptMessage: string;
+    malformedStatusMessage: string;
+    malformedTranscriptMessage: string;
+    statusFields?(parsed: Record<string, unknown>): Partial<Health>;
+  };
+  session: MeetingPlatformRuntimeMetadata["session"];
+};

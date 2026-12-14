@@ -1,39 +1,41 @@
-/**
- * Tracks prompt and abort settlement, then finalizes session-owned resources.
- * It may assume the active session and transcript lifecycle are established.
- */
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
+import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
+import { createPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
+import { buildExecAutoReviewTranscript } from "../../exec-auto-review-transcript.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
+import { isAgentRunRestartAbortReason } from "../../run-termination.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { clearToolSearchCatalog, type ToolSearchCatalogRef } from "../../tool-search.js";
 import { log } from "../logger.js";
+import type { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
-import type { UserTranscriptContext } from "./attempt-history.js";
+import { findActiveUserMessageIndex, resolveUserTranscriptMessages } from "./attempt-history.js";
+import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import type { EmitDiagnosticRunCompleted } from "./attempt-setup.js";
-import { cleanupEmbeddedAttemptResources } from "./attempt-subscription-cleanup.js";
+import {
+  cleanupEmbeddedAttemptResources,
+  waitForEmbeddedAbortSettle,
+} from "./attempt-subscription-cleanup.js";
 import { flushEmbeddedAttemptTrajectoryRecorder } from "./attempt-trajectory-flush.js";
 import type { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import type { EmbeddedAttemptDeferredLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import type { EmbeddedAttemptExecutionState, EmbeddedRunAttemptParams } from "./types.js";
-
-/** Tracks native prompt and abort settlement through attempt cleanup. */
 
 export function createEmbeddedAttemptSessionSettleTracker(
   activeSession: Pick<AgentSession, "abort">,
 ) {
   const inFlight = new Set<Promise<void>>();
   let abortCleanupFailed = false;
-  const trackSettlePromise = (promise: Promise<void>): Promise<void> => {
-    inFlight.add(promise);
-    const settled = () => {
-      inFlight.delete(promise);
-    };
-    void promise.then(settled, settled);
-    return promise;
+  const recordAbortCleanupFailure = () => {
+    if (abortCleanupFailed) {
+      recordAgentCleanupFailure();
+    }
   };
+  const trackSettlePromise = createPendingPromiseTracker(inFlight);
 
   return {
     abortActiveSession: (reason?: unknown) =>
@@ -44,105 +46,192 @@ export function createEmbeddedAttemptSessionSettleTracker(
         }),
       ),
     buildAbortSettlePromise: () => {
-      // Abort callbacks can run outside the caller's async context. Record their
-      // retained failure from the cleanup owner that joins settlement.
-      if (abortCleanupFailed) {
-        recordAgentCleanupFailure();
-      }
+      recordAbortCleanupFailure();
       return inFlight.size === 0
         ? null
-        : Promise.allSettled(inFlight).then(() => {
-            if (abortCleanupFailed) {
-              recordAgentCleanupFailure();
-            }
-          });
+        : Promise.allSettled(inFlight).then(recordAbortCleanupFailure);
     },
     trackPromptSettlePromise: trackSettlePromise,
   };
 }
 
-/**
- * Finalizes trajectory and session-owned resources for one embedded attempt.
- */
-
 type AttemptTranscriptLifecycle = ReturnType<typeof createEmbeddedAttemptTranscriptLifecycle>;
-type TrajectoryRecorder = ReturnType<typeof createTrajectoryRuntimeRecorder>;
+type TrajectoryRecorder = Awaited<ReturnType<typeof createTrajectoryRuntimeRecorder>>;
 type DisposableRuntime = { dispose(): Promise<void> | void };
 
 export type EmbeddedAttemptSessionResources = {
+  promptStateLease?: ReturnType<typeof retainEmbeddedSessionPromptState>;
   session?: AgentSession;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   sessionManager?: ReturnType<typeof guardSessionManager>;
+  ownsSessionManager?: boolean;
   removeToolResultContextGuard?: () => void;
   trajectoryRecorder: TrajectoryRecorder | null;
   buildAbortSettlePromise: () => Promise<void> | null;
 };
 
+export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
+  let resources: EmbeddedAttemptSessionResources = {
+    trajectoryRecorder: null,
+    buildAbortSettlePromise: () => null,
+  };
+  return {
+    get resources() {
+      return resources;
+    },
+    getCurrentUserMessages: () => {
+      const messages = resources.session?.messages;
+      if (!messages || signal.aborted) {
+        return [];
+      }
+      const last = findActiveUserMessageIndex(messages);
+      if (last < 0) {
+        return [];
+      }
+      let first = last;
+      while (first > 0 && messages[first - 1]?.role === "user") {
+        first--;
+      }
+      const inputs = messages.slice(first, last + 1);
+      const committed = resources
+        .getUserTranscriptContexts?.()
+        ?.filter(({ recorder }) => recorder?.getPersistedMessage?.());
+      return Array.from(
+        resolveUserTranscriptMessages(inputs, committed, undefined)?.values() ?? [],
+      );
+    },
+    reviewTranscript: () => {
+      if (!resources.session || signal.aborted) {
+        return undefined;
+      }
+      return buildExecAutoReviewTranscript({
+        messages: resources.session.messages,
+        userTurnOrigins: new Map(
+          resources
+            .getUserTranscriptContexts?.()
+            ?.map(({ runtimeMessage, transcriptMessage }) => [runtimeMessage, transcriptMessage]),
+        ),
+      });
+    },
+    takeForCleanup: () => {
+      const released = resources;
+      resources = { trajectoryRecorder: null, buildAbortSettlePromise: () => null };
+      return released;
+    },
+  };
+}
+
 type CleanupEmbeddedAttemptSessionInput = EmbeddedAttemptSessionResources & {
-  attempt: EmbeddedRunAttemptParams;
-  transcriptLifecycle: AttemptTranscriptLifecycle;
+  attempt: Pick<EmbeddedRunAttemptParams, "runId" | "sessionId" | "abortSignal" | "replyOperation">;
+  transcriptLifecycle: Pick<AttemptTranscriptLifecycle, "beginCleanup" | "dispose">;
   bundleMcpRuntime?: DisposableRuntime;
   bundleLspRuntime?: DisposableRuntime;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
-  sandboxSessionKey?: string;
-  sessionAgentId: string;
   trajectoryEndRecorded: boolean;
   deferredLifecycleOwner?: EmbeddedAttemptDeferredLifecycleOwner;
   emitDiagnosticRunCompleted?: EmitDiagnosticRunCompleted;
-  state: Pick<EmbeddedAttemptExecutionState, "terminal" | "beforeAgentRunBlockedBy">;
+  state: Pick<
+    EmbeddedAttemptExecutionState,
+    "terminal" | "beforeAgentRunBlockedBy" | "diagnosticFinalResponse"
+  >;
 };
 
 export async function cleanupEmbeddedAttemptSessionPhase(
   input: CleanupEmbeddedAttemptSessionInput,
 ): Promise<void> {
+  using _ = input.promptStateLease;
+  const clearTranscriptRunCallbacks = input.sessionManager?.clearTranscriptRunCallbacks;
   const { attempt } = input;
   const initialState = projectAgentRunAttemptTerminal(input.state.terminal);
-  if (input.trajectoryRecorder && !input.trajectoryEndRecorded) {
-    const sessionEndData = {
-      status: initialState.promptError
-        ? "error"
-        : initialState.aborted || initialState.timedOut
-          ? "interrupted"
-          : "cleanup",
-      aborted: initialState.aborted,
-      externalAbort: initialState.externalAbort,
-      timedOut: initialState.timedOut,
-      idleTimedOut: initialState.idleTimedOut,
-      timedOutDuringCompaction: initialState.timedOutDuringCompaction,
-      timedOutDuringToolExecution: initialState.timedOutDuringToolExecution,
-      timedOutByRunBudget: initialState.timedOutByRunBudget,
-      promptError: initialState.promptError
-        ? formatErrorMessage(initialState.promptError)
-        : undefined,
-    };
-    if (input.deferredLifecycleOwner) {
-      input.deferredLifecycleOwner.recordSessionEnd(sessionEndData);
-    } else {
-      input.trajectoryRecorder.recordEvent("session.ended", sessionEndData);
-    }
-  }
-  await flushEmbeddedAttemptTrajectoryRecorder({
-    runId: attempt.runId,
-    sessionId: attempt.sessionId,
-    log,
-    trajectoryRecorder: input.trajectoryRecorder,
-  });
-
-  // Agent retries can report idle before retried tools finish; waiting before
-  // the flush prevents synthetic missing-tool results (#8643). Teardown keeps
-  // lock release ahead of runtime disposal so the next attempt can recover.
+  const restartAbort = isAgentRunRestartAbortReason(attempt.abortSignal?.reason);
   let cleanupError: unknown;
+  let transcriptDrained = false;
+  let resourcesDisposed = false;
+  const releaseSettledTranscript = () => {
+    if (!transcriptDrained || !resourcesDisposed) {
+      return;
+    }
+    const release = () => {
+      if (input.session) {
+        input.session.agent.state.messages = [];
+      }
+      if (input.ownsSessionManager) {
+        input.sessionManager?.[sessionManagerReleaseTranscript]();
+      }
+    };
+    if (input.session?.isStreaming) {
+      void input.session.agent.waitForIdle().then(release, release);
+    } else {
+      release();
+    }
+  };
   try {
-    clearToolSearchCatalog({
-      sessionId: attempt.sessionId,
-      sessionKey: input.sandboxSessionKey,
-      agentId: input.sessionAgentId,
-      runId: attempt.runId,
-      catalogRef: input.toolSearchCatalogRef,
-    });
-    await input.transcriptLifecycle.beginCleanup();
-    // Cancellation can arrive during trajectory flushing or the transcript drain.
-    // Read it only after both waits before deciding whether to wait for idle.
+    try {
+      if (restartAbort) {
+        markReplyRunStep(attempt.replyOperation, "abort-settle");
+        await waitForEmbeddedAbortSettle({
+          promise: input.buildAbortSettlePromise(),
+          runId: attempt.runId,
+          sessionId: attempt.sessionId,
+        });
+      }
+      if (input.trajectoryRecorder && !input.trajectoryEndRecorded) {
+        const sessionEndData = {
+          status: initialState.promptError
+            ? "error"
+            : initialState.aborted || initialState.timedOut
+              ? "interrupted"
+              : "cleanup",
+          aborted: initialState.aborted,
+          externalAbort: initialState.externalAbort,
+          timedOut: initialState.timedOut,
+          idleTimedOut: initialState.idleTimedOut,
+          timedOutDuringCompaction: initialState.timedOutDuringCompaction,
+          timedOutDuringToolExecution: initialState.timedOutDuringToolExecution,
+          timedOutByRunBudget: initialState.timedOutByRunBudget,
+          promptError: initialState.promptError
+            ? formatErrorMessage(initialState.promptError)
+            : undefined,
+        };
+        if (input.deferredLifecycleOwner) {
+          input.deferredLifecycleOwner.recordSessionEnd(sessionEndData);
+        } else {
+          input.trajectoryRecorder.recordEvent("session.ended", sessionEndData);
+        }
+      }
+      if (
+        !input.deferredLifecycleOwner ||
+        input.state.terminal.kind !== "ok" ||
+        input.state.terminal.settlementWarning ||
+        attempt.abortSignal?.aborted ||
+        input.state.beforeAgentRunBlockedBy !== undefined
+      ) {
+        markReplyRunStep(attempt.replyOperation, "trajectory-flush");
+        await flushEmbeddedAttemptTrajectoryRecorder({
+          runId: attempt.runId,
+          sessionId: attempt.sessionId,
+          log,
+          trajectoryRecorder: input.trajectoryRecorder,
+        });
+      }
+    } finally {
+      clearToolSearchCatalog({ catalogRef: input.toolSearchCatalogRef });
+      markReplyRunStep(attempt.replyOperation, "transcript-drain");
+      await input.transcriptLifecycle.beginCleanup(() => {
+        transcriptDrained = true;
+        try {
+          clearTranscriptRunCallbacks?.();
+        } finally {
+          releaseSettledTranscript();
+        }
+      });
+    }
+  } catch (err) {
+    recordAgentCleanupFailure();
+    cleanupError = err;
+  }
+
+  try {
     const cleanupState = projectAgentRunAttemptTerminal(input.state.terminal);
     const cleanupAborted =
       Boolean(attempt.abortSignal?.aborted) ||
@@ -151,30 +240,30 @@ export async function cleanupEmbeddedAttemptSessionPhase(
       cleanupState.idleTimedOut ||
       cleanupState.timedOutDuringCompaction;
     const cleanupAbortLike = cleanupAborted || initialState.cleanupYieldAborted;
+    markReplyRunStep(attempt.replyOperation, "resource-cleanup");
     await cleanupEmbeddedAttemptResources({
-      removeToolResultContextGuard: input.removeToolResultContextGuard,
-      flushPendingToolResultsAfterIdle,
-      session: input.session,
+      ...input,
       sessionManager: input.sessionManager,
-      bundleMcpRuntime: input.bundleMcpRuntime,
-      bundleLspRuntime: input.bundleLspRuntime,
-      // Aborted runs skip the idle wait so teardown cannot strand the lock.
+      flushPendingToolResultsAfterIdle,
       aborted: cleanupAbortLike,
       abortSignal: attempt.abortSignal,
-      abortSettlePromise: cleanupAborted ? input.buildAbortSettlePromise() : null,
+      abortSettlePromise: cleanupAborted && !restartAbort ? input.buildAbortSettlePromise() : null,
       runId: attempt.runId,
       sessionId: attempt.sessionId,
     });
   } catch (err) {
     recordAgentCleanupFailure();
-    cleanupError = err;
+    cleanupError ??= err;
   } finally {
     try {
+      markReplyRunStep(attempt.replyOperation, "transcript-dispose");
       await input.transcriptLifecycle.dispose();
     } catch (err) {
       recordAgentCleanupFailure();
       cleanupError ??= err;
     }
+    resourcesDisposed = true;
+    releaseSettledTranscript();
   }
 
   const finalState = projectAgentRunAttemptTerminal(input.state.terminal);
@@ -192,7 +281,11 @@ export async function cleanupEmbeddedAttemptSessionPhase(
             ? "aborted"
             : "completed",
     cleanupError ?? finalState.promptError,
-    beforeAgentRunBlocked ? { blockedBy: input.state.beforeAgentRunBlockedBy } : undefined,
+    beforeAgentRunBlocked
+      ? { blockedBy: input.state.beforeAgentRunBlockedBy }
+      : input.state.diagnosticFinalResponse
+        ? { finalResponse: input.state.diagnosticFinalResponse }
+        : undefined,
   );
 
   if (cleanupError) {

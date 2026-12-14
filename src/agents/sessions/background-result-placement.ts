@@ -1,0 +1,106 @@
+import {
+  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+  isPendingBackgroundResultMessage,
+  projectPlacedBackgroundResultMessage,
+  readBackgroundResultPlacement,
+} from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
+import {
+  onInternalSessionTranscriptUpdate,
+  type InternalSessionTranscriptUpdate,
+} from "../../sessions/transcript-events.js";
+import type { AgentMessage } from "../runtime/index.js";
+import type { SessionEntry } from "./session-manager-types.js";
+import { sessionManagerReadTranscriptEntry } from "./session-manager-view-types.js";
+import { runSessionManagerWrite } from "./session-manager-write-admission.js";
+import type { SessionManager } from "./session-manager.js";
+
+function subscribeAcceptedResults(
+  target: InternalSessionTranscriptUpdate["target"],
+  accepted: Set<string>,
+) {
+  const { agentId, sessionId, storePath } = target ?? {};
+  return onInternalSessionTranscriptUpdate((update) => {
+    if (!update.messageId || !isPendingBackgroundResultMessage(update.message)) {
+      return;
+    }
+    if (
+      update.target &&
+      update.target.agentId === agentId &&
+      update.target.sessionId === sessionId &&
+      sameSessionTranscriptStorePath(update.target.storePath, storePath)
+    ) {
+      accepted.add(update.messageId);
+    }
+  });
+}
+
+export function createBackgroundResultPlacement(manager: SessionManager) {
+  let inspectedId: string | null = null;
+  const pending = new Map<string, AgentMessage>();
+  const accepted = new Set<string>();
+  const dispose = subscribeAcceptedResults(manager.getSessionTarget(), accepted);
+  const beforeRequest = async (signal?: AbortSignal): Promise<AgentMessage[] | undefined> => {
+    signal?.throwIfAborted();
+    return runSessionManagerWrite(manager, async () => {
+      if ([...accepted].some((id) => !manager[sessionManagerReadTranscriptEntry](id))) {
+        await manager.reloadPersistedTranscriptAsync(signal);
+      }
+      accepted.clear();
+      const entries: Readonly<SessionEntry>[] = [];
+      let id = manager.getLeafId();
+      while (id && id !== inspectedId) {
+        const entry = manager[sessionManagerReadTranscriptEntry](id);
+        if (!entry) {
+          break;
+        }
+        entries.push(entry);
+        id = entry.parentId;
+      }
+      if (id !== inspectedId) {
+        pending.clear();
+      }
+      inspectedId = manager.getLeafId();
+      for (let index = entries.length - 1; index >= 0; index--) {
+        const entry = entries[index]!;
+        if (entry.type === "reset" || entry.type === "branch_summary") {
+          pending.clear();
+        }
+        if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
+          const writable = manager.getEntry(entry.id);
+          if (writable?.type === "message") {
+            pending.set(entry.id, writable.message);
+          }
+        }
+        const placement = readBackgroundResultPlacement(entry);
+        for (const resultId of placement?.resultEntryIds ?? []) {
+          pending.delete(resultId);
+        }
+      }
+      if (pending.size === 0) {
+        return undefined;
+      }
+      signal?.throwIfAborted();
+      const resultEntryIds = [...pending.keys()];
+      const markerId = await manager.appendCustomEntryAsync(
+        BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+        { afterEntryId: manager.getAppendParentId(), resultEntryIds },
+      );
+      const placement = readBackgroundResultPlacement(
+        manager[sessionManagerReadTranscriptEntry](markerId),
+      );
+      if (!placement) {
+        throw new Error("Committed background result placement is unavailable");
+      }
+      return placement.resultEntryIds.map((resultId) => {
+        const message = pending.get(resultId);
+        if (!message) {
+          throw new Error("Committed background result payload is unavailable");
+        }
+        pending.delete(resultId);
+        return projectPlacedBackgroundResultMessage(message);
+      });
+    });
+  };
+  return { beforeRequest, dispose };
+}

@@ -1,37 +1,50 @@
 import fs from "node:fs/promises";
+import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
+import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
+import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "../../infra/sqlite-files.js";
-import { acquireGatewayLifecycleCoordinator } from "../../infra/state-database-coordinator.js";
-import { compareSemverStrings } from "../../infra/update-check.js";
+import type { UpdateCandidateAdmissionResult } from "../../infra/update-candidate-admission.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
+import { isFailedUpdateStep } from "../../infra/update-run-step.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership.js";
+import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership-preflight.js";
 import {
   requestUpdateDowngradeConfirmation,
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
 import type { UpdateCommandExecutor } from "./update-command-executor.js";
+import type { UpdateInitializationAdmission } from "./update-command-initialization-types.js";
 import type { StagedPackageInstallUpdate } from "./update-command-package.js";
 import { runPackageUpdateDoctor } from "./update-command-package.js";
 import { UnreportedUpdateAdmissionOutcome } from "./update-command-result.js";
 import type { resolveUpdateCommandTarget } from "./update-command-target.js";
 
-export type InitializedUpdate = {
-  env: NodeJS.ProcessEnv;
-  runId: string;
-  executor: UpdateCommandExecutor;
-  registerRun: (run: NonNullable<UpdateCommandOptions["run"]>) => Promise<void>;
-  target: NonNullable<Awaited<ReturnType<typeof resolveUpdateCommandTarget>>>;
-  databasePath: string;
-  configPath: string;
-  stagedPackage?: StagedPackageInstallUpdate;
-  downgradeConfirmed?: boolean;
-};
+export type UpdateTargetSelection =
+  | {
+      target: NonNullable<Awaited<ReturnType<typeof resolveUpdateCommandTarget>>>;
+      refusal?: never;
+    }
+  | { target?: never; refusal: UnreportedUpdateAdmissionOutcome };
+
+export type InitializedUpdate = UpdateInitializationAdmission &
+  UpdateTargetSelection & {
+    executor: UpdateCommandExecutor;
+    registerRun: (
+      run: NonNullable<UpdateCommandOptions["run"]>,
+      disposePresentation: () => void,
+    ) => Promise<void>;
+    stagedPackage?: StagedPackageInstallUpdate;
+    candidateAdmission?: UpdateCandidateAdmissionResult;
+    downgradeConfirmed?: boolean;
+    callerLegacyConfigPlan?: LegacyConfigUpdatePlan;
+  };
 
 export async function confirmFreshUpdateDowngrade(params: {
-  target: InitializedUpdate["target"];
+  target: NonNullable<InitializedUpdate["target"]>;
   opts: UpdateCommandOptions;
   controlPlaneUpdateSentinelMeta: ConstructorParameters<
     typeof UnreportedUpdateAdmissionOutcome
@@ -67,7 +80,6 @@ export async function confirmFreshUpdateDowngrade(params: {
   );
 }
 
-/** Keep the original outcome when its owned-state cleanup also fails. */
 export async function withUpdateInitializationCleanup<T>(
   operation: () => Promise<T>,
   cleanup: () => void | Promise<void>,
@@ -92,7 +104,6 @@ export async function withUpdateInitializationCleanup<T>(
   return result;
 }
 
-/** Missing state is not permission to recreate an interrupted database family. */
 export async function updateStateNeedsInitialization(env: NodeJS.ProcessEnv): Promise<boolean> {
   await assertUpdateRecoveryAdmission({ env });
   const databasePath = resolveOpenClawStateSqlitePath(env);
@@ -133,32 +144,40 @@ export function acquireLegacyUpdateInitializationFence(params: {
 }) {
   const databasePath = resolveOpenClawStateSqlitePath(params.env);
   const comparison = compareSemverStrings(params.targetVersion, "2026.7.1");
-  // Released schema-1 writers through 2026.7.1 predate the external schema
-  // coordinator. Hold its existing Gateway fence so a modern process cannot
-  // create/migrate this profile while that legacy child initializes it.
-  return params.targetSchemas.state === 1 && comparison !== null && comparison <= 0
-    ? acquireGatewayLifecycleCoordinator({ databasePath, busyTimeoutMs: 0 })
-    : undefined;
+  if (params.targetSchemas.state !== 1 || comparison === null || comparison > 0) {
+    return undefined;
+  }
+  const owner = acquireGatewayStateOwner({ databasePath });
+  const maintenance = createOpenClawDatabaseMaintenanceScope({
+    schemaMaintenance: true,
+    assertOwnerCurrent: owner.assertCurrent,
+    assertDatabaseAccess: owner.assertDatabaseAccess,
+  });
+  return {
+    assertCurrent: owner.assertCurrent,
+    run: <T>(operation: () => T) => maintenance.run(operation),
+    async release() {
+      await maintenance.close();
+      owner.release();
+    },
+  };
 }
 
-/** The selected release owns bootstrap; the parent may only inspect its result. */
 export async function initializeUpdateStateFromTarget(
   params: Parameters<typeof runPackageUpdateDoctor>[0] & {
     env: NodeJS.ProcessEnv;
     assertCurrent: () => void;
-    checkSchemas: () => Promise<void>;
+    checkSchemas: (phase?: "before" | "after") => Promise<void>;
   },
 ): Promise<void> {
-  await params.checkSchemas();
+  await params.checkSchemas("before");
   params.assertCurrent();
-  // npm lifecycle hooks may already have created the database. The selected
-  // Doctor must still validate and migrate authored config before activation.
   await updateStateNeedsInitialization(params.env);
   params.assertCurrent();
   const result = await runPackageUpdateDoctor({ ...params, managedServiceEnv: params.env });
   params.assertCurrent();
-  await params.checkSchemas();
-  if (!result || (result.exitCode !== 0 && !result.advisory)) {
+  await params.checkSchemas("after");
+  if (!result || isFailedUpdateStep(result)) {
     throw new UpdatePreMutationError(
       "target-state-initialization",
       result?.stderrTail ?? "The selected release could not initialize its state database.",

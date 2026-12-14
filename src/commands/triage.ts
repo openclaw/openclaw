@@ -1,34 +1,28 @@
-// Collect read-only doctor findings and sanitized diagnostics for an agent handoff.
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { confirm } from "@clack/prompts";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
 import { stylePromptMessage } from "../../packages/terminal-core/src/prompt-style.js";
-import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
-import {
-  recordAgentCleanupFailure,
-  createAgentCleanupScope,
-} from "../agents/run-cleanup-timeout.js";
+import { createAgentCleanupScope } from "../agents/run-cleanup-timeout.js";
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
+import { formatInstallationTargetCommand } from "../cli/installation-target-format.js";
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
+import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
 import { resolveSubprocessExitCode } from "../cli/subprocess-exit-code.js";
+import { isDefaultInstallIdentity } from "../config/paths.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import type { HealthFinding, HealthFindingSeverity } from "../flows/health-checks.js";
-import { createEmbeddedStateSignalBridge } from "../infra/embedded-state-lock.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import {
   installationTargetEnv,
   resolveInstallationTarget,
-  withInstallationTarget,
   type InstallationTarget,
 } from "../infra/installation-target-context.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { createProcessSignalBridge } from "../infra/process-signal-bridge.js";
 import { acceptTriageContinuation } from "../infra/triage-continuation.js";
-import { writeTriageUpdateFailure } from "../infra/update-failure-report-artifact.js";
 import type { UpdateRepairValidation } from "../infra/update-repair-protocol.js";
 import {
   redactSupportString,
@@ -36,20 +30,17 @@ import {
 } from "../logging/diagnostic-support-redaction.js";
 import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
 import { ExitError, writeRuntimeJson, type RuntimeEnv } from "../runtime.js";
-import {
-  TRIAGE_EXTERNAL_AGENTS,
-  formatTriageHandoffCommands,
-  type TriageExternalAgent,
-} from "./triage-handoff.js";
+import { TRIAGE_EXTERNAL_AGENTS, type TriageExternalAgent } from "./triage-handoff.js";
 import {
   renderTriagePrompt,
   type TriageBundle,
   type TriageFailureContext,
 } from "./triage-prompt.js";
 import {
-  readTriageUpdateFailure,
+  readTriageUpdateArtifact,
   readPendingTriageUpdateFailure,
   sanitizeTriageUpdateFailure,
+  writeTriageUpdateFailure,
   type TriageUpdateFailure,
 } from "./triage-update.js";
 
@@ -95,7 +86,6 @@ async function confirmAutomaticUpdateTriage(
   } finally {
     clearTimeout(timer);
   }
-  // Abort settles Clack and restores stdin, but never grants consent to run an agent.
   if (timeout.signal.aborted && !signal?.aborted) {
     runtime.log("No answer; skipping automatic repair.");
   }
@@ -116,14 +106,19 @@ async function collectTriageBundle(
       import("../cli/daemon-cli/status.gather.js"),
     ]);
     const result = await writeDiagnosticSupportExport({
-      // The exporter records failed snapshots while preserving local diagnostics.
       readHealthSnapshot: async () =>
         await callGatewayFromCliWithTransport("health", rpc, undefined, {
           defaultTimeoutMs: 3000,
           sharedStateMode: "read-only",
         }),
-      readStatusSnapshot: async () =>
-        await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false }),
+      readGatewayCapabilities: async () =>
+        await callGatewayFromCliWithTransport("diagnostics.capabilities", rpc, undefined, {
+          defaultTimeoutMs: 3000,
+          sharedStateMode: "read-only",
+        }),
+      readStatusSnapshot: isDefaultInstallIdentity(redaction.env)
+        ? async () => await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false })
+        : undefined,
     });
     return { kind: "available", path: result.path };
   } catch (error) {
@@ -131,14 +126,35 @@ async function collectTriageBundle(
   }
 }
 
-/** Collect read-only diagnostics and hand the local repair to an available coding agent. */
+type AutomaticTriage = { failure: TriageFailureContext; signal: AbortSignal } & (
+  | { diagnosticOnly: true }
+  | { diagnosticOnly?: false; assertCurrent: () => void }
+);
+
 export async function triageCommand(
   runtime: RuntimeEnv,
   options: TriageOptions = {},
-  automatic?: { failure: TriageFailureContext; signal: AbortSignal } & (
-    | { diagnosticOnly: true }
-    | { diagnosticOnly?: false; assertCurrent: () => void }
-  ),
+  automatic?: AutomaticTriage,
+): Promise<void> {
+  if (automatic) {
+    return runTriage(runtime, options, automatic);
+  }
+  const stopped = new AbortController();
+  const finished = Promise.withResolvers<void>();
+  const releaseGate = registerSignalExitGate(finished.promise, () => stopped.abort());
+  try {
+    return await runTriage(runtime, options, undefined, stopped.signal);
+  } finally {
+    releaseGate();
+    finished.resolve();
+  }
+}
+
+async function runTriage(
+  runtime: RuntimeEnv,
+  options: TriageOptions,
+  automatic?: AutomaticTriage,
+  stopped?: AbortSignal,
 ): Promise<void> {
   if (
     !automatic &&
@@ -150,7 +166,7 @@ export async function triageCommand(
   ) {
     const continuation = await acceptTriageContinuation();
     if (continuation) {
-      const bridge = createEmbeddedStateSignalBridge();
+      const bridge = createProcessSignalBridge();
       try {
         const automaticRuntime: RuntimeEnv = {
           ...runtime,
@@ -176,6 +192,9 @@ export async function triageCommand(
     }
   }
   const isCurrent = () => {
+    if (stopped?.aborted) {
+      return false;
+    }
     automatic?.signal.throwIfAborted();
     if (automatic && !automatic.diagnosticOnly) {
       automatic.assertCurrent();
@@ -186,15 +205,14 @@ export async function triageCommand(
     return;
   }
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
-  const allowAgent = automatic
-    ? !automatic.diagnosticOnly
-    : options.json !== true && options.nonInteractive !== true && interactive;
+  const allowAgent =
+    !automatic && options.json !== true && options.nonInteractive !== true && interactive;
   const deferDiagnostics =
     !automatic && allowAgent && Boolean(options.recovery || options.updateResult);
   let findings: readonly HealthFinding[] = [];
   if (!deferDiagnostics) {
     try {
-      const { collectDoctorFindings } = await import("./doctor-lint.js");
+      const { collectDoctorFindings } = await import("./doctor-lint-runner.js");
       findings = await collectDoctorFindings(runtime);
     } catch (error) {
       findings = [
@@ -209,7 +227,6 @@ export async function triageCommand(
       ];
     }
   }
-  // Standalone Doctor loads dotenv; recovery carries selectors captured before mutation.
   const target = options.recovery?.target ?? resolveInstallationTarget();
   const targetEnv = { ...process.env, ...installationTargetEnv(target) };
   const agentCwd = automatic?.failure.installationRoot ?? options.recovery?.cwd;
@@ -219,25 +236,24 @@ export async function triageCommand(
     !options.recovery && !options.updateResult
       ? await readPendingTriageUpdateFailure(targetEnv, redaction)
       : undefined;
+  const artifact =
+    !options.recovery && options.updateResult
+      ? await readTriageUpdateArtifact(options.updateResult, redaction)
+      : undefined;
   const updateFailure = options.recovery
     ? sanitizeTriageUpdateFailure(options.recovery.updateFailure, redaction)
-    : options.updateResult
-      ? await readTriageUpdateFailure(options.updateResult, redaction)
-      : pendingUpdate;
-  // Captured interactive recovery must reach the repair agent before fresh checks
-  // or exports can block on the broken installation. Unattended runs still collect.
+    : (artifact?.failure ??
+      pendingUpdate ??
+      (automatic
+        ? sanitizeTriageUpdateFailure(
+            { error: `${automatic.failure.phase}: ${automatic.failure.error}` },
+            redaction,
+          )
+        : undefined));
   const bundle: TriageBundle = deferDiagnostics
     ? { kind: "deferred" }
     : await collectTriageBundle(options.noExport === true, redaction);
-  const prompt = renderTriagePrompt({
-    findings,
-    bundle,
-    redaction,
-    updateFailure,
-    failure: automatic?.failure,
-  });
-  // Packaged OpenClaw/Bun hosts cannot interpret npm shim entrypoints. Reuse the
-  // active Node runtime or require an installed node.exe before choosing a shim.
+
   const nodeExecutable = isNodeRuntime(process.execPath)
     ? process.execPath
     : process.platform === "win32"
@@ -261,37 +277,27 @@ export async function triageCommand(
     const launchable =
       program.resolution !== "unresolved-wrapper" &&
       (program.resolution !== "node-entrypoint" || nodeExecutable !== undefined);
-    return (
-      launchable &&
-      (automatic
-        ? agent === "claude" || agent === "codex"
-        : options.agent === undefined || agent === options.agent)
-    );
+    return launchable && (options.agent === undefined || agent === options.agent);
   });
-  let runEmbedded = options.run === true;
-  if (automatic && !automatic.diagnosticOnly) {
-    const { readConfigFileSnapshot } = await import("../config/config.js");
-    const snapshot = await readConfigFileSnapshot({ observe: false });
-    const config = snapshot.runtimeConfig ?? snapshot.config;
-    const agentId = tryResolveAmbientOwnerAgentId(config);
-    runEmbedded = Boolean(
-      snapshot.exists &&
-      snapshot.valid &&
-      agentId &&
-      resolveAgentEffectiveModelPrimary(config, agentId),
-    );
-  }
+  const runEmbedded = options.run === true;
+  const prompt = renderTriagePrompt({
+    findings,
+    bundle,
+    redaction,
+    updateFailure,
+    failure: automatic?.failure,
+  });
   const canStartAgent = allowAgent && (runEmbedded || handoff !== undefined);
   const now = new Date().toISOString().replace(/[:.]/gu, "-");
   const outputDir = path.join(target.stateDir, "logs", "support");
   let updateResultPath: string | undefined;
   let promptArtifact: Result<string, string>;
   try {
-    // Private handoff inputs can be deleted by their caller. Saved commands use a
-    // sanitized support export that remains readable after the updater completes.
-    updateResultPath = updateFailure
-      ? await writeTriageUpdateFailure(updateFailure, { env: targetEnv })
-      : undefined;
+    updateResultPath = artifact
+      ? await artifact.save()
+      : updateFailure
+        ? await writeTriageUpdateFailure(updateFailure, { env: targetEnv })
+        : undefined;
     if (!isCurrent()) {
       return;
     }
@@ -300,8 +306,6 @@ export async function triageCommand(
     await fs.writeFile(file, prompt, { encoding: "utf8", mode: 0o600 });
     promptArtifact = { ok: true, value: file };
   } catch (error) {
-    // Both agent routes consume the in-memory prompt. Support artifact failures
-    // must not block an interactive repair of the installation's storage access.
     if (!canStartAgent) {
       throw error;
     }
@@ -311,14 +315,50 @@ export async function triageCommand(
     return;
   }
   const promptPath = promptArtifact.ok ? promptArtifact.value : null;
-  const handoffCommands = formatTriageHandoffCommands({
-    target,
-    env: targetEnv,
-    prompt,
-    promptPath,
-    updateResultPath,
-    agent: options.agent,
-  });
+  const handoffAgent = options.agent;
+  const format = (argv: string[], stdinPath?: string | null) =>
+    formatInstallationTargetCommand(argv, target, {
+      env: targetEnv,
+      ...(stdinPath ? { stdinPath } : {}),
+    });
+  const external = {
+    agy: format([
+      "agy",
+      "--prompt-interactive",
+      promptPath
+        ? `Read the debugging prompt at ${promptPath} and follow its repair and verification instructions.`
+        : prompt,
+    ]),
+    claude: format(["claude", "-p", ...(promptPath ? [] : [prompt])], promptPath),
+    codex: format(
+      ["codex", "exec", "--skip-git-repo-check", promptPath ? "-" : prompt],
+      promptPath,
+    ),
+    cursor: format(["cursor-agent", "--print", ...(promptPath ? [] : [prompt])], promptPath),
+    grok: format(["grok", ...(promptPath ? ["--prompt-file", promptPath] : ["--single", prompt])]),
+    kimi: format([
+      "kimi",
+      "--prompt",
+      promptPath
+        ? `Read the debugging prompt at ${promptPath} and follow its repair and verification instructions.`
+        : prompt,
+    ]),
+    muse: format(["muse", "exec", ...(promptPath ? ["--prompt-file", promptPath] : [prompt])]),
+    opencode: format(["opencode", "run", ...(promptPath ? [] : [prompt])], promptPath),
+    pi: format(["pi", "--print", ...(promptPath ? [] : [prompt])], promptPath),
+    qwen: format(["qwen", ...(promptPath ? [] : [prompt])], promptPath),
+  };
+  const failureArgs = updateResultPath ? ["--update-result", updateResultPath] : [];
+  const handoffCommands = {
+    external,
+    embedded: format(["openclaw", "triage", "--run", ...failureArgs]),
+    retry: format([
+      "openclaw",
+      "triage",
+      ...(handoffAgent ? ["--agent", handoffAgent] : []),
+      ...failureArgs,
+    ]),
+  };
   const suggestedCommands = [
     ...TRIAGE_EXTERNAL_AGENTS.map((agent) => handoffCommands.external[agent]),
     handoffCommands.embedded,
@@ -346,7 +386,7 @@ export async function triageCommand(
     interactive &&
     options.nonInteractive !== true &&
     canStartAgent &&
-    (options.recovery !== undefined || automatic?.failure.kind === "update");
+    options.recovery !== undefined;
   const agentLabel = runEmbedded
     ? "the embedded OpenClaw agent using your configured model"
     : handoff?.agent;
@@ -371,19 +411,17 @@ export async function triageCommand(
   const declined =
     needsConfirmation &&
     agentLabel !== undefined &&
-    !(await confirmAutomaticUpdateTriage(
-      runtime,
-      agentLabel,
-      automatic?.signal ?? options.recovery?.signal,
-    ));
+    !(await confirmAutomaticUpdateTriage(runtime, agentLabel, options.recovery?.signal));
   if (!isCurrent()) {
     return;
   }
   if (declined || !allowAgent || runEmbedded || !handoff) {
+    const useEmbeddedCommand =
+      runEmbedded || (!allowAgent && updateResultPath !== undefined && !options.agent);
     if (declined || !allowAgent) {
       runtime.log("No repair agent was started.");
     }
-    if (!runEmbedded && !manualAgent) {
+    if (!useEmbeddedCommand && !manualAgent) {
       const agentName = options.agent === "cursor" ? "Cursor Agent (cursor-agent)" : options.agent;
       runtime.log(
         `No ${agentName ?? "supported coding-agent"} CLI executable was found on this process's PATH.`,
@@ -395,7 +433,7 @@ export async function triageCommand(
         runtime.log("You can also open the saved debugging prompt in an agent you already use.");
       }
     }
-    const command = runEmbedded
+    const command = useEmbeddedCommand
       ? handoffCommands.embedded
       : manualAgent
         ? handoffCommands.external[manualAgent.agent]
@@ -403,7 +441,7 @@ export async function triageCommand(
     runtime.log(
       runEmbedded && !declined && allowAgent
         ? "Manual recovery command:"
-        : `Next step${!runEmbedded && manualAgent ? ` (${manualAgent.agent} detected)` : ""}:`,
+        : `Next step${!useEmbeddedCommand && manualAgent ? ` (${manualAgent.agent} detected)` : ""}:`,
     );
     runtime.log(`  ${command}`);
     if (declined) {
@@ -419,25 +457,32 @@ export async function triageCommand(
         runtime.error(`${options.agent} is not found or unavailable for direct launch on PATH.`);
         exitCliAfterOutput(runtime, 1);
       }
-      if (automatic) {
-        runtime.error(
-          "No configured embedded agent or directly launchable external agent is available.",
-        );
-      } else {
-        runtime.log("No coding agent can be launched directly; follow the next step above.");
-      }
+      runtime.log("No coding agent can be launched directly; follow the next step above.");
       return;
     }
-    if (handoff.agent === "claude" && !automatic) {
-      const { probeClaudeSafeMode } = await import("./triage-claude.js");
-      const probe = await probeClaudeSafeMode({
-        argv: [handoff.program.command, ...handoff.program.leadingArgv],
-        env: targetEnv,
-        ...agentOptions,
-      });
-      if (!probe.ok) {
+    let claudeSafeMode = false;
+    if (handoff.agent === "claude") {
+      const { runUtf8CommandWithTimeout } = await import("../process/exec.js");
+      try {
+        const help = await runUtf8CommandWithTimeout(
+          [handoff.program.command, ...handoff.program.leadingArgv, "--help"],
+          {
+            env: targetEnv,
+            signal: options.recovery?.signal,
+            ...agentOptions,
+            timeoutMs: 10_000,
+            killProcessTree: true,
+            outputCapture: "tail",
+            maxOutputBytes: 64 * 1024,
+          },
+        );
+        claudeSafeMode =
+          help.termination === "exit" &&
+          help.code === 0 &&
+          `${help.stdout}\n${help.stderr}`.includes("--safe-mode");
+      } catch (error) {
         runtime.error(
-          `Failed to check Claude safe-mode support: ${triageCollectionError(probe.error, redaction)}`,
+          `Failed to check Claude safe-mode support: ${triageCollectionError(error, redaction)}`,
         );
         runtime.log(`Run manually: ${handoffCommands.external.claude}`);
         exitCliAfterOutput(runtime, 1);
@@ -445,85 +490,36 @@ export async function triageCommand(
       if (!isCurrent()) {
         return;
       }
-      if (!probe.supported) {
-        runtime.error("Claude --safe-mode unavailable; update to Claude Code 2.1.169+.");
-        runtime.log(`Run without safe mode: ${handoffCommands.external.claude}`);
-        exitCliAfterOutput(runtime, 1);
+      if (!claudeSafeMode) {
+        runtime.log(
+          "Claude --safe-mode unavailable; running claude -p with normal customization settings.",
+        );
       }
     }
     runtime.log(`Starting ${handoff.agent}; use --agent <name> to select another coding agent.`);
     const args =
       handoff.agent === "claude"
-        ? ["--safe-mode", prompt]
-        : handoff.agent === "qwen"
+        ? [claudeSafeMode ? "--safe-mode" : "-p", prompt]
+        : handoff.agent === "qwen" || handoff.agent === "agy"
           ? ["--prompt-interactive", prompt]
           : handoff.agent === "opencode" || handoff.agent === "kimi"
             ? ["--prompt", prompt]
             : [prompt];
-    // Artifact I/O can outlive the admitted update attempt. Recheck its exact
-    // owner immediately before handing control to a local coding agent.
     if (!isCurrent()) {
       return;
     }
     let exitCode: number;
     try {
-      if (automatic) {
-        const { runUtf8CommandWithTimeout } = await import("../process/exec.js");
-        const automaticArgs =
-          handoff.agent === "claude"
-            ? ["--safe-mode", "-p"]
-            : ["exec", "--skip-git-repo-check", "-"];
-        if (!isCurrent()) {
-          return;
-        }
-        const result = await runUtf8CommandWithTimeout(
-          [handoff.program.command, ...handoff.program.leadingArgv, ...automaticArgs],
-          {
-            input: prompt,
-            env: { ...targetEnv, OPENCLAW_SHELL: "exec" },
-            ...agentOptions,
-            signal: automatic.signal,
-            timeoutMs: 600_000,
-            killProcessTree: true,
-            killSignal: "SIGINT",
-            outputCapture: "tail",
-            maxOutputBytes: 32 * 1024,
-          },
-        );
-        // External runtimes own native commands in independent process groups.
-        // Their root/group exit is not a descendant-cleanup receipt.
-        recordAgentCleanupFailure();
-        for (const output of [result.stdout, result.stderr]) {
-          if (output.trim()) {
-            runtime.log(redactSupportString(output, redaction, { maxLength: 32 * 1024 }));
-          }
-        }
-        exitCode = result.termination === "exit" ? (result.code ?? 1) : 1;
-        if (exitCode !== 0) {
-          runtime.error(
-            `${handoff.agent} triage failed (${result.termination}, exit ${result.code ?? "unknown"}).`,
-          );
-          runtime.log(`Run manually: ${handoffCommands.external[handoff.agent]}`);
-        }
-      } else {
-        exitCode = await new Promise<number>((resolve, reject) => {
-          const child = spawn(handoff.program.command, [...handoff.program.leadingArgv, ...args], {
-            stdio: "inherit",
-            env: targetEnv,
-            ...agentOptions,
-          });
-          child.once("error", reject);
-          child.once("exit", (code, signal) => resolve(resolveSubprocessExitCode(code, signal)));
+      exitCode = await new Promise<number>((resolve, reject) => {
+        const child = spawn(handoff.program.command, [...handoff.program.leadingArgv, ...args], {
+          stdio: "inherit",
+          env: targetEnv,
+          ...agentOptions,
         });
-      }
+        child.once("error", reject);
+        child.once("exit", (code, signal) => resolve(resolveSubprocessExitCode(code, signal)));
+      });
     } catch (error) {
-      if (
-        automatic &&
-        isRecord(error) &&
-        (error.cleanup === "uncertain" || error.cleanup === "forced")
-      ) {
-        recordAgentCleanupFailure();
-      }
       runtime.error(
         `Failed to launch ${handoff.agent}: ${triageCollectionError(error, redaction)}`,
       );
@@ -539,26 +535,6 @@ export async function triageCommand(
     throw new Error(
       "Embedded triage requires an interactive terminal; use a suggested handoff command.",
     );
-  }
-
-  if (automatic && !automatic.diagnosticOnly) {
-    const result = await withInstallationTarget(target, async () => {
-      const { agentExecCommand } = await import("./agent-exec.js");
-      if (!isCurrent()) {
-        return { exitCode: 1 };
-      }
-      return agentExecCommand(prompt, agentOptions, runtime, {
-        abortSignal: automatic.signal,
-        timeoutMs: 600_000,
-        maxToolCalls: 40,
-        assertSourceCurrent: automatic.assertCurrent,
-      });
-    });
-    if (result.exitCode !== 0) {
-      exitCliAfterOutput(runtime, result.exitCode);
-    }
-
-    return;
   }
 
   const { runUpdateRepairLoop } = await import("../infra/update-repair-agent.js");
@@ -595,7 +571,6 @@ export async function triageCommand(
           ),
         ),
     },
-    budget: { maxTurns: 1 },
     isCurrent,
     onEvent: (event) => {
       if (event.type === "turn-started" && isCurrent()) {
@@ -630,7 +605,6 @@ export async function triageCommand(
         const summary = `${updateFailure ? "Update resolution checks" : "Doctor checks"} unavailable: ${triageCollectionError(error, redaction)}${updateFailure ? " Next step: run `openclaw update status --json`, then `openclaw update repair`." : ""}`;
         return {
           ok: false,
-          // An unavailable oracle must never appear better than known Doctor errors.
           score: Number.MIN_SAFE_INTEGER,
           summary,
           ...(updateFailure ? { stopReason: summary } : {}),

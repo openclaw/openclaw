@@ -1,6 +1,8 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { inspectTlsCertificateError } from "../infra/tls-certificate-errors.js";
 import { extractHttpResponseBody } from "./http-error-response.js";
 const ERROR_PAYLOAD_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|apierror|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error)(?:\s+\d{3})?[:\s-]+/i;
@@ -13,9 +15,6 @@ const HTTP_STATUS_CODE_PREFIX_RE = new RegExp(
   `^(?:http\\s*)?(\\d{3})(?:${HTTP_STATUS_DELIMITER_RE.source}([\\s\\S]+))?$`,
   "i",
 );
-// Built-in provider adapters format status as `OpenAI API error (500): ...` (also
-// Azure OpenAI / Mistral / Provider). Keep this anchored so mid-string numbers
-// like model ids or image dimensions never become fake HTTP statuses.
 const PROVIDER_WRAPPED_HTTP_STATUS_RE =
   /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s*\((\d{3})\)(?:\s*:\s*([\s\S]*))?$/i;
 const LABELED_HTTP_STATUS_RE =
@@ -33,31 +32,105 @@ const GENERIC_PROVIDER_INTERNAL_ERROR_USER_MESSAGE =
 
 export const MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE =
   "OpenClaw transport error: malformed_streaming_fragment";
+export const POSSIBLE_TOOL_SIDE_EFFECTS_NOTE =
+  "Note: some tool actions may have already been executed — please verify before retrying.";
+export function formatRoleOrderingError(raw: string): string | undefined {
+  return /incorrect role information|roles must alternate/i.test(raw)
+    ? "Message ordering conflict - please try again. If this persists, use /new to start a fresh session."
+    : undefined;
+}
+
+export function formatContextOverflowLimitGuidance(provider: string, tokens: number): string {
+  return (
+    `The server's context limit is ${tokens.toLocaleString("en-US")} tokens. ` +
+    `Set models.providers.${provider}.models[].contextWindow (or contextTokens) to that limit or lower. ` +
+    "Reduce the prompt or use a larger-context model if it still cannot fit."
+  );
+}
+
+export const CONTEXT_OVERFLOW_ERROR_TITLE = "Context overflow: prompt too large for the model.";
+export const CONTEXT_OVERFLOW_RECOVERY_GUIDANCE =
+  "Try /reset (or /new) to start a fresh session, or use a larger-context model.";
+export const CONTEXT_OVERFLOW_ERROR_MESSAGE = `${CONTEXT_OVERFLOW_ERROR_TITLE} ${CONTEXT_OVERFLOW_RECOVERY_GUIDANCE}`;
 const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
   "LLM streaming response contained a malformed fragment. Please try again.";
 
 type ErrorPayload = Record<string, unknown>;
 
-type ApiErrorInfo = {
-  httpCode?: string;
-  type?: string;
-  code?: string;
-  message?: string;
-  requestId?: string;
-};
+const PROVIDER_PRECAUTION_NOTICE =
+  "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).";
+const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
+  "The provider stopped this request as a safety precaution (misalignment).";
+export const PROVIDER_CYBER_POLICY_NOTICE =
+  "The provider stopped this reply under its cybersecurity policy. Check any tool results first.";
+const PROVIDER_REFUSAL_NOTICE_RE =
+  /^The provider refused this request(?: \(category: [a-zA-Z0-9_-]{1,64}\))?\. Revise the request and try again\.$/u;
 
-export function formatProviderRefusalText(message: { diagnostics?: unknown }): string | undefined {
+export function isProviderRefusalNoticeText(text: string): boolean {
+  const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+  const notice = text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
+  return (
+    text === PROVIDER_CYBER_POLICY_NOTICE ||
+    notice === PROVIDER_PRECAUTION_NOTICE ||
+    notice === PROVIDER_LEGACY_MISALIGNMENT_NOTICE ||
+    PROVIDER_REFUSAL_NOTICE_RE.test(notice)
+  );
+}
+
+export const PROVIDER_CYBER_POLICY_ERROR_CODE = "cyber_policy";
+
+export function formatProviderCyberPolicyText(errorCode: unknown): string | undefined {
+  return errorCode === PROVIDER_CYBER_POLICY_ERROR_CODE ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
+}
+
+export function resolvePublicLifecycleErrorNotice(
+  data:
+    | {
+        errorNotice?: unknown;
+        errorObservation?: unknown;
+        summaryAsTitle?: unknown;
+        providerAuthoredErrorNotice?: unknown;
+      }
+    | undefined,
+): { text: string; source: "policy" | "provider" | "host" } | undefined {
+  const policy = formatProviderCyberPolicyText(
+    asOptionalRecord(data?.errorObservation)?.providerErrorCode,
+  );
+  if (policy) {
+    return { text: policy, source: "policy" };
+  }
+  return data?.summaryAsTitle === true && typeof data.errorNotice === "string" && data.errorNotice
+    ? {
+        text: data.errorNotice,
+        source: data.providerAuthoredErrorNotice === true ? "provider" : "host",
+      }
+    : undefined;
+}
+
+export function formatProviderRefusalText(message: {
+  diagnostics?: unknown;
+  errorCode?: unknown;
+}): string | undefined {
+  const cyberPolicy = formatProviderCyberPolicyText(message.errorCode);
+  if (cyberPolicy) {
+    return cyberPolicy;
+  }
   const refusal = Array.isArray(message.diagnostics)
     ? message.diagnostics.find(
         (diagnostic) => asOptionalRecord(diagnostic)?.type === "provider_refusal",
       )
     : undefined;
   if (!refusal) {
-    return undefined;
+    return message.errorCode === "misalignment_policy_violation"
+      ? PROVIDER_LEGACY_MISALIGNMENT_NOTICE
+      : undefined;
   }
   const category = asOptionalRecord(asOptionalRecord(refusal)?.details)?.category;
   const safeCategory =
     typeof category === "string" && /^[a-z0-9_-]{1,64}$/i.test(category) ? category : undefined;
+  if (safeCategory === "misalignment") {
+    return PROVIDER_PRECAUTION_NOTICE;
+  }
   return `The provider refused this request${safeCategory ? ` (category: ${safeCategory})` : ""}. Revise the request and try again.`;
 }
 
@@ -75,15 +148,12 @@ function isErrorPayloadObject(payload: unknown): payload is ErrorPayload {
   const error = asOptionalRecord(record.error);
   return (
     [error?.message, error?.type, error?.code].some((value) => typeof value === "string") ||
-    (typeof record.error === "string" && typeof record.message === "string")
+    typeof record.error === "string"
   );
 }
 
 export function parseApiErrorPayload(raw?: string): ErrorPayload | null {
-  if (!raw) {
-    return null;
-  }
-  const trimmed = raw.trim();
+  const trimmed = normalizeOptionalString(raw);
   if (!trimmed) {
     return null;
   }
@@ -122,7 +192,6 @@ export function extractProviderWrappedHttpStatus(
   return extractHttpStatusMatch(raw.match(PROVIDER_WRAPPED_HTTP_STATUS_RE));
 }
 
-/** Extract an explicitly labeled provider HTTP status without matching embedded numeric text. */
 export function extractErrorHttpStatus(raw: string): { code: number; rest: string } | null {
   const candidate = raw.trim().replace(ERROR_STATUS_ENVELOPE_RE, "");
   return (
@@ -134,10 +203,6 @@ export function extractErrorHttpStatus(raw: string): { code: number; rest: strin
 
 export function isCloudflareOrHtmlErrorPage(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed) {
-    return false;
-  }
-
   if (
     HTML_ERROR_PREFIX_RE.test(trimmed) &&
     HTML_CLOSE_RE.test(trimmed) &&
@@ -162,20 +227,38 @@ export function isCloudflareOrHtmlErrorPage(raw: string): boolean {
 
 export function isGenericProviderInternalError(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed) {
-    return false;
-  }
   return (
     GENERIC_PROVIDER_INTERNAL_ERROR_RE.test(trimmed) &&
     (/help\.openai\.com/i.test(trimmed) || SUPPORT_REQUEST_ID_RE.test(trimmed))
   );
 }
 
-export function parseApiErrorInfo(raw?: string): ApiErrorInfo | null {
+export function readPrimaryApiErrorCode(raw?: string): string | undefined {
   if (!raw) {
-    return null;
+    return undefined;
   }
-  const trimmed = raw.trim();
+  const response = extractErrorHttpStatus(raw);
+  if (response && response.code !== 400) {
+    return undefined;
+  }
+  const candidate = response?.rest ?? raw.trim();
+  const body = candidate.replace(
+    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
+    "",
+  );
+  if (!body.startsWith("{") || !body.endsWith("}")) {
+    return undefined;
+  }
+  const code = asOptionalRecord(safeParseJsonRecord(body)?.error)?.code;
+  return typeof code === "number" && Number.isSafeInteger(code)
+    ? String(code)
+    : typeof code === "string"
+      ? code
+      : undefined;
+}
+
+export function parseApiErrorInfo(raw?: string) {
+  const trimmed = normalizeOptionalString(raw);
   if (!trimmed) {
     return null;
   }
@@ -193,7 +276,6 @@ export function parseApiErrorInfo(raw?: string): ApiErrorInfo | null {
   if (!payload) {
     return null;
   }
-  // A proxy can wrap the terminal upstream error in its ordered attempt history.
   for (let depth = 0; depth < 4; depth++) {
     const attempts: unknown = asOptionalRecord(payload.error)?.attempts;
     const finalAttempt = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
@@ -207,18 +289,22 @@ export function parseApiErrorInfo(raw?: string): ApiErrorInfo | null {
   const error = asOptionalRecord(payload.error);
   const errorCode = readStringField(error, "code");
   const errorType = readStringField(error, "type");
-  // A nested code also supplies the type when that type is blank or absent.
   const type = error
     ? errorCode !== undefined && !errorType
       ? errorCode
       : errorType
-    : readStringField(payload, "error");
+    : typeof payload.message === "string"
+      ? readStringField(payload, "error")
+      : undefined;
   const code = errorCode ?? readStringField(payload, "code");
   return {
     httpCode,
     type: type ?? readStringField(payload, "type"),
     ...(code === undefined ? {} : { code }),
-    message: readStringField(error, "message") ?? readStringField(payload, "message"),
+    message:
+      readStringField(error, "message") ??
+      readStringField(payload, "message") ??
+      readStringField(payload, "error"),
     requestId: readStringField(payload, "request_id") ?? readStringField(payload, "requestId"),
   };
 }
@@ -237,18 +323,8 @@ export function formatRawAssistantErrorForUi(raw?: string): string {
     return GENERIC_PROVIDER_INTERNAL_ERROR_USER_MESSAGE;
   }
 
-  const leadingStatus = extractLeadingHttpStatus(trimmed);
-  const isHtmlChallenge = isCloudflareOrHtmlErrorPage(trimmed);
-  if (leadingStatus && isHtmlChallenge) {
-    return `The AI service is temporarily unavailable (HTTP ${leadingStatus.code}). Please try again in a moment.`;
-  }
-
-  if (isHtmlChallenge) {
-    return (
-      "The provider returned an HTML error page instead of an API response. " +
-      "This usually means a CDN or gateway (e.g. Cloudflare) blocked the request. " +
-      "Retry in a moment or check provider status."
-    );
+  if (isCloudflareOrHtmlErrorPage(trimmed)) {
+    return "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
   }
 
   const httpMatch = extractHttpStatusMatch(trimmed.match(HTTP_STATUS_PREFIX_RE));
@@ -268,64 +344,47 @@ export function formatRawAssistantErrorForUi(raw?: string): string {
   return trimmed.length > 600 ? `${truncateUtf16Safe(trimmed, 600)}…` : trimmed;
 }
 
-const REFUSED_TRANSPORT_CODE_RE = /\beconnrefused\b/i;
-const INTERRUPTED_TRANSPORT_CODE_RE = /\beconnreset\b|\beconnaborted\b|\benetreset\b|\bepipe\b/i;
-const DNS_TRANSPORT_CODE_RE = /\benotfound\b|\beai_again\b/i;
-const UNREACHABLE_TRANSPORT_CODE_RE = /\benetunreach\b|\behostunreach\b|\behostdown\b/i;
+const CONNECTION_FAILED_MESSAGE =
+  "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
+const TRANSPORT_ERRORS = [
+  {
+    code: /\beconnrefused\b/i,
+    phrases: /connection refused|actively refused/i,
+    message: CONNECTION_FAILED_MESSAGE,
+  },
+  {
+    code: /\beconnreset\b|\beconnaborted\b|\benetreset\b|\bepipe\b/i,
+    phrases: /socket hang up|connection reset|connection aborted/i,
+    message:
+      "Lost the connection to the AI service. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+  },
+  {
+    code: /\benotfound\b|\beai_again\b|\benetunreach\b|\behostunreach\b|\behostdown\b/i,
+    phrases:
+      /getaddrinfo|no such host|\bdns\b|network is unreachable|host is unreachable|fetch failed|connection error|network request failed/i,
+    message: CONNECTION_FAILED_MESSAGE,
+  },
+];
 
 export function isKnownTransportErrorCode(value: string): boolean {
-  return [
-    REFUSED_TRANSPORT_CODE_RE,
-    INTERRUPTED_TRANSPORT_CODE_RE,
-    DNS_TRANSPORT_CODE_RE,
-    UNREACHABLE_TRANSPORT_CODE_RE,
-  ].some((pattern) => pattern.exec(value)?.[0] === value);
+  return (
+    value === "UND_ERR_BODY_TIMEOUT" ||
+    TRANSPORT_ERRORS.some(({ code }) => code.exec(value)?.[0] === value) ||
+    inspectTlsCertificateError({ code: value })?.code === value
+  );
 }
 
 export function formatTransportErrorCopy(raw: string): string | undefined {
   if (!raw || isCloudflareOrHtmlErrorPage(raw)) {
     return undefined;
   }
-  const lower = normalizeLowercaseStringOrEmpty(raw);
-  if (
-    REFUSED_TRANSPORT_CODE_RE.test(raw) ||
-    lower.includes("connection refused") ||
-    lower.includes("actively refused")
-  ) {
-    return "LLM request failed: connection refused by the provider endpoint.";
-  }
-  if (
-    INTERRUPTED_TRANSPORT_CODE_RE.test(raw) ||
-    lower.includes("socket hang up") ||
-    lower.includes("connection reset") ||
-    lower.includes("connection aborted")
-  ) {
-    return "LLM request failed: network connection was interrupted.";
-  }
-  if (
-    DNS_TRANSPORT_CODE_RE.test(raw) ||
-    lower.includes("getaddrinfo") ||
-    lower.includes("no such host") ||
-    lower.includes("dns")
-  ) {
-    return "LLM request failed: DNS lookup for the provider endpoint failed.";
-  }
-  if (
-    UNREACHABLE_TRANSPORT_CODE_RE.test(raw) ||
-    lower.includes("network is unreachable") ||
-    lower.includes("host is unreachable")
-  ) {
-    return "LLM request failed: the provider endpoint is unreachable from this host.";
-  }
-  if (
-    lower.includes("fetch failed") ||
-    lower.includes("connection error") ||
-    lower.includes("network request failed")
-  ) {
-    return "LLM request failed: network connection error.";
+  for (const { code, phrases, message } of TRANSPORT_ERRORS) {
+    if (code.test(raw) || phrases.test(raw)) {
+      return message;
+    }
   }
   if (raw.includes("网络错误") || raw.includes("网络异常") || raw.includes("连接错误")) {
-    return "LLM request failed: provider reported a network error.";
+    return CONNECTION_FAILED_MESSAGE;
   }
   return undefined;
 }

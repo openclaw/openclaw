@@ -1,10 +1,6 @@
-/**
- * Small gateway-handler invocation harness for skills method tests.
- */
 import { vi } from "vitest";
 import type { GatewayClient, GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 
-/** Captured JSON-RPC response tuple emitted by a gateway request handler. */
 type CapturedGatewayResponse = {
   ok: boolean | null;
   response: unknown;
@@ -12,8 +8,9 @@ type CapturedGatewayResponse = {
 };
 
 function makeGatewayHandlerTestContext(): GatewayRequestContext {
+  const runtimeConfig = {};
   return {
-    getRuntimeConfig: () => ({}),
+    getRuntimeConfig: () => runtimeConfig,
     logGateway: {
       debug: vi.fn(),
       error: vi.fn(),
@@ -23,7 +20,6 @@ function makeGatewayHandlerTestContext(): GatewayRequestContext {
   } as unknown as GatewayRequestContext;
 }
 
-/** Invokes a named gateway handler with a minimal context and captures its response. */
 export async function callGatewayHandler(
   handlers: GatewayRequestHandlers,
   method: string,

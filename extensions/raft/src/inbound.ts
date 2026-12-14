@@ -1,7 +1,7 @@
-// Raft delivers wake hints only; message content stays in the operator's Raft CLI session.
 import { randomUUID } from "node:crypto";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
+import { shellEscape as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
 import type { ResolvedRaftAccount } from "./accounts.js";
 import { RAFT_CHANNEL_ID } from "./accounts.js";
 
@@ -13,16 +13,9 @@ type RaftChannelRuntime = Pick<
   "inbound" | "reply" | "routing" | "session"
 >;
 
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
-}
-
-export async function dispatchRaftWake(params: {
-  ctx: ChannelGatewayContext<ResolvedRaftAccount>;
-}): Promise<void> {
-  const { ctx } = params;
-  // Gateway supplies the full runtime; the public context type intentionally
-  // exposes only runtime contexts so external plugins cannot assume more.
+export async function dispatchRaftWake(
+  ctx: ChannelGatewayContext<ResolvedRaftAccount>,
+): Promise<void> {
   const channelRuntime = ctx.channelRuntime as RaftChannelRuntime | undefined;
   const profile = ctx.account.profile;
   if (!channelRuntime || !profile) {
@@ -94,9 +87,6 @@ export async function dispatchRaftWake(params: {
           accountId: ctx.accountId,
           route: { agentId: route.agentId, sessionKey: route.sessionKey },
           ctxPayload,
-          // Raft's bridge only transports wake hints. The agent owns CLI delivery
-          // after it reads the pending Raft messages, so OpenClaw must not emit a
-          // duplicate synthetic reply through the channel dispatcher.
           delivery: {
             deliver: async () => ({ visibleReplySent: false }),
           },

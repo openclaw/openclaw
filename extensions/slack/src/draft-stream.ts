@@ -1,10 +1,13 @@
 import type { MessageMetadata } from "@slack/types";
 import type { Block, KnownBlock } from "@slack/web-api";
-import { createFinalizableDraftStreamControlsForState } from "openclaw/plugin-sdk/channel-outbound";
+import { createFinalizableDraftLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { deleteSlackMessage, editSlackMessage } from "./actions.js";
+import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
+import { resolveDefaultSlackAccountId } from "./accounts.js";
+import { deleteSlackMessage, editSlackMessage, editSlackRenderedMessage } from "./actions.js";
 import { trackSlackDraftMessage } from "./draft-message-boundaries.js";
 import { formatSlackError } from "./errors.js";
+import { normalizeSlackOutboundText } from "./format.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
 import type { SlackEventScope } from "./monitor/event-scope.js";
 import type { SlackSendIdentity } from "./send.js";
@@ -12,71 +15,72 @@ import { sendMessageSlack } from "./send.js";
 
 const DEFAULT_THROTTLE_MS = 1000;
 
-type SlackDraftStream = {
-  update: (update: SlackDraftStreamUpdate) => void;
-  flush: () => Promise<void>;
-  clear: (options?: { preserveHumanReplies?: boolean }) => Promise<void>;
-  discardPending: () => Promise<void>;
-  seal: () => Promise<void>;
-  forceNewMessage: () => void;
-  dropDetachedMessages: () => Promise<void>;
-  finalizeMessage: (messageId: string, editFinal: () => Promise<void>) => Promise<boolean>;
-  messageId: () => string | undefined;
-  channelId: () => string | undefined;
-};
-
 type SlackDraftStreamUpdate =
   | string
   | {
       text: string;
+      escapeMentions?: true;
       blocks?: (Block | KnownBlock)[];
-      // Partial preambles can edit a visible draft, but must never create a
-      // fresh Slack notification after an intervening human reply rotates it.
       allowNewMessage?: boolean;
     };
 
-type SlackDraftMessage = { channelId: string; messageId: string; detachedByHuman?: boolean };
+type SlackVisibleDraftUpdate = {
+  text: string;
+  blocks?: (Block | KnownBlock)[];
+  textIsSlackMrkdwn?: true;
+};
+
+type SlackDraftMessage = {
+  channelId: string;
+  messageId: string;
+  detachedByHuman?: boolean;
+  retained?: boolean;
+  stopTracking?: () => void;
+};
 
 export function createSlackDraftStream(params: {
   target: string;
   cfg: OpenClawConfig;
   token: string;
   accountId?: string;
-  conversationChannelId?: string;
   eventScope?: SlackEventScope;
   identity?: SlackSendIdentity;
   maxChars?: number;
   throttleMs?: number;
   resolveThreadTs?: () => string | undefined;
+  replyRootSessionKey?: string;
   metadata?: MessageMetadata;
-  log?: (message: string) => void;
   warn?: (message: string) => void;
-  send?: typeof sendMessageSlack;
-  edit?: typeof editSlackMessage;
-  remove?: typeof deleteSlackMessage;
-}): SlackDraftStream {
+}) {
   const maxChars = Math.min(params.maxChars ?? SLACK_TEXT_LIMIT, SLACK_TEXT_LIMIT);
   const throttleMs = Math.max(250, params.throttleMs ?? DEFAULT_THROTTLE_MS);
-  const send = params.send ?? sendMessageSlack;
-  const edit = params.edit ?? editSlackMessage;
-  const remove = params.remove ?? deleteSlackMessage;
 
   let streamMessage: SlackDraftMessage | undefined;
-  let untrackConversationBoundary: (() => void) | undefined;
-  let lastVisibleUpdate: { text: string; blocks?: (Block | KnownBlock)[] } | undefined;
   let lastSentKey = "";
-  const pendingCleanupMessages: SlackDraftMessage[] = [];
-  let cleanupTail = Promise.resolve();
-  const finalizedMessageIds = new Set<string>();
+  let preserveHumanReplies = false;
   const streamState = { stopped: false, final: false };
 
   const normalizeUpdate = (update: SlackDraftStreamUpdate) =>
     typeof update === "string" ? { text: update } : update;
+  const clearMessageId = () => {
+    streamMessage = undefined;
+    lastSentKey = "";
+  };
+  const editPreview = (message: SlackDraftMessage, update: SlackVisibleDraftUpdate) =>
+    (update.textIsSlackMrkdwn ? editSlackRenderedMessage : editSlackMessage)(
+      message.channelId,
+      message.messageId,
+      update.text,
+      {
+        cfg: params.cfg,
+        token: params.token,
+        accountId: params.accountId,
+        ...(params.eventScope ? { client: params.eventScope.client } : {}),
+        ...(update.blocks ? { blocks: update.blocks } : {}),
+      },
+    );
 
   const sendOrEditStreamMessage = async (pending: SlackDraftStreamUpdate) => {
-    if (streamState.stopped) {
-      return;
-    }
     const update = normalizeUpdate(pending);
     const trimmed = update.text.trimEnd();
     if (!trimmed) {
@@ -90,156 +94,147 @@ export function createSlackDraftStream(params: {
       params.warn?.(`slack stream preview stopped (text length ${trimmed.length} > ${maxChars})`);
       return;
     }
-    const blocks = update.blocks;
-    const sentKey = `${trimmed}\n${blocks ? JSON.stringify(blocks) : ""}`;
+    const visibleUpdate: SlackVisibleDraftUpdate = {
+      text: update.escapeMentions
+        ? normalizeSlackOutboundText(trimmed, {
+            mentions: "escape-controls",
+            tableMode: resolveMarkdownTableMode({
+              cfg: params.cfg,
+              channel: "slack",
+              accountId: params.accountId ?? resolveDefaultSlackAccountId(params.cfg),
+            }),
+          })
+        : trimmed,
+      ...(update.blocks ? { blocks: update.blocks } : {}),
+      ...(update.escapeMentions ? { textIsSlackMrkdwn: true as const } : {}),
+    };
+    const sentKey = JSON.stringify(visibleUpdate);
     if (sentKey === lastSentKey) {
       return;
     }
     lastSentKey = sentKey;
     try {
       if (streamMessage) {
-        await edit(streamMessage.channelId, streamMessage.messageId, trimmed, {
-          cfg: params.cfg,
-          token: params.token,
-          accountId: params.accountId,
-          ...(params.eventScope ? { client: params.eventScope.client } : {}),
-          ...(blocks ? { blocks } : {}),
-        });
-        lastVisibleUpdate = { text: trimmed, ...(blocks ? { blocks } : {}) };
+        await editPreview(streamMessage, visibleUpdate);
         return;
       }
       const threadTs = params.resolveThreadTs?.();
-      const pendingBoundary = params.conversationChannelId
-        ? trackSlackDraftMessage({
+      await lifecycle.createMessage(
+        async () => {
+          const sent = await sendMessageSlack(params.target, visibleUpdate.text, {
+            cfg: params.cfg,
+            token: params.token,
+            accountId: params.accountId,
+            threadTs,
+            identity: params.identity,
+            eventScope: params.eventScope,
+            ...(visibleUpdate.textIsSlackMrkdwn ? { textIsSlackMrkdwn: true } : {}),
+            ...(params.metadata ? { metadata: params.metadata } : {}),
+            ...(visibleUpdate.blocks ? { blocks: visibleUpdate.blocks } : {}),
+          });
+          return sent.channelId && sent.messageId
+            ? { channelId: sent.channelId, messageId: sent.messageId }
+            : undefined;
+        },
+        (sentMessage) => {
+          if (!sentMessage) {
+            streamState.stopped = true;
+            params.warn?.("slack stream preview stopped (missing identifiers from sendMessage)");
+            return false;
+          }
+          const { channelId, messageId } = sentMessage;
+          streamMessage = sentMessage;
+          sentMessage.stopTracking = trackSlackDraftMessage({
             accountId: params.accountId,
             teamId: params.eventScope?.teamId,
-            channelId: params.conversationChannelId,
+            channelId,
             threadTs,
-            onInterveningMessage: () => forceNewMessage("human"),
-          })
-        : undefined;
-      untrackConversationBoundary = pendingBoundary?.stop;
-      const sent = await send(params.target, trimmed, {
-        cfg: params.cfg,
-        token: params.token,
-        accountId: params.accountId,
-        threadTs,
-        identity: params.identity,
-        eventScope: params.eventScope,
-        ...(params.metadata ? { metadata: params.metadata } : {}),
-        ...(blocks ? { blocks } : {}),
-      });
-      if (!sent.channelId || !sent.messageId) {
-        stopTrackingConversationBoundary();
-        streamState.stopped = true;
-        params.warn?.("slack stream preview stopped (missing identifiers from sendMessage)");
-        return;
-      }
-      streamMessage = { channelId: sent.channelId, messageId: sent.messageId };
-      lastVisibleUpdate = { text: trimmed, ...(blocks ? { blocks } : {}) };
-      if (pendingBoundary && params.conversationChannelId === streamMessage.channelId) {
-        pendingBoundary.setMessageTs(streamMessage.messageId);
-      } else {
-        stopTrackingConversationBoundary();
-        const tracker = trackSlackDraftMessage({
-          accountId: params.accountId,
-          teamId: params.eventScope?.teamId,
-          channelId: streamMessage.channelId,
-          threadTs,
-          messageTs: streamMessage.messageId,
-          onInterveningMessage: () => forceNewMessage("human"),
-        });
-        untrackConversationBoundary = tracker.stop;
-      }
+            messageTs: messageId,
+            onInterveningMessage: () => {
+              if (
+                streamMessage === sentMessage &&
+                (!streamState.stopped || params.replyRootSessionKey)
+              ) {
+                forceNewMessage("human");
+              }
+            },
+            onThreadReply: () => {
+              sentMessage.retained = true;
+              return params.replyRootSessionKey;
+            },
+          }).stop;
+          return true;
+        },
+        { defer: true },
+      );
     } catch (err) {
       stopTrackingConversationBoundary();
       streamState.stopped = true;
       params.warn?.(`slack stream preview failed: ${formatSlackError(err)}`);
     }
   };
-  const { loop, update, discardPending, seal } =
-    createFinalizableDraftStreamControlsForState<SlackDraftStreamUpdate>({
-      throttleMs,
-      coalesceInFlight: true,
-      state: streamState,
-      sendOrEditStreamMessage,
-      emptyValue: "",
-      isEmpty: (value) => !normalizeUpdate(value).text.trim(),
-    });
+  const lifecycle = createFinalizableDraftLifecycle<SlackDraftMessage, SlackDraftStreamUpdate>({
+    throttleMs,
+    coalesceInFlight: true,
+    state: streamState,
+    sendOrEditStreamMessage,
+    emptyValue: "",
+    isEmpty: (value) => !normalizeUpdate(value).text.trim(),
+    readMessageId: () => streamMessage,
+    clearMessageId,
+    isValidMessageId: (value): value is SlackDraftMessage =>
+      typeof value === "object" && value !== null,
+    deleteMessage: async (message) => {
+      message.stopTracking?.();
+      if (!message.retained && !(preserveHumanReplies && message.detachedByHuman)) {
+        await deleteSlackMessage(message.channelId, message.messageId, {
+          token: params.token,
+          accountId: params.accountId,
+          ...(params.eventScope ? { client: params.eventScope.client } : {}),
+        });
+      }
+      return true;
+    },
+    warn: params.warn,
+    warnPrefix: "slack stream preview cleanup failed",
+  });
+  const { loop, update, discardPending, seal } = lifecycle;
 
   const stopTrackingConversationBoundary = () => {
-    untrackConversationBoundary?.();
-    untrackConversationBoundary = undefined;
+    if (!params.replyRootSessionKey) {
+      streamMessage?.stopTracking?.();
+    }
   };
 
-  const dropDetachedMessages = (preserveHumanReplies = false) => {
-    cleanupTail = cleanupTail.then(async () => {
-      // Retain failures for retry without letting one stale preview block the rest.
-      for (let index = 0; index < pendingCleanupMessages.length;) {
-        const message = pendingCleanupMessages[index];
-        if (!message) {
-          return;
-        }
-        if (preserveHumanReplies && message.detachedByHuman) {
-          // A confirmed reply releases human conversation context from this
-          // draft's cleanup custody, including later queued turns.
-          pendingCleanupMessages.splice(index, 1);
-          continue;
-        }
-        try {
-          await remove(message.channelId, message.messageId, {
-            token: params.token,
-            accountId: params.accountId,
-            ...(params.eventScope ? { client: params.eventScope.client } : {}),
-          });
-          pendingCleanupMessages.splice(index, 1);
-        } catch (err) {
-          params.warn?.(`slack stream preview cleanup failed: ${formatSlackError(err)}`);
-          index += 1;
-        }
-      }
+  const dropDetachedMessages = () =>
+    lifecycle.cleanupPending(() => {
+      preserveHumanReplies = false;
     });
-    return cleanupTail;
-  };
 
-  const discardPendingAndStopTracking = async () => {
-    // A human can reply before Slack returns the pending preview's identity.
-    // Reconcile that receipt before removing the conversation boundary tracker.
+  const stop = async () => {
     await discardPending();
-    stopTrackingConversationBoundary();
+    streamMessage?.stopTracking?.();
   };
 
   const clear = async (options?: { preserveHumanReplies?: boolean }) => {
-    // Final delivery preserves human-replied context, while failed active
-    // deletions and explicit rotations remain eligible for cleanup.
-    await discardPendingAndStopTracking();
-    if (streamMessage) {
-      pendingCleanupMessages.push(streamMessage);
-      streamMessage = undefined;
-    }
-    lastVisibleUpdate = undefined;
-    lastSentKey = "";
-    await dropDetachedMessages(options?.preserveHumanReplies);
+    await lifecycle.clearWithStop(async () => {
+      await stop();
+      preserveHumanReplies = options?.preserveHumanReplies === true;
+    });
   };
 
   const forceNewMessage = (reason: "turn" | "human" = "turn") => {
     stopTrackingConversationBoundary();
-    // Human boundaries change the target without reopening a stream that is
-    // closing. Only explicit admission of another turn resumes delivery.
-    if (reason === "turn") {
-      streamState.stopped = false;
-    }
-    streamState.final = false;
-    if (streamMessage && !finalizedMessageIds.has(streamMessage.messageId)) {
-      // Record the human boundary here; failed deletions and explicit turn
-      // rotations must not acquire the same preservation policy.
+    if (streamMessage && (!streamMessage.retained || params.replyRootSessionKey)) {
       streamMessage.detachedByHuman = reason === "human";
-      pendingCleanupMessages.push(streamMessage);
+      void lifecycle.retire(streamMessage, { defer: true });
     }
-    streamMessage = undefined;
-    lastVisibleUpdate = undefined;
-    lastSentKey = "";
-    loop.resetPending();
+    if (reason === "turn") {
+      lifecycle.reset("discard", "keep");
+    } else {
+      streamState.final = false;
+      lifecycle.resetMessage("keep");
+    }
   };
 
   const finalizeMessage = async (
@@ -247,42 +242,21 @@ export function createSlackDraftStream(params: {
     editFinal: () => Promise<void>,
   ): Promise<boolean> => {
     const currentMessage = streamMessage;
-    const previousUpdate = lastVisibleUpdate;
-    if (!currentMessage || currentMessage.messageId !== messageId || !previousUpdate) {
+    if (!currentMessage || currentMessage.messageId !== messageId) {
       return false;
     }
-    const { channelId } = currentMessage;
-
     await editFinal();
-    if (streamMessage?.channelId === channelId && streamMessage.messageId === messageId) {
-      finalizedMessageIds.add(messageId);
-      stopTrackingConversationBoundary();
-      return true;
-    }
-
-    // A human spoke while the final edit was in flight. Preserve the earlier
-    // progress they responded to and let the final answer land below them.
-    try {
-      await edit(channelId, messageId, previousUpdate.text, {
-        cfg: params.cfg,
-        token: params.token,
-        accountId: params.accountId,
-        ...(params.eventScope ? { client: params.eventScope.client } : {}),
-        ...(previousUpdate.blocks ? { blocks: previousUpdate.blocks } : {}),
-      });
-    } catch (err) {
-      params.warn?.(`slack stream preview restore failed: ${formatSlackError(err)}`);
-    }
-    return false;
+    currentMessage.retained = true;
+    currentMessage.stopTracking?.();
+    return true;
   };
-
-  params.log?.(`slack stream preview ready (maxChars=${maxChars}, throttleMs=${throttleMs})`);
 
   return {
     update,
     flush: loop.flush,
     clear,
-    discardPending: discardPendingAndStopTracking,
+    discardPending,
+    stop,
     seal,
     forceNewMessage,
     dropDetachedMessages,

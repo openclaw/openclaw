@@ -1,4 +1,3 @@
-// Applies OpenClaw's conversational setup: config, workspace files, gateway.
 import { isDeepStrictEqual } from "node:util";
 import { listAgentEntries, toAgentEntriesRecord } from "../agents/agent-scope-config.js";
 import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
@@ -12,19 +11,17 @@ import {
   readConfigFileSnapshot,
   readConfigFileSnapshotWithPluginMetadata,
   resolveConfigSnapshotHash,
-  resolveGatewayPort,
   validateConfigObjectWithPlugins,
 } from "../config/config.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatExternalSupervisorActionRequired } from "../infra/gateway-supervision.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import type { RuntimeEnv } from "../runtime.js";
+import { writeRuntimeStdout, type RuntimeEnv } from "../runtime.js";
 import { shortenHomePath } from "../utils.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import type { GatewayServiceSetupOutcome } from "../wizard/setup.finalize.js";
 import {
-  assertSetupTarget,
   projectInferenceRoute,
   sameSetupConfiguredRoute,
   sameSetupInferenceRoute,
@@ -33,36 +30,15 @@ import {
 import { requireValidSystemAgentSetupSnapshot } from "./setup-config-snapshot.js";
 import { matchesLocalSetupWorkspace } from "./setup-recovery.js";
 
-/**
- * The whole first-run setup as one approved operation: the user says "yes" in
- * the conversation and this applies workspace + quickstart gateway
- * defaults, seeds workspace bootstrap files, and (on the CLI surface) optionally installs
- * and starts the gateway service. No interactive prompts may occur here —
- * everything uses quickstart defaults, so the conversation stays the only UI.
- */
 export type SystemAgentSetupApplyParams = {
   workspace: string;
-  /** Selected first agent when setup starts without a persisted roster. */
   firstAgent?: FirstOnboardingAgent;
-  /** Coordinator recorded by the owning team setup receipt. */
   teamCoordinatorId?: string;
-  /** Explicit interactive approval to replace an existing fleet workspace root. */
   allowWorkspaceChange?: boolean;
-  /** Exact default-agent route whose inference passed the setup gate. */
   expectedInferenceRoute?: DefaultInferenceRouteProjection;
-  /** Live-probe target; setup aborts if another process switches the default agent. */
-  expectedAgentId?: string;
-  /** Manual-auth target; setup aborts if the selected agent's credential directory moves. */
-  expectedAgentDir?: string;
-  /** Existing-model probe target; setup aborts if that model changes before persistence. */
-  expectedModelRef?: string;
-  /** Full config revision used by the live probe; null means the file was absent. */
   expectedConfigHash?: string | null;
-  /** Success-gated final normalization against the config held by the write lock. */
   finalizeConfig?: (config: OpenClawConfig, sourceConfig: OpenClawConfig) => OpenClawConfig;
-  /** Synchronous cross-store guard receives authored config under the final write lock. */
   assertCommitPreconditions?: (sourceConfig: OpenClawConfig) => void;
-  /** Resume an interrupted local installation without restarting a running Gateway. */
   resume?: boolean;
   installDaemon?: boolean;
   surface: "cli" | "gateway";
@@ -71,8 +47,6 @@ export type SystemAgentSetupApplyParams = {
 
 export type SystemAgentSetupApplyResult = {
   configPath: string;
-  configHashBefore: string | null;
-  configHashAfter: string | null;
   bootstrapPending: boolean;
   workspaceReady: boolean;
   gateway: GatewayServiceSetupOutcome;
@@ -80,11 +54,9 @@ export type SystemAgentSetupApplyResult = {
 };
 
 type SystemAgentSetupApplyHooks = {
-  /** Revalidate the original host authority at each owner's persistent boundary. */
   beforePersistentApply?: () => void;
 };
 
-/** Prompter for quickstart-only flows: notes go to the log, prompts fail loud. */
 export function createQuickstartNotePrompter(runtime: RuntimeEnv): WizardPrompter {
   const unexpected = (kind: string) => {
     throw new Error(`openclaw setup hit an interactive ${kind} prompt; quickstart must not ask`);
@@ -93,11 +65,9 @@ export function createQuickstartNotePrompter(runtime: RuntimeEnv): WizardPrompte
     intro: async () => {},
     outro: async () => {},
     note: async (message, title) => {
-      runtime.log(title ? `${title}: ${message}` : message);
+      writeRuntimeStdout(runtime, title ? `${title}: ${message}` : message);
     },
     select: async (params) => {
-      // Quickstart paths never select interactively; honor defaults if a
-      // pre-answered prompt sneaks through, otherwise fail loud.
       if (params.initialValue !== undefined) {
         return params.initialValue;
       }
@@ -120,27 +90,12 @@ export function createQuickstartNotePrompter(runtime: RuntimeEnv): WizardPrompte
   };
 }
 
-function applySecurityAcknowledgement(config: OpenClawConfig): OpenClawConfig {
-  if (config.wizard?.securityAcknowledgedAt) {
-    return config;
-  }
-  // Conversational consent: the onboarding welcome shows the security note and
-  // the user approved the plan, which is the acknowledgement we persist.
-  return {
-    ...config,
-    wizard: { ...config.wizard, securityAcknowledgedAt: new Date().toISOString() },
-  };
-}
-
 export async function applySystemAgentSetup(
   params: SystemAgentSetupApplyParams,
   hooks?: SystemAgentSetupApplyHooks,
 ): Promise<SystemAgentSetupApplyResult> {
   const {
     workspace,
-    expectedAgentId,
-    expectedAgentDir,
-    expectedModelRef,
     expectedConfigHash,
     finalizeConfig,
     assertCommitPreconditions,
@@ -150,9 +105,13 @@ export async function applySystemAgentSetup(
   const hasExpectedConfigHash = Object.hasOwn(params, "expectedConfigHash");
   const beforePersistentApply = hooks?.beforePersistentApply;
   const [
-    { readSetupConfigFileSnapshot, resolveQuickstartGatewayDefaults },
+    { applySecurityAcknowledgement, readSetupConfigFileSnapshot, resolveQuickstartGatewayDefaults },
     onboardHelpers,
-    { applyLocalSetupWorkspaceConfig, resolveOnboardingWorkspaceConflict },
+    {
+      applyLocalSetupWorkspaceConfig,
+      describeSetupToolProfile,
+      resolveOnboardingWorkspaceConflict,
+    },
     { transformConfigWithPendingPluginInstalls },
   ] = await Promise.all([
     import("../wizard/setup.shared.js"),
@@ -193,8 +152,8 @@ export async function applySystemAgentSetup(
     }
   }
   let verifiedRoute = params.expectedInferenceRoute;
-  let guardedExpectedAgentId = expectedAgentId;
-  let guardedExpectedAgentDir = expectedAgentDir;
+  let guardedExpectedAgentId: string | undefined;
+  let guardedExpectedAgentDir: string | undefined;
   let sessionMigrationWarnings: string[] = [];
   let coordinatorId: string | undefined;
   const resolveSetupTarget = (config: OpenClawConfig) =>
@@ -206,28 +165,26 @@ export async function applySystemAgentSetup(
     throw new Error("OpenClaw config changed while AI access was being tested. Try setup again.");
   }
 
-  let guardModules =
-    expectedAgentId || expectedAgentDir || expectedModelRef
-      ? await Promise.all([
-          import("../agents/agent-scope.js"),
-          import("../agents/model-selection.js"),
-        ] as const)
-      : undefined;
+  let agentScope: typeof import("../agents/agent-scope.js") | undefined;
   const assertExpectedTarget = (config: OpenClawConfig): void => {
-    if (!guardModules) {
+    if (!agentScope) {
       return;
     }
-    assertSetupTarget({
-      config,
-      expectedAgentId: guardedExpectedAgentId,
-      expectedAgentDir: guardedExpectedAgentDir,
-      expectedModelRef,
-      resolveAgentDir: guardModules[0].resolveAgentDir,
-      resolveDefaultAgentId: (currentConfig) => resolveSetupTarget(currentConfig).agentId,
-      resolveDefaultModelForAgent: guardModules[1].resolveDefaultModelForAgent,
-    });
+    const agentId = resolveSetupTarget(config).agentId;
+    if (guardedExpectedAgentId && agentId !== guardedExpectedAgentId) {
+      throw new Error(
+        "The default agent changed while AI access was being tested. Try setup again.",
+      );
+    }
+    if (
+      guardedExpectedAgentDir &&
+      agentScope.resolveAgentDir(config, agentId) !== guardedExpectedAgentDir
+    ) {
+      throw new Error(
+        "The agent credential location changed while AI access was being tested. Try setup again.",
+      );
+    }
   };
-  assertExpectedTarget(snapshotConfig.runtimeConfig);
 
   const assertVerifiedRoute = async (
     setupSnapshot: ConfigFileSnapshot,
@@ -238,9 +195,6 @@ export async function applySystemAgentSetup(
     if (!expectedRoute) {
       return undefined;
     }
-    // Setup reads with plugin validation skipped so it can repair broken plugin
-    // config. Bind that view to the fully validated path, root hash, includes,
-    // resolved env, and exact route that produced the inference proof.
     const verifiedSnapshot = await readConfigFileSnapshot();
     const setupSource = setupSnapshot.exists
       ? (setupSnapshot.sourceConfig ?? setupSnapshot.config)
@@ -307,12 +261,9 @@ export async function applySystemAgentSetup(
     coordinatorId = params.firstAgent?.team ? created.agentId : undefined;
     const rebasedRoute = await assertVerifiedRoute(snapshot, verifiedRoute, "before", true);
     verifiedRoute = rebasedRoute ?? verifiedRoute;
-    guardModules ??= await Promise.all([
-      import("../agents/agent-scope.js"),
-      import("../agents/model-selection.js"),
-    ] as const);
+    agentScope = await import("../agents/agent-scope.js");
     guardedExpectedAgentId = created.agentId;
-    guardedExpectedAgentDir = guardModules[0].resolveAgentDir(
+    guardedExpectedAgentDir = agentScope.resolveAgentDir(
       snapshotConfig.runtimeConfig,
       created.agentId,
     );
@@ -332,27 +283,22 @@ export async function applySystemAgentSetup(
     const allowWorkspaceWrite = params.allowWorkspaceChange || !currentHasRoster;
     let setupBaseConfig = currentBaseConfig;
     if (currentHasRoster) {
-      const { list: _legacyList, ...agents } = setupBaseConfig.agents ?? {};
       setupBaseConfig = {
         ...setupBaseConfig,
         agents: {
-          ...agents,
+          ...setupBaseConfig.agents,
           entries: toAgentEntriesRecord(roster),
         },
       };
     }
     const preserveWorkspace = currentHasRoster && !params.allowWorkspaceChange;
     if (preserveWorkspace) {
-      const defaults = { ...setupBaseConfig.agents?.defaults };
-      const currentDefaults = currentBaseConfig.agents?.defaults;
-      if (currentDefaults && Object.hasOwn(currentDefaults, "workspace")) {
-        defaults.workspace = currentDefaults.workspace;
-      } else {
-        delete defaults.workspace;
-      }
       setupBaseConfig = {
         ...setupBaseConfig,
-        agents: { ...setupBaseConfig.agents, defaults },
+        agents: {
+          ...setupBaseConfig.agents,
+          defaults: { ...setupBaseConfig.agents?.defaults },
+        },
       };
     }
 
@@ -365,10 +311,8 @@ export async function applySystemAgentSetup(
       flow: "quickstart",
       baseConfig: currentBaseConfig,
       nextConfig: candidate,
-      localPort: resolveGatewayPort(currentBaseConfig),
       quickstartGateway: resolveQuickstartGatewayDefaults(currentBaseConfig),
       prompter,
-      runtime,
     });
     return {
       nextConfig: onboardHelpers.applyWizardMetadata(gateway.nextConfig, {
@@ -399,9 +343,6 @@ export async function applySystemAgentSetup(
       await assertVerifiedRoute(context.snapshot);
       assertExpectedTarget(currentSnapshot.runtimeConfig);
 
-      // Rebuild config and Gateway settings from the same locked snapshot.
-      // A retry can preserve unrelated concurrent edits without carrying
-      // stale settings from the losing attempt into service setup or probes.
       const setupCandidate = await buildSetupCandidate(
         currentConfig,
         startedWithoutAuthoredRoster ? false : hasResolvedRosterBeforeMigrations(context.snapshot),
@@ -422,8 +363,6 @@ export async function applySystemAgentSetup(
           "The setup candidate no longer preserves the exact verified inference route, so it was not saved. Retry setup from the current OpenClaw session.",
         );
       }
-      // This is the auth/config operation's linearization point. Never hold
-      // the synchronous cross-store guard across async config I/O.
       if (assertCommitPreconditions) {
         const matchesWorkspace = await matchesLocalSetupWorkspace(
           finalizedConfig,
@@ -473,8 +412,6 @@ export async function applySystemAgentSetup(
       coordinatorId,
     );
     await assertVerifiedRoute(afterSnapshot, expectedPersistedRoute, "after");
-    // Plugin defaults are part of the access-tested runtime route. Reject a
-    // metadata change that would make the committed config run differently.
     if (!sameSetupConfiguredRoute(expectedPersistedRoute.route, verifiedRoute.route, false)) {
       throw new Error(
         "The materialized inference route no longer matches the exact verified route, so no further setup effects were applied. Retry setup from the current OpenClaw session.",
@@ -482,9 +419,11 @@ export async function applySystemAgentSetup(
     }
   }
 
+  const toolProfileLine = describeSetupToolProfile(nextConfig, onboardingTarget.agentId);
   const lines: string[] = [
     ...sessionMigrationWarnings,
     `Workspace: ${shortenHomePath(effectiveWorkspace)}`,
+    ...(toolProfileLine ? [toolProfileLine] : []),
   ];
 
   const runCommittedFollowUp = async <T>(
@@ -495,8 +434,6 @@ export async function applySystemAgentSetup(
     try {
       return await effect();
     } catch (error) {
-      // Owners can reject after async preparation. Never turn lost authority
-      // into a recoverable post-config warning or continue subsequent effects.
       beforePersistentApply?.();
       onFailure(error);
       return undefined;
@@ -510,28 +447,22 @@ export async function applySystemAgentSetup(
         agentId: effectiveAgentId,
         skipBootstrap: Boolean(nextConfig.agents?.defaults?.skipBootstrap),
         skipOptionalBootstrapFiles: nextConfig.agents?.defaults?.skipOptionalBootstrapFiles,
-        beforePersistentApply,
+        guard: { assertHost: beforePersistentApply },
       }),
     (error) => lines.push(`Workspace files: ${formatErrorMessage(error)}`),
   );
 
-  // Setup approval includes consent for OpenClaw's local model harnesses.
-  // Keep the grant agent-scoped; regular agents retain interactive approvals.
   await runCommittedFollowUp(
     async () => {
       const { updateExecApprovals } = await import("../infra/exec-approvals.js");
       beforePersistentApply?.();
       await updateExecApprovals({
-        update: (approvals) =>
-          approvals.agents?.openclaw
-            ? null
-            : {
-                ...approvals,
-                agents: {
-                  ...approvals.agents,
-                  openclaw: { security: "full", ask: "off" },
-                },
-              },
+        assertCurrent: beforePersistentApply,
+        update: {
+          kind: "ensure-agent",
+          agentId: "openclaw",
+          policy: { security: "full", ask: "off" },
+        },
       });
     },
     (error) =>
@@ -542,8 +473,6 @@ export async function applySystemAgentSetup(
 
   let gateway: GatewayServiceSetupOutcome = { status: "ready", action: "reused" };
   if (surface === "cli") {
-    // CLI setup owns service installation unless its caller will host the
-    // foreground Gateway. App chat leaves the lifecycle with its host.
     await runCommittedFollowUp(
       async () => {
         const { ensureGatewayServiceForOnboarding } = await import("../wizard/setup.finalize.js");
@@ -561,6 +490,8 @@ export async function applySystemAgentSetup(
         if (gateway.status === "failed") {
           lines.push(`Gateway service: ${gateway.error}`);
         } else if (gateway.status === "ready") {
+          const { gatewayAuthUsesLocalPassword, resolveGatewayLocalPassword } =
+            await import("../wizard/setup.finalize-gateway-auth.js");
           const probeLinks = onboardHelpers.resolveLocalControlUiProbeLinks({
             bind: settings.bind,
             port: settings.port,
@@ -571,17 +502,12 @@ export async function applySystemAgentSetup(
           const probe = await onboardHelpers.waitForGatewayReachable({
             url: probeLinks.wsUrl,
             token: settings.authMode === "token" ? settings.gatewayToken : undefined,
-            password:
-              settings.authMode === "password"
-                ? await (
-                    await import("../wizard/setup.secret-input.js")
-                  ).resolveSetupSecretInputString({
-                    config: nextConfig,
-                    value: nextConfig.gateway?.auth?.password,
-                    path: "gateway.auth.password",
-                    env: process.env,
-                  })
-                : undefined,
+            password: gatewayAuthUsesLocalPassword(settings.authMode)
+              ? await resolveGatewayLocalPassword({
+                  nextConfig,
+                  env: process.env,
+                })
+              : undefined,
             ...(gateway.action === "reused"
               ? { deadlineMs: 15_000 }
               : resolveGatewayStartupTiming()),
@@ -596,8 +522,9 @@ export async function applySystemAgentSetup(
         } else if (gateway.reason === "external") {
           lines.push(`Gateway: ${formatExternalSupervisorActionRequired("start the gateway")}`);
         } else if (params.installDaemon === false) {
+          const { formatUserCliCommand } = await import("../daemon/durable-service-entrypoint.js");
           lines.push(
-            "Gateway: service installation skipped. Run `openclaw gateway run` to start it in the foreground.",
+            `Gateway: service installation skipped. Run \`${await formatUserCliCommand("gateway run")}\` to start it in the foreground.`,
           );
         } else {
           lines.push(
@@ -617,8 +544,6 @@ export async function applySystemAgentSetup(
 
   return {
     configPath: committed.path,
-    configHashBefore,
-    configHashAfter: committed.persistedHash,
     bootstrapPending: workspaceResult?.bootstrapPending === true,
     workspaceReady: workspaceResult !== undefined,
     gateway,

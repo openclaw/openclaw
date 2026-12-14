@@ -1,11 +1,21 @@
-import type { ErrorShape, ResponseFrame } from "@openclaw/gateway-protocol";
+import type { ResponseFrame } from "@openclaw/gateway-protocol";
+import { MAX_PREAUTH_PAYLOAD_BYTES } from "@openclaw/gateway-protocol/frame-guards";
 import {
+  GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS,
+  isGatewayRestartUnavailableError,
+  isGatewaySuspendUnavailableError,
+} from "@openclaw/gateway-protocol/restart-unavailable";
+import { isRetryableGatewayStartupUnavailableError } from "@openclaw/gateway-protocol/startup-unavailable";
+import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
+import type { GatewayProtocolClientOptions } from "./protocol-client-contract.js";
+import {
+  GatewayPayloadLimitError,
   GatewayProtocolRequestError,
   GatewayProtocolRequestTimeoutError,
   retainGatewayResponsePayload,
   type GatewayProtocolRequestOptions,
 } from "./protocol-request.js";
-import { resolveSafeTimeoutDelayMs } from "./timeouts.js";
+import { resolveFiniteTimeoutDelayMs, resolveSafeTimeoutDelayMs } from "./timeouts.js";
 
 export type GatewayProtocolRequestTiming = {
   id: string;
@@ -17,46 +27,113 @@ export type GatewayProtocolRequestTiming = {
   errorCode?: string;
 };
 
-type GatewayRequestSender = {
-  send: (data: string) => void;
-};
-
 type GatewayPendingRequest = {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   expectFinal: boolean;
-  acceptedNotified: boolean;
+  acceptedNotified?: boolean;
   onAccepted?: (payload: unknown) => void;
   cleanup?: () => void;
   unbounded: boolean;
   method: string;
   startedAtMs: number;
+  resend?: () => void;
+  retryStartup?: (retryAfterMs?: number) => void;
+  prepareRetry: () => boolean;
+  waitingForResume?: boolean;
+  afterHello?: () => void;
 };
 
-type GatewayPendingRequestsOptions = {
-  createRequestId: () => string;
-  createRequestError?: (error: Partial<ErrorShape>) => GatewayProtocolRequestError;
-  createRequestTimeoutError?: (method: string, timeoutMs: number, requestSent: boolean) => Error;
-  createRequestAbortError?: (method: string) => Error;
-  requestTimeoutMs?: number;
-  nowMs: () => number;
-  onTiming?: (timing: GatewayProtocolRequestTiming) => void;
-  onCallbackError?: (label: string, error: unknown) => void;
-};
+type GatewayPendingRequestsOptions = Pick<
+  GatewayProtocolClientOptions<unknown>,
+  | "createRequestId"
+  | "createRequestError"
+  | "createRequestTimeoutError"
+  | "createRequestAbortError"
+  | "requestTimeoutMs"
+  | "nowMs"
+  | "onRequestTiming"
+  | "onCallbackError"
+>;
 
-/** Owns request deadlines, correlation, settlement, and generation-scoped IDs. */
 export class GatewayPendingRequests {
-  private pending = new Map<string, GatewayPendingRequest>();
-  private requestSequence = 0;
+  settleCursor?: (error?: GatewayProtocolRequestError) => void;
+  maxPayloadBytes: number | undefined = MAX_PREAUTH_PAYLOAD_BYTES;
+  #pending = new Map<string, GatewayPendingRequest>();
+  #requestSequence = 0;
+  #bootstrapPause:
+    | {
+        timer?: ReturnType<typeof setTimeout>;
+        probe?: { pending: GatewayPendingRequest; revision: number };
+        retryAtMs: number;
+        revision: number;
+        announced: boolean;
+      }
+    | undefined;
 
   constructor(private readonly opts: GatewayPendingRequestsOptions) {}
 
+  nowMs(): number {
+    return this.opts.nowMs?.() ?? Date.now();
+  }
+
+  setSuspensionPhase(phase: unknown): void {
+    if (phase === "accepting") {
+      this.resumeBootstrapRequests();
+    } else if (phase === "preparing" || phase === "draining" || phase === "prepared") {
+      this.pauseBootstrapRequests(undefined, true);
+    }
+  }
+
+  private pauseBootstrapRequests(
+    retryAfterMs = GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS,
+    announced = false,
+  ): void {
+    const nowMs = this.nowMs();
+    const delayMs = resolveSafeTimeoutDelayMs(
+      Number.isFinite(retryAfterMs) && retryAfterMs > 0
+        ? retryAfterMs
+        : GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS,
+    );
+    const pause = (this.#bootstrapPause ??= { retryAtMs: nowMs, revision: 0, announced });
+    pause.announced ||= announced;
+    pause.revision += 1;
+    pause.retryAtMs = Math.max(pause.retryAtMs, nowMs + delayMs);
+    clearTimeout(pause.timer);
+    pause.timer = undefined;
+    if (pause.announced) {
+      return;
+    }
+    pause.timer = setTimeout(
+      () => {
+        pause.timer = undefined;
+        this.drainBootstrapRequests();
+      },
+      resolveSafeTimeoutDelayMs(pause.retryAtMs - nowMs),
+    );
+    pause.timer.unref?.();
+  }
+
+  private resumeBootstrapRequests(): void {
+    clearTimeout(this.#bootstrapPause?.timer);
+    this.#bootstrapPause = undefined;
+    this.drainBootstrapRequests();
+  }
+
+  private drainBootstrapRequests(): void {
+    for (const pending of this.#pending.values()) {
+      if (pending.waitingForResume) {
+        pending.resend?.();
+      }
+    }
+  }
+
   get hasPending(): boolean {
-    return this.pending.size > 0;
+    return this.#pending.size > 0;
   }
 
   get hasUnboundedPending(): boolean {
-    for (const pending of this.pending.values()) {
+    for (const pending of this.#pending.values()) {
       if (pending.unbounded) {
         return true;
       }
@@ -64,70 +141,104 @@ export class GatewayPendingRequests {
     return false;
   }
 
+  releaseHeldRequests(isCurrent: () => boolean): void {
+    for (const pending of this.#pending.values()) {
+      if (!isCurrent()) {
+        return;
+      }
+      const send = pending.afterHello;
+      pending.afterHello = undefined;
+      send?.();
+    }
+  }
+
   request<T>(
-    sender: GatewayRequestSender,
+    sender: { send: (data: string) => void },
     method: string,
     params?: unknown,
     options?: GatewayProtocolRequestOptions,
+    deferUntilHello: boolean | "cursor" = false,
   ): Promise<T> {
     let id: string;
     try {
-      id = this.allocateRequestId();
+      this.#requestSequence += 1;
+      id = `${this.#requestSequence}:${this.opts.createRequestId()}`;
     } catch (error) {
-      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      return Promise.reject(toStringifiedError(error));
     }
-    const requestedTimeoutMs =
-      options?.timeoutMs === null ? undefined : (options?.timeoutMs ?? this.opts.requestTimeoutMs);
+    const { signal, timeoutMs: requestedTimeoutMs = this.opts.requestTimeoutMs } = options ?? {};
     const timeoutMs =
       typeof requestedTimeoutMs === "number" && Number.isFinite(requestedTimeoutMs)
         ? resolveSafeTimeoutDelayMs(requestedTimeoutMs, { minMs: 0 })
         : undefined;
     return new Promise<T>((resolve, reject) => {
       let timeout: ReturnType<typeof setTimeout> | undefined;
+      let startupRetry: ReturnType<typeof setTimeout> | undefined;
+      let startupRetryDelayMs = 0;
       let requestSent = false;
+      let inFlight = false;
       const pending: GatewayPendingRequest = {
         resolve: (value) => resolve(value as T),
         reject,
         expectFinal: options?.expectFinal === true,
-        acceptedNotified: false,
         onAccepted: options?.onAccepted,
         unbounded: timeoutMs === undefined,
         method,
-        startedAtMs: this.opts.nowMs(),
+        startedAtMs: this.nowMs(),
+        prepareRetry: () => {
+          inFlight = false;
+          requestSent = false;
+          if (signal?.aborted) {
+            onAbort();
+            return false;
+          }
+          return true;
+        },
       };
+      const isPending = () => this.#pending.get(id) === pending;
       const cleanup = () => {
-        if (timeout !== undefined) {
-          clearTimeout(timeout);
+        clearTimeout(startupRetry);
+        clearTimeout(timeout);
+        signal?.removeEventListener("abort", onAbort);
+        if (this.#bootstrapPause?.probe?.pending === pending) {
+          this.#bootstrapPause.probe = undefined;
+          this.drainBootstrapRequests();
         }
-        options?.signal?.removeEventListener("abort", onAbort);
       };
       const retire = (errorCode: string): boolean => {
-        if (this.pending.get(id) !== pending) {
+        if (!isPending()) {
           return false;
         }
-        this.pending.delete(id);
+        this.#pending.delete(id);
         cleanup();
-        this.finishTiming(id, pending, false, errorCode);
+        this.#finishTiming(id, pending, false, errorCode);
         return true;
       };
+      const rejectAbort = () =>
+        reject(
+          this.opts.createRequestAbortError?.(method) ??
+            new Error(`gateway request aborted for ${method}`),
+        );
       const onAbort = () => {
+        if (options?.retainSentResultOnAbort && inFlight) {
+          return;
+        }
         if (!retire("CLIENT_ABORTED")) {
           return;
         }
-        reject(
-          this.opts.createRequestAbortError?.(method) ??
-            new Error(`gateway request aborted for ${method}`),
-        );
+        rejectAbort();
       };
-      if (options?.signal?.aborted) {
-        reject(
-          this.opts.createRequestAbortError?.(method) ??
-            new Error(`gateway request aborted for ${method}`),
-        );
+      if (signal?.aborted) {
+        rejectAbort();
         return;
       }
       pending.cleanup = cleanup;
-      if (timeoutMs !== undefined) {
+      let deadline: number | undefined;
+      const armTimeout = (start: number) => {
+        if (timeoutMs === undefined) {
+          return;
+        }
+        deadline = start + timeoutMs;
         timeout = setTimeout(() => {
           if (!retire("CLIENT_TIMEOUT")) {
             return;
@@ -138,26 +249,101 @@ export class GatewayPendingRequests {
           );
         }, timeoutMs);
         timeout.unref?.();
+      };
+      if (deferUntilHello === "cursor") {
+        this.settleCursor = (error) => {
+          this.settleCursor = undefined;
+          if (error) {
+            if (retire(error.code)) {
+              reject(error);
+            }
+          } else if (isPending()) {
+            armTimeout(this.nowMs());
+          }
+        };
+      } else {
+        armTimeout(pending.startedAtMs);
       }
-      options?.signal?.addEventListener("abort", onAbort, { once: true });
-      this.pending.set(id, pending);
-      try {
-        sender.send(JSON.stringify({ type: "req", id, method, params }));
-        if (this.pending.get(id) !== pending) {
-          return;
-        }
-        requestSent = true;
-        this.invoke("sent", () => options?.onSent?.());
-      } catch (error) {
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.#pending.set(id, pending);
+      const failSend = (error: unknown) => {
         if (retire("CLIENT_SEND_ERROR")) {
-          reject(error instanceof Error ? error : new Error(String(error)));
+          reject(toStringifiedError(error));
         }
+      };
+      try {
+        const frame = JSON.stringify({ type: "req", id, method, params });
+        const send = (startInitialHistoryWindow = false) => {
+          if (
+            !isPending() ||
+            signal?.aborted ||
+            (deadline !== undefined && this.nowMs() >= deadline)
+          ) {
+            return;
+          }
+          const pause = pending.resend ? this.#bootstrapPause : undefined;
+          if (pause && !pause.announced && !pause.timer && !pause.probe) {
+            pause.probe = { pending, revision: pause.revision };
+          }
+          pending.waitingForResume = Boolean(
+            pause && (pause.announced || pause.probe?.pending !== pending),
+          );
+          if (pending.waitingForResume) {
+            return;
+          }
+          try {
+            const limit = this.maxPayloadBytes;
+            const bytes = new TextEncoder().encode(frame).byteLength;
+            if (limit !== undefined && bytes > limit) {
+              throw new GatewayPayloadLimitError(bytes, limit);
+            }
+            inFlight = true;
+            sender.send(frame);
+            if (!isPending()) {
+              return;
+            }
+            requestSent = inFlight;
+            if (startInitialHistoryWindow && requestSent && timeoutMs !== undefined) {
+              clearTimeout(timeout);
+              armTimeout(this.nowMs());
+            }
+            this.#invoke("sent", () => options?.onSent?.(id));
+          } catch (error) {
+            failSend(error);
+          }
+        };
+        pending.retryStartup = (retryAfterMs) => {
+          pending.resend = send;
+          clearTimeout(startupRetry);
+          startupRetryDelayMs = Math.max(
+            resolveFiniteTimeoutDelayMs(retryAfterMs, GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS),
+            Math.min(8_000, startupRetryDelayMs * 2),
+          );
+          startupRetry = setTimeout(send, startupRetryDelayMs);
+          startupRetry.unref?.();
+        };
+        if (
+          method === "agent.identity.get" ||
+          method === "sessions.subscribe" ||
+          method === "sessions.groups.list" ||
+          method === "question.list" ||
+          method === "sessions.list"
+        ) {
+          pending.resend = send;
+        }
+        if (deferUntilHello === true) {
+          pending.afterHello = options?.initialHistoryResponseWindow ? () => send(true) : send;
+        } else {
+          send();
+        }
+      } catch (error) {
+        failSend(error);
       }
     });
   }
 
   handleResponse(frame: ResponseFrame): void {
-    const pending = this.pending.get(frame.id);
+    const pending = this.#pending.get(frame.id);
     if (!pending) {
       return;
     }
@@ -165,18 +351,70 @@ export class GatewayPendingRequests {
     if (frame.ok && pending.expectFinal && status === "accepted") {
       if (!pending.acceptedNotified) {
         pending.acceptedNotified = true;
-        this.invoke("accepted", () => pending.onAccepted?.(frame.payload));
+        this.#invoke("accepted", () => pending.onAccepted?.(frame.payload));
       }
       return;
     }
-    this.pending.delete(frame.id);
+    const startupDetails = frame.error?.details;
+    const startupRefusal =
+      !frame.ok &&
+      isRetryableGatewayStartupUnavailableError(frame.error) &&
+      startupDetails !== null &&
+      typeof startupDetails === "object" &&
+      "method" in startupDetails &&
+      startupDetails.method === pending.method;
+    if (startupRefusal && !pending.acceptedNotified) {
+      if (pending.prepareRetry()) {
+        pending.retryStartup?.(frame.error?.retryAfterMs);
+        if (
+          this.#bootstrapPause?.probe?.pending === pending &&
+          this.#bootstrapPause.probe.revision === this.#bootstrapPause.revision
+        ) {
+          this.resumeBootstrapRequests();
+        }
+      }
+      return;
+    }
+    if (
+      !frame.ok &&
+      pending.resend &&
+      !pending.acceptedNotified &&
+      frame.error?.code === "UNAVAILABLE" &&
+      frame.error.retryable === true &&
+      (isGatewaySuspendUnavailableError(frame.error) ||
+        isGatewayRestartUnavailableError(frame.error))
+    ) {
+      if (!pending.prepareRetry()) {
+        return;
+      }
+      if (this.#bootstrapPause?.probe?.pending === pending) {
+        this.#bootstrapPause.probe = undefined;
+      }
+      this.pauseBootstrapRequests(
+        isGatewayRestartUnavailableError(frame.error)
+          ? Math.ceil(
+              Math.max(GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS, frame.error.retryAfterMs ?? 0) *
+                (1 + Math.random() * 0.2),
+            )
+          : frame.error.retryAfterMs,
+      );
+      pending.waitingForResume = true;
+      return;
+    }
+    this.#pending.delete(frame.id);
+    if (
+      frame.ok &&
+      this.#bootstrapPause?.probe?.pending === pending &&
+      this.#bootstrapPause.probe.revision === this.#bootstrapPause.revision
+    ) {
+      this.resumeBootstrapRequests();
+    }
     pending.cleanup?.();
+    this.#finishTiming(frame.id, pending, frame.ok, frame.ok ? undefined : frame.error?.code);
     if (frame.ok) {
-      this.finishTiming(frame.id, pending, true);
       pending.resolve(frame.payload);
       return;
     }
-    this.finishTiming(frame.id, pending, false, frame.error?.code);
     const error =
       this.opts.createRequestError?.(frame.error ?? {}) ??
       new GatewayProtocolRequestError(frame.error ?? {});
@@ -185,32 +423,24 @@ export class GatewayPendingRequests {
   }
 
   flush(error: Error): void {
-    const retired = this.pending;
-    this.pending = new Map();
-    // Timing observers can reconnect synchronously, so detach the entire old
-    // generation and reset its sequence before running any caller-owned code.
-    this.requestSequence = 0;
+    this.settleCursor = undefined;
+    this.maxPayloadBytes = MAX_PREAUTH_PAYLOAD_BYTES;
+    clearTimeout(this.#bootstrapPause?.timer);
+    this.#bootstrapPause = undefined;
+    const retired = this.#pending;
+    this.#pending = new Map();
+    this.#requestSequence = 0;
     for (const [id, pending] of retired) {
       pending.cleanup?.();
-      this.finishTiming(id, pending, false, "CLIENT_CLOSED");
+      this.#finishTiming(id, pending, false, "CLIENT_CLOSED");
       pending.reject(error);
     }
   }
 
-  private allocateRequestId(): string {
-    this.requestSequence += 1;
-    return `${this.requestSequence}:${this.opts.createRequestId()}`;
-  }
-
-  private finishTiming(
-    id: string,
-    pending: GatewayPendingRequest,
-    ok: boolean,
-    errorCode?: string,
-  ): void {
-    const endedAtMs = this.opts.nowMs();
-    try {
-      this.opts.onTiming?.({
+  #finishTiming(id: string, pending: GatewayPendingRequest, ok: boolean, errorCode?: string): void {
+    const endedAtMs = this.nowMs();
+    this.#invoke("request timing", () =>
+      this.opts.onRequestTiming?.({
         id,
         method: pending.method,
         ok,
@@ -218,13 +448,11 @@ export class GatewayPendingRequests {
         startedAtMs: pending.startedAtMs,
         endedAtMs,
         errorCode,
-      });
-    } catch (error) {
-      this.opts.onCallbackError?.("request timing", error);
-    }
+      }),
+    );
   }
 
-  private invoke(label: string, callback: () => void): void {
+  #invoke(label: string, callback: () => void): void {
     try {
       callback();
     } catch (error) {

@@ -4,45 +4,63 @@ enum OpenClawEnv {
     static func path(_ key: String) -> String? {
         // Normalize env overrides once so UI + file IO stay consistent.
         guard let raw = getenv(key) else { return nil }
-        let value = String(cString: raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty
-        else {
-            return nil
-        }
-        return value
+        return String(cString: raw).nonEmpty
     }
 }
 
-enum OpenClawPaths {
-    private static let configPathEnv = ["OPENCLAW_CONFIG_PATH"]
-    private static let stateDirEnv = ["OPENCLAW_STATE_DIR"]
+struct OpenClawPaths {
+    let stateDirectory: URL
+    let config: URL
 
-    static var stateDirURL: URL {
-        for key in self.stateDirEnv {
-            if let override = OpenClawEnv.path(key) {
-                return URL(fileURLWithPath: override, isDirectory: true)
-            }
-        }
-        return AppProfile.current.stateDirectoryURL()
+    init(profile: AppProfile, environment: [String: String]) {
+        // A profile switch must not carry the previous profile's paths into the child.
+        let selected = profile == AppProfile(environment: environment) ? environment : [:]
+        self.init(
+            profile: profile,
+            statePath: selected["OPENCLAW_STATE_DIR"]?.nonEmpty,
+            configPath: selected["OPENCLAW_CONFIG_PATH"]?.nonEmpty)
     }
 
-    private static func resolveConfigCandidate(in dir: URL) -> URL? {
-        let candidates = [
-            dir.appendingPathComponent("openclaw.json"),
-        ]
-        return candidates.first(where: { FileManager().fileExists(atPath: $0.path) })
+    private init(profile: AppProfile, statePath: String?, configPath: String?) {
+        self.stateDirectory = statePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? profile.stateDirectoryURL()
+        self.config = configPath.map { URL(fileURLWithPath: $0) }
+            ?? self.stateDirectory.appendingPathComponent("openclaw.json")
+    }
+
+    static var current: Self {
+        Self(
+            profile: .current,
+            statePath: OpenClawEnv.path("OPENCLAW_STATE_DIR"),
+            configPath: OpenClawEnv.path("OPENCLAW_CONFIG_PATH"))
+    }
+
+    static var stateDirURL: URL {
+        self.current.stateDirectory
     }
 
     static var configURL: URL {
-        for key in self.configPathEnv {
-            if let override = OpenClawEnv.path(key) {
-                return URL(fileURLWithPath: override)
-            }
+        self.current.config
+    }
+
+    func usesServicePaths(for profile: AppProfile) -> Bool {
+        self.matches(Self(profile: profile, statePath: nil, configPath: nil))
+    }
+
+    func childStateDirectory(for profile: AppProfile) -> URL {
+        let standard = profile.stateDirectoryURL()
+        return self.stateDirectory.resolvingSymlinksInPath().standardizedFileURL.path ==
+            standard.resolvingSymlinksInPath().standardizedFileURL.path ? standard : self.stateDirectory
+    }
+
+    private func matches(_ other: Self) -> Bool {
+        func resolvedPath(_ url: URL) -> String {
+            url.resolvingSymlinksInPath().standardizedFileURL.path
         }
-        let stateDir = self.stateDirURL
-        if let existing = self.resolveConfigCandidate(in: stateDir) {
-            return existing
-        }
-        return stateDir.appendingPathComponent("openclaw.json")
+        // Relative includes follow the selected file's parent, even when the file is a symlink.
+        return resolvedPath(self.stateDirectory) == resolvedPath(other.stateDirectory) &&
+            resolvedPath(self.config.deletingLastPathComponent()) ==
+            resolvedPath(other.config.deletingLastPathComponent()) &&
+            resolvedPath(self.config) == resolvedPath(other.config)
     }
 }

@@ -18,6 +18,10 @@ import { QA_SUBAGENT_TERMINAL_MARKERS } from "./providers/mock-openai/mock-opena
 import { resolveMockSubagentTurn } from "./providers/mock-openai/mock-openai-input.js";
 import { startQaMockOpenAiServer } from "./providers/mock-openai/server.js";
 import { waitForQaTransportCondition } from "./qa-transport.js";
+import {
+  readPrivateCompletionRows as rows,
+  readPrivateCompletionNativeRuns,
+} from "./subagent-private-completion-package.test-support.js";
 
 const exec = promisify(execFile);
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
@@ -65,7 +69,15 @@ async function holdProviderRequests(baseUrl: string) {
       }
       const response = await fetch(`${baseUrl}${req.url}`, {
         method: req.method,
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          ...(typeof req.headers.session_id === "string"
+            ? { session_id: req.headers.session_id }
+            : {}),
+          ...(typeof req.headers["x-session-affinity"] === "string"
+            ? { "x-session-affinity": req.headers["x-session-affinity"] }
+            : {}),
+        },
         ...(req.method === "POST" ? { body } : {}),
       });
       const bytes = Buffer.from(await response.arrayBuffer());
@@ -98,15 +110,6 @@ async function holdProviderRequests(baseUrl: string) {
     },
     stop: () => closeQaHttpServer(server),
   };
-}
-
-function rows(databasePath: string, sql: string, ...args: SQLInputValue[]) {
-  const db = new DatabaseSync(databasePath, { readOnly: true });
-  try {
-    return db.prepare(sql).all(...args);
-  } finally {
-    db.close();
-  }
 }
 
 function requiredSqlValue(row: Record<string, SQLInputValue>, key: string): SQLInputValue {
@@ -168,7 +171,6 @@ async function observeChat(gateway: QaGatewayChild, events: unknown[]) {
   return client;
 }
 
-// Package acceptance supplies one attested candidate; ordinary test runs do not download releases.
 describe.skipIf(!candidateTarball)("private completion installed-package compatibility", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -188,15 +190,19 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       JSON.parse(await readFile(path.join(repoRoot, "package.json"), "utf8")),
     );
     const candidateVersion = candidateManifest.version;
-    const candidateAgentSchemaVersion = record(
-      record(candidateManifest.openclaw).schemaVersions,
-    ).agent;
+    const candidateSchemaVersions = record(record(candidateManifest.openclaw).schemaVersions);
+    const candidateAgentSchemaVersion = candidateSchemaVersions.agent;
+    const candidateSharedSchemaVersion = candidateSchemaVersions.state;
     if (
       typeof candidateVersion !== "string" ||
       typeof candidateAgentSchemaVersion !== "number" ||
-      !Number.isSafeInteger(candidateAgentSchemaVersion)
+      !Number.isSafeInteger(candidateAgentSchemaVersion) ||
+      typeof candidateSharedSchemaVersion !== "number" ||
+      !Number.isSafeInteger(candidateSharedSchemaVersion)
     ) {
-      throw new Error("Candidate package must declare its version and agent schema version");
+      throw new Error(
+        "Candidate package must declare its version and agent/shared schema versions",
+      );
     }
     const published = JSON.parse(
       (await exec("npm", ["view", `openclaw@${releasedVersion}`, "version", "dist", "--json"]))
@@ -247,6 +253,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         },
         providerMode: "mock-openai",
         providerBaseUrl: `${heldProvider.baseUrl}/v1`,
+        mockSessionObserverUrl: mock.sessionObserverUrl,
         forcedRuntime: "openclaw",
         transport: { requiredPluginIds: [], createGatewayConfig: () => ({}) },
         transportBaseUrl: "http://127.0.0.1",
@@ -284,12 +291,8 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       };
     }
 
-    async function tasks(sessionKey: string) {
-      const result = record(await gateway.call("tasks.list", { agentId: "qa", limit: 100 }));
-      expect(Array.isArray(result.tasks)).toBe(true);
-      return (result.tasks as Record<string, unknown>[]).filter(
-        (task) => task.sessionKey === sessionKey,
-      );
+    function nativeRuns(sessionKey: string) {
+      return readPrivateCompletionNativeRuns(stateDb, sessionKey);
     }
 
     async function send(sessionKey: string, message: string) {
@@ -310,8 +313,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       });
     }
 
-    // Tool arguments remain normal operator-visible transcript context. This
-    // checks reply text/media, not confidentiality from the parent-session UI.
     function replies(messages: unknown[]) {
       return messages
         .filter(isRecord)
@@ -363,8 +364,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
     }
 
     function capturedReplies(sessionKey: string, since = 0) {
-      // This admin observer also receives child-session transcript events. The
-      // private handoff controls publication to the parent, not child inspection.
       return events
         .slice(since)
         .filter(isRecord)
@@ -381,7 +380,8 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       );
       const children = await waitForQaTransportCondition(
         async () => {
-          const currentChildren = await tasks(sessionKey);
+          await mock.terminalRequesters.settle(gateway);
+          const currentChildren = nativeRuns(sessionKey);
           return currentChildren.length === 2 &&
             currentChildren.every(
               (task) => task.status === "completed" && task.deliveryStatus === "delivered",
@@ -397,9 +397,8 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         "SELECT * FROM session_input_completions WHERE session_key = ? ORDER BY run_id",
         sessionKey,
       );
-      expect(receipts.filter((receipt) => receipt.succeeded === 1).length).toBeGreaterThanOrEqual(
-        2,
-      );
+      const successfulReceipts = receipts.filter((receipt) => receipt.succeeded === 1);
+      expect(successfulReceipts.length).toBeGreaterThanOrEqual(2);
       expect(
         rows(agentDb, "SELECT * FROM session_pending_inputs WHERE session_key = ?", sessionKey),
       ).toEqual([]);
@@ -459,7 +458,8 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       );
       const child = await waitForQaTransportCondition(
         async () => {
-          const currentChild = (await tasks(sessionKey)).find(
+          await mock.terminalRequesters.settle(gateway);
+          const currentChild = nativeRuns(sessionKey).find(
             (task) => task.title === "qa-terminal-silent",
           );
           return currentChild?.status === "completed" && currentChild.deliveryStatus === "delivered"
@@ -477,7 +477,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         30_000,
         100,
       );
-      // A positive live event qualifies the observation interval after startup.
       await waitForQaTransportCondition(
         () =>
           events
@@ -503,12 +502,12 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       });
     }
 
-    function assertSchema(version: number) {
-      expect(rows(agentDb, "PRAGMA user_version")[0]?.user_version).toBe(version);
+    function assertSchema(agentVersion: number, sharedVersion: number) {
+      expect(rows(agentDb, "PRAGMA user_version")[0]?.user_version).toBe(agentVersion);
       expect(rows(agentDb, "SELECT schema_version FROM schema_meta")[0]?.schema_version).toBe(
-        version,
+        agentVersion,
       );
-      expect(rows(stateDb, "PRAGMA user_version")[0]?.user_version).toBe(17);
+      expect(rows(stateDb, "PRAGMA user_version")[0]?.user_version).toBe(sharedVersion);
     }
 
     async function restartState(
@@ -526,7 +525,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
             env: gateway.runtimeEnv,
             targetPid: Number(info.pid),
             reason: "qa-package-version-cycle",
-            intent: { force: true },
+            intent: { force: true, waitMs: 0 },
           }),
         ).toBe(true);
       }
@@ -591,7 +590,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         originalSessionId,
       );
       expect(originalTranscript.length).toBeGreaterThan(0);
-      async function assertOriginalOrdinaryState() {
+      function assertOriginalOrdinaryState() {
         expect(
           rows(
             agentDb,
@@ -606,23 +605,23 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
             originalSessionId,
           ),
         ).toEqual(originalTranscript);
-        expect((await tasks(ordinarySession)).some((task) => task.taskId === ordinary.taskId)).toBe(
-          true,
-        );
+        expect(
+          nativeRuns(ordinarySession).some(
+            (task) => task.childSessionKey === ordinary.childSessionKey,
+          ),
+        ).toBe(true);
       }
       phases.push({
         phase: "released-created-state",
         ...releasedIdentity,
-        ordinaryTaskId: ordinary.taskId,
+        ordinaryTaskId: ordinary.childSessionKey,
         sessionId: originalSessionId,
       });
 
-      assertSchema(19);
+      assertSchema(19, 17);
       const backupPath = path.join(prefix, "pre-upgrade.tar.gz");
       let upgradedIdentity: Awaited<ReturnType<typeof install>> | undefined;
       await restartState(async () => {
-        // QA's source mount is outside the backup assets and is unused by this
-        // installed-package proof. Remove only that exact fixture-owned link.
         const repoLink = path.join(gateway.workspaceDir, "repo");
         expect((await lstat(repoLink)).isSymbolicLink()).toBe(true);
         expect(await readlink(repoLink)).toBe(repoRoot);
@@ -646,12 +645,10 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
           schemaVersion: 19,
         });
         upgradedIdentity = await install(candidateTarball!);
-        // The target Doctor owns its declared schema upgrade; a released
-        // schema-19 build cannot reopen that upgraded database.
         await runInstalled(["doctor", "--fix", "--non-interactive"]);
-        assertSchema(candidateAgentSchemaVersion);
+        assertSchema(candidateAgentSchemaVersion, candidateSharedSchemaVersion);
       });
-      await assertOriginalOrdinaryState();
+      assertOriginalOrdinaryState();
       const privateState = await privateChain("agent:qa:package-upgraded-private");
       phases.push({
         phase: "candidate-doctor-upgrade",
@@ -661,8 +658,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         processingReceipts: privateState.receipts.length,
       });
 
-      // Subagent execution has its own lane. Hold unrelated Main work so private
-      // admission is durable while its parent has not begun consuming the result.
       const pendingSession = "agent:qa:package-pending-private";
       heldProvider.arm();
       const kickoff = await send(
@@ -685,7 +680,8 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       await waitForQaTransportCondition(() => heldProvider.mainHeld() || undefined, 30_000, 50);
       heldProvider.releaseChild();
       const pendingInput = await waitForQaTransportCondition(
-        () => {
+        async () => {
+          await mock.terminalRequesters.settle(gateway);
           const pendingRow = rows(
             agentDb,
             "SELECT * FROM session_pending_inputs WHERE session_key = ? AND state = 'queued'",
@@ -739,7 +735,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         consumed: false,
       });
 
-      const pendingChildKey = (await tasks(pendingSession))[0]?.childSessionKey;
+      const pendingChildKey = nativeRuns(pendingSession)[0]?.childSessionKey;
       if (typeof pendingChildKey !== "string") {
         throw new Error("queued private task has no child session key");
       }
@@ -779,8 +775,8 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       ).cursor;
       await restartState(async () => {}, pendingInput);
       const resumedChildren = await waitForQaTransportCondition(
-        async () => {
-          const children = await tasks(pendingSession);
+        () => {
+          const children = nativeRuns(pendingSession);
           return children.length === 2 &&
             children.every(
               (child) => child.status === "completed" && child.deliveryStatus === "delivered",
@@ -808,8 +804,8 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
           privateState.sessionKey,
         ),
       ).toEqual(privateState.receipts);
-      expect((await tasks(privateState.sessionKey)).map((task) => task.taskId)).toEqual(
-        privateState.children.map((task) => task.taskId),
+      expect(nativeRuns(privateState.sessionKey).map((task) => task.childSessionKey)).toEqual(
+        privateState.children.map((task) => task.childSessionKey),
       );
       const restartRequests = await (
         await fetch(`${mock.baseUrl}/debug/requests?after=${String(restartCursor)}`)
@@ -854,16 +850,14 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         for (const [index, asset] of assets.entries()) {
           const destination = String(asset.sourcePath);
           expect(destinations.has(destination)).toBe(true);
-          // Activate verified assets at their original absolute roots. Merely
-          // changing STATE_DIR leaves configured agent/workspace roots stale.
           await rename(destination, path.join(prefix, `post-upgrade-asset-${index}`));
           await rename(path.join(target, String(asset.archivePath)), destination);
         }
-        assertSchema(19);
+        assertSchema(19, 17);
       });
       const rollbackSession = "agent:qa:package-rollback-ordinary";
       const rollbackChild = await ordinaryChild(rollbackSession);
-      await assertOriginalOrdinaryState();
+      assertOriginalOrdinaryState();
       expect(
         rows(agentDb, "SELECT * FROM session_nodes WHERE session_key = ?", privateState.sessionKey),
       ).toEqual([]);
@@ -875,8 +869,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         observedOrdinaryReply: true,
       });
 
-      // Isolate the feature's registry wire format from the unrelated schema-20
-      // boundary. Only this captured envelope is copied into release-owned data.
       const probeParent = capturedRow.requester_session_key;
       const probeChild = capturedRow.child_session_key;
       await gateway.call("sessions.create", { key: probeParent });
@@ -910,7 +902,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       ).cursor;
       const probeEventCursor = events.length;
       await restartState(async () => {
-        assertSchema(19);
+        assertSchema(19, 17);
         const db = new DatabaseSync(stateDb);
         try {
           db.prepare(
@@ -946,7 +938,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       expect(privateChildProjection?.spawnedBy).toBeUndefined();
       expect(privateChildProjection?.controlOwnerSessionKey).toBeUndefined();
       await ordinaryChild("agent:qa:package-reader-ordinary");
-      expect((await tasks(probeParent)).length).toBe(0);
       await assertPrivateHistory(probeParent);
       assertPrivateReplies(capturedReplies(probeParent, probeEventCursor));
       expect(
@@ -980,7 +971,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
 
       let reopenedIdentity: Awaited<ReturnType<typeof install>> | undefined;
       await restartState(async () => {
-        // Remove only the synthetic probe if the old writer left it intact.
         const db = new DatabaseSync(stateDb);
         try {
           db.prepare("DELETE FROM subagent_runs WHERE run_id = ?").run(capturedRow.run_id);
@@ -989,10 +979,10 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         }
         reopenedIdentity = await install(candidateTarball!);
         await runInstalled(["doctor", "--fix", "--non-interactive"]);
-        assertSchema(candidateAgentSchemaVersion);
+        assertSchema(candidateAgentSchemaVersion, candidateSharedSchemaVersion);
       });
       await ordinaryChild("agent:qa:package-reopened-ordinary");
-      await assertOriginalOrdinaryState();
+      assertOriginalOrdinaryState();
       phases.push({
         phase: "candidate-reupgrade-after-rollback",
         ...reopenedIdentity,

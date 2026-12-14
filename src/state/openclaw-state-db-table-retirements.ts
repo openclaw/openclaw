@@ -9,6 +9,10 @@ import {
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import {
+  RETIRED_COMMITMENTS_SCHEMA_SQL,
+  SHIPPED_RETIRED_COMMITMENTS_SCHEMA_SQL,
+} from "./openclaw-state-schema-retired.js";
 
 const stateDbLog = createSubsystemLogger("state/db");
 export const logRetiredStateTableMigration = (message: string) => stateDbLog.info(message);
@@ -23,65 +27,6 @@ export const RETIRED_DEAD_STATE_TABLES_V10 = [
   "media_blobs",
   "model_capability_cache",
 ] as const;
-const RETIRED_COMMITMENTS_COLUMNS_SQL = `
-  id TEXT NOT NULL PRIMARY KEY,
-  agent_id TEXT NOT NULL,
-  session_key TEXT NOT NULL,
-  channel TEXT NOT NULL,
-  account_id TEXT,
-  recipient_id TEXT,
-  thread_id TEXT,
-  sender_id TEXT,
-  kind TEXT NOT NULL,
-  sensitivity TEXT NOT NULL,
-  source TEXT NOT NULL,
-  status TEXT NOT NULL,
-  reason TEXT NOT NULL,
-  suggested_text TEXT NOT NULL,
-  dedupe_key TEXT NOT NULL,
-  confidence REAL NOT NULL,
-  due_earliest_ms INTEGER NOT NULL,
-  due_latest_ms INTEGER NOT NULL,
-  due_timezone TEXT NOT NULL,
-  source_message_id TEXT,
-  source_run_id TEXT,
-  created_at_ms INTEGER NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  attempts INTEGER NOT NULL,
-  last_attempt_at_ms INTEGER,
-  sent_at_ms INTEGER,
-  dismissed_at_ms INTEGER,
-  snoozed_until_ms INTEGER,
-  expired_at_ms INTEGER,
-  record_json TEXT NOT NULL
-`;
-
-const RETIRED_COMMITMENTS_BASE_INDEXES_SQL = `CREATE INDEX idx_commitments_scope_due
-  ON commitments(agent_id, session_key, status, due_earliest_ms, due_latest_ms);
-CREATE INDEX idx_commitments_status_due
-  ON commitments(status, due_earliest_ms, due_latest_ms);
-CREATE INDEX idx_commitments_scope_dedupe
-  ON commitments(agent_id, session_key, channel, dedupe_key, status);`;
-
-// Canonical v7-era shape: STRICT typing plus the two indexes added after the
-// table shipped. Index fingerprints below are derived from this exact text.
-const RETIRED_COMMITMENTS_SCHEMA_SQL = `
-CREATE TABLE commitments (${RETIRED_COMMITMENTS_COLUMNS_SQL.slice(1, -1)}
-) STRICT;
-${RETIRED_COMMITMENTS_BASE_INDEXES_SQL}
-CREATE INDEX idx_commitments_agent_due
-  ON commitments(agent_id, status, due_earliest_ms, due_latest_ms, session_key);
-CREATE INDEX idx_commitments_agent_sent
-  ON commitments(agent_id, status, sent_at_ms, session_key);
-`;
-
-// The non-STRICT shape older releases actually wrote, without the later indexes.
-const SHIPPED_RETIRED_COMMITMENTS_SCHEMA_SQL = `
-CREATE TABLE commitments (${RETIRED_COMMITMENTS_COLUMNS_SQL.slice(1, -1)}
-);
-${RETIRED_COMMITMENTS_BASE_INDEXES_SQL}
-`;
-
 const RETIRED_COMMITMENTS_ADDITIVE_COLUMNS = [
   "commitments.account_id",
   "commitments.recipient_id",
@@ -107,17 +52,12 @@ const RETIRED_COMMITMENTS_ADDITIVE_COLUMNS = [
 ] as const;
 
 function deriveRetiredCommitmentsContract() {
-  // Derivation opens guarded SQLite. Diagnostics must be importable before that
-  // capability is available; the canonical schema cache owns reuse after admission.
   const indexFingerprints = new Map(
     getCanonicalSqliteNamedIndexContracts(RETIRED_COMMITMENTS_SCHEMA_SQL).map(
       ({ fingerprint, name }) => [name, JSON.stringify(fingerprint)],
     ),
   );
   const compatibility: SqliteSchemaCompatibility = {
-    // These defaults shipped as independent same-version additive repairs, so
-    // supported databases may mix canonical and defaulted definitions. The
-    // surrounding exact-object check still rejects every other schema change.
     allowedColumnDefinitions: {
       "commitments.attempts": ["attempts INTEGER NOT NULL DEFAULT 0"],
       "commitments.confidence": ["confidence REAL NOT NULL DEFAULT 0"],
@@ -199,8 +139,7 @@ function assertNoRetiredCommitmentsForeignKeys(db: DatabaseSync): void {
   for (const table of tables) {
     const foreignKeys = db
       .prepare(`PRAGMA foreign_key_list(${quoteSqliteIdentifier(table.name)})`)
-      // SAFETY: PRAGMA foreign_key_list rows are widened to unknown before use.
-      .all() as Array<{ table?: unknown }>;
+      .all();
     if (
       foreignKeys.some(
         (foreignKey) =>
@@ -249,8 +188,6 @@ function assertNoRetiredCommitmentsSchemaDependencies(db: DatabaseSync): void {
     changedObject = [...before].find(([object, sql]) => after.get(object) !== sql)?.[0];
   } catch (error) {
     db.exec(`ROLLBACK TO ${savepoint}; RELEASE ${savepoint};`);
-    // A broken retained object makes dependency resolution ambiguous. Refuse
-    // rather than discard rows that object may still own indirectly.
     throw new Error(
       "Could not prove retained SQLite views and triggers independent of commitments; refusing destructive migration.",
       { cause: error },
@@ -294,8 +231,6 @@ function migrateRetiredCommitmentsSchema(db: DatabaseSync, previousVersion: numb
   if (!tableExists(db, "commitments")) {
     return false;
   }
-  // The commitments runtime was removed before v7; retained rows are inert
-  // migration debt and have no remaining product owner or export contract.
   assertRecognizedRetiredCommitmentsSchema(db);
   assertNoRetiredCommitmentsForeignKeys(db);
   assertNoRetiredCommitmentsSchemaDependencies(db);
@@ -303,7 +238,6 @@ function migrateRetiredCommitmentsSchema(db: DatabaseSync, previousVersion: numb
   const savepoint = "openclaw_retire_commitments_v7";
   db.exec(`SAVEPOINT ${savepoint};`);
   try {
-    // DROP TABLE removes only the validated table's indexes and sqlite_stat rows.
     db.exec("DROP TABLE commitments;");
     assertVirtualTablesUsable(db, "after");
     db.exec(`RELEASE ${savepoint};`);
@@ -318,8 +252,6 @@ function migrateRetiredDeadStateTablesV10(db: DatabaseSync, previousVersion: num
   if (previousVersion >= 10) {
     return false;
   }
-  // These tables shipped without writers except for rebuildable model-catalog
-  // cache rows, so unlike commitments they need no shape or dependency proof.
   let dropped = false;
   for (const tableName of RETIRED_DEAD_STATE_TABLES_V10) {
     if (tableExists(db, tableName)) {
@@ -349,26 +281,48 @@ function migrateRetiredSkillCuratorTablesV11(db: DatabaseSync, previousVersion: 
         .prepare("SELECT COUNT(*) AS archived_count FROM skill_lifecycle WHERE state = 'archived'")
         .get()?.archived_count,
     );
-    // Archiving hid skills from every snapshot, so dropping the table changes what
-    // the operator sees; say so rather than silently widening the collection.
     if (archivedCount > 0) {
       stateDbLog.info(
-        `${archivedCount} previously archived workshop skills return to the active collection; the weekly collection review will judge them`,
+        `${archivedCount} previously archived workshop skills are live again; archive any you no longer want`,
       );
     }
   }
-  // Lifecycle rows are legacy v2026.7.1 sweep state; proposal origin runs were never read.
   for (const table of retiredTables) {
     db.exec(`DROP TABLE IF EXISTS ${table};`);
   }
   return true;
 }
 
-/**
- * Runs every retired-table migration in schema order and names what it changed.
- * Both the repair path and the ordinary open path go through here so the order
- * and the operator-visible labels cannot drift apart.
- */
+const RETIRED_SKILL_WORKSHOP_PROPOSAL_TABLES = [
+  "skill_workshop_proposal_events",
+  "skill_workshop_proposal_rollbacks",
+  "skill_workshop_collection_reviews",
+  "skill_workshop_proposals",
+] as const;
+
+export function dropRetiredSkillWorkshopProposalTables(db: DatabaseSync): boolean {
+  const present = RETIRED_SKILL_WORKSHOP_PROPOSAL_TABLES.filter((table) => tableExists(db, table));
+  if (present.length === 0) {
+    return false;
+  }
+  const dependents = db
+    .prepare(
+      `SELECT type, name FROM sqlite_schema
+        WHERE type IN ('index', 'trigger') AND sql IS NOT NULL
+          AND tbl_name IN (${present.map(() => "?").join(", ")})`,
+    )
+    .all(...present);
+  for (const { type, name } of dependents) {
+    if ((type === "index" || type === "trigger") && typeof name === "string") {
+      db.exec(`DROP ${type.toUpperCase()} IF EXISTS ${quoteSqliteIdentifier(name)};`);
+    }
+  }
+  for (const table of present) {
+    db.exec(`DROP TABLE ${table};`);
+  }
+  return true;
+}
+
 export function runRetiredStateTableMigrations(
   db: DatabaseSync,
   previousVersion: number,

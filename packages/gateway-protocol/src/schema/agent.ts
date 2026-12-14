@@ -1,16 +1,9 @@
-// Gateway Protocol schema module defines protocol validation shapes.
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { InputProvenanceSchema, NonEmptyString, SessionLabelString } from "./primitives.js";
+import { stringLiteralUnion } from "./string-literal-union.js";
 
-/**
- * Agent and channel-action gateway schemas.
- *
- * These payloads sit on the boundary between external channel adapters, gateway
- * RPC callers, and the agent runtime. Keep public request fields documented
- * because older CLI/channel clients may continue sending them across releases.
- */
 const AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION = "task_completion";
 const AGENT_INTERNAL_EVENT_SOURCES = [
   "subagent",
@@ -22,7 +15,6 @@ const AGENT_INTERNAL_EVENT_SOURCES = [
 const AGENT_INTERNAL_EVENT_STATUSES = ["ok", "timeout", "error", "unknown"] as const;
 const CONVERSATION_REF_PATTERN = "^conv_[a-f0-9]{32}$";
 
-/** Generated media/file attachment metadata carried by internal agent events. */
 const AgentGeneratedAttachmentSchema = closedObject({
   type: Type.Optional(Type.String({ enum: ["image", "audio", "video", "file"] })),
   path: Type.Optional(Type.String()),
@@ -37,7 +29,6 @@ const AgentGeneratedAttachmentSchema = closedObject({
   height: Type.Optional(Type.Number()),
 });
 
-/** Internal completion event surfaced when child automation reports back to a parent run. */
 const AgentInternalEventSchema = closedObject({
   type: Type.Literal(AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION),
   source: Type.String({ enum: [...AGENT_INTERNAL_EVENT_SOURCES] }),
@@ -48,7 +39,6 @@ const AgentInternalEventSchema = closedObject({
   status: Type.String({ enum: [...AGENT_INTERNAL_EVENT_STATUSES] }),
   statusLabel: Type.String(),
   result: Type.String(),
-  // The producer records placeholder substitution independently of its display text.
   noVisibleResult: Type.Optional(Type.Boolean()),
   modelRouteChange: Type.Optional(Type.String()),
   attachments: Type.Optional(Type.Array(AgentGeneratedAttachmentSchema)),
@@ -57,7 +47,6 @@ const AgentInternalEventSchema = closedObject({
   replyInstruction: Type.String(),
 });
 
-/** Stream event emitted by the agent runtime over the gateway protocol. */
 export const AgentEventSchema = closedObject({
   runId: NonEmptyString,
   seq: Type.Integer({ minimum: 0 }),
@@ -66,16 +55,15 @@ export const AgentEventSchema = closedObject({
   spawnedBy: Type.Optional(NonEmptyString),
   isHeartbeat: Type.Optional(Type.Boolean()),
   data: Type.Record(Type.String(), Type.Unknown()),
+  preamble: Type.Optional(
+    closedObject({
+      retainedText: Type.Optional(Type.String()),
+    }),
+  ),
 });
 
-const MessageActionReplyModeSchema = Type.Union([
-  Type.Literal("off"),
-  Type.Literal("first"),
-  Type.Literal("all"),
-  Type.Literal("batched"),
-]);
+const MessageActionReplyModeSchema = stringLiteralUnion(["off", "first", "all", "batched"]);
 
-/** Caller-supplied routing hints. Authorization must use trusted runtime context. */
 const MessageActionToolContextSchema = closedObject({
   currentChannelId: Type.Optional(Type.String()),
   currentMessagingTarget: Type.Optional(Type.String()),
@@ -98,11 +86,10 @@ const MessageActionReplyFactsSchema = Type.Union([
   closedObject({
     replyToId: NonEmptyString,
     source: Type.Literal("implicit"),
-    mode: Type.Union([Type.Literal("first"), Type.Literal("all")]),
+    mode: stringLiteralUnion(["first", "all"]),
   }),
 ]);
 
-/** Request to execute a channel message action through a configured adapter. */
 export const MessageActionParamsSchema = closedObject({
   channel: NonEmptyString,
   action: NonEmptyString,
@@ -111,58 +98,38 @@ export const MessageActionParamsSchema = closedObject({
   accountId: Type.Optional(Type.String()),
   requesterAccountId: Type.Optional(Type.String()),
   requesterSenderId: Type.Optional(Type.String()),
-  // Honored only when the RPC caller has the full operator scope set
-  // (shared-secret bearer or `operator.admin`). For narrowly-scoped
-  // callers (e.g. `operator.write`-only) the gateway forces this to
-  // `false` regardless of the value sent here.
   senderIsOwner: Type.Optional(Type.Boolean()),
   sessionKey: Type.Optional(Type.String()),
   sessionId: Type.Optional(Type.String()),
   inboundTurnKind: Type.Optional(Type.String({ enum: ["user_request", "room_event"] })),
   agentId: Type.Optional(Type.String()),
   toolContext: Type.Optional(MessageActionToolContextSchema),
-  /**
-   * Explicit operation-local marker for an authenticated direct operator.
-   * Missing values remain delegated, and agent runtime identity wins server-side.
-   */
   conversationReadOrigin: Type.Optional(Type.Literal("direct-operator")),
   idempotencyKey: NonEmptyString,
 });
 
-/** Outbound send request shared by channel adapters. */
 export const SendParamsSchema = closedObject({
   to: NonEmptyString,
   message: Type.Optional(Type.String()),
   mediaUrl: Type.Optional(Type.String()),
   mediaUrls: Type.Optional(Type.Array(Type.String())),
-  /** Base64 attachment payload for gateway-local media materialization. */
   buffer: Type.Optional(Type.String()),
-  /** Optional filename for a base64 attachment payload. */
   filename: Type.Optional(Type.String()),
-  /** Optional MIME type for a base64 attachment payload. */
   contentType: Type.Optional(Type.String()),
   asVoice: Type.Optional(Type.Boolean()),
   gifPlayback: Type.Optional(Type.Boolean()),
   channel: Type.Optional(Type.String()),
   accountId: Type.Optional(Type.String()),
-  /** Optional agent id for per-agent media root resolution on gateway sends. */
   agentId: Type.Optional(Type.String()),
-  /** Reply target message id for native quoted/threaded sends where supported. */
   replyToId: Type.Optional(Type.String()),
-  /** Thread id (channel-specific meaning, e.g. Telegram forum topic id). */
   threadId: Type.Optional(Type.String()),
-  /** Force document-style media sends where supported. */
   forceDocument: Type.Optional(Type.Boolean()),
-  /** Send silently (no notification) where supported. */
   silent: Type.Optional(Type.Boolean()),
-  /** Channel-specific parse mode for formatted text. */
   parseMode: Type.Optional(Type.Literal("HTML")),
-  /** Optional session key for mirroring delivered output back into the transcript. */
   sessionKey: Type.Optional(Type.String()),
   idempotencyKey: NonEmptyString,
 });
 
-/** Gateway-owned request that lists persisted and channel-directory addresses. */
 export const ConversationListParamsSchema = closedObject({
   agentId: NonEmptyString,
   channel: Type.Optional(NonEmptyString),
@@ -174,7 +141,7 @@ export const ConversationListItemSchema = closedObject({
   conversationRef: Type.String({ pattern: CONVERSATION_REF_PATTERN }),
   channel: NonEmptyString,
   accountId: NonEmptyString,
-  kind: Type.Union([Type.Literal("direct"), Type.Literal("group"), Type.Literal("channel")]),
+  kind: stringLiteralUnion(["direct", "group", "channel"]),
   target: NonEmptyString,
   threadId: Type.Optional(NonEmptyString),
   label: Type.Optional(NonEmptyString),
@@ -186,7 +153,6 @@ export const ConversationListResultSchema = closedObject({
   conversations: Type.Array(ConversationListItemSchema),
 });
 
-/** Gateway-owned request that sends to one durable external conversation. */
 export const ConversationSendParamsSchema = closedObject({
   agentId: NonEmptyString,
   sourceSessionKey: Type.Optional(NonEmptyString),
@@ -196,19 +162,13 @@ export const ConversationSendParamsSchema = closedObject({
 });
 
 export const ConversationSendResultSchema = closedObject({
-  status: Type.Union([
-    Type.Literal("sent"),
-    Type.Literal("queued"),
-    Type.Literal("suppressed"),
-    Type.Literal("unknown"),
-  ]),
+  status: stringLiteralUnion(["sent", "queued", "suppressed", "unknown"]),
   conversationRef: Type.String({ pattern: CONVERSATION_REF_PATTERN }),
   channel: NonEmptyString,
   messageId: Type.Optional(NonEmptyString),
   queueId: Type.Optional(NonEmptyString),
 });
 
-/** Gateway-owned request that sends and consumes one correlated external reply inline. */
 export const ConversationTurnParamsSchema = closedObject({
   agentId: NonEmptyString,
   sourceSessionKey: Type.Optional(NonEmptyString),
@@ -260,37 +220,26 @@ export const ConversationTurnResultSchema = Type.Union([
     channel: NonEmptyString,
     messageId: Type.Optional(NonEmptyString),
     correlationPersisted: Type.Boolean(),
-    status: Type.Union([
-      Type.Literal("sent"),
-      Type.Literal("queued"),
-      Type.Literal("suppressed"),
-      Type.Literal("unknown"),
-    ]),
+    status: ConversationSendResultSchema.properties.status,
     error: NonEmptyString,
   }),
 ]);
 
-/** Poll creation request for adapters that support native polls. */
 export const PollParamsSchema = closedObject({
   to: NonEmptyString,
   question: NonEmptyString,
   options: Type.Array(NonEmptyString, { minItems: 2, maxItems: 12 }),
   maxSelections: Type.Optional(Type.Integer({ minimum: 1, maximum: 12 })),
-  /** Poll duration in seconds (channel-specific limits may apply). */
   durationSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 604_800 })),
   durationHours: Type.Optional(Type.Integer({ minimum: 1 })),
-  /** Send silently (no notification) where supported. */
   silent: Type.Optional(Type.Boolean()),
-  /** Poll anonymity where supported (e.g. Telegram polls default to anonymous). */
   isAnonymous: Type.Optional(Type.Boolean()),
-  /** Thread id (channel-specific meaning, e.g. Telegram forum topic id). */
   threadId: Type.Optional(Type.String()),
   channel: Type.Optional(Type.String()),
   accountId: Type.Optional(Type.String()),
   idempotencyKey: NonEmptyString,
 });
 
-/** Main agent-run request accepted by the gateway. */
 export const AgentParamsSchema = closedObject({
   message: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -300,8 +249,11 @@ export const AgentParamsSchema = closedObject({
   replyTo: Type.Optional(Type.String()),
   sessionId: Type.Optional(Type.String()),
   sessionKey: Type.Optional(Type.String()),
-  // Backend-owned continuations can bind work to an already-admitted transcript.
+  createSessionIfMissing: Type.Optional(Type.Boolean()),
   expectedExistingSessionId: Type.Optional(NonEmptyString),
+  expectedExistingSessionLifecycleRevision: Type.Optional(
+    Type.Union([NonEmptyString, Type.Null()]),
+  ),
   thinking: Type.Optional(Type.String()),
   deliver: Type.Optional(Type.Boolean()),
   attachments: Type.Optional(Type.Array(Type.Unknown())),
@@ -317,54 +269,33 @@ export const AgentParamsSchema = closedObject({
   bestEffortDeliver: Type.Optional(Type.Boolean()),
   lane: Type.Optional(Type.String()),
   cwd: Type.Optional(NonEmptyString),
-  // One-shot CLI gateway requests can ask the gateway to close process-wide
-  // bundle MCP resources after the run instead of keeping them warm.
   cleanupBundleMcpOnRunEnd: Type.Optional(Type.Boolean()),
   modelRun: Type.Optional(Type.Boolean()),
-  promptMode: Type.Optional(
-    Type.Union([Type.Literal("full"), Type.Literal("minimal"), Type.Literal("none")]),
-  ),
+  promptMode: Type.Optional(stringLiteralUnion(["full", "minimal", "none"])),
   extraSystemPrompt: Type.Optional(Type.String()),
-  bootstrapContextMode: Type.Optional(
-    Type.Union([Type.Literal("full"), Type.Literal("lightweight")]),
-  ),
-  bootstrapContextRunKind: Type.Optional(
-    Type.Union([Type.Literal("default"), Type.Literal("heartbeat"), Type.Literal("cron")]),
-  ),
+  bootstrapContextMode: Type.Optional(stringLiteralUnion(["full", "lightweight"])),
+  bootstrapContextRunKind: Type.Optional(stringLiteralUnion(["default", "heartbeat", "cron"])),
   acpTurnSource: Type.Optional(Type.Literal("manual_spawn")),
   internalRuntimeHandoffId: Type.Optional(NonEmptyString),
-  // Enabled backend recovery supplies only capture/retry mode. Disabled collection omits it;
-  // the private token, when present, remains in durable session state.
-  internalExecutionIdentityRetry: Type.Optional(Type.Boolean()),
-  /** Exact durable recovery attempt that owns any post-admission identity bind. */
-  internalExecutionIdentityRecoveryAttempt: Type.Optional(Type.Integer({ minimum: 1 })),
   execApprovalFollowupExpectedSessionId: Type.Optional(NonEmptyString),
   internalEvents: Type.Optional(Type.Array(AgentInternalEventSchema)),
   inputProvenance: Type.Optional(InputProvenanceSchema),
   suppressPromptPersistence: Type.Optional(Type.Boolean()),
-  sessionEffects: Type.Optional(Type.Union([Type.Literal("visible"), Type.Literal("internal")])),
-  sourceReplyDeliveryMode: Type.Optional(
-    Type.Union([Type.Literal("automatic"), Type.Literal("message_tool_only")]),
-  ),
+  sessionEffects: Type.Optional(stringLiteralUnion(["visible", "internal"])),
+  sourceReplyDeliveryMode: Type.Optional(stringLiteralUnion(["automatic", "message_tool_only"])),
   disableMessageTool: Type.Optional(Type.Boolean()),
   swarmCollector: Type.Optional(Type.Boolean()),
   swarmOutputSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-  // Host-owned recovery turns can force every Code Mode exec onto the
-  // restart-safe path even if the model omits or clears the tool argument.
-  forceRestartSafeTools: Type.Optional(Type.Boolean()),
-  forceCodeModeTools: Type.Optional(Type.Boolean()),
   voiceWakeTrigger: Type.Optional(Type.String()),
   idempotencyKey: NonEmptyString,
   label: Type.Optional(SessionLabelString),
 });
 
-/** Identity lookup request for the current or selected agent/session. */
 export const AgentIdentityParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(Type.String()),
 });
 
-/** Public display identity returned for an agent. */
 export const AgentIdentityResultSchema = closedObject({
   agentId: NonEmptyString,
   name: Type.Optional(NonEmptyString),
@@ -376,32 +307,21 @@ export const AgentIdentityResultSchema = closedObject({
   emoji: Type.Optional(NonEmptyString),
 });
 
-/** Waits for a submitted agent run to complete or time out. */
 export const AgentWaitParamsSchema = closedObject({
   runId: NonEmptyString,
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 
-/** Wake request from external schedulers or devices into an agent session. */
 export const WakeParamsSchema = Type.Object(
   {
-    mode: Type.Union([Type.Literal("now"), Type.Literal("next-heartbeat")]),
+    mode: stringLiteralUnion(["now", "next-heartbeat"]),
     text: NonEmptyString,
-    // Typed field; misspelled variants remain opaque metadata because wake
-    // senders already rely on additionalProperties.
     sessionKey: Type.Optional(NonEmptyString),
-    /**
-     * Optional agent id paired with `sessionKey`. Routes multi-agent setups
-     * to the agent that owns the targeted session — closes the related half
-     * of #46886 ("always routes to default agent").
-     */
     agentId: Type.Optional(NonEmptyString),
   },
-  { additionalProperties: true }, // external wake senders may attach opaque metadata
+  { additionalProperties: true },
 );
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type AgentEvent = Static<typeof AgentEventSchema>;
 export type AgentIdentityParams = Static<typeof AgentIdentityParamsSchema>;
 export type AgentIdentityResult = Static<typeof AgentIdentityResultSchema>;

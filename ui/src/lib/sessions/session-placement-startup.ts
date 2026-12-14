@@ -1,29 +1,41 @@
+import { GatewayPayloadLimitError } from "@openclaw/gateway-client/browser";
+import { sleepWithAbort } from "@openclaw/retry";
 import type {
   SessionPlacement,
   SessionsDispatchResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import {
-  GatewayPayloadLimitError,
-  GatewayRequestError,
-  type GatewayBrowserClient,
-} from "../../api/gateway.ts";
+import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
-import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
+import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isAwaitingGatewayFailure } from "../../lib/gateway-availability.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
+  CHAT_OUTBOX_RETRY_DEFAULT_MS,
+  retryableGatewayDelayMs,
+} from "../../pages/chat/chat-outbox-retry.ts";
+import {
+  formatTerminalChatSendAckError,
+  isActiveLeafChangedError,
   isTerminalFailureChatSendAck,
   normalizeChatSendAck,
 } from "../../pages/chat/chat-send-ack.ts";
-import { formatTerminalChatSendAckError } from "../../pages/chat/chat-send-support.ts";
 import type { HumanMention } from "../chat/chat-types.ts";
+import type { SessionCapability } from "./session-capability.ts";
+import { readSessionPlacementPolicy } from "./session-placement-policy.ts";
 import type {
   SessionPlacementStartMode,
   SessionPlacementTarget,
 } from "./session-placement-recovery.ts";
 
-registerNewSessionSetupEnglish();
+registerNewSessionRuntimeEnglish();
+
+type SessionPlacementRequests = {
+  client: Pick<GatewayBrowserClient, "request"> | null;
+  describe: SessionCapability["describe"];
+};
 
 type SessionPlacementStartOutcome =
   | { status: "started"; messageId: string }
@@ -34,7 +46,7 @@ type SessionPlacementStartOutcome =
   | { status: "session-missing"; error: string }
   | { status: "send-not-started"; error: string; messageId: string }
   | { status: "send-definitive-rejected"; error: string; messageId: string }
-  | { status: "send-rejected"; error: string; messageId: string };
+  | { status: "send-rejected"; error: string; messageId: string; retryAfterMs: number };
 
 type PlacementReadResult =
   | { status: "read"; placement?: SessionPlacement; sessionId?: string }
@@ -42,14 +54,17 @@ type PlacementReadResult =
   | { status: "rejected"; error: string }
   | { status: "awaiting-gateway" }
   | { status: "unavailable" };
-type PlacementResolution =
+type PlacementResolution = (
   | { status: "active"; placement: SessionPlacement }
+  | { status: "queued"; placement: SessionPlacement }
   | { status: "dispatch" }
+  | { status: "dispatch-rejected"; error: string }
   | { status: "cancelled" }
   | { status: "interrupted" }
   | { status: "cleanup-rejected"; error: string }
   | { status: "missing" }
-  | { status: "rejected"; placement?: SessionPlacement };
+  | { status: "rejected"; placement?: SessionPlacement }
+) & { sessionId?: string };
 const DISPATCH_RECONCILE_INTERVAL_MS = 250;
 const DISPATCH_RECONCILE_ATTEMPTS = 1_200;
 const PLACEMENT_LOOKUP_FAILURE_LIMIT = 4;
@@ -91,13 +106,11 @@ function isAmbiguousDispatchError(error: unknown): boolean {
 }
 
 async function readPlacement(
-  client: Pick<GatewayBrowserClient, "request">,
+  requests: SessionPlacementRequests & { client: Pick<GatewayBrowserClient, "request"> },
   key: string,
 ): Promise<PlacementReadResult> {
   try {
-    const described = await client.request<{
-      session?: { placement?: SessionPlacement; sessionId?: string } | null;
-    }>("sessions.describe", { key });
+    const described = await requests.describe({ key }, { refresh: true, client: requests.client });
     if (described?.session === null) {
       return { status: "missing" };
     }
@@ -105,7 +118,7 @@ async function readPlacement(
     return {
       status: "read",
       placement: described?.session?.placement,
-      ...(typeof sessionId === "string" && sessionId.trim() ? { sessionId } : {}),
+      ...(sessionId?.trim() ? { sessionId } : {}),
     };
   } catch (error) {
     if (isAwaitingGatewayFailure(error, null)) {
@@ -125,7 +138,6 @@ async function reclaimSessionPlacement(
   client: Pick<GatewayBrowserClient, "request">,
   params: { key: string; agentId: string },
 ): Promise<string | undefined> {
-  // Reclaim owns cancellation, terminal persistence, and draining before workspace teardown.
   try {
     await client.request("sessions.reclaim", { key: params.key, agentId: params.agentId });
     return undefined;
@@ -134,136 +146,36 @@ async function reclaimSessionPlacement(
   }
 }
 
-async function resolveActivePlacement(
+async function cancelSessionPlacement(
   client: Pick<GatewayBrowserClient, "request">,
-  params: {
-    key: string;
-    agentId: string;
-    initial?: SessionPlacement;
-    mode: SessionPlacementStartMode;
-    cleanupOnCancellation: () => boolean;
-  },
-  isCurrent: () => boolean,
-): Promise<PlacementResolution> {
-  let next = params.initial ? ({ status: "read", placement: params.initial } as const) : undefined;
-  let lookupFailures = 0;
-  let emptyPlacements = 0;
-  let placementPending = false;
-  for (let attempt = 0; attempt < DISPATCH_RECONCILE_ATTEMPTS; attempt += 1) {
-    const result = next ?? (await readPlacement(client, params.key));
-    placementPending =
-      result.status === "read" &&
-      result.placement !== undefined &&
-      PENDING_PLACEMENT_STATES.has(result.placement.state);
-    next = undefined;
-    if (result.status === "missing") {
-      return { status: "missing" };
-    }
-    if (result.status === "rejected") {
-      return { status: "cleanup-rejected", error: result.error };
-    }
-    if (result.status === "unavailable" || result.status === "awaiting-gateway") {
-      // A planned Gateway interruption says nothing about the worker's health.
-      lookupFailures = result.status === "awaiting-gateway" ? 0 : lookupFailures + 1;
-      const submissionCancelled = !isCurrent();
-      if (submissionCancelled || lookupFailures >= PLACEMENT_LOOKUP_FAILURE_LIMIT) {
-        if (!params.cleanupOnCancellation() && submissionCancelled) {
-          return { status: "interrupted" };
-        }
-        const cleanupError = await reclaimSessionPlacement(client, params);
-        if (submissionCancelled) {
-          return cleanupError
-            ? { status: "cleanup-rejected", error: cleanupError }
-            : { status: "cancelled" };
-        }
-        const placementError = "session placement could not be verified";
-        return {
-          status: "cleanup-rejected",
-          error: cleanupError
-            ? `${placementError}; cleanup failed: ${cleanupError}`
-            : placementError,
-        };
-      }
-      await new Promise<void>((resolve) => {
-        globalThis.setTimeout(resolve, DISPATCH_RECONCILE_INTERVAL_MS);
-      });
-      continue;
-    }
-    lookupFailures = 0;
-    if (result.status === "read") {
-      const placement = result.placement;
-      if (!placement) {
-        emptyPlacements += 1;
-        if (emptyPlacements >= EMPTY_PLACEMENT_LIMIT) {
-          return {
-            status: "cleanup-rejected",
-            error: "session placement could not be verified",
-          };
-        }
-      } else {
-        emptyPlacements = 0;
-      }
-      if (!isCurrent()) {
-        if (!params.cleanupOnCancellation()) {
-          return { status: "interrupted" };
-        }
-        const cleanupError = await reclaimSessionPlacement(client, params);
-        return cleanupError
-          ? { status: "cleanup-rejected", error: cleanupError }
-          : { status: "cancelled" };
-      } else if (placement?.state === "active") {
-        return { status: "active", placement };
-      } else if (
-        params.mode === "retry" &&
-        (!placement ||
-          placement.state === "local" ||
-          placement.state === "reclaimed" ||
-          placement.state === "failed")
-      ) {
-        // Explicit Retry may allocate again; the Gateway still owns failed-worker cleanup gates.
-        return { status: "dispatch" };
-      } else if (placement && !PENDING_PLACEMENT_STATES.has(placement.state)) {
-        if (placement.state === "failed") {
-          const cleanupError = await reclaimSessionPlacement(client, params);
-          if (cleanupError) {
-            return { status: "cleanup-rejected", error: cleanupError };
-          }
-        }
-        return { status: "rejected", placement };
-      }
-    }
-    await new Promise<void>((resolve) => {
-      globalThis.setTimeout(resolve, DISPATCH_RECONCILE_INTERVAL_MS);
-    });
+  params: { key: string; agentId: string },
+  cleanupOnCancellation: () => boolean,
+  messageId?: string,
+) {
+  if (!cleanupOnCancellation()) {
+    return { status: "interrupted" } as const;
   }
-  if (!params.cleanupOnCancellation() && !isCurrent()) {
-    return { status: "interrupted" };
-  }
-  if (!isCurrent()) {
-    const cleanupError = await reclaimSessionPlacement(client, params);
-    return cleanupError
-      ? { status: "cleanup-rejected", error: cleanupError }
-      : { status: "cancelled" };
-  }
-  return {
-    status: "cleanup-rejected",
-    error: t(
-      placementPending
-        ? "newSession.placementStillStarting"
-        : "newSession.placementCompletionUnconfirmed",
-    ),
-  };
+  const error = await reclaimSessionPlacement(client, params);
+  return error
+    ? {
+        status: "cleanup-rejected" as const,
+        error,
+        ...(messageId !== undefined ? { messageId } : {}),
+      }
+    : ({ status: "cancelled" } as const);
 }
 
 export async function deleteSessionPlacementDraft(
-  client: Pick<GatewayBrowserClient, "request"> | null,
+  requests: SessionPlacementRequests,
   key: string,
   agentId: string,
+  recovered = false,
 ): Promise<string | undefined> {
+  const { client } = requests;
   if (!client) {
     return "gateway unavailable during draft cleanup";
   }
-  const existing = await readPlacement(client, key);
+  const existing = await readPlacement({ ...requests, client }, key);
   if (existing.status === "missing") {
     return undefined;
   }
@@ -271,38 +183,32 @@ export async function deleteSessionPlacementDraft(
     return existing.error;
   }
   if (existing.status === "unavailable" || existing.status === "awaiting-gateway") {
-    return "placement draft session could not be verified";
+    return recovered
+      ? "session placement could not be verified"
+      : "placement draft session could not be verified";
+  }
+  if (recovered && existing.placement) {
+    const cleanupError = await reclaimSessionPlacement(client, { key, agentId });
+    if (cleanupError) {
+      return cleanupError;
+    }
   }
   if (!existing.sessionId) {
     return "placement draft session identity is unavailable";
   }
-  return archiveAndDeleteSessionPlacementDraft(client, {
-    key,
-    agentId,
-    sessionId: existing.sessionId,
-  });
-}
-
-async function archiveAndDeleteSessionPlacementDraft(
-  client: Pick<GatewayBrowserClient, "request">,
-  params: { key: string; agentId: string; sessionId: string },
-): Promise<string | undefined> {
+  const target = { key, agentId, expectedSessionId: existing.sessionId };
   try {
     await client.request("sessions.patch", {
-      key: params.key,
-      agentId: params.agentId,
+      ...target,
       archived: true,
-      expectedSessionId: params.sessionId,
     });
   } catch (error) {
     return formatUiError(error);
   }
   try {
     const deleted = await client.request<{ deleted?: boolean }>("sessions.delete", {
-      key: params.key,
-      agentId: params.agentId,
+      ...target,
       deleteTranscript: true,
-      expectedSessionId: params.sessionId,
       archivedOnly: true,
     });
     if (deleted.deleted !== true) {
@@ -313,10 +219,8 @@ async function archiveAndDeleteSessionPlacementDraft(
     const deleteError = formatUiError(error);
     try {
       await client.request("sessions.patch", {
-        key: params.key,
-        agentId: params.agentId,
+        ...target,
         archived: false,
-        expectedSessionId: params.sessionId,
       });
     } catch (restoreError) {
       return `${deleteError}; restoring the placement draft failed: ${formatUiError(restoreError)}`;
@@ -325,44 +229,11 @@ async function archiveAndDeleteSessionPlacementDraft(
   }
 }
 
-export async function deleteRecoveredSessionPlacementDraft(
-  client: Pick<GatewayBrowserClient, "request"> | null,
-  key: string,
-  agentId: string,
-): Promise<string | undefined> {
-  if (!client) {
-    return "gateway unavailable during draft cleanup";
-  }
-  const existing = await readPlacement(client, key);
-  if (existing.status === "missing") {
-    return undefined;
-  }
-  if (existing.status === "rejected") {
-    return existing.error;
-  }
-  if (existing.status === "unavailable" || existing.status === "awaiting-gateway") {
-    return "session placement could not be verified";
-  }
-  if (existing.placement) {
-    const cleanupError = await reclaimSessionPlacement(client, { key, agentId });
-    if (cleanupError) {
-      return cleanupError;
-    }
-  }
-  if (!existing.sessionId) {
-    return "placement draft session identity is unavailable";
-  }
-  return archiveAndDeleteSessionPlacementDraft(client, {
-    key,
-    agentId,
-    sessionId: existing.sessionId,
-  });
-}
-
 export async function startSessionPlacementInitialTurn(
-  client: Pick<GatewayBrowserClient, "request">,
+  requests: SessionPlacementRequests & { client: Pick<GatewayBrowserClient, "request"> },
   params: {
     key: string;
+    sessionId?: string;
     agentId: string;
     target: SessionPlacementTarget;
     message: string;
@@ -371,66 +242,183 @@ export async function startSessionPlacementInitialTurn(
     messageId?: string;
     mode: SessionPlacementStartMode;
     cleanupOnCancellation?: () => boolean;
+    signal?: AbortSignal;
   },
   isCurrent: () => boolean,
-  beforeSend: () => boolean = () => true,
+  beforeSend: (sessionId: string) => boolean = () => true,
 ): Promise<SessionPlacementStartOutcome> {
+  const { client } = requests;
   const message = params.message;
-  const mentions = params.mentions?.map((mention) => ({ ...mention }));
+  const mentions = params.mentions;
   const cleanupOnCancellation = params.cleanupOnCancellation ?? (() => true);
-  let resolution: PlacementResolution | undefined;
+  let dispatchReply: PlacementReadResult | undefined;
+  let dispatchFailure: { error: unknown } | undefined;
+  let dispatchCompletion: Promise<void> | undefined;
   let dispatchError = "";
-  if (params.mode !== "dispatch") {
-    resolution = await resolveActivePlacement(
-      client,
-      { key: params.key, agentId: params.agentId, mode: params.mode, cleanupOnCancellation },
-      isCurrent,
-    );
-  }
-  if (resolution?.status === "dispatch" && !isCurrent()) {
-    if (!cleanupOnCancellation()) {
-      return { status: "interrupted" };
+  const resolvePlacement = async (
+    mode: SessionPlacementStartMode,
+    initial?: PlacementReadResult,
+  ): Promise<PlacementResolution> => {
+    const target = { key: params.key, agentId: params.agentId };
+    const expectedSessionId = params.sessionId;
+    const { client: placementClient } = requests;
+    let next = initial;
+    let lookupFailures = 0;
+    let emptyPlacements = 0;
+    let placementPending = false;
+    for (let attempt = 0; attempt < DISPATCH_RECONCILE_ATTEMPTS; attempt += 1) {
+      const observed = next ?? dispatchReply ?? (await readPlacement(requests, target.key));
+      const result = dispatchReply ?? observed;
+      dispatchReply = undefined;
+      if (dispatchFailure) {
+        dispatchError = formatUiError(dispatchFailure.error);
+        if (!isAmbiguousDispatchError(dispatchFailure.error)) {
+          return { status: "dispatch-rejected", error: dispatchError };
+        }
+      }
+      placementPending =
+        result.status === "read" &&
+        result.placement !== undefined &&
+        PENDING_PLACEMENT_STATES.has(result.placement.state);
+      next = undefined;
+      if (result.status === "missing") {
+        if (dispatchCompletion) {
+          await dispatchCompletion;
+          dispatchCompletion = undefined;
+          next = result;
+          continue;
+        }
+        return { status: "missing" };
+      }
+      if (result.status === "rejected") {
+        return { status: "cleanup-rejected", error: result.error };
+      }
+      if (result.status === "unavailable" || result.status === "awaiting-gateway") {
+        lookupFailures = result.status === "awaiting-gateway" ? 0 : lookupFailures + 1;
+        const submissionCancelled = !isCurrent();
+        if (submissionCancelled) {
+          return cancelSessionPlacement(placementClient, target, cleanupOnCancellation);
+        }
+        if (lookupFailures >= PLACEMENT_LOOKUP_FAILURE_LIMIT) {
+          const cleanupError = await reclaimSessionPlacement(placementClient, target);
+          const placementError = "session placement could not be verified";
+          return {
+            status: "cleanup-rejected",
+            error: cleanupError
+              ? `${placementError}; cleanup failed: ${cleanupError}`
+              : placementError,
+          };
+        }
+        await sleepWithAbort(DISPATCH_RECONCILE_INTERVAL_MS);
+        continue;
+      }
+      lookupFailures = 0;
+      if (result.status === "read") {
+        if (expectedSessionId && result.sessionId && expectedSessionId !== result.sessionId) {
+          return {
+            status: "cleanup-rejected",
+            error: "The selected session changed. Review this message before trying again.",
+          };
+        }
+        const placement = result.placement;
+        if (!placement) {
+          emptyPlacements += 1;
+          if (emptyPlacements >= EMPTY_PLACEMENT_LIMIT) {
+            return {
+              status: "cleanup-rejected",
+              error: "session placement could not be verified",
+            };
+          }
+        } else {
+          emptyPlacements = 0;
+        }
+        if (!isCurrent()) {
+          return cancelSessionPlacement(placementClient, target, cleanupOnCancellation);
+        } else if (placement?.state === "active") {
+          return { status: "active", placement, sessionId: result.sessionId };
+        } else if (
+          placement &&
+          ["requested", "provisioning", "syncing", "starting"].includes(placement.state)
+        ) {
+          return { status: "queued", placement, sessionId: result.sessionId };
+        } else if (
+          mode === "retry" &&
+          (!placement ||
+            placement.state === "local" ||
+            placement.state === "reclaimed" ||
+            placement.state === "failed")
+        ) {
+          return { status: "dispatch", sessionId: result.sessionId };
+        } else if (placement && !PENDING_PLACEMENT_STATES.has(placement.state)) {
+          if (placement.state === "failed") {
+            const cleanupError = await reclaimSessionPlacement(placementClient, target);
+            if (cleanupError) {
+              return { status: "cleanup-rejected", error: cleanupError };
+            }
+          }
+          return { status: "rejected", placement };
+        }
+      }
+      await sleepWithAbort(DISPATCH_RECONCILE_INTERVAL_MS);
     }
-    const cleanupError = await reclaimSessionPlacement(client, params);
-    return cleanupError
-      ? { status: "cleanup-rejected", error: cleanupError }
-      : { status: "cancelled" };
-  }
-  if (!resolution || resolution.status === "dispatch") {
+    if (!isCurrent()) {
+      return cancelSessionPlacement(placementClient, target, cleanupOnCancellation);
+    }
+    return {
+      status: "cleanup-rejected",
+      error: t(
+        placementPending
+          ? "newSession.placementStillStarting"
+          : "newSession.placementCompletionUnconfirmed",
+      ),
+    };
+  };
+  let resolution: PlacementResolution = { status: "dispatch" };
+  let initialPlacement: Promise<PlacementReadResult> | undefined;
+  const requiredTarget =
+    params.target.kind === "profile" && params.target.required ? params.target : undefined;
+  if (params.mode !== "resend" && requiredTarget) {
     try {
-      const dispatched = await client.request<SessionsDispatchResult>(
-        "sessions.dispatch",
-        sessionPlacementDispatchParams({
-          key: params.key,
-          agentId: params.agentId,
-          target: params.target,
-        }),
-      );
-      resolution = await resolveActivePlacement(
-        client,
-        {
-          key: params.key,
-          agentId: params.agentId,
-          initial: dispatched.placement,
-          mode: "recover",
-          cleanupOnCancellation,
-        },
-        isCurrent,
-      );
+      const policyRequest = readSessionPlacementPolicy(client);
+      initialPlacement = readPlacement(requests, params.key);
+      const policy = await policyRequest;
+      if (!isCurrent()) {
+        return cancelSessionPlacement(client, params, cleanupOnCancellation);
+      }
+      if (policy.requiredProfile?.id !== requiredTarget.profileId) {
+        return { status: "dispatch-rejected", error: t("newSession.requiredWorkerChanged") };
+      }
+      if (!policy.requiredProfile.providerId) {
+        return { status: "dispatch-rejected", error: t("newSession.requiredWorkerUnavailable") };
+      }
     } catch (error) {
-      dispatchError = formatUiError(error);
-      if (!cleanupOnCancellation() && !isCurrent()) {
-        return { status: "interrupted" };
+      if (!isCurrent()) {
+        return cancelSessionPlacement(client, params, cleanupOnCancellation);
       }
-      if (!isAmbiguousDispatchError(error)) {
-        return { status: "dispatch-rejected", error: dispatchError };
-      }
-      resolution = await resolveActivePlacement(
-        client,
-        { key: params.key, agentId: params.agentId, mode: "recover", cleanupOnCancellation },
-        isCurrent,
-      );
+      return { status: "dispatch-rejected", error: formatUiError(error) };
     }
+  }
+  if (params.mode !== "resend" && (params.mode !== "dispatch" || requiredTarget)) {
+    resolution = await resolvePlacement(params.mode, initialPlacement && (await initialPlacement));
+    if (resolution.status === "dispatch" && !isCurrent()) {
+      return cancelSessionPlacement(client, params, cleanupOnCancellation);
+    }
+  }
+  if (params.mode !== "resend" && !requiredTarget && resolution.status === "dispatch") {
+    dispatchCompletion = (async () => {
+      try {
+        const dispatched = await client.request<SessionsDispatchResult>(
+          "sessions.dispatch",
+          sessionPlacementDispatchParams(params),
+        );
+        dispatchReply = dispatched.placement
+          ? { status: "read", placement: dispatched.placement, sessionId: dispatched.sessionId }
+          : undefined;
+      } catch (error) {
+        dispatchFailure = { error };
+      }
+    })();
+    resolution = await resolvePlacement("recover");
   }
   if (!cleanupOnCancellation() && !isCurrent()) {
     return { status: "interrupted" };
@@ -438,6 +426,7 @@ export async function startSessionPlacementInitialTurn(
   if (
     resolution.status === "cancelled" ||
     resolution.status === "interrupted" ||
+    resolution.status === "dispatch-rejected" ||
     resolution.status === "cleanup-rejected"
   ) {
     return resolution;
@@ -447,53 +436,76 @@ export async function startSessionPlacementInitialTurn(
   }
   if (resolution.status === "rejected") {
     const state = typeof resolution.placement?.state === "string" ? resolution.placement.state : "";
+    const placementError =
+      resolution.placement?.state === "failed" ? resolution.placement.recoveryError : undefined;
     return {
       status: "dispatch-rejected",
-      error: dispatchError || (state ? `session placement became ${state}` : ""),
+      error: placementError || dispatchError || (state ? `session placement became ${state}` : ""),
     };
   }
   if (!isCurrent()) {
-    if (!cleanupOnCancellation()) {
-      return { status: "interrupted" };
-    }
-    const cleanupError = await reclaimSessionPlacement(client, params);
-    if (cleanupError) {
-      return { status: "cleanup-rejected", error: cleanupError };
-    }
-    return { status: "cancelled" };
+    return cancelSessionPlacement(client, params, cleanupOnCancellation);
   }
   const messageId = params.messageId ?? generateUUID();
+  const sessionId = params.sessionId ?? resolution.sessionId;
+  if (!sessionId) {
+    return {
+      status: "send-not-started",
+      messageId,
+      error: "Session identity is unavailable. Retry.",
+    };
+  }
+  const keepsRefusedPlacement = async () => {
+    if (params.target.kind !== "device") {
+      return false;
+    }
+    try {
+      const session = (await requests.describe({ key: params.key }, { refresh: true, client }))
+        ?.session;
+      return session?.sessionId !== sessionId || Boolean(session.deviceFolder);
+    } catch {
+      return true;
+    }
+  };
   const rejectBeforeDelivery = async (
     error: string,
     status: "send-not-started" | "send-definitive-rejected",
+    refused = false,
   ): Promise<SessionPlacementStartOutcome> => {
-    const cleanupError = await reclaimSessionPlacement(client, params);
+    const cleanupError =
+      params.mode === "resend" || (refused && (await keepsRefusedPlacement()))
+        ? undefined
+        : await reclaimSessionPlacement(client, params);
     return {
       status,
       messageId,
       error: cleanupError ? `${error}; cleanup failed: ${cleanupError}` : error,
     };
   };
-  if (!beforeSend()) {
+  if (!beforeSend(sessionId)) {
     return rejectBeforeDelivery("placement recovery storage is unavailable", "send-not-started");
   }
   try {
-    const sent = await client.request("sessions.send", {
-      key: params.key,
-      agentId: params.agentId,
-      message,
-      ...(mentions?.length ? { mentions } : {}),
-      attachments: params.attachments,
-      idempotencyKey: messageId,
-    });
+    const sent = await client.request(
+      "chat.send",
+      {
+        sessionKey: params.key,
+        sessionId,
+        expectedLeafEntryId: null,
+        agentId: params.agentId,
+        message,
+        ...(mentions?.length ? { mentions } : {}),
+        attachments: params.attachments,
+        idempotencyKey: messageId,
+      },
+      {
+        timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        signal: params.signal,
+        retainSentResultOnAbort: true,
+      },
+    );
     if (!isCurrent()) {
-      if (!cleanupOnCancellation()) {
-        return { status: "interrupted" };
-      }
-      const cleanupError = await reclaimSessionPlacement(client, params);
-      return cleanupError
-        ? { status: "cleanup-rejected", error: cleanupError, messageId }
-        : { status: "cancelled" };
+      return await cancelSessionPlacement(client, params, cleanupOnCancellation, messageId);
     }
     const ack = normalizeChatSendAck(sent, messageId);
     if (isTerminalFailureChatSendAck(ack)) {
@@ -507,17 +519,12 @@ export async function startSessionPlacementInitialTurn(
       messageId,
     };
   } catch (error) {
-    if (!isCurrent()) {
-      if (!cleanupOnCancellation()) {
-        return { status: "interrupted" };
-      }
-      const cleanupError = await reclaimSessionPlacement(client, params);
-      return cleanupError
-        ? { status: "cleanup-rejected", error: cleanupError, messageId }
-        : { status: "cancelled" };
+    if (isActiveLeafChangedError(error)) {
+      return { status: "send-definitive-rejected", messageId, error: formatUiError(error) };
     }
-    // protocol-client rejects this exact error before socket.send; payload
-    // limits likewise fail in the browser transport before any bytes are sent.
+    if (!isCurrent()) {
+      return cancelSessionPlacement(client, params, cleanupOnCancellation, messageId);
+    }
     if (
       error instanceof GatewayPayloadLimitError ||
       (error instanceof Error &&
@@ -527,10 +534,11 @@ export async function startSessionPlacementInitialTurn(
       return rejectBeforeDelivery(formatUiError(error), "send-not-started");
     }
     if (!isAmbiguousDispatchError(error)) {
-      return rejectBeforeDelivery(formatUiError(error), "send-definitive-rejected");
+      return rejectBeforeDelivery(formatUiError(error), "send-definitive-rejected", true);
     }
     return {
       status: "send-rejected",
+      retryAfterMs: retryableGatewayDelayMs(error) ?? CHAT_OUTBOX_RETRY_DEFAULT_MS,
       error: formatUiError(error),
       messageId,
     };

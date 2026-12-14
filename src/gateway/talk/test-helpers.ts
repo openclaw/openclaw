@@ -1,20 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
-/**
- * Direct talk method invocation helpers for gateway speech tests.
- */
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 
-/** Minimal successful speech-provider response shape used by talk.speak tests. */
-export type TalkSpeakTestPayload = {
-  audioBase64?: string;
-  provider?: string;
-  outputFormat?: string;
-  mimeType?: string;
-  fileExtension?: string;
-};
+export const preparedTalkSessionProjection = createSessionRowProjectionFixture({
+  cfg: {},
+  store: {},
+});
 
-/** Calls talk.speak without a WebSocket server and captures the handler response. */
 export async function invokeTalkSpeakDirect(params: Record<string, unknown>) {
   const { talkHandlers } = await import("./handlers/index.js");
   const { getRuntimeConfig } = await import("../../config/config.js");
@@ -41,7 +34,6 @@ export async function invokeTalkSpeakDirect(params: Record<string, unknown>) {
   return response;
 }
 
-/** Temporarily replaces the active speech providers for one async test body. */
 export async function withSpeechProviders<T>(
   speechProviders: NonNullable<ReturnType<typeof createEmptyPluginRegistry>["speechProviders"]>,
   run: () => Promise<T>,

@@ -1,4 +1,3 @@
-// Google tests cover manifest plugin behavior.
 import { readFileSync } from "node:fs";
 import { buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/core";
 import type { JsonSchemaObject } from "openclaw/plugin-sdk/json-schema-runtime";
@@ -44,6 +43,8 @@ type GoogleManifest = {
         models?: Array<{
           id?: string;
           name?: string;
+          status?: string;
+          statusReason?: string;
         }>;
       }
     >;
@@ -53,9 +54,6 @@ type GoogleManifest = {
     secretInputs?: {
       paths?: Array<{ path?: string; expected?: string }>;
     };
-  };
-  contracts?: {
-    usageProviders?: string[];
   };
   uiHints?: Record<string, { sensitive?: boolean }>;
 };
@@ -134,7 +132,14 @@ describe("google manifest model catalog", () => {
       api: "google-generative-ai",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     });
-    expect(modelIds).toHaveLength(10);
+    expect(modelIds).toHaveLength(17);
+    expect(modelIds.slice(0, 2)).toEqual(["gemini-4-argon", "gemini-4-hydrogen"]);
+    expect(
+      modelIds.slice(
+        modelIds.indexOf("gemini-3.7-flash"),
+        modelIds.indexOf("gemini-3.7-flash") + 2,
+      ),
+    ).toEqual(["gemini-3.7-flash", "gemini-3.8-flash"]);
     expect(modelIds).not.toContain(undefined);
     expect(new Set(modelIds).size).toBe(modelIds.length);
   });
@@ -142,31 +147,29 @@ describe("google manifest model catalog", () => {
   it("keeps legacy Google chat providers out of the canonical manifest catalog", () => {
     const manifest = loadManifest();
 
-    // google-gemini-cli references must stay unknown-model so Doctor keeps
-    // emitting its migration hint, and neither CLI nor Vertex declares runtime
-    // discovery, so manifest rows for them would leak into runtime catalog
-    // planning. Only the canonical google provider owns manifest rows.
     expect(manifest.modelCatalog?.providers?.["google-gemini-cli"]).toBeUndefined();
     expect(manifest.modelCatalog?.providers?.["google-vertex"]).toBeUndefined();
   });
 
-  it("offers Google AI Studio API keys without consumer CLI OAuth", () => {
+  it("offers the Google AI Ultra plan before a Gemini API key, without consumer CLI OAuth", () => {
     const choices = loadManifest().providerAuthChoices ?? [];
 
     expect(choices).toEqual([
       expect.objectContaining({
         provider: "google",
+        method: "oauth",
+        choiceLabel: "Sign in with Google (AI Ultra)",
+        groupLabel: "Google",
+        assistantPriority: -10,
+      }),
+      expect.objectContaining({
+        provider: "google",
         method: "api-key",
-        choiceLabel: "Google AI Studio API key",
-        choiceHint: "Supported API-key access from aistudio.google.com/apikey",
-        groupHint: "Supported API-key setup",
+        choiceLabel: "Gemini API key",
+        groupLabel: "Google",
       }),
     ]);
     expect(choices.some((choice) => choice.provider === "google-gemini-cli")).toBe(false);
-  });
-
-  it("does not advertise retired Gemini CLI quota hooks", () => {
-    expect(loadManifest().contracts?.usageProviders).toBeUndefined();
   });
 
   it("suppresses retired Gemini chat model identifiers for all Google chat providers", () => {
@@ -198,6 +201,23 @@ describe("google manifest model catalog", () => {
     expect(suppressionRefs).not.toContain("google/gemini-3.1-pro-preview");
   });
 
+  it("marks rerouted Gemini 2.5 rows deprecated without aliasing their ids", () => {
+    const manifest = loadManifest();
+    const rows = manifest.modelCatalog?.providers?.google?.models ?? [];
+    const aliases = manifest.modelIdNormalization?.providers?.google?.aliases ?? {};
+
+    for (const [id, servedAs] of [
+      ["gemini-2.5-pro", "gemini-3.8-flash"],
+      ["gemini-2.5-flash", "gemini-3.5-flash-lite"],
+    ] as const) {
+      const row = rows.find((model) => model.id === id);
+      expect(row?.status).toBe("deprecated");
+      expect(row?.statusReason).toContain(`as ${servedAs} from Dec 1, 2026`);
+      expect(aliases[id]).toBeUndefined();
+    }
+    expect(rows.find((model) => model.id === "gemini-2.5-flash-lite")?.status).toBeUndefined();
+  });
+
   it("normalizes retired Gemini 3 Pro aliases for all Google chat providers", () => {
     const manifest = loadManifest();
 
@@ -206,6 +226,14 @@ describe("google manifest model catalog", () => {
       expect(aliases?.["gemini-3-pro"]).toBe("gemini-3.1-pro-preview");
       expect(aliases?.["gemini-3-pro-preview"]).toBe("gemini-3.1-pro-preview");
     }
+  });
+
+  it("normalizes the Gemini 4 shorthand only for API providers", () => {
+    const providers = loadManifest().modelIdNormalization?.providers;
+
+    expect(providers?.google?.aliases?.["gemini-4"]).toBe("gemini-4-argon");
+    expect(providers?.["google-vertex"]?.aliases?.["gemini-4"]).toBe("gemini-4-argon");
+    expect(providers?.["google-gemini-cli"]?.aliases?.["gemini-4"]).toBeUndefined();
   });
 });
 

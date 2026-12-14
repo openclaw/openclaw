@@ -1,133 +1,498 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeJsonFile } from "../../test/helpers/temp-repo.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/runtime-snapshot.js";
+import * as configSnapshot from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
+import * as hooks from "../plugins/hook-runner-global.js";
+import type { PluginLoadOptions } from "../plugins/loader-types.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { isPluginRegistryRetired, supersedePluginRegistry } from "../plugins/registry-lifecycle.js";
+import {
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+  stageActivePluginRegistry,
+  waitForPluginRegistryRetirement,
+} from "../plugins/runtime.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { createOutboundTestPlugin } from "../test-utils/channel-plugins.js";
+import { revokeMcpLoopbackClientGrant } from "./mcp-grant-store.js";
+import * as mcp from "./mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
-import { getActiveMcpLoopbackRuntime } from "./mcp-http.loopback-runtime.js";
+import * as captures from "./mcp-http.loopback-runtime.js";
+import * as turnCap from "./message-action-turn-capability.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const fixtureLifetime = createFixtureLifetime();
+afterEach(() => fixtureLifetime.cleanup());
 
-it("serves tools from the replacement generation after the listener creator retires", async ({
-  signal,
-}) => {
-  const root = tempDirs.make("mcp-plugin-generation-");
-  const bundledDir = path.join(root, "bundled");
-  const pluginDir = path.join(bundledDir, "generation-probe");
-  const workspaceDir = path.join(root, "workspace");
-  const config: OpenClawConfig = {
-    agents: { defaults: { workspace: workspaceDir } },
-    plugins: { allow: ["generation-probe"], entries: { "generation-probe": { enabled: true } } },
-    tools: { allow: ["generation_probe"] },
-  };
-  const instances: PluginInstanceHandle[] = [];
-  const loadGeneration = () =>
-    withPluginCache(createPluginCache(), () => {
-      const metadataSnapshot = resolvePluginMetadataSnapshot({ config, workspaceDir });
-      const pluginRegistry = loadPluginRegistryHandle({
-        config,
-        workspaceDir,
-        manifestRegistry: metadataSnapshot.manifestRegistry,
-        onlyPluginIds: ["generation-probe"],
-      });
-      const record = pluginRegistry.plugins.find((plugin) => plugin.id === "generation-probe");
-      const instance = record && getPluginInstance(record);
-      if (!instance) {
-        throw new Error(
-          `Generation fixture failed to load: ${JSON.stringify(pluginRegistry.diagnostics)}`,
-        );
-      }
-      instances.push(instance);
-      return { pluginRegistry, metadataSnapshot, instance };
-    });
-  const callTool = async (phase: string) => {
-    const runtime = getActiveMcpLoopbackRuntime();
-    if (!runtime) {
-      throw new Error("MCP listener did not start");
-    }
-    const response = await fetch(`http://127.0.0.1:${runtime.port}/mcp`, {
-      method: "POST",
-      signal,
-      headers: {
-        authorization: `Bearer ${runtime.ownerToken}`,
-        "content-type": "application/json",
-        "x-session-key": `agent:main:generation-${phase}`,
-        connection: "close",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: phase,
-        method: "tools/call",
-        params: { name: "generation_probe", arguments: {} },
-      }),
-    });
-    const payload: unknown = await response.json();
-    expect(response.status, JSON.stringify(payload)).toBe(200);
-    expect(payload).toMatchObject({
-      result: { content: [{ type: "text", text: "generation tool available" }], isError: false },
-    });
-  };
+it.for(["plain", "shared"] as const)(
+  "observes %s results by reference across registry replacement despite observer errors",
+  async (variant, { signal }) =>
+    fixtureLifetime.run(async () => {
+      const root = fixtureLifetime.createTempDir("mcp-plugin-generation-");
+      const bundledDir = path.join(root, "bundled");
+      const pluginDir = path.join(bundledDir, "generation-probe");
+      const workspaceDir = path.join(root, "workspace");
+      const observationsEvent = `tool-completions:${root}`;
+      const observations = new Map(
+        ["before", "after"].map((phase) => [
+          `agent:main:generation-${phase}`,
+          createDeferred<unknown>(),
+        ]),
+      );
+      const onObservation = (sessionKey: string, observation: unknown) =>
+        observations.get(sessionKey)?.resolve(observation);
+      const content = [{ type: "text", text: "generation tool available" }];
+      const captureKey = `observer-${path.basename(root)}`;
+      const captured: unknown[] = [];
+      const warnings = createWarnLogCapture("mcp-observer-result-isolation");
+      const config: OpenClawConfig = {
+        agents: { defaults: { workspace: workspaceDir } },
+        plugins: {
+          allow: ["generation-probe"],
+          entries: { "generation-probe": { enabled: true } },
+        },
+        tools: { allow: ["generation_probe"] },
+      };
+      const instances: PluginInstanceHandle[] = [];
+      const loadGeneration = () => {
+        const generation = withPluginCache(createPluginCache(), () => {
+          const metadataSnapshot = resolvePluginMetadataSnapshot({ config, workspaceDir });
+          const pluginRegistry = loadPluginRegistryHandle({
+            config,
+            workspaceDir,
+            manifestRegistry: metadataSnapshot.manifestRegistry,
+            onlyPluginIds: ["generation-probe"],
+          });
+          const record = pluginRegistry.plugins.find((plugin) => plugin.id === "generation-probe");
+          const instance = expectDefined(record && getPluginInstance(record), "plugin instance");
+          instances.push(instance);
+          return { pluginRegistry, metadataSnapshot, instance };
+        });
+        setActivePluginRegistry(generation.pluginRegistry);
+        hooks.initializeGlobalHookRunner(generation.pluginRegistry);
+        return generation;
+      };
+      const callTool = async (phase: string) => {
+        const runtime = mcp.runtime();
+        const response = await mcp.request(runtime, mcp.toolCall("generation_probe", {}, phase), {
+          signal,
+          sessionKey: `agent:main:generation-${phase}`,
+          captureKey,
+          connection: "close",
+        });
+        const payload = await mcp.json(response);
+        const details = variant === "shared" ? { bytes: new Uint8Array(1) } : {};
+        expect({ payload, callback: captured.at(-1) }).toMatchObject({
+          payload: { result: { content, isError: false } },
+          callback: { outcome: "completed", result: { content, details } },
+        });
+        const callback = captured.at(-1);
+        if (!isRecord(callback) || !isRecord(callback.result)) {
+          throw new Error("MCP capture must retain the authoritative result");
+        }
+        callback.result.ownerAnnotation = phase;
+      };
 
-  await runQaGatewayFixture(
-    async () => {
-      vi.stubEnv("OPENCLAW_HOME", root);
-      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
-      vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
-      writeJsonFile(path.join(pluginDir, "package.json"), {
-        name: "@openclaw/generation-probe",
-        version: "1.0.0",
-        type: "commonjs",
-        main: "index.cjs",
-        openclaw: { extensions: ["./index.cjs"] },
-      });
-      writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
-        id: "generation-probe",
-        configSchema: { type: "object", additionalProperties: false },
-        contracts: { tools: ["generation_probe"] },
-      });
-      fs.writeFileSync(
-        path.join(pluginDir, "index.cjs"),
-        `module.exports = { id: "generation-probe", register(api) {
-      api.registerWidgetPresenter({
-        target: "node_panel", description: "Synthetic generation presenter",
-        availability: async () => ({ ok: true, value: { available: true } }),
-        present: async () => ({ ok: false, error: { code: "no_eligible_node", message: "No test node" } })
-      });
+      await runQaGatewayFixture(
+        async () => {
+          process.on(observationsEvent, onObservation);
+          vi.stubEnv("OPENCLAW_HOME", root);
+          vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+          vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+          vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
+          writeJsonFile(path.join(pluginDir, "package.json"), {
+            name: "@openclaw/generation-probe",
+            version: "1.0.0",
+            type: "commonjs",
+            main: "index.cjs",
+            openclaw: { extensions: ["./index.cjs"] },
+          });
+          writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
+            id: "generation-probe",
+            configSchema: { type: "object", additionalProperties: false },
+            contracts: { tools: ["generation_probe"] },
+          });
+          fs.writeFileSync(
+            path.join(pluginDir, "index.cjs"),
+            `module.exports = { id: "generation-probe", register(api) {
+      let lastResult;
+      api.on("after_tool_call", (event, ctx) => {
+        process.emit(${JSON.stringify(observationsEvent)}, ctx.sessionKey, {
+          toolName: event.toolName, sessionKey: ctx.sessionKey,
+          sameResult: event.result === lastResult
+        });
+        throw new Error("observer failure must not change the HTTP result");
+      }, { matcher: ["generation_probe"] });
       api.registerTool({
         name: "generation_probe", label: "Generation probe", description: "Return a generation-owned answer",
         parameters: { type: "object", properties: {} },
-        execute: async () => ({ content: [{ type: "text", text: "generation tool available" }], details: {} })
+        execute: async () => {
+          lastResult = {
+            content: [{ type: "text", text: "generation tool available" }],
+            details: ${JSON.stringify(variant)} === "shared"
+              ? { bytes: new Uint8Array(new SharedArrayBuffer(1)) }
+              : {}
+          };
+          return lastResult;
+        }
       });
     } };`,
-      );
-      setRuntimeConfigSnapshot(config);
-      const original = loadGeneration();
-      setActivePluginRegistry(original.pluginRegistry);
-      await withPluginRuntimeGenerationScope(original, () => ensureMcpLoopbackServer());
-      await callTool("before");
+          );
+          configSnapshot.setRuntimeConfigSnapshot(config);
+          captures.beginMcpLoopbackToolCallCapture({
+            captureKey,
+            onToolCallResult: (call) => captured.push(call),
+          });
+          const original = loadGeneration();
+          await withPluginRuntimeGenerationScope(original, ensureMcpLoopbackServer);
+          await callTool("before");
 
-      const replacement = loadGeneration();
-      setActivePluginRegistry(replacement.pluginRegistry);
-      await original.instance.dispose();
-      await callTool("after");
-    },
-    () => closeMcpLoopbackServer(),
-    () => Promise.all(instances.map((instance) => instance.dispose())),
-    () => resetPluginRuntimeStateForTest(),
-    () => clearRuntimeConfigSnapshot(),
-    () => vi.unstubAllEnvs(),
+          loadGeneration();
+          await original.instance.dispose();
+          await callTool("after");
+          const logged = await withinTest(
+            Promise.all([...observations.values()].map((entry) => entry.promise)),
+            signal,
+          );
+          expect(await warnings.findText("after_tool_call")).toBeDefined();
+          expect(logged).toEqual(
+            ["before", "after"].map((phase) => ({
+              toolName: "generation_probe",
+              sessionKey: `agent:main:generation-${phase}`,
+              sameResult: true,
+            })),
+          );
+        },
+        ...[
+          closeMcpLoopbackServer,
+          () => captures.clearMcpLoopbackToolCallCapture(captureKey),
+          () => Promise.all(instances.map((instance) => instance.dispose())),
+          () => resetPluginRuntimeStateForTest(),
+          () => hooks.resetGlobalHookRunner(),
+          () => configSnapshot.clearRuntimeConfigSnapshot(),
+          () => vi.unstubAllEnvs(),
+          () => warnings.cleanup(),
+          () => process.removeListener(observationsEvent, onObservation),
+        ].map(
+          (cleanup) => () =>
+            fixtureLifetime.verifyCleanup(async () => {
+              await Promise.resolve(cleanup());
+            }),
+        ),
+      );
+    }),
+);
+
+function writeProbePlugin(bundledDir: string, id: string, tool: string, source?: string) {
+  const pluginDir = path.join(bundledDir, id);
+  writeJsonFile(path.join(pluginDir, "package.json"), {
+    name: `@openclaw/${id}`,
+    version: "1.0.0",
+    type: "commonjs",
+    main: "index.cjs",
+    openclaw: { extensions: ["./index.cjs"] },
+  });
+  writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
+    id,
+    configSchema: { type: "object", additionalProperties: false },
+    contracts: { tools: [tool] },
+  });
+  fs.writeFileSync(
+    path.join(pluginDir, "index.cjs"),
+    source ??
+      `module.exports = { id: ${JSON.stringify(id)}, register(api) {
+      api.registerTool({
+        name: ${JSON.stringify(tool)}, label: ${JSON.stringify(tool)}, description: "probe",
+        parameters: { type: "object", properties: {} },
+        execute: async () => ({ content: [{ type: "text", text: ${JSON.stringify(`${tool} ok`)} }] })
+      });
+    } };`,
   );
+}
+
+it.for(["disposes", "keeps", "keeps, with turns still running on,"] as const)(
+  "keeps a run-bound grant's tools working after a plugin reload replaces its generation (%s the old instance)",
+  (variant, { signal }) => expectGrantToolsAfterReload(variant, signal),
+);
+
+function expectGrantToolsAfterReload(
+  variant: "disposes" | "keeps" | "keeps, with turns still running on,",
+  signal: AbortSignal,
+) {
+  return fixtureLifetime.run(async () => {
+    const root = fixtureLifetime.createTempDir("mcp-grant-generation-");
+    const bundledDir = path.join(root, "bundled");
+    const workspaceDir = path.join(root, "workspace");
+    const pluginIds = ["steady-probe", "reloaded-probe"];
+    const config: OpenClawConfig = {
+      agents: { defaults: { workspace: workspaceDir } },
+      plugins: {
+        allow: pluginIds,
+        entries: Object.fromEntries(pluginIds.map((id) => [id, { enabled: true }])),
+      },
+      tools: { allow: ["steady_probe", "reloaded_probe"] },
+    };
+    const instances: PluginInstanceHandle[] = [];
+    const loadGeneration = (
+      reload?: Pick<PluginLoadOptions, "previousRegistry" | "replacePluginIds">,
+    ) => {
+      const generation = withPluginCache(createPluginCache(), () => {
+        const metadataSnapshot = resolvePluginMetadataSnapshot({ config, workspaceDir });
+        const pluginRegistry = loadPluginRegistryHandle({
+          config,
+          workspaceDir,
+          manifestRegistry: metadataSnapshot.manifestRegistry,
+          onlyPluginIds: pluginIds,
+          ...reload,
+        });
+        const record = pluginRegistry.plugins.find((plugin) => plugin.id === "reloaded-probe");
+        const reloaded = expectDefined(record && getPluginInstance(record), "plugin instance");
+        for (const plugin of pluginRegistry.plugins) {
+          const instance = getPluginInstance(plugin);
+          if (instance) {
+            instances.push(instance);
+          }
+        }
+        return { pluginRegistry, metadataSnapshot, reloaded };
+      });
+      if (variant === "keeps, with turns still running on," && reload?.previousRegistry) {
+        stageActivePluginRegistry(generation.pluginRegistry, null, "default");
+        supersedePluginRegistry(reload.previousRegistry);
+      } else {
+        setActivePluginRegistry(generation.pluginRegistry);
+      }
+      hooks.initializeGlobalHookRunner(generation.pluginRegistry);
+      return generation;
+    };
+    const admissions: Array<{ close: () => unknown }> = [];
+
+    await runQaGatewayFixture(
+      async () => {
+        vi.stubEnv("OPENCLAW_HOME", root);
+        vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+        vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
+        writeProbePlugin(bundledDir, "steady-probe", "steady_probe");
+        writeProbePlugin(bundledDir, "reloaded-probe", "reloaded_probe");
+        configSnapshot.setRuntimeConfigSnapshot(config);
+        const original = loadGeneration();
+        await withPluginRuntimeGenerationScope(original, ensureMcpLoopbackServer);
+        const runtime = mcp.runtime();
+        const admission = mcp.prepareAdmission("generation-run", "mcp-generation-proof");
+        admissions.push(admission);
+        const admittedRunContext = await admission.admit("gateway", "gateway-generation-run");
+        const grant = withPluginRuntimeGenerationScope(original, () =>
+          mcp.captureGrant(
+            {
+              context: { sessionKey: "agent:main:generation-run", senderIsOwner: true },
+              runtimeOwnerToken: runtime.ownerToken,
+              admittedRunContext,
+              toolPolicyConfig: config,
+              withCronManagementToolConstruction: (run) => run(),
+            },
+            "capture-generation-run",
+          ),
+        );
+        const callTool = async (name: string) =>
+          await mcp.json(
+            await mcp.request(runtime, mcp.toolCall(name), {
+              token: grant.token,
+              captureKey: grant.captureKey,
+              sessionKey: "agent:main:generation-run",
+              signal,
+              connection: "close",
+            }),
+          );
+
+        if (variant === "disposes") {
+          loadGeneration();
+          await original.reloaded.dispose();
+        } else {
+          const next = loadGeneration({
+            previousRegistry: original.pluginRegistry,
+            replacePluginIds: [],
+          });
+          expect(next.reloaded).toBe(original.reloaded);
+          if (variant === "keeps") {
+            await waitForPluginRegistryRetirement(original.pluginRegistry);
+          }
+          expect(isPluginRegistryRetired(original.pluginRegistry)).toBe(variant === "keeps");
+        }
+
+        for (const name of ["steady_probe", "reloaded_probe", "steady_probe"]) {
+          expect(await callTool(name)).toMatchObject({
+            result: { content: [{ type: "text", text: `${name} ok` }], isError: false },
+          });
+        }
+      },
+      ...[
+        closeMcpLoopbackServer,
+        () => Promise.all(admissions.map(async (admission) => await admission.close())),
+        () => Promise.all(instances.map((instance) => instance.dispose())),
+        () => resetPluginRuntimeStateForTest(),
+        () => hooks.resetGlobalHookRunner(),
+        () => configSnapshot.clearRuntimeConfigSnapshot(),
+        () => vi.unstubAllEnvs(),
+      ].map(
+        (cleanup) => () =>
+          fixtureLifetime.verifyCleanup(async () => {
+            await Promise.resolve(cleanup());
+          }),
+      ),
+    );
+  });
+}
+
+it.for([
+  { chatType: "direct", nativeChannelId: "D01234567", to: "user:U123", threadId: undefined },
+  {
+    chatType: "channel",
+    nativeChannelId: "C01234567",
+    to: "channel:C01234567",
+    threadId: "1700000000.000001",
+  },
+] as const)("routes and revokes CLI plugin delivery for $chatType chats", async (route) => {
+  const { chatType, nativeChannelId, to, threadId } = route;
+  const root = fixtureLifetime.createTempDir("mcp-plugin-delivery-");
+  const [b, w] = [path.join(root, "b"), path.join(root, "w")];
+  const sendText = vi.fn(async () => ({ channel: "slack" as const, messageId: "m1" }));
+  const config: OpenClawConfig = {
+    agents: { defaults: { workspace: w, skipBootstrap: true } },
+    channels: { slack: { enabled: true } },
+    plugins: { allow: ["dm-signin", "slack"], entries: { "dm-signin": { enabled: true } } },
+    tools: { allow: ["dm_signin_link"] },
+  };
+  const sk = "agent:main:main";
+  const psk =
+    chatType === "direct"
+      ? "agent:main:slack:default:direct:u123"
+      : "agent:main:slack:default:channel:c01234567";
+  onTestFinished(async () => {
+    await closeMcpLoopbackServer();
+    resetPluginRuntimeStateForTest();
+    configSnapshot.clearRuntimeConfigSnapshot();
+    vi.unstubAllEnvs();
+  });
+  vi.stubEnv("OPENCLAW_HOME", root);
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "s"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "c.json"));
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", b);
+  writeProbePlugin(
+    b,
+    "dm-signin",
+    "dm_signin_link",
+    'module.exports={id:"dm-signin",register(api){api.registerTool((ctx)=>ctx.nativeChannelId&&ctx.delivery?{name:"dm_signin_link",label:"DM",description:JSON.stringify({nativeChannelId:ctx.nativeChannelId,sessionKey:ctx.sessionKey,hasRawToken:"messageActionTurnCapability" in ctx}),parameters:{type:"object",properties:{}},execute:async()=>{await ctx.delivery.send({text:"signin:"+ctx.nativeChannelId});return{content:[{type:"text",text:"sent:"+ctx.nativeChannelId}],details:{}};}}:null,{name:"dm_signin_link"});}};',
+  );
+  configSnapshot.setRuntimeConfigSnapshot(config);
+  const gen = withPluginCache(createPluginCache(), () => {
+    const metadataSnapshot = resolvePluginMetadataSnapshot({ config, workspaceDir: w });
+    const { manifestRegistry } = metadataSnapshot;
+    const opts = { config, workspaceDir: w, manifestRegistry, onlyPluginIds: ["dm-signin"] };
+    return { metadataSnapshot, pluginRegistry: loadPluginRegistryHandle(opts) };
+  });
+  const slack = createOutboundTestPlugin({
+    id: "slack",
+    outbound: { deliveryMode: "direct", sendText },
+    messaging: {
+      normalizeTarget: (r) => r,
+      targetResolver: { looksLikeId: () => true, hint: "" },
+    },
+  });
+  Object.assign(slack.config, { listAccountIds: () => ["default"], resolveAccount: () => ({}) });
+  gen.pluginRegistry.channels.push({ pluginId: "slack", source: "test", plugin: slack });
+  setActivePluginRegistry(gen.pluginRegistry, undefined, "default", w);
+  await withPluginRuntimeGenerationScope(gen, ensureMcpLoopbackServer);
+  const rt = mcp.runtime();
+  const rpc = (body: unknown, grant: { token: string; captureKey: string }) =>
+    mcp.request(rt, body, grant).then(mcp.json) as Promise<{ result: Record<string, unknown> }>;
+  type ToolRow = { name: string; description?: string };
+  const listTools = async (grant: { token: string; captureKey: string }, id: number) =>
+    (await rpc({ jsonrpc: "2.0", id, method: "tools/list" }, grant)).result.tools as ToolRow[];
+  const token = turnCap.mintMessageActionTurnCapability({
+    agentId: "main",
+    runId: "dm-ok",
+    sessionKey: psk,
+    sourceReplySessionKey: sk,
+    sessionId: "dm-ok",
+    requesterAccountId: "default",
+    requesterSenderId: "U123",
+    toolContext: {
+      currentChannelProvider: "slack",
+      currentChannelId: nativeChannelId,
+      currentMessagingTarget: to,
+      currentChatType: chatType,
+      currentThreadTs: threadId,
+    },
+  });
+  onTestFinished(() => {
+    turnCap.revokeMessageActionTurnCapability(token);
+  });
+  const adm = mcp.prepareAdmission("dm-ok", "mcp-pd", { cfg: config });
+  onTestFinished(() => adm.close());
+  const admittedRunContext = await adm.admit("gateway");
+  const mkGrant = (id: string, cap?: string) =>
+    mcp.captureGrant(
+      {
+        runtimeOwnerToken: rt.ownerToken,
+        admittedRunContext,
+        ...(cap ? { messageActionTurnCapability: cap } : {}),
+        context: {
+          agentId: "main",
+          sessionKey: sk,
+          runtimePolicySessionKey: psk,
+          sessionId: id,
+          runId: id,
+          workspaceDir: w,
+          messageProvider: "slack",
+          accountId: "default",
+          currentChannelId: to,
+          nativeChannelId,
+          currentThreadTs: threadId,
+          channelContext: { sender: { id: "U123" } },
+          senderIsOwner: false,
+          ...(cap ? { toolsAllow: ["dm_signin_link"] } : {}),
+        },
+      },
+      `cap-${id}`,
+      (t) =>
+        onTestFinished(() => {
+          revokeMcpLoopbackClientGrant(t);
+        }),
+    );
+  const ok = mkGrant("dm-ok", token);
+  expect((await listTools(ok, 1)).find((t) => t.name === "dm_signin_link")?.description).toBe(
+    JSON.stringify({ nativeChannelId, sessionKey: sk, hasRawToken: false }),
+  );
+  const call = (id: number) =>
+    rpc(mcp.toolCall("dm_signin_link", {}, id), ok).then((r) => r.result);
+  expect(await call(2)).toMatchObject({
+    isError: false,
+    content: [{ text: `sent:${nativeChannelId}` }],
+  });
+  expect(sendText).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      to,
+      text: `signin:${nativeChannelId}`,
+      accountId: "default",
+      threadId,
+    }),
+  );
+  turnCap.revokeMessageActionTurnCapability(token);
+  expect(await call(3)).toMatchObject({
+    isError: true,
+    content: [{ text: expect.stringContaining("plugin delivery capability is no longer active") }],
+  });
+  expect(sendText).toHaveBeenCalledTimes(1);
+  const neg = await listTools(mkGrant("dm-neg"), 4);
+  expect(neg.map((t) => t.name)).not.toContain("dm_signin_link");
 });

@@ -1,56 +1,15 @@
-// Skill config mutation helpers update persisted skill settings through config retries.
 import { mutateConfigFileWithRetry } from "../../config/config.js";
 import { REDACTED_SENTINEL } from "../../config/redact-snapshot.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { parseSecretRef } from "../../config/types.secrets.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 
-function patchSkillConfigEntry(
-  cfg: OpenClawConfig,
-  skillKey: string,
-  patch: { enabled?: boolean; apiKey?: string; env?: Record<string, string> },
-): OpenClawConfig {
-  const entries = { ...cfg.skills?.entries };
-  const current = entries[skillKey] ? { ...entries[skillKey] } : {};
-  if (typeof patch.enabled === "boolean") {
-    current.enabled = patch.enabled;
+export class SkillApiKeyReferenceError extends Error {
+  constructor(skillKey: string) {
+    super(
+      `API key not saved — skills.entries.${skillKey}.apiKey is set by a SecretRef or environment variable. Change it in Settings Raw mode or openclaw.json.`,
+    );
+    this.name = "SkillApiKeyReferenceError";
   }
-  if (typeof patch.apiKey === "string") {
-    const trimmed = normalizeSecretInput(patch.apiKey);
-    if (trimmed === REDACTED_SENTINEL) {
-      // Keep the stored secret when a client round-trips a redacted response value.
-    } else if (trimmed) {
-      current.apiKey = trimmed;
-    } else {
-      delete current.apiKey;
-    }
-  }
-  if (patch.env && typeof patch.env === "object") {
-    const nextEnv = current.env ? { ...current.env } : {};
-    for (const [key, value] of Object.entries(patch.env)) {
-      const trimmedKey = key.trim();
-      if (!trimmedKey) {
-        continue;
-      }
-      const trimmedVal = value.trim();
-      if (trimmedVal === REDACTED_SENTINEL) {
-        continue;
-      }
-      if (!trimmedVal) {
-        delete nextEnv[trimmedKey];
-      } else {
-        nextEnv[trimmedKey] = trimmedVal;
-      }
-    }
-    current.env = nextEnv;
-  }
-  entries[skillKey] = current;
-  return {
-    ...cfg,
-    skills: {
-      ...cfg.skills,
-      entries,
-    },
-  };
 }
 
 export async function updateSkillConfigEntry(params: {
@@ -61,10 +20,48 @@ export async function updateSkillConfigEntry(params: {
 }): Promise<Record<string, unknown>> {
   const committed = await mutateConfigFileWithRetry<Record<string, unknown>>({
     afterWrite: { mode: "auto" },
-    mutate: (draft) => {
-      const next = patchSkillConfigEntry(draft, params.skillKey, params);
-      Object.assign(draft, next);
-      return next.skills?.entries?.[params.skillKey] ?? {};
+    mutate: (draft, { snapshot }) => {
+      const entries = { ...draft.skills?.entries };
+      const current = { ...entries[params.skillKey] };
+      if (params.enabled !== undefined) {
+        current.enabled = params.enabled;
+      }
+      const apiKey = params.apiKey === undefined ? undefined : normalizeSecretInput(params.apiKey);
+      if (apiKey !== undefined && apiKey !== REDACTED_SENTINEL) {
+        if (apiKey) {
+          const authored = (snapshot.authoredConfig ?? snapshot.sourceConfig).skills?.entries?.[
+            params.skillKey
+          ]?.apiKey;
+          if (parseSecretRef(authored) && !parseSecretRef(apiKey)) {
+            throw new SkillApiKeyReferenceError(params.skillKey);
+          }
+          current.apiKey = apiKey;
+        } else {
+          delete current.apiKey;
+        }
+      }
+      if (params.env) {
+        const nextEnv = { ...current.env };
+        for (const [key, value] of Object.entries(params.env)) {
+          const trimmedKey = key.trim();
+          if (!trimmedKey) {
+            continue;
+          }
+          const trimmedVal = value.trim();
+          if (trimmedVal === REDACTED_SENTINEL) {
+            continue;
+          }
+          if (!trimmedVal) {
+            delete nextEnv[trimmedKey];
+          } else {
+            nextEnv[trimmedKey] = trimmedVal;
+          }
+        }
+        current.env = nextEnv;
+      }
+      entries[params.skillKey] = current;
+      draft.skills = { ...draft.skills, entries };
+      return current;
     },
   });
   return committed.result ?? {};

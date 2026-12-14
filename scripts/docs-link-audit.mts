@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Audits docs links against the shared publishing parser and route contract.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -80,13 +79,7 @@ function collectMarkdownCodeLines(tokens: MarkdownToken[]): Set<number> {
   return lines;
 }
 
-/**
- * Projects parsed Markdown links onto their source lines. MDX parsing owns the
- * normal path; markdown-it is a tolerant fallback for legacy malformed pages.
- */
 function projectExternalLinkMarkdown(raw: string) {
-  // Lychee also receives every original source file for HTML attributes and bare URLs.
-  // This line-stable companion contains only parsed Markdown links hidden by MDX blocks.
   const projected: string[] = raw.split("\n").map((line) => (line.endsWith("\r") ? "\r" : ""));
   let projectedLinks = 0;
   const appendLink = (line: number | undefined, url: string | null | undefined) => {
@@ -239,10 +232,6 @@ function projectExternalLinkMarkdown(raw: string) {
   return { text: projected.join("\n"), projectedLinks };
 }
 
-/**
- * Writes a parallel docs tree that exposes Markdown nested in HTML/MDX blocks.
- * Original inputs still cover tag attributes; projected inputs cover children.
- */
 export function prepareExternalLinkAuditTree(repoRoot: string, outputDir: string) {
   const root = path.resolve(repoRoot);
   const docsRoot = path.join(root, "docs");
@@ -285,10 +274,6 @@ function isLocalizedDocPath(p: string) {
   return /^\/?[a-z]{2}(?:-[A-Za-z]{2,8})+\//.test(p);
 }
 
-function isGeneratedTranslatedDoc(relPath: string) {
-  return isLocalizedDocPath(relPath);
-}
-
 function createRedirectMap(docsConfig: Record<string, unknown>): Map<string, string> {
   const redirects = new Map<string, string>();
   const redirectEntries = Array.isArray(docsConfig.redirects) ? docsConfig.redirects : [];
@@ -323,7 +308,7 @@ function buildAuditIndex(
       return false;
     }
     const rel = normalizeSlashes(path.relative(docsDir, abs));
-    return !isGeneratedTranslatedDoc(rel);
+    return !isLocalizedDocPath(rel);
   });
   const routes = new Set<string>();
 
@@ -333,9 +318,6 @@ function buildAuditIndex(
     addRoute(routes, slug);
   }
 
-  // Without a ClawHub checkout the mirrored tree is absent, so its pages cannot be
-  // parsed. The navigation still declares the published routes, so keep them
-  // resolvable and remember which ones are only backed by that declaration.
   const mirroredRoutes = new Set<string>();
   if (options.allowExternalClawHubRoutes === true) {
     for (const route of collectMirroredDocsRoutes(docsConfig.navigation)) {
@@ -348,7 +330,6 @@ function buildAuditIndex(
     docsDir,
     docsConfig,
     redirects,
-    allFiles,
     relAllFiles,
     markdownFiles,
     routes,
@@ -356,9 +337,9 @@ function buildAuditIndex(
   };
 }
 
-export function resolveRoute(
+function resolveRoute(
   route: string,
-  { redirects, routes }: { redirects: Map<string, string>; routes: Set<string> },
+  { redirects, routes }: Pick<ReturnType<typeof buildAuditIndex>, "redirects" | "routes">,
 ) {
   let current = normalizeRoute(route);
   if (current === "/") {
@@ -376,7 +357,6 @@ export function resolveRoute(
   return { ok: routes.has(current), terminal: current };
 }
 
-/** Prepares a docs directory, mirroring ClawHub docs when available. */
 export function prepareMirroredDocsDir(
   sourceDir = DOCS_DIR,
   options: {
@@ -421,7 +401,7 @@ export function prepareMirroredDocsDir(
 function parseAuditUrl(
   href: string,
   base = "https://docs.openclaw.ai",
-): Result<{ hostname: string; pathname: string; hash: string }, string> {
+): Result<Pick<URL, "hostname" | "pathname" | "hash">, string> {
   try {
     const url = new URL(href, base);
     return ok({
@@ -435,17 +415,10 @@ function parseAuditUrl(
   }
 }
 
-/**
- * Explains that a fragment into a ClawHub-mirrored route could not be checked
- * because the upstream source is absent from this checkout.
- */
 function mirroredFragmentReason(terminal: string, hash: string) {
   return `fragment unverified without the ClawHub source checkout (terminal: ${terminal}${hash}); set ${CLAWHUB_REPO_ENV}`;
 }
 
-/**
- * Audits local docs links against route, file, and redirect indexes.
- */
 export function auditDocsLinks(
   options: { docsDir?: string; allowExternalClawHubRoutes?: boolean; anchors?: boolean } = {},
 ) {
@@ -457,8 +430,6 @@ export function auditDocsLinks(
   let checked = 0;
   let unverifiedMirroredFragments = 0;
 
-  // The publisher writes physical/index routes; frontmatter permalinks do not
-  // create pages. Only emitted pages and configured redirects can prove fragments.
   const pages = new Map<string, ReturnType<typeof parseDocsDocument>>();
   const pageRoute = (rel: string) =>
     normalizeRoute(rel.replace(/\.mdx?$/i, "").replace(/(?:^|\/)index$/, ""));
@@ -529,9 +500,6 @@ export function auditDocsLinks(
         });
         continue;
       }
-      // A redirect into a ClawHub-mirrored route now resolves off the navigation
-      // declaration, which proves the route but not the fragment. Say so instead
-      // of letting the destination fragment go silently unchecked.
       if (!page && destination.hash) {
         const terminal = normalizeRoute(destination.pathname);
         if (index.mirroredRoutes.has(terminal)) {
@@ -580,14 +548,8 @@ export function auditDocsLinks(
       const terminal = pageRoute(destination.pathname).replace(/^\/en(?:\/|$)/, "/");
       const page = pages.get(terminal);
       const resolved = resolveRoute(route, { redirects: index.redirects, routes: index.routes });
-      // A route the navigation mirrors from ClawHub is published even though no
-      // Markdown page exists locally. Its existence is proven by the declaration;
-      // only its fragments need the real source checkout.
       const mirroredOnly = !page && index.mirroredRoutes.has(terminal);
       if (mirroredOnly) {
-        // Plain mode does not inspect fragments at all, so a declared mirrored
-        // route resolves there whether or not the link carries one. Only anchor
-        // mode reports the fragment it cannot verify without the source.
         if (options.anchors && destination.hash) {
           unverifiedMirroredFragments++;
           broken.push({
@@ -630,7 +592,7 @@ export function auditDocsLinks(
   }
 
   for (const page of collectNavPageEntries(index.docsConfig.navigation || [])) {
-    if (isGeneratedTranslatedDoc(page)) {
+    if (isLocalizedDocPath(page)) {
       continue;
     }
     checked++;
@@ -654,7 +616,6 @@ export function auditDocsLinks(
   return { checked, broken, collisions, unverifiedMirroredFragments };
 }
 
-/** Runs the docs link audit CLI. */
 function runDocsLinkAuditCli() {
   const args = process.argv.slice(2);
   if (args[0] === "--prepare-external-links") {
@@ -702,11 +663,6 @@ function runDocsLinkAuditCli() {
   }
 }
 
-function isCliEntry() {
-  const cliArg = process.argv[1];
-  return cliArg ? import.meta.url === pathToFileURL(cliArg).href : false;
-}
-
-if (isCliEntry()) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.exit(runDocsLinkAuditCli());
 }

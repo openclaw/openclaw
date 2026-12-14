@@ -2,36 +2,46 @@ import type { DatabaseSync } from "node:sqlite";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
+import { waitForAgentDatabaseWriteAdmission } from "./agent-database-preparation-context.js";
+import { retainAgentDatabase } from "./openclaw-agent-db-borrower.js";
 import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
 } from "./openclaw-agent-db-contract.js";
-import { retainAgentDatabase } from "./openclaw-agent-db-lifecycle.js";
+import { readOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
 import {
   getOpenClawAgentDatabaseIfOpen,
-  withOpenClawAgentDatabaseAsync,
+  withOpenClawAgentDatabaseRuntime,
 } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "./openclaw-agent-write-admission.js";
 
-/** Admit a synchronous mutation without blocking a reclamation worker's parent callback. */
-export function withOpenClawAgentDatabaseWrite<T>(
+export async function withOpenClawAgentDatabaseWrite<T>(
   inputOptions: OpenClawAgentDatabaseOptions,
   operation: (database: OpenClawAgentDatabase) => T,
   expectedDatabase?: DatabaseSync,
+  signal?: AbortSignal,
 ): Promise<T> {
   const options = {
     ...inputOptions,
     env: cloneEnvWithPlatformSemantics(inputOptions.env ?? process.env),
   };
-  // Relative paths and legacy-root discovery must not retarget a queued operation.
   options.env.OPENCLAW_STATE_DIR = resolveStateDir(options.env);
-  options.path = resolveOpenClawAgentSqlitePath(options);
+  const pathname = resolveOpenClawAgentSqlitePath(options);
+  options.path = pathname;
+  const preparation = waitForAgentDatabaseWriteAdmission(options.agentId, {
+    env: options.env,
+    signal,
+  });
+  if (preparation) {
+    await preparation;
+  }
   const run = async (database: OpenClawAgentDatabase): Promise<T> => {
+    const { identity, birthtime } = readOpenClawAgentDatabaseIdentity(database);
+    assertExistingDatabaseIdentity(pathname, `file:${identity}`, birthtime);
     const result = operation(database);
     if (isPromiseLike(result)) {
-      // A malformed callback must not leave an admitted tail writing after the
-      // queue is released, even though asynchronous mutations are unsupported.
       await result;
       throw new Error("Agent database write callbacks must remain synchronous");
     }
@@ -39,9 +49,9 @@ export function withOpenClawAgentDatabaseWrite<T>(
   };
   return runOpenClawAgentWriteAdmission(
     options,
-    async () => {
+    async (_identity, assertCurrent) => {
       if (!expectedDatabase) {
-        return await withOpenClawAgentDatabaseAsync(options, run);
+        return await withOpenClawAgentDatabaseRuntime(options, run, assertCurrent);
       }
       const database = getOpenClawAgentDatabaseIfOpen(options);
       if (!database || database.db !== expectedDatabase || !expectedDatabase.isOpen) {
@@ -49,13 +59,13 @@ export function withOpenClawAgentDatabaseWrite<T>(
       }
       const release = retainAgentDatabase(expectedDatabase);
       try {
-        // Handle identity is not permission: the caller checks its live manager
-        // and run authority in operation, after this wait and before mutation.
         return await run(database);
       } finally {
         release();
       }
     },
     true,
+    undefined,
+    signal,
   );
 }

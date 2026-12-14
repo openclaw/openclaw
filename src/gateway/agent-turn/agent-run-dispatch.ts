@@ -1,5 +1,4 @@
 import { normalizeAgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
-import { err, ok } from "@openclaw/normalization-core/result";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { withAgentCommandExecutionIdentitySpawnFacts } from "../../agents/agent-command-execution-identity-spawn.js";
 import {
@@ -7,303 +6,182 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
+import { normalizeAgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
+import { normalizeAgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.js";
 import type { PreparedAgentCommandRuntimeContext } from "../../agents/command/prepare.js";
 import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
+import { findReplaySafeRunAbort } from "../../agents/embedded-agent-runner/transcript-conflict.js";
 import { isTimeoutError } from "../../agents/failover-error.js";
-import type { MainSessionRecoveryPendingTarget } from "../../agents/main-session-recovery/main-session-recovery-store.js";
-import {
-  isAgentRunDirectAbortReason,
-  isAgentRunRestartAbortReason,
-} from "../../agents/run-termination.js";
-import { runWithCanonicalSkillWorkspace } from "../../agents/skill-workshop-workspace-context.js";
+import { isHostMissingReplyNoticeText } from "../../agents/reply-completion.js";
+import type {
+  FollowupCompletionOwner,
+  FollowupReply,
+} from "../../agents/subagents/completion/session-followup-completion.types.js";
 import {
   readAgentRunTerminalError,
   readAgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { agentCommandFromGatewayIngress } from "../../commands/agent.js";
 import { isAbortError } from "../../infra/abort-signal.js";
-import { isAgentEventLifecycleGenerationCurrent } from "../../infra/agent-events.js";
+import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
+import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
+import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import {
-  clearAgentRunContext,
-  validateAgentRunDelegatedAuthority,
-} from "../../infra/agent-run-registry.js";
-import { formatErrorMessage, readErrorName, toErrorObject } from "../../infra/errors.js";
-import { withTimeout } from "../../infra/fs-safe.js";
-import { defaultRuntime } from "../../runtime.js";
-import type { CreatedDetachedTaskRun } from "../../tasks/detached-task-runtime-contract.js";
-import {
-  prepareRunningTaskRun,
-  type PreparedDetachedTaskRun,
-} from "../../tasks/detached-task-runtime.js";
-import { getTaskById } from "../../tasks/runtime-internal.js";
-import { captureTaskCancellationControl } from "../../tasks/task-cancellation-context.js";
-import { mapAgentRunTerminalOutcomeToTaskStatus } from "../../tasks/task-registry-common.js";
-import type { TaskRecord } from "../../tasks/task-registry.types.js";
-import { bindTaskRunOwner, getTaskRunOwner } from "../../tasks/task-run-owner.js";
-import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
-import { createChatAbortOps } from "../chat-abort-ops.js";
-import { abortChatRunById, type ChatAbortControllerEntry } from "../chat-abort.js";
+  getRpcSource,
+  getRpcSourceForGateway,
+  getRpcSourceIdentity,
+  getRpcSourceLifecycleGeneration,
+  getRpcSourceStartedAt,
+  hasRpcSource,
+  isRpcSourceRegistered,
+  type RpcSourceRef,
+} from "../../sessions/session-controller.rpc-sources.js";
+import { readSessionWatchdogExecStopMessage } from "../../sessions/session-controller.watchdog-error.js";
+import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
+import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { errorShapeFromError } from "../error-shape.js";
-import { tryFinalizeTrackedAgentTask } from "../server-methods/agent-task-tracking.js";
+import { armAbortedPartialFallback } from "../server-methods/chat-aborted-partial.js";
+import type { createAssistantCommentaryMediaCustody } from "../server-methods/chat-send-commentary-media.js";
 import type { GatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
-import { formatForLog } from "../ws-log.js";
+import type { DedupeEntry } from "../server-shared.js";
 import { setGatewayDedupeEntries } from "./agent-dedupe.js";
 import { captureAgentJobSession } from "./agent-job.js";
+import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
 import { readAgentRunDispatchExecutionIdentity } from "./agent-run-dispatch-execution-identity.js";
-import { createGatewayTaskExecutionBinding } from "./agent-run-task-binding.js";
-import type { GatewayAgentDispatchTaskTracking } from "./agent-run-task-tracking.js";
+import {
+  isGatewayAgentAbortRejection,
+  projectRejectedGatewayStatus,
+  projectWithdrawnAgentInput,
+  RESOLVED_GATEWAY_STATUS_BY_TERMINAL_CLASSIFICATION,
+  resolveGatewayAgentAbortStopReason,
+  resolveResolvedAgentTimeoutStopReason,
+} from "./agent-run-dispatch-outcome.js";
 import type { AgentTurnContext, AgentTurnIo } from "./types.js";
 
-function resolveResolvedAgentTimeoutStopReason(
-  meta: unknown,
-  signal: AbortSignal,
-): "timeout" | undefined {
-  if (!signal.aborted) {
-    return undefined;
-  }
-  const record =
-    meta && typeof meta === "object" && !Array.isArray(meta)
-      ? (meta as Record<string, unknown>)
-      : undefined;
-  if (record?.aborted !== true && record?.stopReason !== "toolUse") {
-    return undefined;
-  }
-  return resolveGatewayAgentAbortStopReason(signal) === "timeout" ? "timeout" : undefined;
-}
+type AgentRunMediaCustody = Pick<
+  ReturnType<typeof createAssistantCommentaryMediaCustody>,
+  "run" | "prepareAssistantTranscriptMessage"
+> & {
+  finalize: NonNullable<
+    Parameters<typeof agentCommandFromGatewayIngress>[0]["beforeTerminalDelivery"]
+  >;
+};
 
-function isGatewayAbortSignalReason(reason: unknown): boolean {
-  return reason === undefined || isAbortError(reason) || readErrorName(reason) === "TimeoutError";
-}
-
-function isGatewayAgentAbortRejection(error: unknown, signal: AbortSignal): boolean {
-  if (!signal.aborted) {
-    // The run can cancel its own controller without aborting the Gateway observer.
-    return isAgentRunDirectAbortReason(error);
-  }
-  if (isAgentRunRestartAbortReason(signal.reason)) {
-    return true;
-  }
-  if (readErrorName(signal.reason) === "TimeoutError") {
-    return true;
-  }
-  if (!isGatewayAbortSignalReason(signal.reason)) {
-    return false;
-  }
-  return isAbortError(error) || readErrorName(error) === "TimeoutError";
-}
-
-function resolveGatewayAgentAbortStopReason(signal: AbortSignal): "restart" | "rpc" | "timeout" {
-  if (isAgentRunRestartAbortReason(signal.reason)) {
-    return "restart";
-  }
-  return readErrorName(signal.reason) === "TimeoutError" ? "timeout" : "rpc";
-}
-
-// `agent` clients already consume cancellation as timeout; keep that wire
-// contract while task/session projections use the canonical cancellation class.
-const RESOLVED_GATEWAY_STATUS_BY_TERMINAL_CLASSIFICATION = {
-  success: "ok",
-  timeout: "timeout",
-  cancellation: "timeout",
-  failure: "error",
-} as const;
-
-function projectRejectedGatewayStatus(outcome: AgentRunTerminalOutcome): "error" | "timeout" {
-  // The shipped wire keeps raw provider/AbortError rejections as errors. Only
-  // owner-recorded cancellation/timeout metadata promotes a rejection to timeout.
-  return outcome.reason === "cancelled" ||
-    outcome.reason === "superseded" ||
-    outcome.stopReason === "timeout"
-    ? "timeout"
-    : "error";
-}
-
-export function resolveAbortedAgentStopReason(entry?: ChatAbortControllerEntry): string {
-  return entry?.abortStopReason?.trim() || "rpc";
-}
-
-export function deleteGatewayDedupeEntries(params: {
-  dedupe: AgentTurnContext["dedupe"];
-  keys: readonly string[];
+export function dispatchAgentRunFromGateway(params: {
+  assertCurrent?: () => void;
+  assertSettlementCurrent?: () => void;
+  followupCompletion?: FollowupCompletionOwner;
+  admittedRunEntry: RpcSourceRef | undefined;
+  ingressOpts: Parameters<typeof agentCommandFromGatewayIngress>[0];
+  loadMedia?: () => Promise<AgentRunMediaCustody | undefined>;
+  runId: string;
+  cronCreatorAuthority?: GatewayCronCreatorAuthorityAdmission;
+  dedupeKeys: readonly string[];
+  abortController: Pick<AbortController, "signal" | "abort">;
+  cleanupAbortController: (failure?: unknown) => void | Promise<void>;
+  io: AgentTurnIo;
+  context: AgentTurnContext;
+  commandRuntimeContext?: PreparedAgentCommandRuntimeContext;
+  isIncognito?: boolean;
+  onSettled?: (outcome: {
+    terminalOutcome: AgentRunTerminalOutcome;
+    onRecovered?: () => void;
+  }) => Promise<boolean> | boolean;
 }) {
-  for (const key of params.keys) {
-    params.dedupe.delete(key);
-  }
-}
-
-type TaskSettlementAdmission =
-  | { taskTrackingMode: "none"; assertSettlementCurrent?: () => void }
-  | {
-      taskTrackingMode: Exclude<GatewayAgentDispatchTaskTracking, "none">;
-      assertSettlementCurrent: () => void;
-    };
-
-export function dispatchAgentRunFromGateway(
-  params: {
-    assertCurrent?: () => void;
-    admittedRunEntry: ChatAbortControllerEntry | undefined;
-    ingressOpts: Parameters<typeof agentCommandFromGatewayIngress>[0];
-    runId: string;
-    cronCreatorAuthority?: GatewayCronCreatorAuthorityAdmission;
-    dedupeKeys: readonly string[];
-    /**
-     * Controller whose signal is wired into `ingressOpts.abortSignal`. Used on
-     * completion to drop the matching `chatAbortControllers` entry without
-     * touching a same-runId entry owned by a concurrent chat.send.
-     */
-    abortController: AbortController;
-    cleanupAbortController: () => void;
-    io: AgentTurnIo;
-    context: AgentTurnContext;
-    canonicalSkillWorkspaceDir?: string;
-    restoreAdmittedRecovery?: () => Promise<MainSessionRecoveryPendingTarget | undefined>;
-    commandRuntimeContext?: PreparedAgentCommandRuntimeContext;
-    onSettled?: (outcome: {
-      terminalOutcome: AgentRunTerminalOutcome;
-      onRecovered?: () => void;
-    }) => Promise<boolean> | boolean;
-  } & TaskSettlementAdmission,
-) {
+  const diagnostics = createAgentRunDiagnostics(
+    params.ingressOpts.sessionKey,
+    params.isIncognito,
+    params.context.logGateway,
+  );
   const assertSettlementCurrent = params.assertSettlementCurrent;
   const registeredRunEntry = params.admittedRunEntry;
-  const jobSessionBinding = registeredRunEntry ?? params.ingressOpts;
-  const registeredRunInstance = registeredRunEntry?.operationalRunInstance;
-  const registeredLifecycleGeneration = registeredRunEntry?.lifecycleGeneration;
-  const registeredSessionKey = registeredRunEntry?.sessionKey;
+  const readWatchdogExecStop = () => {
+    return readSessionWatchdogExecStopMessage(
+      registeredRunEntry?.input.claim?.operation?.abortSignal.reason,
+    );
+  };
+  const captureJobSession = () =>
+    captureAgentJobSession(
+      registeredRunEntry
+        ? {
+            ...getRpcSourceIdentity(registeredRunEntry),
+            lifecycleGeneration: getRpcSourceLifecycleGeneration(registeredRunEntry),
+          }
+        : params.ingressOpts,
+    );
+  let runOwnerSettled = false;
+  const projectInputOutcome = (payload: unknown) =>
+    projectWithdrawnAgentInput(
+      payload,
+      readWithdrawnUserTurnInputId(params.ingressOpts.userTurnTranscriptRecorder),
+      registeredRunEntry?.adapter.abortStopReason,
+    );
+  let pendingReplay: DedupeEntry | undefined;
+  const publishReplay = (entry: DedupeEntry) => {
+    if (!runOwnerSettled) {
+      pendingReplay = entry;
+      return;
+    }
+    setGatewayDedupeEntries({
+      dedupe: params.context.dedupe,
+      keys: params.dedupeKeys,
+      session: captureJobSession(),
+      entry: diagnostics.forReplay({ ...entry, payload: projectInputOutcome(entry.payload) }),
+    });
+  };
+  const registeredRunInstance = registeredRunEntry?.adapter.operationalRunInstance;
+  const registeredLifecycleGeneration =
+    registeredRunEntry && getRpcSourceLifecycleGeneration(registeredRunEntry);
+  const registeredSessionKey =
+    registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).sessionKey;
+  const currentRunRegistration = () =>
+    getRpcSourceForGateway(
+      params.runId,
+      params.context.resolveGatewayContext,
+      registeredRunEntry?.input.target,
+    );
   const ownsRunRegistration = () => {
-    const current = params.context.chatAbortControllers.get(params.runId);
+    const current = currentRunRegistration();
     return (
       !current ||
       (current === registeredRunEntry &&
-        current.controller === params.abortController &&
-        current.operationalRunInstance === registeredRunInstance &&
-        current.lifecycleGeneration === registeredLifecycleGeneration &&
-        current.sessionKey === registeredSessionKey)
+        current.input.abortSignal === params.abortController.signal &&
+        current.adapter.operationalRunInstance === registeredRunInstance &&
+        getRpcSourceLifecycleGeneration(current) === registeredLifecycleGeneration &&
+        getRpcSourceIdentity(current).sessionKey === registeredSessionKey)
     );
   };
   const assertCurrent = () => {
+    params.abortController.signal.throwIfAborted();
     params.assertCurrent?.();
     params.abortController.signal.throwIfAborted();
   };
-  const registeredTask =
-    typeof params.taskTrackingMode === "object" ? params.taskTrackingMode : undefined;
-  let trackedTask: TaskRecord | undefined = registeredTask?.task;
-  let createdTask: CreatedDetachedTaskRun | undefined =
-    registeredTask?.kind === "receipt" ? registeredTask : undefined;
-  let finalizeLegacyRun:
-    | Extract<PreparedDetachedTaskRun, { kind: "legacy" }>["finalizeRun"]
-    | undefined = registeredTask?.kind === "legacy" ? registeredTask.finalizeRun : undefined;
-  let executionActivated = false;
-  let originalTaskRunOwner: ReturnType<typeof getTaskRunOwner>;
-  const canSettleTrackedTask = (task: TaskRecord) => {
-    const currentTaskOwner = getTaskRunOwner(task);
-    if (currentTaskOwner && currentTaskOwner !== originalTaskRunOwner) {
-      return false;
-    }
-    const successor = params.context.chatAbortControllers.get(params.runId);
-    // A same-session successor may adopt this task before binding its run owner.
-    return ownsRunRegistration() || successor?.sessionKey !== task.childSessionKey;
-  };
-  const settleTrackedTask = (
-    terminal: Pick<
-      Parameters<typeof tryFinalizeTrackedAgentTask>[0],
-      "status" | "error" | "terminalSummary"
-    > & { endedAt: number },
-  ): void | Promise<void> => {
-    const task = trackedTask;
-    if (!task) {
+  const followupCompletion = params.followupCompletion;
+  const settleFollowup = async (reply: FollowupReply) => {
+    if (!followupCompletion?.ownsExecution(params.runId)) {
       return;
     }
-    if (!executionActivated && createdTask) {
-      const settlementFailed = (error: unknown) => {
-        params.context.logGateway.warn(
-          `failed to settle unstarted tracked task ${task.taskId}: ${formatForLog(error)}`,
-        );
-      };
-      try {
-        return createdTask
-          .settleUnstarted(terminal, canSettleTrackedTask)
-          .then(() => undefined, settlementFailed);
-      } catch (error) {
-        settlementFailed(error);
-      }
-      return;
-    }
-    if (createdTask) {
-      const settlementFailed = (error: unknown) => {
-        params.context.logGateway.warn(
-          `failed to finalize tracked agent task ${params.runId}: ${formatForLog(error)}`,
-        );
-      };
-      try {
-        if (!assertSettlementCurrent) {
-          throw new Error("Active task settlement requires its Gateway admission");
-        }
-        return createdTask
-          .finalizeActive(terminal, (current) => {
-            assertSettlementCurrent();
-            return canSettleTrackedTask(current);
-          })
-          .then(() => undefined, settlementFailed);
-      } catch (error) {
-        settlementFailed(error);
-      }
-      return;
-    }
-    if (canSettleTrackedTask(task)) {
-      tryFinalizeTrackedAgentTask({
-        finalizeRun: finalizeLegacyRun,
-        ...terminal,
-        runId: params.runId,
-        sessionKey: task.childSessionKey,
-        log: params.context.logGateway,
-      });
-    }
-  };
-  let createTrackedTask:
-    | Extract<PreparedDetachedTaskRun, { kind: "receipt" }>["create"]
-    | undefined;
-  const creationFailed = (error: unknown) => {
-    params.context.logGateway.warn(
-      `failed to start tracked agent task ${params.runId}: ${formatForLog(error)}`,
-    );
-  };
-  if (params.taskTrackingMode === "cli") {
     try {
-      assertCurrent();
-      const prepared = prepareRunningTaskRun(
-        {
-          runtime: "cli",
-          sourceId: params.runId,
-          ownerKey: params.ingressOpts.sessionKey,
-          scopeKind: "session",
-          requesterOrigin: normalizeDeliveryContext({
-            channel: params.ingressOpts.channel,
-            to: params.ingressOpts.to,
-            accountId: params.ingressOpts.accountId,
-            threadId: params.ingressOpts.threadId,
-          }),
-          childSessionKey: params.ingressOpts.sessionKey,
-          runId: params.runId,
-          task: params.ingressOpts.message,
-          deliveryStatus: "not_applicable",
-          startedAt: Date.now(),
-        },
-        assertCurrent,
-      );
-      if (prepared.kind === "legacy") {
-        trackedTask = prepared.task ?? undefined;
-        finalizeLegacyRun = prepared.finalizeRun;
-      } else {
-        createTrackedTask = prepared.create;
-      }
+      await followupCompletion.settle(params.runId, reply, () => {
+        assertSettlementCurrent?.();
+        const current = currentRunRegistration();
+        if (
+          !ownsRunRegistration() &&
+          (current === registeredRunEntry ||
+            (current && getRpcSourceIdentity(current).sessionKey === registeredSessionKey))
+        ) {
+          throw new Error("Followup physical execution lost its Gateway registration.");
+        }
+      });
     } catch (error) {
-      creationFailed(error);
+      followupCompletion.close(error);
+      throw error;
     }
-  }
+  };
 
   const settle = async (outcome: {
     terminalOutcome: AgentRunTerminalOutcome;
@@ -312,95 +190,154 @@ export function dispatchAgentRunFromGateway(
     try {
       return (await params.onSettled?.(outcome)) ?? true;
     } catch (error) {
-      params.context.logGateway.warn(
-        `failed to settle agent continuation ${params.runId}: ${formatForLog(error)}`,
-      );
+      diagnostics.warning(`failed to settle agent continuation ${params.runId}`)(error);
       return false;
     }
   };
   let runOwnerCleanedUp = false;
-  let releaseTaskOwner: (() => void) | undefined;
-  let cancellationReason: string | undefined;
+  let runOwnerCleanup: Promise<void> | undefined;
+  let runFailure: unknown;
   const cleanupRunOwner = () => {
     if (runOwnerCleanedUp) {
-      return;
+      return runOwnerCleanup;
     }
     runOwnerCleanedUp = true;
-    if (ownsRunRegistration()) {
+    const ownsGlobalRegistration =
+      !hasRpcSource(params.runId) ||
+      (registeredRunEntry !== undefined && getRpcSource(params.runId) === registeredRunEntry);
+    if (ownsGlobalRegistration && ownsRunRegistration()) {
       clearAgentRunContext(params.runId, params.ingressOpts.lifecycleGeneration);
     }
-    params.cleanupAbortController();
+    return (runOwnerCleanup = Promise.resolve(params.cleanupAbortController(runFailure)).then(
+      () => {
+        runOwnerSettled = true;
+        if (pendingReplay) {
+          const entry = pendingReplay;
+          pendingReplay = undefined;
+          publishReplay(entry);
+        }
+      },
+    ));
   };
   const cronCreatorAuthorityCapability = params.cronCreatorAuthority
-    ? createCronCreatorAuthorityCapability(
+    ? (params.cronCreatorAuthority.boundRunScope ??
+      createCronCreatorAuthorityCapability(
         params.cronCreatorAuthority.runId,
         params.cronCreatorAuthority.callerOrigin,
         params.cronCreatorAuthority.managementEntitlement,
         params.cronCreatorAuthority.isCurrent,
         undefined,
-        params.cronCreatorAuthority.requesterOwner,
         params.cronCreatorAuthority.callerScopedCreation,
-      )
+        params.cronCreatorAuthority,
+      ))
     : undefined;
-  if (cronCreatorAuthorityCapability) {
+  if (cronCreatorAuthorityCapability && !params.cronCreatorAuthority?.boundRunScope) {
     params.cronCreatorAuthority?.bindRunScope?.(cronCreatorAuthorityCapability);
   }
-  const ingressOptsWithSpawnFacts = withAgentCommandExecutionIdentitySpawnFacts(
-    params.ingressOpts,
-    readAgentRunDispatchExecutionIdentity(params),
-  );
-  const activateAgent = () => {
-    assertCurrent();
-    const task = trackedTask;
-    const trackedTaskBinding = task
-      ? createGatewayTaskExecutionBinding({
-          task,
-          runId: params.runId,
-          assertCurrent,
-          log: params.context.logGateway,
-        })
-      : undefined;
-    const ingressOptsWithTaskBinding = task
-      ? {
-          ...ingressOptsWithSpawnFacts,
-          onPostAdmittedRunContext: trackedTaskBinding?.onPostAdmission,
-          onExecutionStarted: async () => {
-            executionActivated = true;
-            await ingressOptsWithSpawnFacts.onExecutionStarted?.();
-            assertCurrent();
-            await trackedTaskBinding?.onExecutionStarted();
-          },
-        }
-      : ingressOptsWithSpawnFacts;
-    if (createdTask) {
-      bindTrackedTaskOwner();
+  const entry = registeredRunEntry;
+  const controller = params.abortController;
+  const ingressOpts = params.ingressOpts;
+  const producerCompletion = createDeferredCore<unknown>();
+  let terminalSettlement: Promise<void> | undefined;
+  let stoppedReplyArmed = false;
+  const armStoppedReplyFallback = () => {
+    const operation = entry?.input.claim?.operation;
+    if (
+      stoppedReplyArmed ||
+      !entry ||
+      !operation ||
+      ingressOpts.abortSignal !== controller.signal ||
+      getRpcSourceStartedAt(entry) === undefined
+    ) {
+      return;
     }
-    return runWithCanonicalSkillWorkspace(params.canonicalSkillWorkspaceDir, () =>
+    stoppedReplyArmed = true;
+    armAbortedPartialFallback({
+      context: params.context,
+      runId: params.runId,
+      entry,
+      producer: {
+        abortSignal: operation.abortSignal,
+        completed: producerCompletion.promise,
+        onSave: (save) => {
+          terminalSettlement = Promise.all([terminalSettlement, save]).then(() => undefined);
+        },
+      },
+    });
+  };
+  const complete = async (producerError?: unknown) => {
+    producerCompletion.resolve(producerError);
+    let joined: Promise<void> | undefined;
+    do {
+      joined = terminalSettlement;
+      await joined;
+    } while (joined !== terminalSettlement);
+  };
+  const terminalProducer = {
+    complete,
+    async settle<T>(execution: Promise<T>): Promise<T> {
+      let producerError: unknown;
+      try {
+        return await execution;
+      } catch (error) {
+        producerError = error;
+        throw error;
+      } finally {
+        await complete(producerError);
+      }
+    },
+  };
+  const activateAgent = (media?: AgentRunMediaCustody) => {
+    assertCurrent();
+    const ingressOptsWithSpawnFacts = withAgentCommandExecutionIdentitySpawnFacts(
+      {
+        ...params.ingressOpts,
+        ...(media
+          ? { prepareAssistantTranscriptMessage: media.prepareAssistantTranscriptMessage }
+          : {}),
+        onExecutionStarted: () => {
+          const started = params.ingressOpts.onExecutionStarted?.();
+          armStoppedReplyFallback();
+          return started;
+        },
+        beforeTerminalDelivery: async (reply, producerError) => {
+          try {
+            await media?.finalize(reply);
+          } finally {
+            await terminalProducer.complete(producerError);
+          }
+        },
+        isTerminalOutcomeObserved: () =>
+          registeredRunEntry?.adapter.terminalOutcomeObserved === true,
+      },
+      readAgentRunDispatchExecutionIdentity(params),
+    );
+    const invoke = () =>
       agentCommandFromGatewayIngress(
         cronCreatorAuthorityCapability
-          ? { ...ingressOptsWithTaskBinding, cronCreatorAuthorityCapability }
-          : ingressOptsWithTaskBinding,
-        defaultRuntime,
+          ? { ...ingressOptsWithSpawnFacts, cronCreatorAuthorityCapability }
+          : ingressOptsWithSpawnFacts,
+        diagnostics.runtime,
         params.context.deps,
-        {
-          restoreAdmittedRecovery: params.restoreAdmittedRecovery,
-        },
         params.commandRuntimeContext,
-      ),
-    );
+      );
+    if (followupCompletion) {
+      if (
+        !registeredRunEntry ||
+        !ownsRunRegistration() ||
+        !isRpcSourceRegistered(registeredRunEntry) ||
+        registeredRunEntry.input.retirementRequested
+      ) {
+        throw new Error("Followup no longer owns its Gateway run registration.");
+      }
+      followupCompletion.assertExecutionCurrent(params.runId);
+    }
+    return media ? media.run(invoke) : invoke();
   };
   const runAgent = () => {
     try {
       assertCurrent();
-      if (!createTrackedTask) {
-        return activateAgent();
-      }
-      return createTrackedTask()
-        .then((receipt) => {
-          createdTask = receipt ?? undefined;
-          trackedTask = receipt?.task;
-        }, creationFailed)
-        .then(activateAgent);
+      return params.loadMedia ? params.loadMedia().then(activateAgent) : activateAgent();
     } catch (error) {
       const failure = toErrorObject(error, formatErrorMessage(error));
       if (!(error instanceof Error)) {
@@ -409,15 +346,45 @@ export function dispatchAgentRunFromGateway(
       return Promise.reject(failure);
     }
   };
-  const agentRun = cronCreatorAuthorityCapability
+  const runOwnedAgent = () =>
+    withExecRequestTurn(
+      {
+        identity: {
+          runId: params.runId,
+          sessionKey: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).sessionKey,
+          sessionId: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).sessionId,
+          agentId: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).agentId,
+          storePath: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).storePath,
+          ownerConnId: registeredRunEntry?.adapter.requester?.connectionId,
+          ownerDeviceId: registeredRunEntry?.adapter.requester?.deviceId,
+          initiatingPersonalOperator: registeredRunEntry?.adapter.initiatingPersonalOperator,
+          controlUiVisible: registeredRunEntry?.adapter.controlUiVisible,
+          turnKind: registeredRunEntry?.adapter.turnKind,
+        },
+        abortSignal: params.abortController.signal,
+      },
+      runAgent,
+    );
+  const agentExecution = cronCreatorAuthorityCapability
     ? runWithCronCreatorAuthorityCapability(
         cronCreatorAuthorityCapability,
-        runAgent,
+        runOwnedAgent,
         params.abortController.signal,
       )
-    : runAgent();
+    : runOwnedAgent();
+  const agentRun = (async () => {
+    let producerError: unknown;
+    try {
+      return await agentExecution;
+    } catch (error) {
+      producerError = error;
+      throw error;
+    } finally {
+      await terminalProducer.complete(producerError);
+    }
+  })();
   let inputCompletionWriteFailed = false;
-  const runCompletion = agentRun
+  const dispatchCompletion = agentRun
     .then(async (result) => {
       const recordedOutcome = readAgentRunTerminalOutcome(result);
       const signalStopReason = resolveResolvedAgentTimeoutStopReason(
@@ -431,7 +398,9 @@ export function dispatchAgentRunFromGateway(
           ? (result?.meta?.stopReason ?? "rpc")
           : undefined;
       const timeoutPhase = normalizeAgentRunTimeoutPhase(result?.meta?.timeoutPhase);
-      const terminalError = readAgentRunTerminalError(result) ?? result?.meta?.error?.message;
+      const watchdogExecStop = readWatchdogExecStop();
+      const terminalError =
+        watchdogExecStop ?? readAgentRunTerminalError(result) ?? result?.meta?.error?.message;
       let terminalOutcome = buildAgentRunTerminalOutcome({
         status:
           aborted || result?.meta?.stopReason === "timeout" || timeoutPhase
@@ -449,8 +418,10 @@ export function dispatchAgentRunFromGateway(
       });
       let recordedInputCompletion: AgentRunTerminalOutcome | undefined;
       try {
-        recordedInputCompletion =
-          params.ingressOpts.userTurnTranscriptRecorder?.completeProcessing?.(terminalOutcome);
+        recordedInputCompletion = await completeUserTurnProcessing(
+          params.ingressOpts.userTurnTranscriptRecorder,
+          terminalOutcome,
+        );
         terminalOutcome = recordedInputCompletion ?? terminalOutcome;
       } catch (error) {
         inputCompletionWriteFailed = true;
@@ -460,24 +431,22 @@ export function dispatchAgentRunFromGateway(
         RESOLVED_GATEWAY_STATUS_BY_TERMINAL_CLASSIFICATION[
           classifyAgentRunTerminalOutcome(terminalOutcome)
         ];
-      const taskStatus = mapAgentRunTerminalOutcomeToTaskStatus(terminalOutcome);
-      const taskSettlement = settleTrackedTask({
-        status: taskStatus,
-        error:
-          taskStatus === "cancelled"
-            ? (cancellationReason ?? terminalOutcome.error)
-            : terminalOutcome.error,
-        terminalSummary:
-          responseStatus === "timeout"
-            ? "aborted"
-            : responseStatus === "error"
-              ? "failed"
-              : "completed",
-        endedAt: Date.now(),
+      const terminalReply = normalizeAgentRunTerminalReplySnapshot(result?.meta?.terminalReply);
+      const receipt = normalizeAgentRunTerminalReceipt(result?.meta?.agentMeta?.terminalReceipt);
+      await settleFollowup({
+        ...terminalOutcome,
+        endedAt: terminalOutcome.endedAt ?? Date.now(),
+        yielded: result?.meta?.yielded === true,
+        terminalReply,
+        ...(terminalReply?.disposition === "visible"
+          ? { replyText: result?.meta?.finalAssistantVisibleText ?? terminalReply.text }
+          : {}),
+        ...(receipt?.runId === params.runId && receipt.sourceReplyDelivered
+          ? { sourceReplyDelivered: true as const }
+          : {}),
       });
-      if (taskSettlement) {
-        await taskSettlement;
-      }
+      const inputProcessingCompleted =
+        recordedInputCompletion?.reason === "completed" && responseStatus === "ok";
       const payload = {
         runId: params.runId,
         status: responseStatus,
@@ -487,6 +456,11 @@ export function dispatchAgentRunFromGateway(
             : responseStatus === "error"
               ? "failed"
               : "completed",
+        ...(responseStatus !== "ok" &&
+        (watchdogExecStop ||
+          (responseStatus === "error" && isHostMissingReplyNoticeText(terminalOutcome.error)))
+          ? { error: terminalOutcome.error }
+          : {}),
         ...(responseStatus !== "ok" && terminalOutcome.stopReason
           ? { stopReason: terminalOutcome.stopReason }
           : {}),
@@ -497,22 +471,13 @@ export function dispatchAgentRunFromGateway(
           ? { providerStarted: terminalOutcome.providerStarted }
           : {}),
         result,
+        ...(inputProcessingCompleted ? { inputProcessingCompleted: true } : {}),
       };
-      const inputProcessingCompleted =
-        recordedInputCompletion?.reason === "completed" && responseStatus === "ok";
       const persistTerminalDedupe = () => {
-        setGatewayDedupeEntries({
-          dedupe: params.context.dedupe,
-          keys: params.dedupeKeys,
-          session: captureAgentJobSession(jobSessionBinding),
-          entry: {
-            ts: Date.now(),
-            ok: true,
-            payload: {
-              ...payload,
-              ...(inputProcessingCompleted ? { inputProcessingCompleted: true } : {}),
-            },
-          },
+        publishReplay({
+          ts: Date.now(),
+          ok: true,
+          payload,
         });
       };
       const settled = await settle({ terminalOutcome, onRecovered: persistTerminalDedupe });
@@ -520,13 +485,13 @@ export function dispatchAgentRunFromGateway(
         const summary = "failed to persist cron continuation settlement";
         const error = errorShape(ErrorCodes.UNAVAILABLE, summary);
         const failedPayload = { runId: params.runId, status: "error" as const, summary };
-        setGatewayDedupeEntries({
-          dedupe: params.context.dedupe,
-          keys: params.dedupeKeys,
-          session: captureAgentJobSession(jobSessionBinding),
-          entry: { ts: Date.now(), ok: false, payload: failedPayload, error },
+        publishReplay({
+          ts: Date.now(),
+          ok: false,
+          payload: failedPayload,
+          error,
         });
-        cleanupRunOwner();
+        await cleanupRunOwner();
         params.io.emitFinal([false, failedPayload, error], {
           runId: params.runId,
           error: summary,
@@ -534,27 +499,26 @@ export function dispatchAgentRunFromGateway(
         return { terminalOutcome, settled };
       }
       persistTerminalDedupe();
-      // A final response resumes durable delivery cleanup. Release the terminal
-      // run owner first so exact-session deletion cannot race this admission.
-      cleanupRunOwner();
-      // Send a second res frame (same id) so TS clients with expectFinal can wait.
-      // Swift clients will typically treat the first res as the result and ignore this.
-      params.io.emitFinal(
-        [
-          true,
-          { ...payload, ...(inputProcessingCompleted ? { inputProcessingCompleted: true } : {}) },
-          undefined,
-        ],
-        { runId: params.runId },
-      );
+      await cleanupRunOwner();
+      params.io.emitFinal([true, projectInputOutcome(payload), undefined], { runId: params.runId });
       return { terminalOutcome, settled };
     })
     .catch(async (cause: unknown) => {
-      const aborted = isGatewayAgentAbortRejection(cause, params.abortController.signal);
+      runFailure = cause;
+      const replaySafeAbort = findReplaySafeRunAbort(cause);
+      const abortCause = replaySafeAbort?.cause ?? cause;
+      const operation = params.admittedRunEntry?.input.claim?.operation;
+      const controllerAbortCommitted =
+        operation?.result?.kind === "aborted" &&
+        isGatewayAgentAbortRejection(operation.abortSignal.reason, operation.abortSignal);
+      const aborted =
+        controllerAbortCommitted ||
+        isGatewayAgentAbortRejection(abortCause, params.abortController.signal);
       const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause);
-      const renderedErr = error.message;
+      const watchdogExecStop = readWatchdogExecStop() ?? readSessionWatchdogExecStopMessage(cause);
+      const renderedErr = watchdogExecStop ?? error.message;
       const stopReason = aborted
-        ? resolveGatewayAgentAbortStopReason(params.abortController.signal)
+        ? resolveGatewayAgentAbortStopReason(params.abortController.signal, abortCause)
         : isAbortError(cause)
           ? "aborted"
           : undefined;
@@ -564,38 +528,33 @@ export function dispatchAgentRunFromGateway(
         stopReason,
         timeoutPhase: stopReason === "restart" ? "gateway_draining" : undefined,
       });
-      // A failed required write cannot be its own retry loop. Publish failure
-      // and release the accepted owner even while the receipt store is unavailable.
       if (!inputCompletionWriteFailed) {
         try {
           terminalOutcome =
-            params.ingressOpts.userTurnTranscriptRecorder?.completeProcessing?.(terminalOutcome) ??
-            terminalOutcome;
+            (await completeUserTurnProcessing(
+              params.ingressOpts.userTurnTranscriptRecorder,
+              terminalOutcome,
+            )) ?? terminalOutcome;
         } catch (completionError) {
-          params.context.logGateway.warn(
-            `input completion persistence failed: ${formatForLog(completionError)}`,
-          );
+          diagnostics.warning("input completion persistence failed")(completionError);
         }
       }
       const responseStatus = projectRejectedGatewayStatus(terminalOutcome);
-      const taskStatus = mapAgentRunTerminalOutcomeToTaskStatus(terminalOutcome);
-      const taskSettlement = settleTrackedTask({
-        status: taskStatus,
-        error: taskStatus === "cancelled" ? (cancellationReason ?? renderedErr) : renderedErr,
-        terminalSummary: renderedErr,
-        endedAt: Date.now(),
+      await settleFollowup({
+        ...terminalOutcome,
+        error: renderedErr,
+        endedAt: terminalOutcome.endedAt ?? Date.now(),
       });
-      if (taskSettlement) {
-        await taskSettlement;
-      }
       Object.defineProperty(error, "cause", { value: cause });
       const payload = {
         runId: params.runId,
         status: responseStatus,
         summary: aborted ? "aborted" : renderedErr,
+        ...(watchdogExecStop ? { error: watchdogExecStop } : {}),
         ...(aborted
           ? {
               stopReason,
+              ...(replaySafeAbort ? { replaySafe: true } : {}),
               ...(terminalOutcome.timeoutPhase
                 ? { timeoutPhase: terminalOutcome.timeoutPhase }
                 : {}),
@@ -603,16 +562,11 @@ export function dispatchAgentRunFromGateway(
           : {}),
       };
       const persistTerminalDedupe = (settlementPersisted: boolean) => {
-        setGatewayDedupeEntries({
-          dedupe: params.context.dedupe,
-          keys: params.dedupeKeys,
-          session: captureAgentJobSession(jobSessionBinding),
-          entry: {
-            ts: Date.now(),
-            ok: aborted && settlementPersisted,
-            payload,
-            ...(aborted ? {} : { error }),
-          },
+        publishReplay({
+          ts: Date.now(),
+          ok: aborted && settlementPersisted,
+          payload,
+          ...(aborted ? {} : { error }),
         });
       };
       const settled = await settle({
@@ -620,76 +574,23 @@ export function dispatchAgentRunFromGateway(
         onRecovered: () => persistTerminalDedupe(true),
       });
       persistTerminalDedupe(settled);
-      cleanupRunOwner();
-      params.io.emitFinal([aborted && settled, payload, aborted && settled ? undefined : error], {
+      await cleanupRunOwner();
+      const responseError = aborted && settled ? undefined : error;
+      params.io.emitFinal([aborted && settled, projectInputOutcome(payload), responseError], {
         runId: params.runId,
-        ...(aborted ? {} : { error: renderedErr }),
+        ...diagnostics.errorMeta(responseError?.message, !aborted),
       });
       return { terminalOutcome, settled };
-    })
-    .finally(() => {
-      cleanupRunOwner();
-      releaseTaskOwner?.();
     });
-
-  if (finalizeLegacyRun) {
-    bindTrackedTaskOwner();
-  }
-
-  function bindTrackedTaskOwner() {
-    const entry = registeredRunEntry;
-    if (trackedTask && entry?.controller === params.abortController) {
-      const task = trackedTask;
-      const taskId = task.taskId;
-      const operationalRunInstance = registeredRunInstance;
-      const lifecycleGeneration = registeredLifecycleGeneration;
-      const sessionKey = registeredSessionKey;
-      releaseTaskOwner = bindTaskRunOwner(task, async (reason) => {
-        const authority = entry.agentRunDelegatedAuthority;
-        if (
-          !operationalRunInstance ||
-          !lifecycleGeneration ||
-          !sessionKey ||
-          !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
-          params.context.chatAbortControllers.get(params.runId) !== entry ||
-          entry.controller !== params.abortController ||
-          entry.lifecycleGeneration !== lifecycleGeneration ||
-          entry.operationalRunInstance !== operationalRunInstance ||
-          entry.sessionKey !== sessionKey ||
-          task.childSessionKey !== sessionKey ||
-          entry.registrationCleanupRequested ||
-          (entry.executionStarted && !authority) ||
-          (authority &&
-            (authority.operationalRunInstance !== operationalRunInstance ||
-              !validateAgentRunDelegatedAuthority(authority)))
-        ) {
-          return err("Task no longer owns an active Gateway run.");
-        }
-        captureTaskCancellationControl()?.assertCurrent();
-        const result = abortChatRunById(createChatAbortOps(params.context), {
-          runId: params.runId,
-          sessionKey,
-          stopReason: "rpc",
-        });
-        if (!result.aborted) {
-          return err("Task run did not accept cancellation.");
-        }
-        cancellationReason = reason;
-        // Lifecycle projection can finish before tools unwind. Wait on this exact producer.
-        const outcome = await withTimeout(runCompletion, 10_000, "Task cancellation settlement");
-        const current = getTaskById(taskId);
-        if (
-          !outcome.settled ||
-          classifyAgentRunTerminalOutcome(outcome.terminalOutcome) !== "cancellation" ||
-          current?.status !== "cancelled"
-        ) {
-          return err("Task cancellation was not confirmed. Inspect its final result.");
-        }
-        return ok(current);
-      });
-      originalTaskRunOwner = getTaskRunOwner(task);
+  return (async () => {
+    try {
+      return await dispatchCompletion;
+    } finally {
+      try {
+        await cleanupRunOwner();
+      } finally {
+        followupCompletion?.finishExecution(params.runId);
+      }
     }
-  }
-  // Gateway shutdown must join this execution, not just its admission.
-  return runCompletion;
+  })();
 }

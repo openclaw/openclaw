@@ -6,6 +6,7 @@ import {
   SKILL_LIBRARY_MAX_FILE_BYTES,
   SKILL_LIBRARY_MAX_FILES,
 } from "../../packages/gateway-protocol/src/schema/skill-library.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import { SKILL_LIBRARY_MAX_TREE_ENTRIES } from "../skills/library/bundle.js";
 import {
   pluginSkillFileFromBytes,
@@ -20,16 +21,19 @@ import {
   type ClawHubRequestParams,
 } from "./clawhub-client.js";
 
-/** A release inventory supplies both the declared boundary and exact hashes; no archive or install. */
 export async function fetchClawHubPluginSkill(
-  params: Pick<
-    ClawHubRequestParams,
-    "baseUrl" | "token" | "skipAuth" | "timeoutMs" | "fetchImpl"
-  > & { packageName: string; version: string; skillName: string },
+  params: Pick<ClawHubRequestParams, "baseUrl" | "token" | "skipAuth" | "timeoutMs"> & {
+    packageName: string;
+    version: string;
+    skillName: string;
+    path?: string;
+  },
 ): Promise<PluginsSkillsReadResult> {
-  // One read must fit the modal request budget, including all file bodies.
-  const deadline = Date.now() + (params.timeoutMs ?? 30_000);
-  const remainingMs = () => Math.max(1, deadline - Date.now());
+  if (params.path !== undefined) {
+    validatePluginSkillPath(params.path);
+  }
+  const deadline = monotonicNow() + (params.timeoutMs ?? 30_000);
+  const remainingMs = () => Math.max(1, deadline - monotonicNow());
   const basePath = `/api/v1/packages/${encodeURIComponent(params.packageName)}`;
   const value = await fetchClawHubJson<unknown>({
     ...params,
@@ -62,7 +66,6 @@ export async function fetchClawHubPluginSkill(
   if (rootPath !== ".") {
     validatePluginSkillPath(rootPath);
   }
-  // A declared package-root skill owns the whole exact-version inventory.
   const prefix = rootPath === "." ? "" : `${rootPath}/`;
   const entryPath = entry.slice(prefix.length);
   if (!entry.startsWith(prefix) || entryPath.toLowerCase() !== "skill.md") {
@@ -74,13 +77,10 @@ export async function fetchClawHubPluginSkill(
         throw new Error("Invalid ClawHub file inventory.");
       }
       const fullPath = readRequiredClawHubStringField(candidate, "path", "skill file");
-      // Display paths normalize the leading dot; fetches retain signed inventory bytes.
       const bundlePath = fullPath.replace(/^(?:\.\/)+/u, "");
       if (!bundlePath.startsWith(prefix)) {
         return [];
       }
-      // Root and skill-relative paths have independent portable-path bounds,
-      // matching the installed reader without changing signed fetch paths.
       const filePath = bundlePath.slice(prefix.length);
       validatePluginSkillPath(filePath);
       const size = readRequiredClawHubNumberField(candidate, "size", "skill file");
@@ -99,6 +99,10 @@ export async function fetchClawHubPluginSkill(
     !files.some((file) => file.fullPath === rawEntry && file.path === entryPath)
   ) {
     throw new Error("ClawHub skill inventory is incomplete or ambiguous.");
+  }
+  const selectedPath = params.path ?? entryPath;
+  if (!files.some((file) => file.path === selectedPath)) {
+    throw new Error("Plugin skill file not found.");
   }
   const directories = new Set(
     files.flatMap((file) => {
@@ -127,12 +131,15 @@ export async function fetchClawHubPluginSkill(
       result.files.push({ path: file.path, sizeBytes: file.size, status: "too-large" });
       continue;
     }
-    if (Date.now() >= deadline) {
+    totalBytes += file.size;
+    if (file.path !== selectedPath) {
+      result.files.push({ path: file.path, sizeBytes: file.size, status: "deferred" });
+      continue;
+    }
+    if (monotonicNow() >= deadline) {
       result.files.push({ path: file.path, sizeBytes: file.size, status: "unavailable" });
       continue;
     }
-    // Reserve advertised bytes even for failed reads, keeping the entire operation bounded.
-    totalBytes += file.size;
     try {
       const read = await withClawHubResponse(
         {

@@ -1,35 +1,15 @@
 import type { DatabaseSync } from "node:sqlite";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
-import { withoutCanonicalSessionValidationSchema } from "./openclaw-agent-canonical-validation-schema.js";
+import {
+  LEGACY_PARTICIPANTS_SCHEMA,
+  LEGACY_PARTICIPANT_OPTIONAL_COLUMNS,
+} from "./openclaw-agent-schema-history.js";
 import { sessionParticipantsSchemaSql } from "./openclaw-agent-session-participants-schema.js";
-import { withoutTranscriptFtsRowSchema } from "./openclaw-agent-transcript-fts-schema.js";
 import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
-const LEGACY_PARTICIPANTS_SCHEMA = `CREATE TABLE IF NOT EXISTS session_participants (
-  session_key TEXT NOT NULL,
-  actor_type TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  actor_source TEXT,
-  contribution_count INTEGER,
-  first_prompted_at INTEGER NOT NULL,
-  last_prompted_at INTEGER NOT NULL,
-  PRIMARY KEY (session_key, actor_type, actor_id),
-  FOREIGN KEY (session_key) REFERENCES session_nodes(session_key) ON DELETE CASCADE
-) STRICT;`;
+export { LEGACY_PARTICIPANT_OPTIONAL_COLUMNS } from "./openclaw-agent-schema-history.js";
+
 const MIGRATION_TABLE = "session_participants_identity_migration";
-export const LEGACY_PARTICIPANT_OPTIONAL_COLUMNS = [
-  "session_participants.actor_source",
-  "session_participants.contribution_count",
-];
-
-/** Historical structural/media validation must not require a future identity key. */
-export function withLegacySessionParticipantsSchema(sql: string): string {
-  return withoutCanonicalSessionValidationSchema(withoutTranscriptFtsRowSchema(sql)).replace(
-    sessionParticipantsSchemaSql().trim(),
-    LEGACY_PARTICIPANTS_SCHEMA,
-  );
-}
-
 export function migrateSessionParticipantsSchema(database: DatabaseSync, pathname: string): void {
   if (!tableExists(database, "session_participants")) {
     return;
@@ -40,7 +20,6 @@ export function migrateSessionParticipantsSchema(database: DatabaseSync, pathnam
   if (tableExists(database, MIGRATION_TABLE)) {
     throw new Error(`Participant migration table already exists: ${MIGRATION_TABLE}`);
   }
-  // Unknown database-local dependents cannot safely survive a destructive table rebuild.
   const dependencies = database // sqlite-allow-raw -- Inspect historical schema dependents before rebuilding.
     .prepare(`SELECT name FROM sqlite_schema
     WHERE (type IN ('trigger', 'index') AND tbl_name = 'session_participants' AND sql IS NOT NULL)
@@ -69,8 +48,6 @@ export function migrateSessionParticipantsSchema(database: DatabaseSync, pathnam
     : "1";
   const knownAgent = `actor_type = 'agent' AND ${source} = 'agent' AND actor_id <> ''`;
   const knownObservation = `(${knownAgent}) OR (actor_type = 'human' AND ${source} = 'channel')`;
-  // Profile-winning collisions destroyed time provenance, even when a count survived.
-  // Keep membership/count, never fabricate the channel row that may have been overwritten.
   database.exec(/* sqlite-allow-raw -- Versioned table rebuild inside the maintenance owner's transaction. */ `
     ${sessionParticipantsSchemaSql().replace("IF NOT EXISTS session_participants", MIGRATION_TABLE)}
     INSERT INTO ${MIGRATION_TABLE}

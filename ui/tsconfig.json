@@ -1,0 +1,25 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "jsx": "preserve",
+    "jsxImportSource": "@solidjs/web",
+    "rootDir": ".."
+  },
+  "files": ["../src/config/sessions/session-entry.test-compat.d.ts"],
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    "**/*.mts",
+    "**/*.cts",
+    "../src/**/*.d.ts",
+    "../src/**/*.d.mts",
+    "../src/**/*.d.cts",
+    "../packages/**/*.d.ts",
+    "../packages/**/*.d.mts",
+    "../packages/**/*.d.cts",
+    "../extensions/**/*.d.ts",
+    "../extensions/**/*.d.mts",
+    "../extensions/**/*.d.cts"
+  ]
+}

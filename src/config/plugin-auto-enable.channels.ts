@@ -1,8 +1,6 @@
-// Detects configured channel candidates without provider or setup runtime imports.
 import {
   listPotentialConfiguredChannelPresenceSignals,
   type AmbientEnvTriggerPolicy,
-  type ChannelPresenceSignalSource,
 } from "../channels/config-presence.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
 import {
@@ -48,9 +46,6 @@ function collectPluginIdsForConfiguredChannel(
   for (const claim of claims) {
     for (const preferredOverId of claim.channelConfigs?.[normalizedChannelId]?.preferOver ?? []) {
       if (claimIds.has(preferredOverId)) {
-        // Keep both sides as candidates. The preferOver filter later disables
-        // the lower-priority plugin unless the preferred plugin is explicitly
-        // disabled/denied, preserving fallback to bundled channel support.
         preferredIds.add(claim.id);
         preferredIds.add(preferredOverId);
       }
@@ -67,7 +62,7 @@ export function collectAutoEnableChannelIds(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   discovery?: PluginDiscoveryResult,
-  ambientEnvTriggers: AmbientEnvTriggerPolicy = "allow",
+  ambientEnvTriggers?: AmbientEnvTriggerPolicy,
 ): string[] {
   const configuredStateChannelIds = new Set(
     listBundledChannelIdsForPackageState("configuredState", discovery),
@@ -76,46 +71,23 @@ export function collectAutoEnableChannelIds(
     includePersistedAuthState: false,
     discovery,
     ambientEnvTriggers,
-  })
-    .map((signal) => ({
-      source: signal.source,
-      channelId: normalizeChatChannelId(signal.channelId) ?? signal.channelId,
-    }))
-    .filter(({ channelId, source }) =>
-      isAutoEnableConfiguredChannelSignal({
+  }).flatMap((signal) => {
+    const channelId = normalizeManifestChannelId(signal.channelId);
+    if (
+      signal.source === "env" &&
+      configuredStateChannelIds.has(channelId) &&
+      !hasBundledChannelPackageState({
+        metadataKey: "configuredState",
+        channelId,
         cfg,
         env,
-        channelId,
-        source,
-        configuredStateChannelIds,
         discovery,
-      }),
-    )
-    .map(({ channelId }) => channelId);
-}
-
-function isAutoEnableConfiguredChannelSignal(params: {
-  cfg: OpenClawConfig;
-  env: NodeJS.ProcessEnv;
-  channelId: string;
-  source: ChannelPresenceSignalSource;
-  configuredStateChannelIds: ReadonlySet<string>;
-  discovery?: PluginDiscoveryResult;
-}): boolean {
-  if (
-    params.source === "env" &&
-    params.configuredStateChannelIds.has(params.channelId) &&
-    !hasBundledChannelPackageState({
-      metadataKey: "configuredState",
-      channelId: params.channelId,
-      cfg: params.cfg,
-      env: params.env,
-      discovery: params.discovery,
-    })
-  ) {
-    return false;
-  }
-  return isChannelConfigured(params.cfg, params.channelId, params.env);
+      })
+    ) {
+      return [];
+    }
+    return isChannelConfigured(cfg, channelId, env) ? [channelId] : [];
+  });
 }
 
 export type ConfiguredPluginAutoEnableParams = {

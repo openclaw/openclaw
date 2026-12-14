@@ -2,6 +2,7 @@ import type { FinishReason } from "@google/genai";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
 import { calculateCost } from "../model-utils.js";
 import {
+  createEmptyTransportUsage,
   transportAbortError,
   type WritableTransportStream,
 } from "../transports/transport-stream-shared.js";
@@ -12,10 +13,11 @@ import type {
   TextContent,
   ThinkingContent,
   ToolCall,
+  Tool,
 } from "../types.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
+import { mapGoogleToolArguments } from "./google-tool-parameters.js";
 
-// Only Google-owned resource spellings identify the same model.
 const GOOGLE_MODEL_RESOURCE_PREFIX =
   /^(?:(?:projects\/[^/]+\/locations\/[^/]+\/)?publishers\/google\/models\/|google\/|models\/)/u;
 
@@ -40,6 +42,7 @@ export type GoogleStreamChunk = {
       }>;
     };
     finishReason?: string;
+    continuationToken?: string;
     finishMessage?: string;
   }>;
   usageMetadata?: {
@@ -66,6 +69,7 @@ const stopReasons = new Map<string, StopReason>(
   Object.entries({
     STOP: "stop",
     MAX_TOKENS: "length",
+    CONTINUATION: "length",
     BLOCKLIST: "error",
     PROHIBITED_CONTENT: "error",
     SPII: "error",
@@ -98,10 +102,10 @@ export async function consumeGoogleGenerateContentStream(params: {
   chunks: AsyncIterable<GoogleStreamChunk>;
   model: Model;
   output: AssistantMessage;
+  tools?: Tool[];
   stream: WritableTransportStream;
   signal?: AbortSignal;
   nextToolCallId: (name: string | undefined) => string;
-  // Preserve the shipped SDK signed-Part and managed SSE delta/error timing contracts.
   profile?: "sdk" | "managed";
   normalizeModelId?: (id: string) => string;
   resolveStopReason?: (reason: string) => StopReason;
@@ -133,21 +137,12 @@ export async function consumeGoogleGenerateContentStream(params: {
     if (!currentBlock) {
       return;
     }
-    if (currentBlock.type === "text") {
-      params.stream.push({
-        type: "text_end",
-        contentIndex: blockIndex(),
-        content: currentBlock.text,
-        partial: params.output,
-      });
-    } else {
-      params.stream.push({
-        type: "thinking_end",
-        contentIndex: blockIndex(),
-        content: currentBlock.thinking,
-        partial: params.output,
-      });
-    }
+    params.stream.push({
+      type: currentBlock.type === "text" ? "text_end" : "thinking_end",
+      contentIndex: blockIndex(),
+      content: currentBlock.type === "text" ? currentBlock.text : currentBlock.thinking,
+      partial: params.output,
+    });
     currentBlock = null;
   };
 
@@ -175,20 +170,29 @@ export async function consumeGoogleGenerateContentStream(params: {
       const cacheRead = knownUsage.cachedContentTokenCount;
       const toolUsePromptTokens = knownUsage.toolUsePromptTokenCount;
       const outputTokens = knownUsage.candidatesTokenCount + knownUsage.thoughtsTokenCount;
+      const usageReported =
+        sawTerminalReason ||
+        chunk.candidates?.some(
+          (candidate) =>
+            candidate.finishReason && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED",
+        ) === true;
+      const contextPromptTokens = promptTokens + toolUsePromptTokens;
       params.output.usage = {
+        ...createEmptyTransportUsage(),
+        usageReport: { state: usageReported ? "available" : "unavailable" },
         input: Math.max(0, promptTokens - cacheRead) + toolUsePromptTokens,
         output: outputTokens,
         cacheRead,
-        cacheWrite: 0,
+        contextUsage:
+          usageReported && promptTokens > 0
+            ? {
+                state: "available",
+                promptTokens: contextPromptTokens,
+                totalTokens: contextPromptTokens + outputTokens,
+              }
+            : { state: "unavailable" },
         totalTokens:
           chunk.usageMetadata.totalTokenCount ?? promptTokens + outputTokens + toolUsePromptTokens,
-        cost: {
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          total: 0,
-        },
       };
       calculateCost(params.model, params.output.usage);
     }
@@ -238,7 +242,6 @@ export async function consumeGoogleGenerateContentStream(params: {
               continue;
             }
           }
-          // Empty signed Parts have their own wire identity; merging moves an opaque signature.
           if (preserveParts) {
             endCurrentBlock();
           }
@@ -271,27 +274,19 @@ export async function consumeGoogleGenerateContentStream(params: {
             (!isThinking && currentBlock.type !== "text")
           ) {
             endCurrentBlock();
-            if (isThinking) {
-              currentBlock = {
-                type: "thinking",
-                thinking: "",
-                ...(preserveParts ? { thinkingSignature: undefined } : {}),
-              };
-              params.output.content.push(currentBlock);
-              params.stream.push({
-                type: "thinking_start",
-                contentIndex: blockIndex(),
-                partial: params.output,
-              });
-            } else {
-              currentBlock = { type: "text", text: "" };
-              params.output.content.push(currentBlock);
-              params.stream.push({
-                type: "text_start",
-                contentIndex: blockIndex(),
-                partial: params.output,
-              });
-            }
+            currentBlock = isThinking
+              ? {
+                  type: "thinking",
+                  thinking: "",
+                  ...(preserveParts ? { thinkingSignature: undefined } : {}),
+                }
+              : { type: "text", text: "" };
+            params.output.content.push(currentBlock);
+            params.stream.push({
+              type: isThinking ? "thinking_start" : "text_start",
+              contentIndex: blockIndex(),
+              partial: params.output,
+            });
           }
           const delta = hasText ? text : "";
           if (currentBlock.type === "thinking") {
@@ -300,25 +295,19 @@ export async function consumeGoogleGenerateContentStream(params: {
               currentBlock.thinkingSignature,
               part.thoughtSignature,
             );
-            params.stream.push({
-              type: "thinking_delta",
-              contentIndex: blockIndex(),
-              delta,
-              partial: params.output,
-            });
           } else {
             currentBlock.text += delta;
             currentBlock.textSignature = retainThoughtSignature(
               currentBlock.textSignature,
               part.thoughtSignature,
             );
-            params.stream.push({
-              type: "text_delta",
-              contentIndex: blockIndex(),
-              delta,
-              partial: params.output,
-            });
           }
+          params.stream.push({
+            type: currentBlock.type === "thinking" ? "thinking_delta" : "text_delta",
+            contentIndex: blockIndex(),
+            delta,
+            partial: params.output,
+          });
           if (signatureOnly) {
             endCurrentBlock();
           }
@@ -332,7 +321,12 @@ export async function consumeGoogleGenerateContentStream(params: {
             type: "toolCall",
             id: needsNewId ? params.nextToolCallId(part.functionCall.name) : providedId,
             name: part.functionCall.name || "",
-            arguments: part.functionCall.args ?? {},
+            arguments: mapGoogleToolArguments(
+              params.tools,
+              part.functionCall.name || "",
+              part.functionCall.args ?? {},
+              "decode",
+            ),
             ...(part.thoughtSignature && { thoughtSignature: part.thoughtSignature }),
           };
 
@@ -343,11 +337,15 @@ export async function consumeGoogleGenerateContentStream(params: {
             contentIndex: blockIndex(),
             partial: params.output,
           });
+          const streamingCall = { ...toolCall, partialJson: JSON.stringify(toolCall.arguments) };
           params.stream.push({
             type: "toolcall_delta",
             contentIndex: blockIndex(),
-            delta: JSON.stringify(toolCall.arguments),
-            partial: params.output,
+            delta: streamingCall.partialJson,
+            partial: {
+              ...params.output,
+              content: [...params.output.content.slice(0, -1), streamingCall],
+            },
           });
           params.stream.push({
             type: "toolcall_end",
@@ -373,8 +371,6 @@ export async function consumeGoogleGenerateContentStream(params: {
           { code: candidate.finishReason, type: "google_generation_failed" },
         );
       }
-      // MAX_TOKENS can leave a complete-looking partial call. Only a normal
-      // Google stop may promote parsed calls into an executable tool-use turn.
       if (
         params.output.stopReason === "stop" &&
         params.output.content.some((block) => block.type === "toolCall")
@@ -390,6 +386,12 @@ export async function consumeGoogleGenerateContentStream(params: {
     throw transportAbortError(params.signal);
   }
 
+  if (!sawTerminalReason) {
+    terminalGenerationError = Object.assign(
+      new Error("Google stream ended before a terminal finish reason"),
+      { code: "STREAM_INCOMPLETE", type: "google_incomplete_stream" },
+    );
+  }
   if (terminalGenerationError) {
     if (preserveParts) {
       params.output.errorCode = terminalGenerationError.code;
@@ -398,21 +400,11 @@ export async function consumeGoogleGenerateContentStream(params: {
     throw terminalGenerationError;
   }
 
-  if (!sawTerminalReason) {
-    if (preserveParts) {
-      params.output.errorCode = "STREAM_INCOMPLETE";
-      params.output.errorType = "google_incomplete_stream";
-    }
-    throw Object.assign(new Error("Google stream ended before a terminal finish reason"), {
-      code: "STREAM_INCOMPLETE",
-      type: "google_incomplete_stream",
-    });
-  }
-
   if (params.output.stopReason === "aborted" || params.output.stopReason === "error") {
     throw new Error("An unknown error occurred");
   }
 
+  params.output.usage.contextUsage ??= { state: "unavailable" };
   params.stream.push({
     type: "done",
     reason: params.output.stopReason,

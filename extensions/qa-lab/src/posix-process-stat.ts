@@ -1,4 +1,3 @@
-// Qa Lab parses Linux process stat snapshots for process-group ownership.
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 
 function parseLinuxProcessStat(raw: string) {
@@ -31,7 +30,7 @@ function parseLinuxProcessStat(raw: string) {
   };
 }
 
-function boundProcessGroupDiagnostics(details: string) {
+export function boundProcessGroupDiagnostics(details: string) {
   if (details.length <= 2_048) {
     return details;
   }
@@ -57,8 +56,6 @@ export function inspectLinuxProcessGroupStats(
     )
     .join(", ");
   return {
-    // A zombie leader can still own live threads; only the canonical PID check
-    // can release the group's cleanup obligation.
     alive: members.length === 0 ? null : members.some((entry) => !isPidDefinitelyDead(entry.pid)),
     diagnostics: boundProcessGroupDiagnostics(`pgid=${processGroupId} members=[${diagnostics}]`),
   };

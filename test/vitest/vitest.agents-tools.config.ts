@@ -1,4 +1,3 @@
-// Vitest agents tools config wires the agents tools test shard.
 import { agentVitestProjectOwners } from "./vitest.agents-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 
@@ -8,7 +7,6 @@ export function createAgentsToolsVitestConfig(env?: Record<string, string | unde
     dir: owner.dir,
     env,
     exclude: owner.exclude,
-    fileParallelism: false,
     name: owner.name,
   });
 }

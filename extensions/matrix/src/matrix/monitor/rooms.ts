@@ -1,6 +1,6 @@
 import type { ScopeNode, ScopePath, ScopeTree } from "openclaw/plugin-sdk/channel-policy";
+import { buildChannelKeyCandidates } from "openclaw/plugin-sdk/channel-targets";
 import type { MatrixRoomConfig } from "../../types.js";
-import { buildChannelKeyCandidates } from "./runtime-api.js";
 
 type MatrixRooms = Record<string, MatrixRoomConfig>;
 type MatrixRoomLookup = { roomId: string; aliases: string[] };
@@ -13,8 +13,6 @@ function readLegacyRoomAllowAlias(room: MatrixRoomConfig | undefined): boolean |
 }
 
 export function buildMatrixRoomScopeTree(rooms: MatrixRooms | undefined): ScopeTree {
-  // Whole-entry selection keeps "*" matchable; exact rooms hide every wildcard field.
-  // Build-time autoReply projection gives resolution one deterministic mention value.
   const scopes: Record<string, ScopeNode> = {};
   for (const [key, room] of Object.entries(rooms ?? {})) {
     const requireMention =

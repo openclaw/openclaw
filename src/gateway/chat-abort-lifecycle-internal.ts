@@ -1,5 +1,88 @@
+import {
+  getGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../sessions/session-controller.lifecycle.js";
+import { trackSessionControllerSourceWork } from "../sessions/session-controller.mailbox.js";
+import {
+  getRpcSourceForGateway,
+  isRpcSourceRegistered,
+  type RpcSourceRef,
+} from "../sessions/session-controller.rpc-sources.js";
+import { settlesWithin } from "../shared/settle-within.js";
+
+export function markChatAbortTerminalOutcome(entry: RpcSourceRef | undefined): void {
+  if (entry) {
+    entry.adapter.terminalOutcomeObserved = true;
+  }
+}
+
+export function captureChatAbortRegistrationGuard(
+  captured: readonly { runId: string; entry?: RpcSourceRef }[],
+): () => boolean {
+  const owners = captured.map(({ runId, entry }) => ({
+    runId,
+    entry,
+    resolveGatewayContext: entry
+      ? getGatewayContextResolver(entry.input)
+      : getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+  }));
+  return () =>
+    owners.every(
+      ({ runId, entry, resolveGatewayContext }) =>
+        (entry && isRpcSourceRegistered(entry)) ||
+        !getRpcSourceForGateway(runId, resolveGatewayContext),
+    );
+}
+
 const terminalPersistenceErrorByEntry = new WeakMap<object, unknown>();
+export type ChatAbortTerminalDispatch = {
+  settled: Promise<void>;
+  failure?: { error: unknown };
+};
+const terminalDispatchByEntry = new WeakMap<object, ChatAbortTerminalDispatch>();
 const removalWaitersByEntry = new WeakMap<object, Set<() => void>>();
+
+type ChatAbortDrainTarget = { runId: string; entry: RpcSourceRef };
+
+function hasUnsettledTerminalPersistence(entry: RpcSourceRef): boolean {
+  return (
+    entry.adapter.projectSessionTerminalPending === true ||
+    entry.adapter.projectSessionTerminalPersistence !== undefined ||
+    terminalPersistenceErrorByEntry.has(entry)
+  );
+}
+
+export function findChatAbortDrainBlocker(targets: readonly ChatAbortDrainTarget[]) {
+  const saving = targets.find(({ entry }) => hasUnsettledTerminalPersistence(entry));
+  if (saving) {
+    return { runId: saving.runId, kind: "terminal-persistence" } as const;
+  }
+  const stopping = targets.find(({ entry }) => isRpcSourceRegistered(entry));
+  return stopping ? ({ runId: stopping.runId, kind: "run-cleanup" } as const) : undefined;
+}
+
+export function bindChatAbortTerminalDispatch(
+  entries: readonly RpcSourceRef[] | undefined,
+  settled: Promise<void>,
+  captured: Pick<ChatAbortTerminalDispatch, "failure"> | undefined,
+): void {
+  if (!entries || !captured) {
+    return;
+  }
+  const dispatch = Object.assign(captured, { settled });
+  for (const entry of entries) {
+    terminalDispatchByEntry.set(entry, dispatch);
+    trackSessionControllerSourceWork(entry.input, settled);
+  }
+}
+
+export function isCurrentChatAbortTerminalDispatch(
+  entry: object,
+  dispatch: Pick<ChatAbortTerminalDispatch, "failure">,
+): boolean {
+  return terminalDispatchByEntry.get(entry) === dispatch;
+}
 
 export function markChatAbortTerminalPersistenceError(entry: object, error: unknown): void {
   if (error === undefined) {
@@ -17,44 +100,46 @@ export function notifyChatAbortControllerRemoved(entry: object): void {
   }
 }
 
-/** Cancellation acknowledgement joins the terminal write, including a settled failure. */
-export async function waitForChatAbortTerminalPersistence(entry: {
-  projectSessionTerminalPending?: boolean;
-  projectSessionTerminalPersistence?: Promise<void>;
-}): Promise<void> {
-  const persistence = entry.projectSessionTerminalPersistence;
+export async function waitForChatAbortAcknowledgment<T>(settlement: Promise<T>): Promise<T> {
+  if (!(await settlesWithin(settlement, SESSION_CONTROLLER_DRAIN_TIMEOUT_MS))) {
+    throw new Error(
+      "Cancellation was requested, but cleanup is still pending. Check the turn status before retrying Stop.",
+    );
+  }
+  return await settlement;
+}
+
+export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): Promise<void> {
+  const dispatch = terminalDispatchByEntry.get(entry);
+  const preparedPersistence = entry.adapter.projectSessionTerminalPersistence;
+  if (dispatch) {
+    await dispatch.settled;
+  }
+  const persistence = preparedPersistence ?? entry.adapter.projectSessionTerminalPersistence;
   if (persistence) {
     await persistence;
   }
-  if (terminalPersistenceErrorByEntry.has(entry)) {
+  if (!persistence && terminalPersistenceErrorByEntry.has(entry)) {
     throw terminalPersistenceErrorByEntry.get(entry);
   }
-  if (!persistence && entry.projectSessionTerminalPending === true) {
+  if (dispatch?.failure) {
+    throw dispatch.failure.error;
+  }
+  if (!persistence && entry.adapter.projectSessionTerminalPending === true) {
     throw new Error("Session cancellation has no terminal persistence owner");
   }
 }
 
-/** Waits for captured run registrations and their terminal persistence owner to leave. */
-export async function waitForChatAbortControllerRemoval<
-  TEntry extends {
-    projectSessionTerminalPending?: boolean;
-    projectSessionTerminalPersistence?: Promise<void>;
-  },
->(params: {
-  entries: ReadonlyMap<string, TEntry>;
-  targets: ReadonlyArray<{ runId: string; entry: TEntry }>;
+export async function waitForChatAbortControllerRemoval(params: {
+  targets: readonly ChatAbortDrainTarget[];
   timeoutMs: number;
 }): Promise<boolean> {
-  const terminalOwnersSettled = () =>
-    params.targets.every(
-      ({ entry }) =>
-        entry.projectSessionTerminalPending !== true &&
-        entry.projectSessionTerminalPersistence === undefined &&
-        !terminalPersistenceErrorByEntry.has(entry),
-    );
-  const registeredWaiters: Array<{ entry: TEntry; resolve: () => void }> = [];
-  const removals = params.targets.flatMap(({ runId, entry }) => {
-    if (params.entries.get(runId) !== entry) {
+  if (params.targets.length === 0) {
+    return true;
+  }
+  const registeredWaiters: Array<{ entry: RpcSourceRef; resolve: () => void }> = [];
+  const removals = params.targets.flatMap(({ entry }) => {
+    if (!isRpcSourceRegistered(entry)) {
       return [];
     }
     return [
@@ -66,25 +151,20 @@ export async function waitForChatAbortControllerRemoval<
       }),
     ];
   });
-  if (removals.length === 0) {
-    return terminalOwnersSettled();
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const saves = Promise.all(removals).then(() =>
+    Promise.allSettled(
+      params.targets
+        .map(({ entry }) => entry.adapter.projectSessionTerminalPersistence)
+        .filter((save) => save !== undefined),
+    ),
+  );
   try {
-    const removed = await Promise.race([
-      Promise.all(removals).then(() => true),
-      new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), Math.max(0, params.timeoutMs));
-        timer.unref?.();
-      }),
-    ]);
-    // Maintenance may retire a registration before its write settles. Registry
-    // removal alone must not let a lifecycle mutation bypass that terminal owner.
-    return removed && terminalOwnersSettled();
+    return (
+      (await settlesWithin(saves, Math.max(0, params.timeoutMs))) &&
+      (await saves).every((save) => save.status === "fulfilled") &&
+      params.targets.every(({ entry }) => !hasUnsettledTerminalPersistence(entry))
+    );
   } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
     for (const { entry, resolve } of registeredWaiters) {
       const waiters = removalWaitersByEntry.get(entry);
       waiters?.delete(resolve);

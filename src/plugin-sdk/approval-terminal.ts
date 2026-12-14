@@ -16,7 +16,6 @@ const TERMINAL_LABELS = {
   "not-applied": "Completion unconfirmed",
 };
 
-/** Label a recorded decision without implying that a system change was applied. */
 export function formatApprovalDecisionLabel(decision: ResolvedApprovalView["decision"]): string {
   return TERMINAL_LABELS[decision];
 }
@@ -31,14 +30,12 @@ function interpretApprovalTerminalOutcome(
   if (view.terminalStatus === "cancelled") {
     return "cancelled";
   }
-  // Denied changes also publish not-applied. Preserve rich-label and prose precedence.
   return view.decision === "deny" &&
     (precedence === "denial" || view.applicationStatus === "not-applied")
     ? "deny"
     : (view.applicationStatus ?? view.decision);
 }
 
-/** Format a rich terminal label, retaining transport-specific decision spelling. */
 export function formatChannelApprovalResolvedLabel(
   view: ResolvedApprovalView,
   formatDecision?: (decision: ResolvedApprovalView["decision"]) => string,
@@ -49,7 +46,6 @@ export function formatChannelApprovalResolvedLabel(
     : TERMINAL_LABELS[outcome];
 }
 
-/** Describe a system change using denial-first prose and a prepared operation summary. */
 export function buildSystemAgentApprovalResolvedText(view: SystemAgentResolvedView): string {
   const outcome = interpretApprovalTerminalOutcome(view, "denial");
   return outcome === "cancelled"
@@ -62,3 +58,5 @@ export function buildSystemAgentApprovalResolvedText(view: SystemAgentResolvedVi
           ? "⚠️ OpenClaw change approved, but completion could not be confirmed. Check the current settings before retrying."
           : `✅ OpenClaw change approved. Applying: ${view.operationSummary}`;
 }
+
+export const SYSTEM_AGENT_APPROVAL_EXPIRED_TEXT = "⏱️ OpenClaw change expired. No change was made.";

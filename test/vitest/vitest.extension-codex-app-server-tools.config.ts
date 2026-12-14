@@ -1,4 +1,3 @@
-// Vitest extension codex app server tools config wires the extension codex app server tools test shard.
 import { databaseWorkerExtensionTestFiles } from "./vitest.extension-database-workers-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 
@@ -24,7 +23,7 @@ export function createExtensionCodexAppServerToolsVitestConfig(
       dir: "extensions",
       env,
       exclude: databaseWorkerExtensionTestFiles,
-      fileParallelism: false,
+      isolate: true,
       name: "extension-codex-app-server-tools",
       passWithNoTests: true,
       setupFiles: ["test/setup.extensions.ts"],
