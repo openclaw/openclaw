@@ -1,5 +1,7 @@
+import assert from "node:assert/strict";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -329,10 +331,12 @@ it("keeps partial output when reply recovery cancels a foreground command", asyn
   await rejected;
   const list = await processAction({ action: "list" });
   expect(list.details).toMatchObject({ sessions: [{ sessionId: expect.any(String) }] });
-  const session = list.details.sessions?.[0];
+  assert(isRecord(list.details) && Array.isArray(list.details.sessions));
+  const session: unknown = list.details.sessions[0];
+  assert(isRecord(session) && typeof session.sessionId === "string");
   const log = await processAction({
     action: "log",
-    sessionId: expectDefined(session, "exec session").sessionId,
+    sessionId: session.sessionId,
   });
   expect(text(log)).toContain("partial output");
   expect(peekSystemEvents(sessionKey)).toEqual([]);
