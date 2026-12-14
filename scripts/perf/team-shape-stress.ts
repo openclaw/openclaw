@@ -476,6 +476,36 @@ export async function stressBuildDigest(directory: string): Promise<string | nul
   return (await visit("")) ? digest.digest("hex") : null;
 }
 
+export async function stressBuildMatches(build: unknown): Promise<boolean> {
+  if (
+    !isRecord(build) ||
+    typeof build.directory !== "string" ||
+    typeof build.entry !== "string" ||
+    !sha256(build.entrySha256)
+  )
+    return false;
+  try {
+    const entry = realpathSync(path.join(build.directory, "dist/entry.js"));
+    if (
+      entry !== build.entry ||
+      createHash("sha256").update(readFileSync(entry)).digest("hex") !== build.entrySha256
+    )
+      return false;
+    if (
+      typeof build.distSha256 === "string" &&
+      (await stressBuildDigest(path.join(build.directory, "dist"))) !== build.distSha256
+    )
+      return false;
+    const metadata = path.join(build.directory, "dist/build-info.json");
+    return isDeepStrictEqual(
+      existsSync(metadata) ? JSON.parse(readFileSync(metadata, "utf8")) : null,
+      build.buildInfo,
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function comparisonProblem(
   run: Pick<StressRun, "resultDir" | "workloadWindow">,
   storm: RefusedCallStormOptions | undefined,
@@ -595,9 +625,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
               directory: realpathSync(directory),
               entry,
               entrySha256: createHash("sha256").update(readFileSync(entry)).digest("hex"),
-              ...(options.sreTargets
-                ? { distSha256: await stressBuildDigest(path.join(directory, "dist")) }
-                : {}),
+              distSha256: await stressBuildDigest(path.join(directory, "dist")),
               buildInfo: existsSync(metadata) ? JSON.parse(readFileSync(metadata, "utf8")) : null,
             },
           ];
@@ -626,7 +654,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
   const comparisonIssues: Record<string, string> = {};
   const manifest = {
     format: "openclaw-team-stress-v1",
-    harnessSourceTree: options.sreTargets && !options.smoke ? stressHarnessTree(root) : null,
+    harnessSourceTree: !options.smoke ? stressHarnessTree(root) : null,
     comparisonIssues,
     options: {
       ...options,
@@ -662,6 +690,9 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
       for (const side of order) {
         const arm = { mode, control, pair: pair + 1, side };
         const runName = runKey(arm);
+        const selectedBuild = builds[control ? "base" : side]!;
+        if (!(await stressBuildMatches(selectedBuild)))
+          throw new Error(`Gateway build changed before ${runName}`);
         if (options.sreTargets && !options.smoke && mode === "timing") {
           const problem = sreProvenanceProblem(manifest, arm);
           if (problem) throw new Error(`SRE provenance preflight: ${problem}`);
@@ -796,6 +827,8 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
           path.join(options.output, `${runName}.log`),
           options.memoryLimitBytes ?? undefined,
         );
+        if (!(await stressBuildMatches(selectedBuild)))
+          throw new Error(`Gateway build changed during ${runName}; evidence is not reusable`);
         if (
           manifest.harnessSourceTree !== null &&
           stressHarnessTree(root) !== manifest.harnessSourceTree

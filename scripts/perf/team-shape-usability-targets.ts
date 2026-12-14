@@ -50,7 +50,7 @@ export type UsabilityMeasurements = {
   invalidFault?: string;
   chatSend?: Latency;
   /** busyPercent: main-thread CPU, in percent of one core; not event-loop utilization. */
-  eventLoop?: { p99Ms: number; busyPercent: number; scope: string };
+  eventLoop?: { p99Ms?: number; busyPercent?: number; scope: string };
   health?: Latency;
   healthUnavailable?: boolean;
   stop?: Latency;
@@ -67,9 +67,12 @@ export type UsabilityMeasurements = {
     /** Samples during the load; the first one is the floor. */
     samples: Array<{ elapsedMs: number; count: number }>;
     /** Open roots after the load stopped and a quiet wait. */
-    quiesce: number;
+    quiesce?: number;
   };
 };
+
+const observedMetric = (value: number | undefined) =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 
 const judged = (ok: boolean | undefined): UsabilityVerdict =>
   ok === undefined ? "NOT MEASURED" : ok ? "PASS" : "FAIL";
@@ -145,23 +148,25 @@ export function judgeUsabilityTargets(
     });
   }
   rows.push(latencyRow("T1", "chat.send", m.chatSend, baseline?.chatSend, hasBaseline));
-  const busy = m.eventLoop
-    ? m.eventLoop.busyPercent < USABILITY_TARGETS.mainThreadBusyPercent
-    : undefined;
+  const cpu = observedMetric(m.eventLoop?.busyPercent);
+  const loopDelay = observedMetric(m.eventLoop?.p99Ms);
+  const baselineDelay = observedMetric(baseline?.eventLoop?.p99Ms);
+  const busy = cpu === undefined ? undefined : cpu < USABILITY_TARGETS.mainThreadBusyPercent;
   rows.push({
     id: "T2a",
     target: `main-thread CPU < ${USABILITY_TARGETS.mainThreadBusyPercent} % (provisional harness target)`,
-    measured: m.eventLoop
-      ? `busy ${m.eventLoop.busyPercent.toFixed(1)} % (${m.eventLoop.scope})`
-      : "no sample",
+    measured:
+      m.eventLoop && cpu !== undefined
+        ? `busy ${cpu.toFixed(1)} % (${m.eventLoop.scope})`
+        : "no sample",
     verdict: judged(busy),
   });
   rows.push(
     latencyRow(
       "T2b",
       "event loop delay",
-      m.eventLoop ? { p99Ms: m.eventLoop.p99Ms, count: 1 } : undefined,
-      baseline?.eventLoop ? { p99Ms: baseline.eventLoop.p99Ms, count: 1 } : undefined,
+      loopDelay === undefined ? undefined : { p99Ms: loopDelay, count: 1 },
+      baselineDelay === undefined ? undefined : { p99Ms: baselineDelay, count: 1 },
       hasBaseline,
     ),
   );
@@ -183,7 +188,7 @@ export function judgeUsabilityTargets(
       Number.isFinite(r.deadlineMs) &&
       r.deadlineMs > 0 &&
       typeof r.deadlineReached === "boolean" &&
-      r.exitCode === 0,
+      (Number.isInteger(r.exitCode) || (typeof r.signal === "string" && r.signal.length > 0)),
   );
   const late = restarts.filter(
     (r) =>
@@ -200,9 +205,7 @@ export function judgeUsabilityTargets(
     target: "every restart exits 0 before the Gateway's own shutdown deadline",
     measured: !restarts.length
       ? "no restart in this run"
-      : !restartEvidenceComplete
-        ? "incomplete restart evidence"
-        : `${restarts.length - late.length} of ${restarts.length} in time; slowest ${Math.max(...restarts.map((r) => r.shutdownMs))} ms; shortest deadline ${Math.min(...restarts.map((r) => r.deadlineMs))} ms`,
+      : `${late.length} confirmed failures of ${restarts.length}; ${restarts.map((r) => (r.signal ? `signal ${r.signal}` : Number.isInteger(r.exitCode) ? `exit ${r.exitCode}` : "exit unknown")).join(", ")}; ${restartEvidenceComplete ? `slowest ${Math.max(...restarts.map((r) => r.shutdownMs))} ms; shortest deadline ${Math.min(...restarts.map((r) => r.deadlineMs))} ms` : "some timing or exit evidence missing"}`,
     verdict: !restarts.length
       ? "NOT APPLICABLE"
       : late.length
@@ -212,9 +215,10 @@ export function judgeUsabilityTargets(
   const roots = m.rootRequests;
   const slope = roots ? rootSlopePerMinute(roots.samples) : undefined;
   const floor = roots?.samples[0]?.count;
+  const quietCount = observedMetric(roots?.quiesce);
   const quietOk =
-    roots && floor !== undefined
-      ? roots.quiesce <= floor + USABILITY_TARGETS.rootQuiesceMargin
+    roots && floor !== undefined && quietCount !== undefined
+      ? quietCount <= floor + USABILITY_TARGETS.rootQuiesceMargin
       : undefined;
   const slopeOk = slope === undefined ? undefined : slope <= USABILITY_TARGETS.rootSlopePerMinute;
   rows.push({
@@ -222,7 +226,7 @@ export function judgeUsabilityTargets(
     target: `open roots after load <= first sample + ${USABILITY_TARGETS.rootQuiesceMargin}, slope <= ${USABILITY_TARGETS.rootSlopePerMinute}/min`,
     measured:
       roots && floor !== undefined
-        ? `floor ${floor}, after quiet ${roots.quiesce}, slope ${slope === undefined ? "n/a (<3 samples)" : `${slope.toFixed(2)}/min`} (${roots.samples.length} samples)`
+        ? `floor ${floor}, after quiet ${quietCount ?? "n/a"}, slope ${slope === undefined ? "n/a (<3 samples)" : `${slope.toFixed(2)}/min`} (${roots.samples.length} samples)`
         : "no sample",
     verdict: judged(
       quietOk === false || slopeOk === false

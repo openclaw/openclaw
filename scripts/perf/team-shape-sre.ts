@@ -246,12 +246,13 @@ function recordCoverage(
   result: { durationMs: number; completedAt: number },
 ) {
   const observed = coverage[method];
+  const latestIssue = !observed || issuedAt >= observed.last;
   coverage[method] = {
     first: Math.min(observed?.first ?? issuedAt, issuedAt),
     last: Math.max(observed?.last ?? issuedAt, issuedAt),
-    completed: result.completedAt,
+    completed: latestIssue ? result.completedAt : observed.completed,
     calls: (observed?.calls ?? 0) + 1,
-    lastDurationMs: result.durationMs,
+    lastDurationMs: latestIssue ? result.durationMs : observed.lastDurationMs,
     longestGapMs: Math.max(
       observed?.longestGapMs ?? 0,
       observed ? issuedAt - observed.completed : 0,
@@ -330,7 +331,6 @@ export type SreFaultSummary = {
   storm?: RefusedCallStormOptions & {
     window: { start: number; end: number } | null;
     grantedScopes: string[];
-    coverage: Record<string, Coverage>;
     participants: Participation[];
     /** True only when every storm call was answered with a missing-scope FORBIDDEN. */
     valid: boolean;
@@ -433,7 +433,6 @@ export async function startSreFaultModes(params: {
     },
     { once: true },
   );
-  const stormCoverage: Record<string, Coverage> = {};
   const participants: Participation[] = [];
   const disposal = new AbortController();
   let disposePromise: Promise<void> | undefined;
@@ -577,7 +576,6 @@ export async function startSreFaultModes(params: {
                   invalidReason ??= "request unresolved at measurement cutoff";
                   break;
                 }
-                recordCoverage(stormCoverage, method, issuedAt, result);
                 recordCoverage(participant.coverage, method, issuedAt, result);
                 recordCall(stormStats.get(method)!, result.durationMs, result.code, result.message);
                 if (
@@ -744,7 +742,6 @@ export async function startSreFaultModes(params: {
           window:
             probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs },
           grantedScopes: stormGrantedScopes,
-          coverage: stormCoverage,
           participants,
           valid: !failure,
           ...(failure ? { invalidReason: failure } : {}),
@@ -802,24 +799,27 @@ function probeOutcome(entry: unknown, successCode: "OK" | "IDLE") {
   const failures: string[] = [];
   let calls = 0;
   let cancelled = false;
+  let invalid = false;
   for (const [code, count] of Object.entries(entry.codes)) {
-    if (
-      !isCount(count) ||
-      (code !== successCode &&
-        !["RPC_ERROR", "RPC_TRANSPORT", "RPC_FORBIDDEN", "HARNESS_CANCELLED"].includes(code))
-    )
-      return undefined;
+    if (!isCount(count)) return undefined;
     calls += count;
     if (code === "HARNESS_CANCELLED" && count > 0) cancelled = true;
-    else if (code !== successCode && count > 0) failures.push(code);
+    else if (["RPC_ERROR", "RPC_TRANSPORT", "RPC_FORBIDDEN"].includes(code) && count > 0)
+      failures.push(code);
+    else if (code !== successCode && count > 0) invalid = true;
   }
   if (!isCount(calls) || calls === 0) return undefined;
   return {
     calls,
     failures,
     cancelled,
+    invalid,
     latency:
-      !failures.length && !cancelled && entry.count > 0 && nonnegativeNumber(entry.p99Ms)
+      !failures.length &&
+      !cancelled &&
+      !invalid &&
+      entry.count > 0 &&
+      nonnegativeNumber(entry.p99Ms)
         ? { count: entry.count, p99Ms: entry.p99Ms }
         : undefined,
   };
@@ -946,6 +946,7 @@ export function probeEvidenceProblem(
       !isRecord(span) ||
       !coversWindow(span, expectedIntervalMs, window) ||
       !outcome ||
+      outcome.invalid ||
       outcome.cancelled ||
       outcome.calls !== span.calls ||
       !isCount(span.first) ||
@@ -959,17 +960,17 @@ export function probeEvidenceProblem(
 }
 
 function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements["rootRequests"] {
-  if (
-    !isRecord(roots) ||
-    !Array.isArray(roots.samples) ||
-    !roots.samples.length ||
-    !isRecord(roots.quiesce) ||
-    !nonnegativeNumber(roots.quiesce.afterMs) ||
-    roots.quiesce.afterMs < ROOT_SAMPLE_INTERVAL_MS ||
-    !isCount(roots.quiesce.count)
-  ) {
+  if (!isRecord(roots) || !Array.isArray(roots.samples) || !roots.samples.length) {
     return undefined;
   }
+  const quiesce =
+    isRecord(roots.quiesce) &&
+    nonnegativeNumber(roots.quiesce.afterMs) &&
+    roots.quiesce.afterMs >= ROOT_SAMPLE_INTERVAL_MS &&
+    isCount(roots.quiesce.count)
+      ? roots.quiesce.count
+      : undefined;
+  const quietEvidence = quiesce === undefined ? {} : { quiesce };
   const first = roots.samples[0];
   const quietOnly =
     isRecord(first) &&
@@ -978,7 +979,7 @@ function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements[
     isCount(first.count)
       ? {
           samples: [{ elapsedMs: first.elapsedMs, count: first.count }],
-          quiesce: roots.quiesce.count,
+          ...quietEvidence,
         }
       : undefined;
   const samples: Array<{ elapsedMs: number; count: number }> = [];
@@ -1003,7 +1004,7 @@ function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements[
   ) {
     return quietOnly;
   }
-  return { samples, quiesce: roots.quiesce.count };
+  return { samples, ...quietEvidence };
 }
 
 /** Maps one stress run plus its sre-faults.json onto the shared judge's measurements. */
@@ -1082,7 +1083,7 @@ export function usabilityMeasurementsForRun(
   const stop = spansWindow("chat.abort") ? stopOutcome?.latency : undefined;
   const healthErrors = observedInWindow("health") ? (healthOutcome?.failures ?? []) : [];
   const stopErrors = observedInWindow("chat.abort") ? (stopOutcome?.failures ?? []) : [];
-  if (!healthOutcome || !stopOutcome)
+  if (!healthOutcome || !stopOutcome || healthOutcome.invalid || stopOutcome.invalid)
     problems.push("missing or malformed health or idle Stop evidence");
   const rootRequests =
     bound && isRecord(probes)
@@ -1097,8 +1098,12 @@ export function usabilityMeasurementsForRun(
       ? { p99Ms: chatSend.p99Ms, count: chatSend.count }
       : undefined;
   const eventLoop =
-    nonnegativeNumber(loopP99) && nonnegativeNumber(cpu)
-      ? { p99Ms: loopP99, busyPercent: cpu, scope: "main-thread CPU, whole measured window" }
+    nonnegativeNumber(loopP99) || nonnegativeNumber(cpu)
+      ? {
+          ...(nonnegativeNumber(loopP99) ? { p99Ms: loopP99 } : {}),
+          ...(nonnegativeNumber(cpu) ? { busyPercent: cpu } : {}),
+          scope: "main-thread CPU, whole measured window",
+        }
       : undefined;
   if ((chatSend && !chatLatency) || !eventLoop) {
     problems.push("invalid chat.send or missing event-loop measurement");

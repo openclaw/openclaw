@@ -15,11 +15,80 @@ import {
   probeEvidenceProblem,
 } from "../../scripts/perf/team-shape-sre.ts";
 import { createTeamStressFanoutReceipts } from "../../scripts/perf/team-shape-stress-receipts.ts";
-import { stressHarnessTree } from "../../scripts/perf/team-shape-stress.ts";
+import {
+  stressHarnessTree,
+  stressBuildDigest,
+  stressBuildMatches,
+} from "../../scripts/perf/team-shape-stress.ts";
 import { judgeUsabilityTargets } from "../../scripts/perf/team-shape-usability-targets.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
+it("detects a rebuilt selected distribution before accepting its old identity", async () => {
+  const directory = temporary.make("selected-build-");
+  const dist = path.join(directory, "dist");
+  fs.mkdirSync(dist);
+  const entry = path.join(dist, "entry.js");
+  fs.writeFileSync(entry, "import './chunk.js';");
+  fs.writeFileSync(path.join(dist, "chunk.js"), "export const value=1;");
+  const buildInfo = { commit: "a".repeat(40), buildId: "fixture" };
+  fs.writeFileSync(path.join(dist, "build-info.json"), JSON.stringify(buildInfo));
+  const { createHash } = await import("node:crypto");
+  const identity = {
+    directory,
+    entry,
+    entrySha256: createHash("sha256").update(fs.readFileSync(entry)).digest("hex"),
+    distSha256: await stressBuildDigest(dist),
+    buildInfo,
+  };
+  expect(await stressBuildMatches(identity)).toBe(true);
+  fs.writeFileSync(path.join(dist, "chunk.js"), "export const value=2;");
+  expect(await stressBuildMatches(identity)).toBe(false);
+  identity.distSha256 = await stressBuildDigest(dist);
+  expect(await stressBuildMatches(identity)).toBe(true);
+  fs.writeFileSync(
+    path.join(dist, "build-info.json"),
+    JSON.stringify({ ...buildInfo, buildId: "rebuilt" }),
+  );
+  expect(await stressBuildMatches(identity)).toBe(false);
+});
+
+it("checks bodies delivered to optional-only viewers without requiring omitted bodies", () => {
+  const envelope = {
+    sessionKey: "parent",
+    messageId: "one",
+    messageSeq: 1,
+    session: { hasActiveRun: true },
+  };
+  const body = {
+    role: "toolResult",
+    toolName: "read",
+    toolCallId: "call",
+    isError: false,
+    content: "text",
+  };
+  const check = (messages: Array<unknown>) => {
+    const receipts = createTeamStressFanoutReceipts(2, [], {
+      optionalRosterClient: () => true,
+      requiresBody: () => false,
+    });
+    receipts.trackForeground(["parent"], false);
+    for (const [client, message] of messages.entries())
+      receipts.observe(client, "session.message", {
+        ...envelope,
+        ...(message === undefined ? {} : { message }),
+      });
+    receipts.assertComplete();
+  };
+  expect(() => check([undefined, undefined])).not.toThrow();
+  expect(() => check([body, undefined])).not.toThrow();
+  expect(() => check([body, body])).not.toThrow();
+  expect(() => check([body, { ...body, toolCallId: "different" }])).toThrow("disagree");
+  expect(() => check([body, { ...body, content: "different" }])).toThrow("disagree");
+  expect(() => check([body, { ...body, toolCallId: undefined }])).toThrow("malformed");
+  expect(() => check([body, { role: "toolResult" }])).toThrow("malformed");
+});
+
 it("binds the baseline to a clean full harness tree, including package decoder changes", () => {
   const root = temporary.make("harness-tree-");
   const git = (...args: string[]) =>
@@ -459,4 +528,5 @@ it("keeps a confirmed restart failure when another restart has incomplete eviden
     ],
   });
   expect(rows.find((row) => row.id === "T4")?.verdict).toBe("FAIL");
+  expect(rows.find((row) => row.id === "T4")?.measured).toContain("1 confirmed failures");
 });

@@ -350,7 +350,10 @@ T2 covers the whole measured window, not each minute. Probes run in every run
 with this option, faulted or not, so they are part of the steady state. Run S0 on
 a quiet host: a slow S0 loosens every relative limit. SRE timing runs require a
 clean Git checkout of the harness, complete build metadata and a verified host
-identity before setup; the full harness source tree is bound to the baseline.
+identity before setup; the full harness source tree is bound to the baseline. Ordinary non-smoke
+comparison campaigns record that tree identity too. Each selected Gateway build
+is checked against its recorded identity before the arm and after measurement;
+a rebuild invalidates the arm instead of silently reusing old hashes.
 A completed S0 is checked again before its measurements are labeled reusable.
 
 To record a no-fault S0 for one build:
@@ -391,8 +394,11 @@ synthetic cron job and so removes part of the workload.
 
 `--skip-foreground-fanout-check` allows a missing foreground receipt only when
 the harness verifies that a non-exact roster subscriber could omit that optional
-message body (`roster-message-bodies-optional`). Exact subscribers and clients
-that request full bodies must still receive every required event. All other
+message body (`roster-message-bodies-optional`). Body entitlement is separate:
+roster clients may receive a required event without its body, but error and other
+non-skippable events must still arrive. Exact subscribers and clients that request
+full bodies must receive the body. Any body actually delivered must be well-formed,
+and delivered bodies for the same message revision must agree. All other
 receipt checks stay on, including exactly-once delivery of committed `chat.inject`
 messages to every client. Use the same setting on every arm.
 

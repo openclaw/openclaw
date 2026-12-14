@@ -155,7 +155,7 @@ it("rejects a bodyless envelope delivered to a required full-body viewer", () =>
   expect(() => receipts.assertComplete()).toThrow("bodyless");
 });
 
-it("requires error bodies even on optional roster clients", () => {
+it("allows omitted roster bodies but rejects malformed delivered error bodies", () => {
   for (const body of [undefined, { role: "toolResult", isError: true, content: [] }]) {
     const receipts = createTeamStressFanoutReceipts(2, [], {
       optionalRosterClient: (i) => i === 1,
@@ -174,7 +174,8 @@ it("requires error bodies even on optional roster clients", () => {
       },
     });
     receipts.observe(1, "session.message", { ...envelope, ...(body ? { message: body } : {}) });
-    expect(() => receipts.assertComplete()).toThrow("required message body lost");
+    if (body) expect(() => receipts.assertComplete()).toThrow("malformed");
+    else expect(() => receipts.assertComplete()).not.toThrow();
   }
 });
 
@@ -195,14 +196,13 @@ it.each([{ content: [] }, { content: "" }, { content: [{ type: "text", text: "" 
     };
     for (const delivered of [false, true]) {
       const receipts = createTeamStressFanoutReceipts(2, [], {
-        optionalRosterClient: (i) => i === 1,
-        requiresBody: (i) => i === 0,
+        requiresBody: () => true,
       });
       receipts.trackForeground(["parent"], false);
       receipts.observe(0, "session.message", { ...envelope, message });
       receipts.observe(1, "session.message", { ...envelope, ...(delivered ? { message } : {}) });
       if (delivered) expect(() => receipts.assertComplete()).not.toThrow();
-      else expect(() => receipts.assertComplete()).toThrow("required message body lost");
+      else expect(() => receipts.assertComplete()).toThrow("bodyless");
     }
   },
 );
@@ -736,6 +736,48 @@ it("never awards passing latency for failed probes or a Stop without positive id
   );
   expect(baseline.invalidFault).toBeUndefined();
   expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
+  const cpuOnly = judgeUsabilityTargets(
+    usabilityMeasurementsForRun({
+      ...run,
+      metrics: { ...run.metrics, eventLoopP99Ms: null, mainThreadCpuPercent: 99 },
+    }),
+    baseline,
+  );
+  expect(cpuOnly.find((row) => row.id === "T2a")?.verdict).toBe("FAIL");
+  expect(cpuOnly.find((row) => row.id === "T2b")?.verdict).toBe("NOT MEASURED");
+  const delayOnly = judgeUsabilityTargets(
+    usabilityMeasurementsForRun({
+      ...run,
+      metrics: { ...run.metrics, eventLoopP99Ms: 1000, mainThreadCpuPercent: null },
+    }),
+    baseline,
+  );
+  expect(delayOnly.find((row) => row.id === "T2a")?.verdict).toBe("NOT MEASURED");
+  expect(delayOnly.find((row) => row.id === "T2b")?.verdict).toBe("FAIL");
+  const missingQuiet = JSON.parse(fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
+  missingQuiet.probes.rootRequests = {
+    samples: [
+      { elapsedMs: 1, count: 1 },
+      { elapsedMs: 4000, count: 2 },
+      { elapsedMs: 9000, count: 3 },
+    ],
+    quiesce: { afterMs: 60000, count: null },
+  };
+  fs.writeFileSync(path.join(resultDir, "sre-faults.json"), JSON.stringify(missingQuiet));
+  expect(
+    judgeUsabilityTargets(usabilityMeasurementsForRun(run), baseline).find((row) =>
+      row.id.startsWith("T5"),
+    )?.verdict,
+  ).toBe("FAIL");
+  save(good("OK"), good("IDLE"));
+  save({ count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 1, INVALID_HEALTH: 1 } }, good("IDLE"));
+  const mixed = usabilityMeasurementsForRun(run);
+  expect(mixed.invalidFault).toBeTruthy();
+  expect(mixed.healthUnavailable).toBe(true);
+  expect(judgeUsabilityTargets(mixed, baseline).find((row) => row.id === "T3a")?.verdict).toBe(
+    "FAIL",
+  );
+  save(good("OK"), good("IDLE"));
   const incompleteRoots = JSON.parse(
     fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"),
   );

@@ -39,8 +39,9 @@ if (isMainThread) {
     timer = setInterval(() => {
       const at = Date.now();
       const lease = begin(ORIGIN);
-      if (lease) leases.push(lease);
-      observations.push({ at, admitted: Boolean(lease) });
+      const admitted = lease?.ownsRoot === true;
+      if (admitted) leases.push(lease);
+      observations.push({ at, admitted });
     }, OPEN_EVERY_MS);
     timer.unref();
   };

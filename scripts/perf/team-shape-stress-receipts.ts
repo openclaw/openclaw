@@ -82,10 +82,12 @@ function nestedToolBody(message: Record<string, unknown>) {
   return undefined;
 }
 
-function messageBody(payload: Record<string, unknown>): "missing" | "required" | "optional" {
+function classifyMessageReceipt(
+  payload: Record<string, unknown>,
+): "body-omitted" | "malformed" | "required-frame" | "optional-frame" {
   const message = payload.message;
   if (!isRecord(message)) {
-    return "missing";
+    return message === undefined || message === null ? "body-omitted" : "malformed";
   }
   const nested = message.role === "custom" && message.customType === "openclaw.nested-tool.v1";
   if (message.role !== "toolResult" && !nested) {
@@ -95,19 +97,19 @@ function messageBody(payload: Record<string, unknown>): "missing" | "required" |
       message.role === "system" ||
       message.role === "tool") &&
       (hasBodyContent(message.content) || typeof message.text === "string")
-      ? "required"
-      : "missing";
+      ? "required-frame"
+      : "malformed";
   }
   const receipt = nested ? nestedToolBody(message) : hasBodyContent(message.content) && message;
+  if (!receipt) return "malformed";
   if (
-    !receipt ||
     typeof receipt.toolName !== "string" ||
     !receipt.toolName.trim() ||
     typeof receipt.toolCallId !== "string" ||
     !receipt.toolCallId.trim() ||
     typeof receipt.isError !== "boolean"
   ) {
-    return "missing";
+    return "malformed";
   }
   return typeof payload.messageId === "string" &&
     isRecord(payload.session) &&
@@ -124,8 +126,8 @@ function messageBody(payload: Record<string, unknown>): "missing" | "required" |
     !receipt.subagentCollectionErrors &&
     !message.subagentCompletions &&
     !message.subagentCollectionErrors
-    ? "optional"
-    : "required";
+    ? "optional-frame"
+    : "required-frame";
 }
 
 export function createTeamStressFanoutReceipts(
@@ -140,13 +142,9 @@ export function createTeamStressFanoutReceipts(
   const requiredEventKeys = new Set<string>();
   const injectionSessions = new Set(injectionKeys);
   const sessionReceipts = new Map<string, Map<string, number[]>>();
-  const optionalToolBodies = new Map<string, number[]>();
-  const nonemptyRequiredBodies = new Map<string, Map<string, number[]>>();
-  const bodyReceipts = new Map<string, number[]>();
-  const missingRequiredBody = new Set<string>();
-  const requiredBodyIdentities = new Set<string>();
-  const messageIdentities = new Set<string>();
-  const witnessedBodies = new Set<string>();
+  const optionalFrameWitnesses = new Map<string, number[]>();
+  const bodyProjections = new Map<string, Map<string, number[]>>();
+  const bodyFailures = new Map<string, string>();
   const injected = new Map<string, number[]>();
   const expectedInjections = new Set<string>();
   const foregroundEvents = new Set<string>();
@@ -201,36 +199,38 @@ export function createTeamStressFanoutReceipts(
           sessionKey,
           event,
           payload.messageId,
+          payload.messageSeq,
           payload.reason,
           payload.phase,
           payload.ts,
         ]);
         record(receipts, identity, client);
         if (event === "session.message" && (options.requiresBody || options.optionalRosterClient)) {
-          messageIdentities.add(identity);
-          const body = messageBody(payload);
-          if (body === "required") requiredBodyIdentities.add(identity);
-          if (body !== "missing") {
-            witnessedBodies.add(identity);
-            record(bodyReceipts, identity, client);
-          }
-          if (options.requiresBody?.(client, sessionKey) && body === "missing") {
-            missingRequiredBody.add(sessionKey);
-          }
+          const kind = classifyMessageReceipt(payload);
+          if (kind === "malformed")
+            bodyFailures.set(sessionKey, "malformed delivered message body");
+          if (
+            (options.requiresBody
+              ? options.requiresBody(client, sessionKey)
+              : !options.optionalRosterClient?.(client, sessionKey)) &&
+            kind === "body-omitted" &&
+            !bodyFailures.has(sessionKey)
+          )
+            bodyFailures.set(sessionKey, "required viewer received a bodyless message");
           const projection =
-            body !== "missing" && isRecord(payload.message)
+            (kind === "required-frame" || kind === "optional-frame") && isRecord(payload.message)
               ? bodyProjectionHash(payload.message)
               : undefined;
           if (projection) {
-            let projections = nonemptyRequiredBodies.get(identity);
+            let projections = bodyProjections.get(identity);
             if (!projections) {
               projections = new Map();
-              nonemptyRequiredBodies.set(identity, projections);
+              bodyProjections.set(identity, projections);
             }
             record(projections, projection, client);
           }
-          if (body === "optional" && options.optionalRosterClient) {
-            record(optionalToolBodies, identity, client);
+          if (kind === "optional-frame" && options.optionalRosterClient) {
+            record(optionalFrameWitnesses, identity, client);
           }
         }
       }
@@ -266,39 +266,27 @@ export function createTeamStressFanoutReceipts(
         }
       }
       for (const key of foregroundKeys) {
-        if (missingRequiredBody.has(key)) {
-          throw new Error(
-            "incomplete foreground fanout: required viewer received a bodyless message",
-          );
-        }
+        const bodyFailure = bodyFailures.get(key);
+        if (bodyFailure) throw new Error(`incomplete foreground fanout: ${bodyFailure}`);
         for (const [identity, counts] of sessionReceipts.get(key) ?? []) {
           const required = counts.findIndex(
             (_, client) => !options.optionalRosterClient?.(client, key),
           );
-          const projections = nonemptyRequiredBodies.get(identity);
-          if (messageIdentities.has(identity) && !witnessedBodies.has(identity)) {
-            throw new Error("incomplete foreground fanout: message body eligibility unverified");
-          }
-          if (requiredBodyIdentities.has(identity)) {
-            const bodies = bodyReceipts.get(identity);
-            if (!bodies || bodies.some((count) => count !== Math.max(...counts))) {
-              throw new Error("incomplete foreground fanout: required message body lost");
-            }
-          }
+          const projections = bodyProjections.get(identity);
           for (const bodyCounts of projections?.values() ?? []) {
-            const requiredCounts = bodyCounts.filter(
-              (_, i) =>
-                requiredBodyIdentities.has(identity) ||
-                (options.requiresBody
-                  ? options.requiresBody(i, key)
-                  : !options.optionalRosterClient?.(i, key)),
+            const requiredCounts = bodyCounts.filter((_, i) =>
+              options.requiresBody
+                ? options.requiresBody(i, key)
+                : !options.optionalRosterClient?.(i, key),
             );
+            if (requiredCounts.length === 0 && (projections?.size ?? 0) > 1)
+              throw new Error("incomplete foreground fanout: optional delivered bodies disagree");
             const witnessed = Math.max(...bodyCounts);
             if (requiredCounts.some((count) => count !== witnessed)) {
               throw new Error("incomplete foreground fanout: required message body lost");
             }
           }
-          const optional = optionalToolBodies.get(identity);
+          const optional = optionalFrameWitnesses.get(identity);
           if (required < 0 && optional && optional.every((count) => count <= 1)) {
             const strict = counts[0]! - optional[0]!;
             if (counts.every((count, client) => count - optional[client]! === strict)) {
@@ -330,13 +318,9 @@ export function createTeamStressFanoutReceipts(
       foregroundKeys.clear();
       requiredEventKeys.clear();
       sessionReceipts.clear();
-      optionalToolBodies.clear();
-      nonemptyRequiredBodies.clear();
-      bodyReceipts.clear();
-      missingRequiredBody.clear();
-      requiredBodyIdentities.clear();
-      messageIdentities.clear();
-      witnessedBodies.clear();
+      optionalFrameWitnesses.clear();
+      bodyProjections.clear();
+      bodyFailures.clear();
       foregroundEvents.clear();
       injected.clear();
       expectedInjections.clear();
