@@ -1630,13 +1630,33 @@ extension AssistantTextSegment.Kind {
 }
 
 #if os(iOS)
+extension EnvironmentValues {
+    /// Set inside an opened Worked row, which is already the one tap that reveals its reasoning.
+    @Entry var openClawChatReasoningInline = false
+}
+
 private struct ChatReasoningDisclosure<Content: View>: View {
-    @ViewBuilder let content: () -> Content
+    let defaultColor: Color
+    @ViewBuilder let content: (Color) -> Content
+    @Environment(\.openClawChatReasoningInline) private var inline
     private var iconColumn = ChatTranscriptIconColumn()
 
+    init(defaultColor: Color, @ViewBuilder content: @escaping (Color) -> Content) {
+        self.defaultColor = defaultColor
+        self.content = content
+    }
+
     var body: some View {
+        if self.inline {
+            self.content(self.defaultColor)
+        } else {
+            self.disclosure
+        }
+    }
+
+    private var disclosure: some View {
         DisclosureGroup {
-            self.content()
+            self.content(Color(uiColor: .secondaryLabel))
                 .padding(.leading, self.iconColumn.width + self.iconColumn.spacing)
                 .overlay(alignment: .leading) {
                     Capsule()
@@ -1662,7 +1682,7 @@ extension AssistantTextSegment.Kind {
     {
         #if os(iOS)
         if self == .thinking, !isListItem {
-            ChatReasoningDisclosure { content(Color(uiColor: .secondaryLabel)) }
+            ChatReasoningDisclosure(defaultColor: defaultColor, content: content)
         } else {
             content(defaultColor)
         }

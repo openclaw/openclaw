@@ -5,11 +5,12 @@ import XCTest
 @MainActor
 final class ChatStreamingMarkdownPreparationTests: XCTestCase {
     func testReasoningStartsCollapsedOnlyForVisibleNonemptySegments() {
-        func height(_ text: String, visible: Bool = true) -> CGFloat {
+        func height(_ text: String, visible: Bool = true, insideWorked: Bool = false) -> CGFloat {
             let bubble = ChatStreamingAssistantBubble(
                 text: ChatStreamingAssistantText(sourceText: text, includesThinking: visible),
                 markdownVariant: .standard,
                 showsAssistantAvatar: false)
+                .environment(\.openClawChatReasoningInline, insideWorked)
             return UIHostingController(rootView: bubble)
                 .sizeThatFits(in: CGSize(width: 320, height: 2000)).height
         }
@@ -21,6 +22,8 @@ final class ChatStreamingMarkdownPreparationTests: XCTestCase {
         XCTAssertEqual(height(short), height(long))
         XCTAssertEqual(height(long, visible: false), height(prose))
         XCTAssertEqual(height("<think> \n </think>" + prose), height(prose))
+        // An opened Worked row already revealed its reasoning; it shows in full, with no second toggle.
+        XCTAssertGreaterThan(height(long, insideWorked: true), height(short, insideWorked: true))
     }
 
     func testRenderedPrefixesMatchFreshSnapshots() {
