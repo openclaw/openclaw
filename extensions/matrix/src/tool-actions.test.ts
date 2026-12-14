@@ -255,9 +255,11 @@ describe("Matrix public message actions", () => {
 
   it("rejects pageToken on history reads and accepts the same cursor as before", async () => {
     const nextBatch = "s123_456";
-    await expect(runScoped("read", { roomId, limit: 30, pageToken: nextBatch })).rejects.toThrow(
-      "Matrix read does not support pageToken. Pass nextBatch as before",
-    );
+    const rejection = runScoped("read", { roomId, limit: 30, pageToken: nextBatch });
+    await expect(rejection).rejects.toThrow(/does not support pageToken/);
+    await expect(rejection).rejects.toThrow(/nextBatch as before[^.]*older/);
+    await expect(rejection).rejects.toThrow(/nextBatch[^.]*as after[^.]*newer/);
+    await expect(rejection).rejects.not.toThrow(/prevBatch/);
     expect(mocks.withAuthorizedMatrixReadTarget).not.toHaveBeenCalled();
     expect(mocks.readMatrixMessages).not.toHaveBeenCalled();
 

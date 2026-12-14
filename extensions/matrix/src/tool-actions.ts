@@ -262,7 +262,7 @@ export async function handleMatrixAction(
     const messageId = readStringParam(params, "messageId");
     if (!messageId && readStringParam(params, "pageToken")) {
       throw new Error(
-        "Matrix read does not support pageToken. Pass nextBatch as before for older messages, or prevBatch as after for newer messages.",
+        "Matrix read does not support pageToken. To continue paging, pass the previous read's nextBatch as before if that read went to older messages (the default), or as after if it went to newer messages.",
       );
     }
     const roomId = readRoomId(params);
