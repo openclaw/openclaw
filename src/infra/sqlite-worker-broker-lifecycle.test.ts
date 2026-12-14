@@ -15,6 +15,7 @@ import { createSqliteWorkerLifecycle } from "./sqlite-worker-broker-lifecycle.js
 import { receiveSqliteWorkerReply, settleSqliteWorkerJob } from "./sqlite-worker-broker-reply.js";
 import type { Actor, Job, Slot } from "./sqlite-worker-broker.types.js";
 import { createSqliteWorkerClientActor } from "./sqlite-worker-client.test-support.js";
+import { createSqliteAdmissionDescriptors } from "./sqlite-worker-identity.js";
 import {
   requestSqliteWorkerOperationAdmission,
   withSqliteWorkerOperationAdmission,
@@ -327,7 +328,6 @@ it.each([
     Object.assign(actor, { references: 0, markNativeStopped });
     actors.set(actor.key, actor);
     slot.actors.add(actor);
-    // A pending sibling open prevents the ordinary empty-slot retirement path.
     const settled = vi.fn();
     const closing = lifecycle.closeActor(actor).finally(settled);
     const outcome = Promise.allSettled([closing]);
@@ -356,7 +356,6 @@ it.each([
 ])(
   "delivers earlier write scopes only to a carrier that missed them (hosted: $hosted)",
   ({ hosted, delivered }) => {
-    // The host published this session scope before the carrier's slot was opened.
     const identity = `lifecycle-cursor-${String(hosted)}`;
     const scope = {
       identity: "published-scope",
@@ -369,7 +368,7 @@ it.each([
         identity,
         physicalIdentity: { key: `file:${identity}`, birthtime: "0" },
         location: `/state/${identity}.sqlite`,
-        descriptor: -1,
+        ...createSqliteAdmissionDescriptors(-1),
         descriptorOwner: 0,
         generationId: identity,
         generation: new SharedArrayBuffer(
@@ -379,7 +378,6 @@ it.each([
         facts: new Map(),
         writeScopes: [new Map([['["key","agent:main:requester"]', scope]])],
         writeScopeRevision: 0,
-        // An open borrower keeps the record admitted.
         references: new Map([[1, borrower.buffer]]),
       },
     ]);
@@ -387,7 +385,6 @@ it.each([
     try {
       const { createSlot } = runtimeFixture();
       const slot = createSlot();
-      // A dedicated Worker inherits the snapshot; a shared-host endpoint joined an older isolate.
       expect(sharedHost.endpoints.has(slot.worker)).toBe(hosted);
       const reply = captureSqliteDatabaseAdmissions(slot.databaseAdmissionCursor).find(
         (record) => record.identity === identity,

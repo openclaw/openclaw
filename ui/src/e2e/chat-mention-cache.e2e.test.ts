@@ -43,7 +43,6 @@ suite.define(() => {
         await gateway.deferNext("users.mentionable");
         await input.fill("Review @h");
         await menu.waitFor();
-        // Capture before asserting so the same flow retains the original loading regression.
         await page.screenshot({ path: path.join(artifacts, "reopened.png") });
         expect(await menu.getByRole("option").count()).toBe(2);
         expect(await menu.locator(".mention-menu__loading").count()).toBe(0);

@@ -25,14 +25,11 @@ export type ConfigCommit = (
 export type TemplateConfiguredAgentCheckpoint = {
   config: NonNullable<NonNullable<OpenClawConfig["agents"]>["entries"]>[string];
   workspaceIdentity: string;
-  /** Plan content normalized across verified source extraction roots. */
   planDigest: string;
-  /** Manifest, profile, bootstrap and declared workspace source bytes. */
   sourceIntegrity: string;
 };
 
 export type StatelessTemplateAddOptions = TemplateMutationStateOptions & {
-  /** Exact in-flight ordinary admission, not permission to merge an existing agent. */
   admittedAgent?: {
     config: NonNullable<NonNullable<OpenClawConfig["agents"]>["entries"]>[string];
     workspaceIdentity: string;
@@ -41,10 +38,6 @@ export type StatelessTemplateAddOptions = TemplateMutationStateOptions & {
     planDigest?: string;
     sourceIntegrity?: string;
     assertCurrent: () => Promise<void>;
-    /**
-     * The caller created this admission and removes it when the Template's agent
-     * configuration was never committed: rethrow that failure instead of reporting a kept agent.
-     */
     discardOnFailure?: true;
   };
   assertForwardCurrent?: () => void;
@@ -60,20 +53,14 @@ export type StatelessTemplateAddOptions = TemplateMutationStateOptions & {
   cronGateway?: Pick<TemplateCronGateway, "add" | "writeScratch" | "enable"> &
     Partial<Pick<TemplateCronGateway, "get" | "remove">>;
   commitConfig?: ConfigCommit;
-  /** Save ordinary session state before publishing its new agent; returns exact owned cleanup. */
   prepareAgentSession?: (config: OpenClawConfig) => Promise<() => Promise<void>>;
-  /** Write-ahead ownership through the canonical pending session. */
   onAgentConfiguring?: (intent: TemplateInitializationIntent) => Promise<void>;
-  /** Persist verified configuration before runtime wait. Uncertain acknowledgement retains custody. */
   onAgentConfigured?: (checkpoint: TemplateConfiguredAgentCheckpoint) => Promise<void>;
-  /** Confirm active runtime publication before transferring rollback custody. */
   waitForAgentRuntime?: (retainedAgent?: {
     agentId: string;
     config: TemplateConfiguredAgentCheckpoint["config"];
   }) => Promise<"applied" | "applied-restart-required">;
-  /** Instructions, canonical chat, and active runtime are ready; setup continues here. */
   onAgentReady?: (agent: { agentId: string; sessionKey: string }) => Promise<void>;
-  /** Publish each actual installation outcome without a model recap. */
   onSetupEvent?: (event: TemplateInstallEvent) => Promise<void>;
   configWriteOptions?: ConfigWriteOptions;
   rollbackNewAgent?: (plan: TemplateAddPlan, cronJobs: PersistedTemplateCronRef[]) => Promise<void>;

@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Compile } from "typebox/compile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WizardNextResultSchema } from "../../../packages/gateway-protocol/src/index.js";
-import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderAuthChoiceMetadata } from "../../plugins/provider-auth-choices.js";
@@ -291,6 +291,7 @@ describe("models.authLogin ownership", () => {
             kind: "saved-auth:fixture%3Aowner",
             modelRef: "fixture/best",
             selectModel: true,
+            requireUnconfiguredPrimary: true,
           }),
         );
         expect(terminal.modelActivation).toEqual({ modelRef: "fixture/best", modelName: "Best" });
@@ -328,6 +329,50 @@ describe("models.authLogin ownership", () => {
       expect.objectContaining({ modelRef: "fixture/plan", selectModel: true }),
     );
   });
+
+  it.for(["cancel", "choose another model"] as const)(
+    "does not activate the sign-in model if the operator chooses to %s during discovery",
+    async (action, { signal }) => {
+      const config: OpenClawConfig = {};
+      const h = harness(config);
+      const listingStarted = createDeferred();
+      const releaseListing = gate();
+      void mockLogin(async (options) => {
+        await expectDefined(options.beforePersistentEffect, "credential commit callback")();
+      });
+      hooks.catalog.mockImplementation(async () => {
+        listingStarted.resolve();
+        await releaseListing.promise;
+        return { models: [{ provider: "fixture", id: "first", available: true }] };
+      });
+      hooks.activate.mockResolvedValue({
+        ok: true,
+        modelRef: "fixture/first",
+        latencyMs: 1,
+        lines: [],
+      });
+      await h.invoke("models.authLogin", {
+        sessionId: "login",
+        authChoice: "fixture/fixture-device",
+        selectModel: true,
+      });
+      await withinTest(listingStarted.promise, signal);
+      expect(hooks.catalog).toHaveBeenCalledWith(
+        expect.objectContaining({ waitForCatalogRefresh: true }),
+      );
+      if (action === "cancel") {
+        const session = h.session();
+        expectReply(await h.cancel(), { status: "cancelled" });
+        await withinTest(whenAdmittedWizardSessionSettled(session), signal);
+      } else {
+        config.agents = { defaults: { model: "other/operator-chosen" } };
+        releaseListing.resolve();
+        expect(await withinTest(h.next(), signal)).toMatchObject({ done: true, status: "done" });
+      }
+      releaseListing.resolve();
+      expect(hooks.activate).not.toHaveBeenCalled();
+    },
+  );
 
   it("reports a saved sign-in whose model check failed with the activation's one sentence", async () => {
     const h = harness();
@@ -431,7 +476,6 @@ describe("models.authLogin ownership", () => {
         message: "Paste the redirect URL",
         externalUrl: "https://provider.example/authorize",
       });
-      // Leaving the tab keeps the sign-in; only its cancellation stops the provider flow.
       h.controller.abort();
       expect(session.getStatus()).toBe("running");
       expectReply(await h.cancel(), { status: "cancelled" });
@@ -465,7 +509,6 @@ describe("models.authLogin ownership", () => {
     const step = await h.next();
     h.controller.abort();
     expect(session.getStatus()).toBe("running");
-    // The user comes back on a new socket and reads the same step.
     const returning = new AbortController();
     const returned: GatewayClient = {
       ...h.client,
@@ -474,7 +517,6 @@ describe("models.authLogin ownership", () => {
     };
     const resumed = await h.invoke("wizard.next", { sessionId: "login" }, returned);
     expectReply(resumed, { step: expect.objectContaining({ id: step.step?.id }) });
-    // Someone is watching the sign-in again, so another operator stays busy.
     const other: GatewayClient = { ...h.client, connId: "other" };
     const start = () =>
       h.invoke(
@@ -483,7 +525,6 @@ describe("models.authLogin ownership", () => {
         other,
       );
     expectRejected(await start(), { details: { code: "SETUP_ADMISSION_BUSY" } });
-    // A second tab reads it and drops; the returned tab still shows it.
     const secondTab = new AbortController();
     await h.invoke(
       "wizard.next",
@@ -497,7 +538,6 @@ describe("models.authLogin ownership", () => {
     secondTab.abort();
     expectRejected(await start(), { details: { code: "SETUP_ADMISSION_BUSY" } });
     expect(session.getStatus()).toBe("running");
-    // Once every reader's socket is closed, nobody watches it: a new sign-in is not refused.
     returning.abort();
     void mockLogin(() => undefined);
     expectReply(await start(), { sessionId: "replacement", status: "running" });
@@ -506,7 +546,6 @@ describe("models.authLogin ownership", () => {
   });
 
   describe("a terminal reply its socket lost", () => {
-    // Provider sign-ins are not connection-bound: any operator.admin connection may read them.
     async function lostReply() {
       const h = harness();
       const session = await h.begin();

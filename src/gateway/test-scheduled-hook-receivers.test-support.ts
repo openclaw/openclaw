@@ -6,7 +6,6 @@ import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import { testState } from "./test-helpers.runtime-state.js";
 
-/** Deferred Hook notices need a real future session turn; startup no longer creates one. */
 export async function prepareScheduledHookReceiversForTest(
   targets: Array<{ agentId: string; sessionKey: string }> = [],
 ): Promise<() => void> {

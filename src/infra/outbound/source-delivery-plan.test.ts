@@ -135,7 +135,6 @@ describe("source delivery plan", () => {
   `(
     "requires matching conversation and thread evidence: $name",
     ({ sent, source }: EvidenceCase) => {
-      // The real Telegram resolver must reach the same verdict as the old fallback.
       setActivePluginRegistry(
         createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
       );

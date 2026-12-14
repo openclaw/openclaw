@@ -9,7 +9,6 @@ import { resolveChannelStreamingPreviewCommandText } from "./streaming.js";
 type Member = { line: ChannelProgressDraftLine; hidden?: boolean };
 type Run = { members: Member[] };
 
-/** Only complete skill identifiers or numeric session limits, never authored descriptions. */
 function isCompactProgressDetail(
   toolName: string | undefined,
   detail: string | undefined,
@@ -28,7 +27,6 @@ function isCompactTool(line: ChannelProgressDraftLine): boolean {
     Boolean(line.toolName) &&
     (!line.detail || isCompactProgressDetail(line.toolName, line.detail)) &&
     (!line.status || line.status === "running" || line.status === "completed") &&
-    // Authored/truncated titles are not tool identities or interchangeable details.
     line.label === resolveToolDisplay({ name: line.toolName }).label
   );
 }
@@ -41,7 +39,6 @@ function continuesRun(previous: ChannelProgressDraftLine, line: ChannelProgressD
   );
 }
 
-/** Display-only runs; invocation ids, not lifecycle callbacks or rendered text, own counts. */
 export function createProgressDraftToolRuns(
   params: ChannelProgressDraftCompositorParams,
   quietProgress: boolean,
@@ -124,8 +121,6 @@ export function createProgressDraftToolRuns(
         return row?.run === run ? row.members : [];
       }),
     );
-    // A split run may have lost only its oldest fragment to the row budget.
-    // Lifecycle updates must not resurrect that fragment or displace its newer siblings.
     const members = append
       ? run.members
       : run.members.filter((member) => visibleMembers.has(member));
@@ -140,8 +135,6 @@ export function createProgressDraftToolRuns(
         const detail = line.label.startsWith(`${label} `)
           ? line.label.slice(label.length + 1)
           : undefined;
-        // Prepared activities put these details in the title. Normalize only inside this
-        // opt-in log; raw/partial modes and unrelated authored labels stay untouched.
         if (isCompactProgressDetail(line.toolName, detail)) {
           line = { ...line, label, detail };
         }
@@ -161,14 +154,11 @@ export function createProgressDraftToolRuns(
           JSON.stringify(known.member.line) !== JSON.stringify(line) || known.member.hidden;
         known.member.line = line;
         known.member.hidden = false;
-        // Lifecycle replay neither increments a run nor re-inserts an evicted row.
-        // A newly observed failure still gets a visible row after eviction.
         if (changed && !isCompactTool(line)) {
           current = undefined;
           const previousRun = known.run;
           previousRun.members = previousRun.members.filter((member) => member !== known.member);
           const retained = replace(lines, previousRun, false);
-          // Meaningful updates get their own newest row, even with a one-row budget.
           known.run = { members: [known.member] };
           return project(known.run).reduce(merge, retained);
         }

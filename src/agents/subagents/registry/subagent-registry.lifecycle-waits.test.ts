@@ -65,7 +65,6 @@ it("joins deferred publication without spending retry time or retiring later obs
     expect(mocks.settleRootWork).toHaveBeenCalledWith(true);
     expect(mocks.settleRootWork).not.toHaveBeenCalledWith();
 
-    // A corrected terminal receipt owns a new producer after the first join.
     publication = createDeferred();
     row.cleanupHandled = true;
     await enter();

@@ -208,9 +208,9 @@ it.each([
   }
 });
 
-it("publishes the prepared tree by rename and admits no overlapping trial", async () => {
+it("publishes the prepared tree by rename and replaces only an unstarted trial", async () => {
   const dir = await prefix();
-  const stage = await allocateStaging({ kind: "package", id: "candidate" }, dir);
+  const stage = await allocateStaging({ id: "candidate" }, dir);
   await fs.mkdir(stage.releaseRoot, { recursive: true });
   expect(stage.releaseRoot).toBe(path.join(dir, "releases", ".staging-candidate", "openclaw"));
   await fs.writeFile(path.join(stage.releaseRoot, "package.json"), '{"version":"2.0.0"}');
@@ -225,10 +225,15 @@ it("publishes the prepared tree by rename and admits no overlapping trial", asyn
     version: "2.0.0",
   };
   const trial = await createTrialPending(input, dir);
-  for (const phase of ["pending", "trial", "restoring"] as const) {
+  for (const phase of ["trial", "restoring"] as const) {
     await writeTrial({ ...trial, phase }, dir);
     await expect(createTrialPending(input, dir)).rejects.toThrow("already");
   }
+  await writeTrial(trial, dir);
+  expect(await createTrialPending({ ...input, runId: "replacement" }, dir)).toMatchObject({
+    phase: "pending",
+    runId: "replacement",
+  });
   await writeTrial({ ...trial, phase: "committed" }, dir);
   expect(await createTrialPending({ ...input, runId: "next" }, dir)).toMatchObject({
     phase: "pending",
@@ -236,3 +241,135 @@ it("publishes the prepared tree by rename and admits no overlapping trial", asyn
     attempts: 0,
   });
 });
+
+it("keeps bundled plugin dependency links resolvable inside the published release", async () => {
+  const dir = await prefix();
+  const stage = await allocateStaging({ id: "candidate" }, dir);
+  const storePkg = path.join(
+    stage.releaseRoot,
+    "node_modules",
+    ".pnpm",
+    "@lancedb+native@1.0.0",
+    "node_modules",
+    "@lancedb",
+    "native",
+  );
+  await fs.mkdir(storePkg, { recursive: true });
+  await fs.writeFile(path.join(storePkg, "binding.node"), "native-bytes");
+  const storeDep = path.join(
+    stage.releaseRoot,
+    "node_modules",
+    ".pnpm",
+    "@lancedb+lancedb@1.0.0",
+    "node_modules",
+    "@lancedb",
+    "lancedb",
+  );
+  await fs.mkdir(storeDep, { recursive: true });
+  await fs.symlink(storePkg, path.join(storeDep, "native"), "junction");
+  const linkParent = path.join(
+    stage.releaseRoot,
+    "dist",
+    "extensions",
+    "memory-lancedb",
+    "node_modules",
+    "@lancedb",
+  );
+  await fs.mkdir(linkParent, { recursive: true });
+  await fs.symlink(storeDep, path.join(linkParent, "lancedb"), "junction");
+
+  const releaseRoot = await publishStaging(stage);
+
+  const link = path.join(
+    releaseRoot,
+    "dist",
+    "extensions",
+    "memory-lancedb",
+    "node_modules",
+    "@lancedb",
+    "lancedb",
+  );
+  const publishedDep = path.join(
+    releaseRoot,
+    "node_modules",
+    ".pnpm",
+    "@lancedb+lancedb@1.0.0",
+    "node_modules",
+    "@lancedb",
+    "lancedb",
+  );
+  expect(path.resolve(path.dirname(link), await fs.readlink(link))).toBe(publishedDep);
+  const transitive = path.join(publishedDep, "native");
+  expect(path.resolve(path.dirname(transitive), await fs.readlink(transitive))).toBe(
+    path.join(
+      releaseRoot,
+      "node_modules",
+      ".pnpm",
+      "@lancedb+native@1.0.0",
+      "node_modules",
+      "@lancedb",
+      "native",
+    ),
+  );
+  expect(await fs.readFile(path.join(link, "native", "binding.node"), "utf8")).toBe("native-bytes");
+});
+
+it("rewrites a link chain when the outer link is visited before its inner hop", async () => {
+  const dir = await prefix();
+  const stage = await allocateStaging({ id: "candidate" }, dir);
+  const root = stage.releaseRoot;
+  const pkg = path.join(root, "vendor", "package");
+  await fs.mkdir(pkg, { recursive: true });
+  await fs.writeFile(path.join(pkg, "binding.node"), "native-bytes");
+  const inner = path.join(root, "vendor", "zz-inner");
+  await fs.symlink(pkg, inner, "junction");
+  const outer = path.join(root, "vendor", "aa-outer");
+  await fs.symlink(inner, outer, "junction");
+
+  const releaseRoot = await publishStaging(stage);
+
+  const publishedOuter = path.join(releaseRoot, "vendor", "aa-outer");
+  const publishedInner = path.join(releaseRoot, "vendor", "zz-inner");
+  expect(path.resolve(path.dirname(publishedInner), await fs.readlink(publishedInner))).toBe(
+    path.join(releaseRoot, "vendor", "package"),
+  );
+  expect(path.resolve(path.dirname(publishedOuter), await fs.readlink(publishedOuter))).toBe(
+    path.join(releaseRoot, "vendor", "zz-inner"),
+  );
+  expect((await fs.stat(publishedInner)).isDirectory()).toBe(true);
+  expect((await fs.stat(publishedOuter)).isDirectory()).toBe(true);
+  expect(await fs.readFile(path.join(publishedOuter, "binding.node"), "utf8")).toBe("native-bytes");
+});
+
+it.each(["relative", "external", "dangling"] as const)(
+  "leaves %s dist links verbatim across the publish rename",
+  async (kind) => {
+    const dir = await prefix();
+    const stage = await allocateStaging({ id: "candidate" }, dir);
+    const linkParent = path.join(stage.releaseRoot, "dist", "extensions", "plugin", "node_modules");
+    await fs.mkdir(linkParent, { recursive: true });
+    const link = path.join(linkParent, "dep");
+    let recorded: string;
+    if (kind === "relative") {
+      const vendor = path.join(stage.releaseRoot, "dist", "vendor", "dep");
+      await fs.mkdir(vendor, { recursive: true });
+      recorded = path.relative(linkParent, vendor);
+      await fs.symlink(recorded, link);
+    } else if (kind === "external") {
+      recorded = path.join(dir, "external", "dep");
+      await fs.mkdir(recorded, { recursive: true });
+      await fs.symlink(recorded, link, "junction");
+    } else {
+      recorded = path.join(stage.releaseRoot, "node_modules", "absent");
+      await fs.symlink(recorded, link, "junction");
+    }
+
+    const releaseRoot = await publishStaging(stage);
+
+    const published = path.join(releaseRoot, "dist", "extensions", "plugin", "node_modules", "dep");
+    expect(await fs.readlink(published)).toBe(recorded);
+    if (kind !== "dangling") {
+      expect((await fs.stat(published)).isDirectory()).toBe(true);
+    }
+  },
+);

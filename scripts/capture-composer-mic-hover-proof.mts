@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { chromium } from "playwright";
-// Captures composer mic-hover proof shots: idle vs hovered talk control, plus
-// the mic button's x position in both states (the hover-shift regression).
 import { createControlUiE2eArtifactDir } from "../ui/src/test-helpers/control-ui-e2e-artifacts.ts";
 import {
   canRunPlaywrightChromium,

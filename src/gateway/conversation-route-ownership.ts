@@ -177,9 +177,6 @@ function bindingPeerCouldMatchConversation(
   binding: ReturnType<typeof listRouteBindings>[number],
   conversation: ConversationRouteCandidate,
 ): boolean {
-  // Before routePeer persistence, migration derived peerId from the delivery target, so topic
-  // rows retain their parent chat there. Current child peers always carry observed parent context.
-  // Treating every same-kind peer as a possible parent would let unrelated bindings deny valid routes.
   const peer = binding.match.peer;
   if (!peer) {
     return true;
@@ -250,7 +247,6 @@ function finishRouteEligibility(
     : "eligible";
 }
 
-/** Prepare native reads once; effect callbacks only consume owner-held facts and receipt invalidation. */
 export async function prepareConversationRouteEligibilitiesForAgent(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -262,9 +258,6 @@ export async function prepareConversationRouteEligibilitiesForAgent(params: {
     conversation,
   }));
   const releases: Array<() => void> = [];
-  // Row resolvers reread one prepared batch while classifying a pass and again while
-  // reading it. Those synchronous reads share one owner view; the next pass inspects
-  // again, so a receipt committed after this pass still invalidates ownership.
   let eligibilityPhase: object | undefined;
   const inspectBindings = async (refs: Parameters<typeof prepareSessionBindingInspections>[0]) => {
     const snapshot = await prepareSessionBindingInspections(refs);

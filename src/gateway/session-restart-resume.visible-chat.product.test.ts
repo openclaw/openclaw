@@ -1,4 +1,3 @@
-// Load the runtime before starting the bounded Gateway fixture.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID } from "node:crypto";
@@ -27,6 +26,7 @@ it(
       const prompt = "Finish the remaining items in this chat.";
       const answer = "Remaining items accounted for.";
       const reached = createDeferred();
+      const resumed = createDeferred();
       const restartNotice = "The Gateway restarted while you were working.";
       const fixture = createChatFixture("visible-chat-restart", {
         configure: (cfg) => ({
@@ -37,11 +37,12 @@ it(
         }),
         async respond(body) {
           if (body.includes(restartNotice)) {
+            resumed.resolve();
             return answer;
           }
           if (body.includes(prompt)) {
             reached.resolve();
-            return undefined; // Keep the actual user turn live until the Gateway stops it.
+            return undefined;
           }
           throw new Error("Unexpected fixture model request");
         },
@@ -53,7 +54,7 @@ it(
             sessionId: target.sessionId,
             updatedAt: Date.now(),
             status: "done",
-            displayName: "Retained task chat", // The finished task is already named.
+            displayName: "Retained task chat",
             createdVia: "spawn",
             spawnedBy: parent,
             spawnDepth: 1,
@@ -79,6 +80,7 @@ it(
           ).toMatchObject({ status: "started" });
           await withinTest(reached.promise, signal);
           await fixture.restart();
+          await withinTest(resumed.promise, signal);
           await vi.waitFor(
             async () => {
               const history = await fixture.client.request<{ messages: unknown[] }>(

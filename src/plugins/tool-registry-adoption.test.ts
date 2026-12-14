@@ -114,7 +114,6 @@ it("substitutes exact declared identities without widening or reordering discove
   expect.soft(adopt().tools).toEqual([unnamed, ownedGroup, optional, x, unmatched]);
   expect(target.tools).toEqual([unnamed, grouped, optional, localX, unmatched]);
 
-  // A null-returning fallback may share its declared name with the registration that supplies it.
   const fallback = tool(["z"]);
   const supplier = tool(["z"]);
   runtime.tools.push(fallback, supplier);
@@ -180,7 +179,6 @@ it("executes only the admitting Gateway's current service and skips unowned turn
     return { registry: builder.registry, instance: getPluginInstance(record)!, call };
   };
   const a = create("Gateway A");
-  // A request may retain a previous registry while its admitting owner publishes a successor.
   const requestRegistry = createEmptyPluginRegistry();
   setActivePluginRegistry(requestRegistry);
   const ownerA = createPluginRegistryOwner(requestRegistry);

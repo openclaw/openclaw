@@ -20,7 +20,6 @@ import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import * as schemaMigrations from "./doctor-schema-migrations.js";
 
-// Startup migration normally brings these databases current before activation repair.
 // mock-isolation: Keep Doctor's offline activation repair reachable without startup migrations.
 vi.mock("../state/state-upgrade-startup.js", () => ({
   upgradeStateOnGatewayStart: vi.fn(async () => {}),
@@ -80,7 +79,6 @@ const runtime = {
 async function bootstrap() {
   configGuardTestApi.resetConfigGuardStateForTests();
   const argv = ["node", "openclaw", "gateway", "run"];
-  // The gateway run action enters activation under startup admission and live state reads.
   await withAgentDatabaseStartupAdmission(
     () =>
       withLiveStateReads(() =>
@@ -150,7 +148,6 @@ test("reads a healthy, cleanly closed agent store in place on activation instead
     await bootstrap();
     await cleanupSessionStateForTest({ stateDir: path.join(home, ".openclaw") });
     {
-      // Runtime agent stores are WAL; the last clean close removes both sidecars.
       using db = new DatabaseSync(pathname);
       expect(db.prepare("PRAGMA journal_mode=WAL").get()).toEqual({ journal_mode: "wal" });
     }

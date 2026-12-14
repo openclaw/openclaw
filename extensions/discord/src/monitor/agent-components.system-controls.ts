@@ -23,6 +23,7 @@ import type {
   AgentComponentContext,
   AgentComponentMessageInteraction,
 } from "./agent-components.types.js";
+import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
 
 const AGENT_BUTTON_KEY = "agent";
 const AGENT_SELECT_KEY = "agentsel";
@@ -32,8 +33,6 @@ type MessageComponent =
   | APIComponentInContainer
   | APIComponentInMessageActionRow;
 
-// The tap consumes the agent's controls by disabling them; text, media, links and other
-// controls stay, and the message never becomes empty.
 function withAgentControlsDisabled<T extends MessageComponent>(components: readonly T[]): T[] {
   return components.map((component): T => {
     if ("custom_id" in component && isDiscordAgentControlCustomId(component.custom_id)) {
@@ -49,7 +48,6 @@ function withAgentControlsDisabled<T extends MessageComponent>(components: reado
   });
 }
 
-// Plugin handlers get the selected option labels, as for registry selects.
 function selectedOptionLabels(
   components: readonly MessageComponent[],
   customId: string,
@@ -70,7 +68,6 @@ function selectedOptionLabels(
   return undefined;
 }
 
-/** A stateless agent control: the marked value travels with the tap, so it never expires. */
 async function runAgentControlInteraction(params: {
   ctx: AgentComponentContext;
   interaction: AgentComponentMessageInteraction;
@@ -102,16 +99,22 @@ async function runAgentControlInteraction(params: {
   }
   const messageId = interaction.message?.id;
   const components = interaction.rawData.message?.components ?? [];
-  // Consume before any handler runs, so a plugin-handled tap is single use too.
-  let consumed = false;
-  if (!params.reusable) {
-    try {
-      await interaction.update({ components: withAgentControlsDisabled(components) });
-      consumed = true;
-    } catch (err) {
-      logError(`${label}: failed to consume the controls: ${String(err)}`);
+  let disabled = false;
+  const answerTap = async () => {
+    if (interaction.acknowledged) {
+      return;
     }
-  }
+    if (!params.reusable) {
+      try {
+        await interaction.update({ components: withAgentControlsDisabled(components) });
+        disabled = true;
+        return;
+      } catch (err) {
+        logError(`${label}: failed to consume the controls: ${String(err)}`);
+      }
+    }
+    await interaction.acknowledge();
+  };
   const pluginDispatch = await dispatchPluginDiscordInteractiveEvent({
     ...authorized,
     interaction,
@@ -127,23 +130,32 @@ async function runAgentControlInteraction(params: {
           )
         : undefined,
     messageId,
-    sourceAnswered: consumed,
+    answerTap,
   });
   if (pluginDispatch === "handled") {
     return;
   }
-  if (!consumed) {
-    try {
-      await interaction.acknowledge();
-    } catch (err) {
-      logError(`${label}: failed to answer the interaction: ${String(err)}`);
+  const { ctx, interactionCtx, channelCtx } = authorized;
+  const { effectiveRoute: route } = await resolveDiscordPreflightRoute({
+    preflight: { cfg: ctx.cfg, accountId: ctx.accountId, data: interaction.rawData },
+    ...interactionCtx,
+    author: interactionCtx.user,
+    messageChannelId: interactionCtx.channelId,
+    earlyThreadParentId: channelCtx.parentId,
+  }).catch(async (error: unknown) => {
+    if (disabled && pluginDispatch !== "replaced-controls") {
+      await interaction.editReply({ components });
     }
-  }
-  // The conversation's session owns the tap, as if the user had typed the value.
+    throw error;
+  });
+  await answerTap().catch((err: unknown) =>
+    logError(`${label}: failed to answer the interaction: ${String(err)}`),
+  );
   await dispatchDiscordComponentEvent({
     ...authorized,
     interaction,
     eventText,
+    route,
     replyToId: messageId,
   });
 }

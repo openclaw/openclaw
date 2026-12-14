@@ -26,7 +26,6 @@ type DdgSafeSearch = "strict" | "moderate" | "off";
 
 const require = createRequire(import.meta.url);
 const PLUGIN_VERSION = readPluginPackageVersion({ require });
-// Identify the plugin rather than impersonating a browser; challenges can still occur.
 const DDG_USER_AGENT = `openclaw-duckduckgo/${PLUGIN_VERSION} (+https://docs.openclaw.ai)`;
 
 const DDG_HTML_ENDPOINT = "https://html.duckduckgo.com/html";
@@ -53,7 +52,6 @@ function decodeHtmlEntities(text: string): string {
 }
 
 function stripHtml(html: string): string {
-  // DuckDuckGo match highlights can occur inside words, so remove them without adding whitespace.
   const withoutMatchHighlights = html.replace(/<\/?b\b[^>]*>/gi, "");
   return withoutMatchHighlights
     .replace(/<[^>]+>/g, " ")
@@ -158,9 +156,7 @@ export async function runDuckDuckGoSearch(params: {
           if (uddg) {
             resultUrl = uddg;
           }
-        } catch {
-          // Keep the original value when DuckDuckGo already returns a direct link.
-        }
+        } catch {}
         const snippet = decodeHtmlEntities(stripHtml(rawSnippet));
 
         if (title && resultUrl) {

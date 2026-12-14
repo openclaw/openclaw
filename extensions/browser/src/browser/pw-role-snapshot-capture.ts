@@ -38,13 +38,16 @@ export async function snapshotRoleViaPlaywright(opts: {
   maxChars?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
+  cdpPolicy: SsrFPolicy;
   ssrfPolicy?: SsrFPolicy;
   delta?: { mode: RoleSnapshotIdentityMode; previousKeys?: ReadonlySet<string> };
 }): Promise<RoleSnapshotResult> {
   const page = await prepareSnapshotPageViaPlaywright({
     cdpUrl: opts.cdpUrl,
+    cdpPolicy: opts.cdpPolicy,
     targetId: opts.targetId,
     ssrfPolicy: opts.ssrfPolicy,
+    spansFrames: opts.refsMode === "aria",
   });
 
   async function finalizeRoleSnapshotViaPlaywright(params: {
@@ -108,7 +111,6 @@ export async function snapshotRoleViaPlaywright(opts: {
                 { timeout: Math.max(1, Math.ceil(captureDeadline - performance.now())) },
               )
               .catch(() => null);
-            // A field that cannot be resolved before the capture deadline stays masked.
             return !field || isSensitiveFieldDescriptor(field);
           },
         );
@@ -150,7 +152,6 @@ export async function snapshotRoleViaPlaywright(opts: {
     run: async (assertCurrent) => {
       const snapshotScope = frame ?? page;
       const locator = snapshotScope.locator(selector || ":root");
-      // Count has no timeout; both capture stages share one budget before refs are published.
       const selectorMatched =
         !selector ||
         (await withTimeout(locator.count(), ariaSnapshotTimeout, "Role snapshot selector")) > 0;
@@ -228,7 +229,6 @@ export async function snapshotRoleViaPlaywright(opts: {
                 },
               });
             } finally {
-              // A timed-out session still owns marker cleanup until its work settles.
               void root.dispose().catch(() => {});
             }
           },

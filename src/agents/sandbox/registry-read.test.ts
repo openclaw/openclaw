@@ -182,7 +182,6 @@ describe("registry race safety", () => {
       expect(() => assertRetirementCurrent(kind, selected!)).toThrow("generation changed");
       const [replacement] = (await read()).entries;
       expect(assertRetirementCurrent(kind, replacement!)).toBeUndefined();
-      // A superseded worker receipt leaves the generation unknown until it is read again.
       const observe = admission.observeSqliteWorkerCommittedFacts;
       vi.spyOn(admission, "observeSqliteWorkerCommittedFacts").mockImplementation(
         (owner, listener) =>
@@ -572,7 +571,6 @@ describe("registry race safety", () => {
       const entry = browserEntry({ containerName: "browser-x" });
       await updateBrowserRegistry(entry);
       await updateRegistry(containerEntry({ containerName: "browser-x" }));
-      // Neither call is awaited: removal must follow the already accepted activity write.
       const updatePromise = updateBrowserRegistry({ ...entry, lastUsedAtMs: 2 });
       const removePromise =
         removal === "name"
@@ -633,6 +631,13 @@ it.each(["cached", "fresh"])(
 
 it("lists persisted sandbox runtime state through the actual CLI without parent SQLite", async () => {
   await seed();
+  const retained = containerEntry({
+    containerName: "retained",
+    backendId: "docker",
+    runtimeState: "removing",
+  });
+  await updateRegistry(retained);
+  vi.stubEnv("PATH", fixture.make("no-docker-"));
   setRuntimeConfigSnapshot({});
   const restore = registerSandboxBackend("fixture", {
     factory: async () => {
@@ -651,7 +656,10 @@ it("lists persisted sandbox runtime state through the actual CLI without parent 
   try {
     await sandboxListCommand({ browser: false, json: true }, runtime);
     expect(JSON.parse(runtime.log.mock.calls[0]?.[0])).toEqual({
-      containers: [{ ...listedContainer, running: true, imageMatch: true }],
+      containers: [
+        { ...listedContainer, running: true, imageMatch: true },
+        expect.objectContaining({ ...retained, running: null, imageMatch: null }),
+      ],
       browsers: [],
     });
     expect(calls.count()).toBe(0);

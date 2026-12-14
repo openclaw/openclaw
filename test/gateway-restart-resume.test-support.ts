@@ -9,9 +9,7 @@ export function restartResumeConfig(
   const base = restartModelConfig(model, undefined, {
     maxConcurrent: 12,
     compaction: {
-      mode: "default",
       keepRecentTokens: 1,
-      recentTurnsPreserve: 0,
       memoryFlush: { enabled: false },
     },
   });

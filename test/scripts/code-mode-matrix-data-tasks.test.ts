@@ -61,7 +61,6 @@ async function prepare(repetition: number) {
     cursor = page.nextCursor;
   }
   const policy = JSON.parse(fixture.workspaceFiles!["reconciliation-policy.json"]!);
-  // Independent reference: group once and reduce to the highest revision, not the fixture oracle.
   const selected = [...groupBy(rows, (row) => row.invoiceId).values()]
     .map((revisions) => revisions.reduce((a, b) => (a.revision < b.revision ? b : a)))
     .toSorted((a, b) => a.invoiceId.localeCompare(b.invoiceId));

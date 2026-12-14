@@ -29,7 +29,6 @@ const { FakeWebSocket, providerAuthMocks, ssrfMocks } = await vi.hoisted(async (
   };
 });
 
-// Intercept the shared transport constructor, not Bun's bare ws adapter.
 vi.mock("../../packages/gateway-client/src/websocket.js", () => ({
   WebSocket: FakeWebSocket,
 }));
@@ -260,6 +259,20 @@ describe("buildOpenAIRealtimeTranscriptionProvider", () => {
     emitCompleted(socket, "final-item", "final caller sentence");
     expect(onTranscript).toHaveBeenCalledExactlyOnceWith("final caller sentence");
     expect(socket.closed).toBe(true);
+  });
+
+  it("finishes when the final commit acknowledgment follows its transcript", async () => {
+    const { session, socket, transcripts } = await connectSession();
+    emitCommitted(socket, "first", null);
+    emitCompleted(socket, "first", "earlier sentence");
+    session.sendAudio(Buffer.alloc(800, 1));
+    session.close();
+    emitCompleted(socket, "last", "last words");
+    emitCommitted(socket, "first", null);
+    expect(socket.closed).toBe(false);
+    emitCommitted(socket, "last", "first");
+    expect(socket.closed).toBe(true);
+    expect(transcripts).toEqual(["earlier sentence", "last words"]);
   });
 
   it("never commits audio from a previous websocket generation", async () => {

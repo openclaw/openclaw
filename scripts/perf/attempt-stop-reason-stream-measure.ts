@@ -1,14 +1,3 @@
-/**
- * Stop-reason stream continuation workload (Node, no network or credentials).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/attempt-stop-reason-stream-measure.ts
- *   --mode timing --turns 128 --events 1000
- * Repeat with --mode allocation; use five alternating base/candidate pairs.
- * --owner selects a source snapshot whose relative imports still resolve.
- * Eight concurrent streams alternate text/tool deltas and verify result identity.
- * Acceptance: reduce allocation per 1,000 events without a material CPU regression.
- * Allocation passes include collected objects; only untraced passes supply CPU.
- * This isolates the decorator, not whole-Gateway latency or provider throughput.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";

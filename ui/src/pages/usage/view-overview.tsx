@@ -18,14 +18,18 @@ import "../../components/tooltip.ts";
 import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentation.tsx";
 import type { ProviderUsageSummary } from "./data-types.ts";
 import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
-import { formatAnalysisCost, formatDayLabel, formatUsageTokens } from "./metrics.ts";
+import {
+  formatAnalysisCost,
+  formatDayLabel,
+  formatUsageTokens,
+  unpricedCostLabel,
+} from "./metrics.ts";
 import type { UsageInsightStats } from "./metrics.ts";
 import type { UsageAggregates, UsageProps, UsageSessionEntry, UsageTotals } from "./types.ts";
 
 function SummaryStat(props: {
   hintId: string;
   metric: string;
-  /** Explains a derived metric; `false` when the label already says it all. */
   hint?: string | false;
   value: string | number;
   sub: string;
@@ -52,7 +56,7 @@ function SummaryStat(props: {
             >
               ?
             </button>
-            {/* Summary hints intentionally remain open on pointer activation. */}
+            {}
             <span slot="content">{props.hint ?? t(`usage.overview.${props.metric}Hint`)}</span>
           </openclaw-tooltip>
         </Show>
@@ -151,7 +155,6 @@ function renderInsightList(
     error?: boolean;
   },
 ) {
-  // Bars compare rows within one list; the leader fills the track.
   const max = Math.max(0, ...items.map((item) => item.weight));
   const share = (item: InsightItem) => (max > 0 ? (item.weight / max) * 100 : 0);
   return (
@@ -216,7 +219,8 @@ export function UsageInsights(props: {
         : t("usage.common.emptyValue");
     const throughputCostLabel =
       stats.throughputCostPerMin !== undefined
-        ? `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`
+        ? (unpricedCostLabel(stats.throughputCostPerMin, totals.missingCostEntries) ??
+          `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`)
         : t("usage.common.emptyValue");
     const avgDurationLabel =
       stats.durationCount > 0
@@ -240,12 +244,9 @@ export function UsageInsights(props: {
     ) => ({
       label,
       ...(agent ? { agentId: label } : {}),
-      // Usage with no known price is unpriced, never free.
       value:
-        entryTotals.totalCost === 0 && entryTotals.missingCostEntries > 0
-          ? t("usage.overview.unpriced")
-          : formatAnalysisCost(entryTotals.totalCost),
-      // Bars rank by cost, which reflects model, speed tier and cache use better than tokens.
+        unpricedCostLabel(entryTotals.totalCost, entryTotals.missingCostEntries) ??
+        formatAnalysisCost(entryTotals.totalCost),
       weight: entryTotals.totalCost || entryTotals.totalTokens / 1e9,
       sub: [
         source ?? null,
@@ -258,13 +259,11 @@ export function UsageInsights(props: {
         .join(" · "),
     });
 
-    // Rows with no tokens and no cost (e.g. delivery mirrors) carry no usage worth ranking.
     const used = (entry: { totals: UsageTotals }) =>
       entry.totals.totalTokens > 0 || entry.totals.totalCost > 0;
     const topModels = aggregates.byModel
       .filter(used)
       .slice(0, 5)
-      // The same model name can come from two providers, so each row names its provider.
       .map((entry) =>
         costAttribution(
           entry.model ?? t("usage.common.unknown"),
@@ -272,7 +271,6 @@ export function UsageInsights(props: {
           entry.provider ? { source: providerDisplayLabel(entry.provider) } : {},
         ),
       );
-    // Aliases such as claude-cli fold into the provider they bill through.
     const providerTotals = Map.groupBy(
       aggregates.byProvider,
       (entry) => canonicalModelAuthProviderId(entry.provider ?? "") || entry.provider || "",
@@ -485,8 +483,6 @@ export function renderProviderUsage(
 type UsageOverviewData = Pick<UsageProps["data"], "totals" | "sessions" | "costDaily" | "overview">;
 
 export function usageOverview(data: UsageOverviewData, complete: boolean) {
-  // Cold caches can list sessions before usage arrives. Zero-filled aggregates
-  // are not evidence of zero usage while that read is pending.
   const awaitingUsage =
     !complete &&
     !data.totals?.totalTokens &&

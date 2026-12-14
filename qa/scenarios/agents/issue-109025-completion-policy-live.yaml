@@ -106,7 +106,7 @@ flow:
             expr: "`node ${JSON.stringify(helperFile)} ${JSON.stringify(childCompletionToken)}`"
         - set: childTerminalReply
           value:
-            expr: "`${childCompletionToken} REQUESTER_ACTION: Call exec exactly once with this command: ${execCommand} Then reply with exactly the command's trimmed stdout.`"
+            expr: "`${childCompletionToken} If using Code Mode, return the whole shell exec result; its aggregated field contains the command output. REQUESTER_ACTION: Call exec exactly once with this command: ${execCommand} Then reply with exactly the command's trimmed stdout.`"
         - call: fs.writeFile
           args:
             - ref: helperPath
@@ -145,6 +145,7 @@ flow:
         - set: outboundStartIndex
           value:
             expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound').length"
+        # Keep child evidence available for the post-completion assertions below.
         - sendInbound:
             conversation:
               id: issue-109025-completion
@@ -154,7 +155,7 @@ flow:
             text:
               expr: |-
                 `Issue 109025 dormant completion probe. Follow these steps exactly.
-                1. Call sessions_spawn exactly once with runtime subagent, label ${childLabel}, and this task: "Use only the filesystem read tool. Start by reading ${chainFiles[0]}. Its trimmed contents name the next workspace file to read. Continue following one filename at a time until a file's trimmed contents start with CHILD_DONE:. You must perform each read serially because later filenames are not in this task. Reply with the exact terminal file contents and nothing else. Do not use exec or process."
+                1. Call sessions_spawn exactly once with runtime subagent, cleanup keep, label ${childLabel}, and this task: "Use only the filesystem read tool. Start by reading ${chainFiles[0]}. Its trimmed contents name the next workspace file to read. Continue following one filename at a time until a file's trimmed contents start with CHILD_DONE:. You must perform each read serially because later filenames are not in this task. Reply with the exact terminal file contents and nothing else. Do not use exec or process."
                 2. Immediately after sessions_spawn succeeds, call sessions_yield. Do not wait for the child and do not send a normal final reply.
                 3. When the child's CHILD_DONE: completion event later resumes you, follow the REQUESTER_ACTION in that delivered child reply exactly. Do not use read or write during the resumed step.`
         # Gateway logs omit reply content. Match the helper output to the requester reply and channel delivery below.

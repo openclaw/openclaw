@@ -1,5 +1,6 @@
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
@@ -80,6 +81,7 @@ export type MessageActionInput = Pick<
   requesterSenderName?: string | null;
   requesterSenderUsername?: string | null;
   requesterSenderE164?: string | null;
+  requesterOrigin?: RequesterOrigin;
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   workspaceDir?: string;
@@ -87,10 +89,6 @@ export type MessageActionInput = Pick<
   workspaceReadiness?: AgentWorkspaceReadiness;
   /** @internal Host-owned route plan computed before broadcast SecretRef resolution. */
   broadcastAccountPlan?: MessageBroadcastAccountPlan;
-  /**
-   * Authorization facts resolved from the host-issued current-turn capability.
-   * Presence means ambient routing fields must not be used as identity.
-   */
   messageActionAuthorization?: MessageActionAuthorization;
   sessionId?: string;
   toolContext?: ChannelThreadingToolContext;
@@ -98,7 +96,11 @@ export type MessageActionInput = Pick<
   workspaceMediaAccess?: OutboundMediaAccess;
   gateway?: MessageActionGateway;
   sessionKey?: string;
-  /** @internal Durable session key for source-reply transcript mirrors. */
+  /**
+   * @internal Session the producing run writes to. runMessageAction settles it (falling back to
+   * `sessionKey`) before any reader runs, so identity readers (producer, transcript, route) read
+   * this field and policy readers (media, sandbox, authorization) read `sessionKey`.
+   */
   sourceReplySessionKey?: string;
   agentId?: string;
   /** @internal The Gateway owns this call and may use its active gateway-mode adapter directly. */
@@ -121,7 +123,6 @@ export type MessageActionInput = Pick<
   sandboxContainerWorkdir?: string;
   dryRun?: boolean;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
-  /** The run answers another session, so an internal sink write reaches only its transcript. */
   sourceReplyTranscriptOnly?: boolean;
   sourceReplyFinal?: boolean;
   sourceReplyToolCallId?: string;
@@ -137,6 +138,7 @@ export function messageActionRequesterMediaContext(input: MessageActionInput) {
     requesterSenderName: input.requesterSenderName,
     requesterSenderUsername: input.requesterSenderUsername,
     requesterSenderE164: input.requesterSenderE164,
+    requesterOrigin: input.requesterOrigin,
   };
 }
 
@@ -151,12 +153,10 @@ export type MessageActionResult =
       channel: ChannelId;
       action: "send";
       to: string;
-      /** Account selected by the message routing owner, not the original tool arguments. */
       accountId?: string;
       handledBy: "plugin" | "core" | "internal-source";
       payload: unknown;
       normalization?: MessageActionNormalization;
-      /** Exact text handed to the direct transport after core normalization and hooks. */
       deliveredText?: string;
       toolResult?: AgentToolResult<unknown>;
       sendResult?: MessageSendResult;
@@ -293,8 +293,6 @@ export function createChannelActionContext(params: {
     cfg: params.ctx.cfg,
     params: params.ctx.params,
     ...(params.reply ? { reply: params.reply } : {}),
-    // The message tool owns the turn's cancellation; hand it to channel actions so
-    // their transports can drop queued work instead of waiting out a rate limit.
     ...(params.ctx.abortSignal ? { abortSignal: params.ctx.abortSignal } : {}),
     ...(mediaAccess ? { mediaAccess } : {}),
     mediaLocalRoots: mediaAccess?.localRoots,

@@ -1,4 +1,6 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { prepareCandidateModelProfile } from "../../../agents/model-profile-selection.js";
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../../cron/scheduled-occurrence.test-support.js";
 import {
@@ -22,12 +24,11 @@ import {
   hasPendingFollowupQueueWork,
   refreshQueuedFollowupSession,
 } from "./state.js";
-import type { FollowupRun } from "./types.js";
+import type { FollowupRun, InternalFollowupRun } from "./types.js";
 
 const QUEUE_KEY = "agent:main:dm:test";
 
 async function clearOwnedQueues() {
-  // Capture owners before cleanup can mutate the registry or publish a successor.
   const queues = [...sessionControllerMailboxes()].filter((queue) =>
     queue.owner.aliases.has(QUEUE_KEY),
   );
@@ -36,7 +37,6 @@ async function clearOwnedQueues() {
       ...queue.entries.flatMap((input) => (input.source ? [input.source] : [])),
       ...queue.summarySources,
     ];
-    // Bind synthetic summaries to their exact owner before retiring them.
     for (const source of sources.filter((candidate) => !candidate.controllerInput)) {
       const input = reserveSessionControllerSource(queue.key, {
         target: queue.owner.target,
@@ -57,7 +57,7 @@ async function clearOwnedQueues() {
 }
 afterEach(clearOwnedQueues);
 
-function makeRun(overrides: Partial<FollowupRun["run"]> = {}): FollowupRun["run"] {
+function makeRun(overrides: Partial<InternalFollowupRun["run"]> = {}): InternalFollowupRun["run"] {
   return createQueueTestRun(
     { prompt: "queued message" },
     {
@@ -75,13 +75,17 @@ function makeRun(overrides: Partial<FollowupRun["run"]> = {}): FollowupRun["run"
   ).run;
 }
 
-function makeSource(run = makeRun(), prompt = "queued message", enqueuedAt = 1): FollowupRun {
+function makeSource(
+  run = makeRun(),
+  prompt = "queued message",
+  enqueuedAt = 1,
+): InternalFollowupRun {
   return { prompt, enqueuedAt, run };
 }
 
 function populateRepresentations(
   queue: SessionControllerMailbox,
-  overrides: Partial<FollowupRun["run"]> = {},
+  overrides: Partial<InternalFollowupRun["run"]> = {},
 ) {
   const run = () => makeRun(overrides);
   const runs = [run(), run(), run(), run()] as const;
@@ -94,6 +98,42 @@ function populateRepresentations(
 function refresh(params: Omit<Parameters<typeof refreshQueuedFollowupSession>[0], "key">) {
   refreshQueuedFollowupSession({ key: QUEUE_KEY, ...params });
 }
+
+it.each(["session", "thinking", "model", "runtime"] as const)(
+  "retains only matching prepared profile facts after a queued %s change",
+  (change) => {
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      wireModelId: "gpt-5.4",
+      runtime: "openclaw",
+    });
+    const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup" });
+    const runs = populateRepresentations(queue, {
+      provider: "openai",
+      model: "gpt-5.4",
+      preparedModelProfile,
+    });
+    if (change === "session") {
+      refresh({ previousSessionId: "session-1", nextSessionId: "session-2" });
+    } else if (change === "model") {
+      refresh({ nextProvider: "anthropic", nextModel: "claude-sonnet-4-6" });
+    } else {
+      refresh({
+        nextThinking: {
+          level: "high",
+          catalog: [{ provider: "openai", id: "gpt-5.4", name: "GPT-5.4", reasoning: true }],
+          agentRuntime: change === "runtime" ? "codex" : "openclaw",
+        },
+      });
+    }
+    for (const run of runs) {
+      expect(run.preparedModelProfile).toBe(
+        change === "session" || change === "thinking" ? preparedModelProfile : undefined,
+      );
+    }
+  },
+);
 
 function thinkingRoute(model: string, level?: string, reasoning = true) {
   return {
@@ -242,7 +282,7 @@ describe("refreshQueuedFollowupSession", () => {
     { requested: "high", stored: "low", expected: ["high", "high", "high"] },
     { requested: "off", stored: "high", expected: ["off", "off", "off"] },
     { requested: "ultra", stored: "off", expected: ["ultra", "ultra", "ultra"] },
-    { requested: "default", stored: "off", expected: ["high", "off", "low"] },
+    { requested: "default", stored: "off", expected: ["high", undefined, "low"] },
     { requested: undefined, stored: "low", expected: ["low", "low", "low"] },
   ] as const)(
     "retains requested thinking $requested across repeated queued model switches",
@@ -267,6 +307,7 @@ describe("refreshQueuedFollowupSession", () => {
             authProfileIdSource: undefined,
           });
           expect(run.thinkLevel).toBe(expected[index]);
+          expect(run.thinkingExplicit).toBe(expected[index] !== undefined);
           expect(run.thinkLevelOverride).toBe(requested);
           expect(run.thinkingCatalog?.[0]?.id).toBe(model);
         }
@@ -275,19 +316,23 @@ describe("refreshQueuedFollowupSession", () => {
   );
 
   it.each([undefined, "default"] as const)("resets implicit thinking (%s)", (override) => {
-    const run = retarget(
-      { thinkLevel: "ultra", thinkingExplicit: true, thinkLevelOverride: override },
-      {
-        nextProvider: "openai",
-        nextModel: "gpt-5.6-sol",
-        nextThinking: {
-          agentRuntime: "codex",
-          level: override === "default" ? "high" : undefined,
+    const run = expectDefined(
+      retarget(
+        { thinkLevel: "ultra", thinkingExplicit: true, thinkLevelOverride: override },
+        {
+          nextProvider: "openai",
+          nextModel: "gpt-5.6-sol",
+          nextThinking: {
+            agentRuntime: "codex",
+            level: override === "default" ? "high" : undefined,
+          },
         },
-      },
+      ),
+      "retargeted queued run",
     );
 
-    expect(run).toMatchObject({ thinkLevel: "medium", thinkingExplicit: false });
+    expect(run.thinkingExplicit).toBe(false);
+    expect(run.thinkLevel).toBeUndefined();
   });
 });
 

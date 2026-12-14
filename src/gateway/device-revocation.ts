@@ -9,7 +9,6 @@ type SourceDependencies = Readonly<{
   sharedGenerationOwner?: object;
   sharedGeneration?: string;
   authorityOwner?: object;
-  /** Supplied only by authenticated WS dispatch after device-token admission. */
   reconnect?: Readonly<{
     device: Readonly<PairedDeviceTokenIdentity>;
     profileId: string;
@@ -163,7 +162,6 @@ function revoke(state: RevocationState): void {
   state.revoked = true;
 }
 
-/** Capture the attested identity before dispatch yields, without retaining credentials or sockets. */
 export function captureGatewayDeviceRevocation(
   context: object,
   identity: { deviceId?: string; role?: string },
@@ -172,7 +170,6 @@ export function captureGatewayDeviceRevocation(
   sourceAuthority?: {
     isCurrent: CurrentCaller;
     subscribe: (onRevoked: () => void) => () => void;
-    /** Canonical committed owners, independent of per-request callback allocation. */
     dependencies?: SourceDependencies;
   },
 ): { isCurrent: CurrentCaller; release: () => void } {
@@ -192,8 +189,6 @@ export function captureGatewayDeviceRevocation(
     }
     bucket.add(state);
   }
-  // A live connection remains in the Gateway's ordinary invalidation index.
-  // After disconnect, only an owned request or continuation may use this capture.
   const isRevocationCurrent = () =>
     !owner.closed &&
     !state.revoked &&
@@ -203,8 +198,6 @@ export function captureGatewayDeviceRevocation(
     (state.sourceAccepted && sourceAuthority
       ? sourceAuthority.isCurrent()
       : hasCurrentClientAuthority());
-  // The request callback also fences tentative transport generations. Accepted
-  // work follows the subscribed source owner's committed revocations instead.
   const isSourceCurrent = sourceAuthority
     ? () => isRevocationCurrent() && sourceAuthority.isCurrent()
     : isCurrent;
@@ -230,7 +223,6 @@ export function captureGatewayDeviceRevocation(
   return { isCurrent, release: releaseHold(capture) };
 }
 
-/** Carry the original capture through a composed commit guard without changing its contract. */
 export function bindGatewayDeviceRevocation<T extends () => unknown>(
   guard: T,
   isCurrent: (() => unknown) | undefined,
@@ -242,21 +234,18 @@ export function bindGatewayDeviceRevocation<T extends () => unknown>(
   return guard;
 }
 
-/** Read only owner-held revocation/lifetime facts, without invoking the caller authority callback. */
 export function readGatewayDeviceRevocationGuard(
   guard: (() => unknown) | undefined,
 ): CurrentCaller | undefined {
   return guard ? captures.get(guard)?.isRevocationCurrent : undefined;
 }
 
-/** Original committed source authority, excluding tentative transport and later request lifetimes. */
 export function readGatewayDeviceSourceAuthority(
   guard: (() => unknown) | undefined,
 ): CurrentCaller | undefined {
   return guard ? captures.get(guard)?.isSourceCurrent : undefined;
 }
 
-/** A committed request may finish its accepted input under the retained source grant. */
 export function acceptGatewayDeviceSourceAuthority(guard: (() => unknown) | undefined): boolean {
   const capture = guard ? captures.get(guard) : undefined;
   if (
@@ -277,7 +266,6 @@ export function readAcceptedGatewayDeviceSourceAuthority(
   return capture?.state.sourceAccepted ? capture.isSourceCurrent : undefined;
 }
 
-/** Prepared grants consume owned facts; opaque transport callbacks keep their native fence. */
 export function hasPreparedGatewayDeviceAuthority(
   client: { invalidated?: boolean } | null | undefined,
   guard: (() => unknown) | undefined,
@@ -289,14 +277,12 @@ export function hasPreparedGatewayDeviceAuthority(
   );
 }
 
-/** Only a producer-proven dependency cohort can share queued-input custody. */
 export function readGatewayDeviceSourceIdentity(
   guard: (() => unknown) | undefined,
 ): object | undefined {
   return guard ? captures.get(guard)?.sourceIdentity : undefined;
 }
 
-/** Only the exact authenticated client or a host-transferred principal can use this cohort. */
 export function readGatewayDeviceReconnectSourceIdentity(
   guard: (() => unknown) | undefined,
   sourceClient: object,
@@ -305,7 +291,6 @@ export function readGatewayDeviceReconnectSourceIdentity(
   return capture?.reconnectSourceClient === sourceClient ? capture.sourceIdentity : undefined;
 }
 
-/** Transfer a hold on the original captured state, never recapture a later device/session. */
 export function retainGatewayDeviceRevocation(
   guard: (() => unknown) | undefined,
 ): (() => void) | undefined {

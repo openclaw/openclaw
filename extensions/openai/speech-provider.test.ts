@@ -410,6 +410,7 @@ describe("buildOpenAISpeechProvider", () => {
       voice: "nova",
       speed: 1.25,
       response_format: "pcm",
+      lang: "en-US",
     });
 
     const result = await provider.synthesizeTelephony?.(
@@ -419,6 +420,7 @@ describe("buildOpenAISpeechProvider", () => {
           model: "gpt-4o-mini-tts",
           voice: "alloy",
           speed: 1,
+          extraBody: { response_format: "mp3", lang: "en-US" },
         },
         providerOverrides: { model: "tts-1", voice: "nova", speed: 1.25 },
       }),

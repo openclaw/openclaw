@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -17,6 +16,7 @@ import {
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { registerAgentOwnerPolicyCases } from "./agent.owner-policy.test-support.js";
 import {
   createElevatedExecApprovalFixture,
@@ -155,7 +155,48 @@ describe("gateway agent handler", () => {
       agentId: "main",
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
+      replyOwnedByPeerSession: false,
     });
+  });
+
+  it.each([
+    { source: "agent:main:peer", owned: true },
+    { source: "agent:main:main", owned: false },
+  ])("records whether a sessions_send run answers $source", async ({ source, owned }) => {
+    primeMainAgentRun({ cfg: mocks.loadConfigReturn });
+    mocks.registerAgentRunContext.mockClear();
+    const runId = `test-peer-delivery-${owned}`;
+    await withSessionSendDelivery(
+      {
+        delivery: {
+          version: 1,
+          runId,
+          source: { agentId: "main", sessionKey: source, sessionId: "peer-session-id" },
+          target: {
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            sessionId: "existing-session-id",
+          },
+          sandboxed: false,
+          message: "peer task",
+        },
+      },
+      () =>
+        invokeAgent(
+          {
+            message: "peer task",
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            idempotencyKey: runId,
+          },
+          { reqId: runId },
+        ),
+    );
+    await waitForAgentCommandCall();
+    expect(mocks.registerAgentRunContext).toHaveBeenCalledWith(
+      runId,
+      expect.objectContaining({ replyOwnedByPeerSession: owned }),
+    );
   });
 
   it("allows backend internal runs without a persisted session row", async () => {
@@ -1112,8 +1153,6 @@ describe("gateway agent handler", () => {
     if (!registration) {
       throw new Error("expected runtime handoff id");
     }
-    // Session was rebound by /new or /reset: current sessionId differs from the
-    // approval-time sessionId carried on the request.
     mockTelegramSessionEntry("current-session-after-reset");
     const context = makeContext();
     const diagnostics: DiagnosticEventPayload[] = [];
@@ -1191,4 +1230,3 @@ describe("gateway agent handler", () => {
     expect(callArgs).not.toHaveProperty("execApprovalContinuationPromptRange");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

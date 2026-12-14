@@ -16,18 +16,11 @@ import { openClawWordmarkTextSvg } from "../../shared/openclaw-wordmark.js";
 import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
 
 const PORTAL_AUTH_NAME = "openclaw_portal";
-// Browser cookie jars are hostname-scoped, so the stable listener port in the
-// auth cookie name keeps concurrently open portals from replacing each other.
 function portalAuthCookieName(listenPort: number): string {
   return `${PORTAL_AUTH_NAME}_${listenPort}`;
 }
 
-// Cookies are hostname-scoped, not port-scoped. Per-instance prefixes keep cookies
-// from sibling or closed portals out of the current agent-run application.
 const PORTAL_COOKIE_PREFIX = "oc_portal_";
-// The portal URL carries the bearer token in its query, so the browser must never
-// attach it as a Referer. The target controls its own response headers, so this is
-// forced after upstream headers are copied rather than merely defaulted.
 const PORTAL_REFERRER_POLICY = "no-referrer";
 const MAX_WEBSOCKET_RESPONSE_HEADER_BYTES = 64 * 1024;
 const HOP_BY_HOP_HEADERS = new Set([
@@ -57,9 +50,7 @@ type PortalProxyTarget = {
   target: PortalTarget;
   token: string;
   cookieNamespace: string;
-  /** Published ingress authority, independent of the backend listener's TLS. */
   publicOrigin?: string;
-  /** HTTPS wildcard ingress can be embedded under a different top-level site. */
   partitionedCookies?: boolean;
 };
 
@@ -122,8 +113,6 @@ function rewriteTargetCookie(cookie: string, target: PortalProxyTarget): string 
   }
   const retainedAttributes = attributes.filter((attribute) => !/^\s*domain\s*=/iu.test(attribute));
   if (target.partitionedCookies) {
-    // Partition embedded state by its top-level site, retaining an app's explicit
-    // SameSite restriction rather than weakening its cross-site policy.
     if (!retainedAttributes.some((attribute) => /^\s*samesite\s*=/iu.test(attribute))) {
       retainedAttributes.push(" SameSite=None");
     }
@@ -197,7 +186,6 @@ function setProxyResponseHeader(
   }
 }
 
-// Keep the standalone page on the Gateway status page's light tokens and geometry.
 const PORTAL_PAGE_STYLES = `:root{color-scheme:light;--bg:#f8f8f8;--text:#353535;--text-strong:#202020;--muted:#5e5e5e;--mascot-ground:radial-gradient(closest-side,rgb(32 32 32/.16),rgb(32 32 32/.06) 60%,transparent);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;line-height:1.55;letter-spacing:-.01em;color:var(--text);background:var(--bg);-webkit-font-smoothing:antialiased}
 *{box-sizing:border-box}body{margin:0;background:var(--bg)}
 .shell{display:flex;min-height:100svh}.content{position:relative;display:flex;flex-direction:column;flex:1;min-width:0}
@@ -214,7 +202,6 @@ ${openClawMascotStyles({
     "@media(max-width:768px),(max-width:932px) and (max-height:500px) and (orientation:landscape)",
 })}`;
 
-// Like Gateway startup recovery, keep the document mounted while its endpoint is unavailable.
 const PORTAL_RECOVERY_SCRIPT = `(() => {
   const status = document.getElementById("portal-status");
   let timer, controller, attempts = 0, stopped = false;
@@ -318,24 +305,36 @@ function connectionHeaderTokens(headers: IncomingHttpHeaders): Set<string> {
   );
 }
 
-function proxyHeaders(headers: IncomingHttpHeaders, cookieNamespace?: string): OutgoingHttpHeaders {
+function proxyHeaders(
+  headers: IncomingHttpHeaders,
+  cookieNamespace?: string,
+  identityHeaders?: readonly string[],
+): OutgoingHttpHeaders {
   const result: OutgoingHttpHeaders = {};
   const connectionTokens = connectionHeaderTokens(headers);
+  const configuredIdentityHeaders = new Set(
+    identityHeaders?.map((name) => name.trim().toLowerCase()),
+  );
   for (const [name, value] of Object.entries(headers)) {
     const normalized = name.toLowerCase();
     if (
       value === undefined ||
+      normalized === "x-openclaw-gateway-authorization" ||
       HOP_BY_HOP_HEADERS.has(normalized) ||
       connectionTokens.has(normalized)
     ) {
       continue;
     }
-    // Ingress identity and caller-supplied forwarding metadata do not belong
-    // to an agent-run app. The portal supplies its own forwarding facts.
     if (
       cookieNamespace !== undefined &&
       (normalized === "forwarded" ||
         normalized === "x-real-ip" ||
+        normalized === "remote-user" ||
+        normalized === "x-remote-user" ||
+        normalized === "x-occ-identity" ||
+        normalized === "x-occ-browser-key" ||
+        normalized === "x-openclaw-scopes" ||
+        configuredIdentityHeaders.has(normalized) ||
         normalized.startsWith("x-forwarded-") ||
         normalized.startsWith("tailscale-") ||
         normalized.startsWith("cf-access-"))
@@ -352,8 +351,6 @@ function proxyHeaders(headers: IncomingHttpHeaders, cookieNamespace?: string): O
       }
       continue;
     }
-    // A referrer that still carries the bearer query would hand the target the
-    // credential it is being kept away from; drop it rather than forward it.
     if (normalized === "referer" && String(value).includes(`${PORTAL_AUTH_NAME}=`)) {
       continue;
     }
@@ -366,8 +363,9 @@ function targetRequestHeaders(
   req: IncomingMessage,
   target: PortalProxyTarget,
   tls: boolean,
+  identityHeaders?: readonly string[],
 ): OutgoingHttpHeaders {
-  const headers = proxyHeaders(req.headers, target.cookieNamespace);
+  const headers = proxyHeaders(req.headers, target.cookieNamespace, identityHeaders);
   const publicUrl = target.publicOrigin ? new URL(target.publicOrigin) : undefined;
   const targetPort = target.target.kind === "local" ? target.target.port : target.target.remotePort;
   headers.host = `localhost:${targetPort}`;
@@ -386,8 +384,6 @@ function portalRedirect(
   target: PortalProxyTarget,
   tls: boolean,
 ): string {
-  // Translate only the app's absolute loopback redirects. Relative navigation
-  // and intentionally external redirects retain their semantics.
   if (!/^https?:\/\//iu.test(location) && !location.startsWith("//")) {
     return location;
   }
@@ -408,7 +404,6 @@ function portalRedirect(
     const published = new URL(origin);
     destination.protocol = published.protocol;
     destination.host = published.host;
-    // The host setter preserves an existing port when the new host omits it.
     destination.port = published.port;
     return destination.href;
   } catch {
@@ -416,12 +411,12 @@ function portalRedirect(
   }
 }
 
-/** Proxies one authorized portal request to its local or worker target. */
 export function handlePortalProxyRequest(params: {
   req: IncomingMessage;
   res: ServerResponse;
   target: PortalProxyTarget;
   tls: boolean;
+  identityHeaders?: readonly string[];
 }): void {
   const { req, res, target, tls } = params;
   const authorization = authorizePortalRequest(req, target);
@@ -433,7 +428,7 @@ export function handlePortalProxyRequest(params: {
     res.setHeader("Set-Cookie", portalCookie(target, tls));
   }
 
-  const headers = targetRequestHeaders(req, target, tls);
+  const headers = targetRequestHeaders(req, target, tls, params.identityHeaders);
   const targetPort = target.target.kind === "local" ? target.target.port : target.target.remotePort;
   void connectPortalTarget(target.target).then(
     (targetSocket) => {
@@ -459,13 +454,9 @@ export function handlePortalProxyRequest(params: {
             setProxyResponseHeader(res, name, forwarded, target);
           }
         }
-        // Overwrite, never default: a target answering with `unsafe-url` would otherwise
-        // send the token-bearing portal URL to every third-party origin it references.
         res.setHeader("Referrer-Policy", PORTAL_REFERRER_POLICY);
         res.statusCode = proxyRes.statusCode ?? 502;
         proxyRes.once("error", () => res.destroy());
-        // Streaming apps may wait for the client's open event before producing data.
-        // Preserve the upstream header boundary instead of waiting for the first chunk.
         res.flushHeaders();
         proxyRes.pipe(res);
       });
@@ -481,7 +472,6 @@ export function handlePortalProxyRequest(params: {
           respondPortalWaiting(req, res, targetPort);
         }
       });
-      // A browser can leave after its request body ended (for example during SSE).
       res.once("close", () => proxyReq.destroy());
       req.pipe(proxyReq);
     },
@@ -498,9 +488,10 @@ function websocketHeaders(
   target: PortalProxyTarget,
   tls: boolean,
   requestPath: string,
+  identityHeaders?: readonly string[],
 ): string {
   const lines = [`${req.method ?? "GET"} ${requestPath} HTTP/1.1`];
-  const headers = targetRequestHeaders(req, target, tls);
+  const headers = targetRequestHeaders(req, target, tls, identityHeaders);
   headers.connection = "Upgrade";
   headers.upgrade = req.headers.upgrade;
   for (const [name, value] of Object.entries(headers)) {
@@ -575,7 +566,6 @@ function forwardWebSocketResponse(
   targetSocket.on("data", onData);
 }
 
-/** Splices an authorized portal WebSocket upgrade into its local or worker target. */
 export function handlePortalProxyUpgrade(params: {
   req: IncomingMessage;
   socket: Duplex;
@@ -583,9 +573,9 @@ export function handlePortalProxyUpgrade(params: {
   target: PortalProxyTarget;
   upgradedSockets: Set<Duplex>;
   tls: boolean;
+  identityHeaders?: readonly string[];
 }): void {
   const { req, socket, head, target, upgradedSockets, tls } = params;
-  // Node releases socket errors on upgrade; own them before replies or worker attachment.
   socket.once("error", () => socket.destroy());
   const authorization = authorizePortalRequest(req, target);
   if (authorization.kind !== "authorized") {
@@ -623,7 +613,9 @@ export function handlePortalProxyUpgrade(params: {
       forwardWebSocketResponse(targetSocket, socket, target, () => {
         responseStarted = true;
       });
-      targetSocket.write(websocketHeaders(req, target, tls, authorization.requestPath));
+      targetSocket.write(
+        websocketHeaders(req, target, tls, authorization.requestPath, params.identityHeaders),
+      );
       if (head.length > 0) {
         targetSocket.write(head);
       }

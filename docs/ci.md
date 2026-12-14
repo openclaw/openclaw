@@ -107,8 +107,9 @@ job. Open the page that matches your task.
 Storage-engine PRs, scheduled main runs, and manual CI validations include six PostgreSQL 17
 [conformance shards](/help/testing/suites#postgresql-conformance), required by the CI gate when selected.
 They run in parallel with separate databases and unchanged three-worker test limits,
-with a 30-minute job budget each. The conformance runner models sequential configuration processes, three parallel file
-workers within each process, and the shared runtime preparation paid by each job.
+with a 30-minute job budget each. The conformance runner estimates each job's preparation time
+and adds the time for each Vitest project. It models three file workers in parallel projects
+and one in the serial CLI process project.
 Committed `config/postgres-conformance-timings.json` measurements price file work,
 configuration startup, and preparation; they never select the test inventory.
 Cold file scheduling follows Vitest's file-size order. The allocator minimizes
@@ -192,7 +193,7 @@ Browser suites that only exercise the rendered UI borrow the invocation's
 production bundle. Private source servers are reserved for source-module
 interception, custom build identities, or development-server contracts.
 
-The mocked Control UI sharder keeps four measured source fixtures that need
+The mocked Control UI sharder keeps measured source and plugin fixtures that need
 compiled subprocesses together in one existing shard. Their combined timing
 weight participates in normal packing, so preparation is shared without adding
 jobs or changing test selection, isolation, or worker limits. The group is an
@@ -439,9 +440,6 @@ paired-device image is provisioned.
 
 Eligible core-source and core-test PRs use targeted type checks when every selected compiler input exists in the checkout. Deleted Markdown files and UI stylesheets do not prevent narrowing for accompanying code changes. GitHub and hybrid profiles distribute the selected consumers across their existing core stripes; the Blacksmith profile checks them in the central row. Ambiguous ownership and deleted compiler inputs keep the full type-check coverage.
 
-Numeric test-budget records retain full guard coverage without widening an
-otherwise scoped source/test compiler and lint selection.
-
 Qualified source and root-test edits lint the changed files and their transitive
 consumers. Configuration inputs, missing files, and ambient declarations retain the
 full lint fallback. The central row keeps the complete test and root-file
@@ -550,13 +548,16 @@ discovery, and Vite-consumed inputs remain part of its validated cache identity.
 Existing UI test bodies do not invalidate an otherwise unchanged bundle; their
 complete path inventory still invalidates new or removed glob matches.
 
-Control UI, repo E2E, and native live browser CI restore the Chromium revision pinned by the selected target's installed Playwright package, with separate OS/architecture cache keys and no fallback prefixes. The protected-main Vitest cache warmer publishes the browser cache in its short dependency job for both Linux backends; PR and release jobs remain restore-only. A cache miss still installs the managed browser, and current targets use the installer's `--require-playwright-chromium` mode rather than substituting system Chrome. Historical targets retain their Playwright installer and Linux dependency setup. Browser startup diagnostics include provider, page, WebSocket, and Chromium process events to diagnose a session-readiness timeout even when it is reported only after unrelated unit work finishes.
+Control UI, repo E2E, and native live browser CI restore the Chromium revision pinned by the selected target's installed Playwright package, with separate OS/architecture cache keys and no fallback prefixes. The protected-main Vitest cache warmer publishes the browser cache in its short dependency job for both Linux backends; PR and release jobs remain restore-only. Chromium setup has a 15-minute step budget and a two-minute download connection timeout. Ripgrep setup has a 10-minute step budget; its checksum-pinned download retains bounded network retries. Setup failures remain explicit failures. These step caps are subject to the remaining job budget and do not guarantee privileged system-package subprocess settlement. A cache miss still installs the managed browser, and current targets use the installer's `--require-playwright-chromium` mode rather than substituting system Chrome. Historical targets retain their Playwright installer and Linux dependency setup. Browser startup diagnostics include provider, page, WebSocket, and Chromium process events to diagnose a session-readiness timeout even when it is reported only after unrelated unit work finishes.
 
 The first `checks-ui` shard also runs a curated WebKit overlay and composer-focus project when changed paths touch its interaction owners, their styles, or the subset in `ui/vitest.config.ts`. The manifest owns that selection. WebKit runs sequentially after the existing UI tests, with the same three-worker limit and no additional runner or matrix row. Scheduled runs without changed paths and frozen targets omit it. The selected row installs the pinned Playwright WebKit browser and Linux dependencies. Run the same project explicitly with `OPENCLAW_UI_WEBKIT=1 pnpm --dir ui test --project=webkit --maxWorkers=3`; ordinary UI test runs remain Chromium-only. CDP-dependent modal media and accessibility-tree suites stay on Chromium until their browser-neutral replacements land.
 
 Control UI E2E skips Vitest requirement discovery when its selected files cannot
 include a WebKit or Gateway-runtime suite. Matching or unspecified selections
-retain the existing shard discovery before installing WebKit or preparing runtime.
+retain the existing shard discovery before installing WebKit or preparing runtime. The weighted
+sharder keeps the selected WebKit suites on one runner when their combined
+estimated time fits within the average shard. WebKit-heavy selections can still
+use multiple runners.
 
 WebKit system-package downloads retry without the first mirror after a timeout.
 Recovery uses APT's configured local text mirror list, then restores it on success

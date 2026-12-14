@@ -437,7 +437,6 @@ describe("legacy workspace Doctor migration", () => {
     expect(listAgentWorkspaceDirs(cfg, context.env)).toEqual(
       ["main", "other"].map((id) => path.join(context.workspaceDir, id)),
     );
-    // An unused shared root is a Doctor source, not a runtime admission requirement.
     await expect(
       assertConfiguredWorkspaceStateReady({ cfg, env: context.env }),
     ).resolves.toBeUndefined();

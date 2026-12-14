@@ -143,7 +143,6 @@ it.each([
     const lateReply = "I sent the answer with the message tool.";
     const execute: CliBackendExecute = async function* (execution) {
       if (interruptible) {
-        // The callback cannot remove frames the native backend already queued.
         execution.registerTurnInterrupt?.({
           interrupt: async (reason) => {
             order.push(reason);
@@ -353,7 +352,6 @@ it.each([true, false])(
     };
     context.executionTarget = { kind: "plugin", execute };
     const output = await executePreparedCliRun(context);
-    // Without a delivered reply, already_pending keeps the turn so its answer stays the final.
     expect(order).toEqual(sentReply ? ["yield-receipt", "source_reply"] : ["yield-receipt"]);
     expect(output.text).toBe(sentReply ? "" : narration);
   },

@@ -42,7 +42,6 @@ function seed(stateDir, artifactRoot, postCore = false) {
       0,
       "previous update work must finish before seeding",
     );
-    // Deliberately older than the product's shared thirty-minute inactivity bound.
     const lastActivity = Date.now() - 60 * 60_000;
     const selectedRunId = postCore ? postCoreRunId : runId;
     const row = {
@@ -73,7 +72,6 @@ function seed(stateDir, artifactRoot, postCore = false) {
     );
     insert.run(...Object.values(row));
     if (postCore) {
-      // Released repair attempts could fail Doctor without recording a reason.
       const failed = {
         ...row,
         run_id: failedFinalizeRunId,
@@ -126,10 +124,17 @@ function processIdentity(pid) {
 
 function service(pidFile, logFile, output) {
   const supervisorPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+  const lock = readJson(
+    path.join(
+      process.env.OPENCLAW_STATE_DIR,
+      "tmp",
+      `openclaw-${process.getuid()}`,
+      "gateway.state.lock",
+    ),
+  );
   writeJson(output, {
     supervisor: processIdentity(supervisorPid),
-    // The socket owner is authoritative even if a CLI respawn adds a wrapper.
-    gateway: processIdentity(gatewayListenerPid(supervisorPid)),
+    gateway: processIdentity(gatewayListenerPid(supervisorPid, 18789, lock.pid)),
     operations: fs.readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean),
     callers: fs
       .readFileSync(`${logFile}.callers`, "utf8")

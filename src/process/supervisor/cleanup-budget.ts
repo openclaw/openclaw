@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-/** The lifecycle caller owns this monotonic deadline; adapters may not renew it. */
 export type ProcessCleanupBudget = {
   deadline: number;
   warn: (message: string) => void;

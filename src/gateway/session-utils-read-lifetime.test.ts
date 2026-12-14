@@ -25,7 +25,6 @@ it.each(["alias replacement", "cold-store close", "same-file reopen"] as const)(
       const entry = { sessionId: "same", lifecycleRevision: "same", updatedAt: 1 };
       for (const storePath of [original, replacement]) {
         await upsertSessionEntryCore({ agentId: "main", storePath, sessionKey }, entry);
-        // Settle seed workers, then restore the warm handle before testing read lifetime.
         await closeDatabase(storePath);
         openDatabase({ agentId: "main", path: storePath });
       }

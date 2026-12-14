@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterAll, expect, it } from "vitest";
-import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import {
   applySessionEntryLifecycleMutation,
@@ -66,7 +66,7 @@ it.each([false, true])(
         ctxPayload: ctx,
         recordInboundSession: async () => undefined,
         runDispatch: async () => {
-          prompt = buildInboundUserContextPrefix(ctx);
+          prompt = buildInboundUserContext(ctx).text;
           return { queuedFinal: false };
         },
       });
@@ -126,7 +126,7 @@ it.each([false, true])(
       },
     ]);
     await mergeSessionTranscriptContext({ ...scope, ctx });
-    expect(buildInboundUserContextPrefix(ctx).split(exchanges[0][1])).toHaveLength(2);
+    expect(buildInboundUserContext(ctx).text.split(exchanges[0][1])).toHaveLength(2);
     expect(await loadTranscriptEvents(scope)).toEqual(stored);
 
     const mirrorOrigin = "codex-app-server";
@@ -262,7 +262,7 @@ it("suppresses already-replayed DM turns while preserving delivery-only context 
     ctxPayload: restartFollowUpCtx,
     recordInboundSession: async () => undefined,
     runDispatch: async () => {
-      prompt = buildInboundUserContextPrefix(restartFollowUpCtx);
+      prompt = buildInboundUserContext(restartFollowUpCtx).text;
       return { queuedFinal: false };
     },
   });
@@ -311,7 +311,6 @@ it.each([
       });
     };
     await exchange("question before reset", "answer before reset", "m-before");
-    // /new keeps the session id and writes a clear-context reset boundary.
     await applySessionEntryLifecycleMutation({
       skipMaintenance: true,
       storePath: scope.storePath,
@@ -347,12 +346,11 @@ it.each([
       ctxPayload: ctx,
       recordInboundSession: async () => undefined,
       runDispatch: async () => {
-        prompt = buildInboundUserContextPrefix(ctx);
+        prompt = buildInboundUserContext(ctx).text;
         return { queuedFinal: false };
       },
     });
 
-    // The run replays the post-reset exchange from the session itself.
     expect((await readRecent(scope)).map((turn) => turn.text)).toEqual([
       "question after reset",
       "answer after reset",
@@ -566,7 +564,6 @@ it.each([false, true])(
       });
     const answer = (content: string) => append({ role: "assistant", content, stopReason: "stop" });
     const candidates = ["target", "newer-1", "newer-2", "newer-3", "newer-4", "newer-5"].map(
-      // Platform timestamps precede persistence, so they bound the lookup without hiding answers.
       (messageId) => ({
         messageId,
         sender: "User",
@@ -601,7 +598,7 @@ it.each([false, true])(
         ctxPayload: ctx,
         recordInboundSession: async () => undefined,
         runDispatch: async () => {
-          prompt = buildInboundUserContextPrefix(ctx);
+          prompt = buildInboundUserContext(ctx).text;
           return { queuedFinal: false };
         },
       });
@@ -611,7 +608,6 @@ it.each([false, true])(
     expect(ctx.InboundHistory).toEqual([]);
     expect(prompt).not.toContain("question target");
 
-    // A later unrelated completion must not cover the preceding unanswered input.
     await user("unanswered", "Unanswered external request");
     await append({ role: "user", content: "An unrelated internal request" });
     await answer("NO_REPLY");

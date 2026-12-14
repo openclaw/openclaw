@@ -55,7 +55,7 @@ environment, stored-profile, and SecretRef credentials. Unsupported adapters fai
 before credential fallback. Responses, Azure OpenAI, and Anthropic-compatible
 endpoints without auth still need a placeholder key.
 
-`agents.defaults.models["provider/model"]` controls aliases and per-model metadata for agents. It neither restricts overrides nor registers a new runtime model by itself. For custom provider models, also add `models.providers.<provider>.models[]` with at least the matching `id`; use `agents.defaults.modelPolicy.allow` separately when you want an override restriction.
+`agents.defaults.models["provider/model"]` controls aliases and per-model metadata for agents. It neither restricts overrides nor registers a new runtime model by itself. For custom provider models, also add a `models.providers.<provider>.models[]` row with at least the matching `id` and a `name`; use `agents.defaults.modelPolicy.allow` separately when you want an override restriction.
 
 ### Moonshot AI (Kimi)
 
@@ -277,7 +277,7 @@ discovery, authentication, and managed local embeddings.
 
 llmman is configured via `models.providers` as an OpenAI-compatible local server. It pulls models as OCI artifacts and serves them through upstream `llama-server`, `vllm`, or `mlx-lm`, and can pair a local model with a hosted one under a single model id:
 
-- Provider: `llmman` (custom; `api: "openai-completions"`)
+- Provider: `llmman` (bundled plugin; `api: "openai-completions"`)
 - Auth: none on loopback, so set `LLMMAN_API_KEY=llmman-local`; off loopback, set it to the daemon's key. Use `apiKey: "${LLMMAN_API_KEY}"`
 - Default base URL: `http://127.0.0.1:17434/v1`
 - Example model: `llmman/qwen3.8`

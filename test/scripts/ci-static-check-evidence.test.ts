@@ -125,11 +125,11 @@ it.each(["tsgo", "oxlint"] as const)("accepts %s after the graph joins", (kind) 
 });
 
 it("normalizes native lint JSON to the same signatures as its flat rendering", () => {
-  const warning = { ...lint, severity: "warning", code: "eslint(max-lines)" };
+  const warning = { ...lint, severity: "warning", code: "eslint(no-debugger)" };
   const report = { diagnostics: [lint, warning], number_of_errors: 1, number_of_warnings: 1 };
   expect(parseStaticDiagnostics(JSON.stringify(report), "oxlint")).toEqual([lintSignature]);
   const warningText =
-    "ui/page.ts:1:0: warning: Too many lines. (eslint(max-lines))\n  Split this file.\nFound 1 warning and 0 errors.";
+    "ui/page.ts:1:0: warning: Unexpected debugger statement. (eslint(no-debugger))\n  Remove the statement.\nFound 1 warning and 0 errors.";
   for (const output of [warningText, JSON.stringify({ diagnostics: [warning] })]) {
     expect(parseStaticDiagnostics(output, "oxlint")).toEqual([]);
   }

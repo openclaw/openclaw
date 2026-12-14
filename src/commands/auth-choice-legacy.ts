@@ -2,7 +2,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveManifestDeprecatedProviderAuthChoice } from "../plugins/provider-auth-choices.js";
 import type { AuthChoice } from "./onboard-types.js";
 
-/** Resolve a legacy choice and its diagnostics from one manifest generation. */
 export function resolveLegacyOnboardAuthChoice(
   authChoice: AuthChoice | undefined,
   params?: {
@@ -17,8 +16,6 @@ export function resolveLegacyOnboardAuthChoice(
       deprecated: { message: string; nonInteractiveError: string };
     } {
   if (authChoice === "oauth") {
-    // Pre-manifest spelling of Anthropic setup-token auth. Entry-point
-    // normalization keeps this alias out of the accepted CLI choice list.
     return { authChoice: "setup-token" };
   }
   if (authChoice !== "claude-cli") {

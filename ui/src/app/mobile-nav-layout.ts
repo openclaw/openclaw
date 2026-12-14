@@ -58,7 +58,6 @@ export function observeNavigationLayout(change: (mobile: boolean) => void) {
 function usesChatHeader(routeId: RouteId): boolean {
   return (
     isSessionRouteId(routeId) ||
-    // The draft wears chat's header on phones, so opening a session moves nothing.
     (routeId === "new-session" &&
       !isNativeEmbedHost() &&
       globalThis.matchMedia(FLOATING_HEADER_MEDIA_QUERY).matches)
@@ -78,20 +77,12 @@ export function shouldMergeChatChrome(params: {
   );
 }
 
-/**
- * Phone pages float their header over the content. Wider drawer layouts and
- * every native host keep the topbar row.
- */
 export function shouldFloatShellHeader(params: {
   mobileNavLayout: boolean;
-  routeId: RouteId;
   onboarding: boolean;
 }): boolean {
   return (
     params.mobileNavLayout &&
-    !isSessionRouteId(params.routeId) &&
-    // The draft wears chat's header instead.
-    params.routeId !== "new-session" &&
     !params.onboarding &&
     !hasNativeShellClass("openclaw-native-desktop") &&
     globalThis.matchMedia(FLOATING_HEADER_MEDIA_QUERY).matches

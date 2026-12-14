@@ -16,8 +16,9 @@ export type CommandHandlerContext = {
   openOverlay: (component: Component) => OverlayHandle;
   closeOverlay: (handle: OverlayHandle) => void;
   refreshSessionInfo: () => Promise<void>;
-  loadHistory: () => Promise<unknown>;
+  loadHistory: (reason?: "toggle-thinking") => Promise<unknown>;
   setSession: (key: string, agentId?: string) => Promise<void>;
+  beginNewSessionDraft?: () => (createdKey?: string) => void;
   refreshAgents: (ownsRefresh?: () => boolean) => Promise<boolean>;
   abortActive: (params?: { wholeSession?: boolean }) => Promise<void>;
   setActivityStatus: SetTuiActivityStatus;

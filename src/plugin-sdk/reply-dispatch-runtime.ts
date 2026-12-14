@@ -9,11 +9,12 @@ import {
   dispatchReplyWithDispatcher as dispatch,
 } from "../plugins/legacy-sdk-reply-dispatch.js";
 import type { PublicReplyParams } from "./reply-options.js";
-/**
- * Runtime SDK subpath for lazy reply dispatch and inbound-context helpers.
- */
 export { resolveChunkMode } from "../auto-reply/chunk.js";
 export { generateConversationLabel } from "../auto-reply/reply/conversation-label-generator.js";
+/**
+ * @deprecated Bundled channels build contexts through `runtime.channel.inbound.buildContext`.
+ * Third-party plugins should move to that host builder.
+ */
 export { finalizeInboundContextForSdk as finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 export type { CommandTurnContext } from "../auto-reply/command-turn-context.js";
 
@@ -25,7 +26,6 @@ export type DispatchReplyWithDispatcher = (
 ) => ReturnType<CoreDispatcher>;
 export type { ReplyPayload } from "./reply-payload.js";
 
-/** Whether Gateway restart recovery owns this interrupted reply. */
 export async function hasReplyRestartResume(
   error: unknown,
   target: PreparedAgentRunStart["transcriptStart"] | undefined,
@@ -39,14 +39,11 @@ export async function hasReplyRestartResume(
       await import("../config/sessions/session-restart-recovery.js");
     return await hasSessionRestartResume(target, runId);
   } catch {
-    // An unreadable marker cannot establish recovery custody.
     return false;
   }
 }
 
-/** Dispatches a reply with buffered block support through its exact host's lazy runtime. */
 export const dispatchReplyWithBufferedBlockDispatcher: DispatchReplyWithBufferedBlockDispatcher =
   dispatchBuffered;
 
-/** Dispatches a reply through its exact host's lazy provider runtime. */
 export const dispatchReplyWithDispatcher: DispatchReplyWithDispatcher = dispatch;

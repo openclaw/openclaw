@@ -153,7 +153,6 @@ it.each(["read", "sweep"])("expires attachment-only badges via %s", async (path)
     });
   } else {
     await vi.runOnlyPendingTimersAsync();
-    // Queue a read behind the sweep transaction before checking its invalidation.
     await drafts.listDurableChatDraftPresence(owner);
   }
   await Promise.all(p.list.mock.results.map(({ value }) => value));

@@ -1,7 +1,6 @@
 import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 
-// Plugin integration tests retain Gateway runtime setup outside core source.
 export const gatewayPluginTestFiles = [
   "test/plugins/browser-session-authority.gateway.test.ts",
   "test/plugins/chat-abort-codex.gateway.test.ts",
@@ -16,7 +15,6 @@ export const gatewayPluginTestFiles = [
   "test/plugins/team-reports-http.gateway.test.ts",
 ];
 
-// Native database consumers retain lifecycle cleanup within each forked process.
 export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/agent-runtime-identity-token.test.ts",
   "src/gateway/agent-turn/agent-run-execution-phase.owner.test.ts",
@@ -32,6 +30,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/call-device-auth.worker.test.ts",
   "src/gateway/chat-auth-readiness.integration.test.ts",
   "src/gateway/chat-display-projection.cron.test.ts",
+  "src/gateway/chat-send-goal-first-turn.test.ts",
   "src/gateway/config-reload.activation.integration.test.ts",
   "src/gateway/config-reload.lease-retry.test.ts",
   "src/gateway/config-reload.test.ts",
@@ -54,12 +53,15 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/control-ui.response-authority.test.ts",
   "src/gateway/conversation-send.test.ts",
   "src/gateway/conversation-turn.test.ts",
+  "src/gateway/credential-issuance.http.test.ts",
   "src/gateway/cron-command-source.test.ts",
+  "src/gateway/cron-exit-source.test.ts",
   "src/gateway/cron-stream-sandbox-authority.test.ts",
   "src/gateway/cron-stream-source-authority.test.ts",
   "src/gateway/dashboard-session-title.incognito.test.ts",
   "src/gateway/desktop/node-observe.integration.test.ts",
   "src/gateway/device-pair-setup-completion.test.ts",
+  "src/gateway/device-pairing-command.test.ts",
   "src/gateway/device-pairing-prune.test.ts",
   "src/gateway/event-web-push.id-policy.test.ts",
   "src/gateway/event-web-push.test.ts",
@@ -86,21 +88,18 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/github-publication-attribution.test.ts",
   "src/gateway/github-publication-availability.worker.test.ts",
   "src/gateway/github-publication-base-refresh-actions.test.ts",
-  "src/gateway/github-publication-boundaries.test.ts",
   "src/gateway/github-publication-deferred-profile.test.ts",
   "src/gateway/github-publication-draft.test.ts",
   "src/gateway/github-publication-evidence.test.ts",
   "src/gateway/github-publication-existing-pr.test.ts",
-  "src/gateway/github-publication-git-index.test.ts",
+  "src/gateway/github-publication-first-branch.test.ts",
   "src/gateway/github-publication-history.test.ts",
   "src/gateway/github-publication-imported-actions.test.ts",
   "src/gateway/github-publication-inspect.test.ts",
   "src/gateway/github-publication-legacy-options.test.ts",
-  "src/gateway/github-publication-native.test.ts",
   "src/gateway/github-publication-participation.test.ts",
   "src/gateway/github-publication-personal-pending.test.ts",
   "src/gateway/github-publication-private-session.test.ts",
-  "src/gateway/github-publication-reconciliation.test.ts",
   "src/gateway/github-publication-requester-aliases.test.ts",
   "src/gateway/github-publication-requester.members.test.ts",
   "src/gateway/github-publication-requester.test.ts",
@@ -111,13 +110,13 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/github-publication-turn-grant.test.ts",
   "src/gateway/github-publication-workflows.test.ts",
   "src/gateway/github-publication.test.ts",
+  "src/gateway/github-repository-publication-handoff.test.ts",
   "src/gateway/github-repository-publication-restart.test.ts",
   "src/gateway/github-repository-publication-snapshot.test.ts",
   "src/gateway/github-repository-publication-workflows.test.ts",
   "src/gateway/github-repository-publication.test.ts",
   "src/gateway/github-shared-publication-events.test.ts",
   "src/gateway/github-shared-publication-read.test.ts",
-  "src/gateway/github-shared-publication-relevance.test.ts",
   "src/gateway/github-user-identity.authority.test.ts",
   "src/gateway/github-user-identity.enterprise.test.ts",
   "src/gateway/github-user-identity.oidc.test.ts",
@@ -220,6 +219,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/server-methods/exec-approvals.test.ts",
   "src/gateway/server-methods/models-auth-api-key.integration.test.ts",
   "src/gateway/server-methods/models-auth-login.catalog.integration.test.ts",
+  "src/gateway/server-methods/models-auth-order-billing.integration.test.ts",
   "src/gateway/server-methods/models-auth-refresh.integration.test.ts",
   "src/gateway/server-methods/models-auth-removal.integration.test.ts",
   "src/gateway/server-methods/models-connect-publication.integration.test.ts",
@@ -326,6 +326,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-restart-resume.admission.test.ts",
   "src/gateway/session-restart-resume.scope.test.ts",
   "src/gateway/session-restart-resume.test.ts",
+  "src/gateway/session-restart-resume.upgrade.test.ts",
   "src/gateway/session-restart-shell-admission.test.ts",
   "src/gateway/session-row-event-ancestor-placement.test.ts",
   "src/gateway/session-row-event-trees.test.ts",
@@ -398,8 +399,10 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/talk/relay-audio-base64.test.ts",
   "src/gateway/talk/relay/agent-consult.registration.test.ts",
   "src/gateway/talk/relay/continuous-output.test.ts",
+  "src/gateway/talk/relay/google-live-unannounced-response.test.ts",
   "src/gateway/talk/relay/index.test.ts",
   "src/gateway/talk/relay/transcript-readiness.test.ts",
+  "src/gateway/talk/relay/unannounced-response.test.ts",
   "src/gateway/test-helpers.acquisition.test.ts",
   "src/gateway/tool-resolution.cron-capture.test.ts",
   "src/gateway/tool-resolution.swarm-collector.test.ts",
@@ -445,18 +448,22 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/placement-abandon-lifecycle.test.ts",
   "src/gateway/worker-environments/placement-change-snapshot.test.ts",
   "src/gateway/worker-environments/placement-disk-gateway-move.test.ts",
+  "src/gateway/worker-environments/placement-dispatch-adoption.test.ts",
   "src/gateway/worker-environments/placement-dispatch-authority.test.ts",
   "src/gateway/worker-environments/placement-dispatch-cleanup.test.ts",
   "src/gateway/worker-environments/placement-dispatch-conflict-lookup.test.ts",
   "src/gateway/worker-environments/placement-dispatch-continuity.test.ts",
   "src/gateway/worker-environments/placement-dispatch-device.test.ts",
+  "src/gateway/worker-environments/placement-dispatch-initial-owner.test.ts",
   "src/gateway/worker-environments/placement-dispatch-move-recovery.test.ts",
   "src/gateway/worker-environments/placement-dispatch-prepared.test.ts",
+  "src/gateway/worker-environments/placement-dispatch-presence.test.ts",
   "src/gateway/worker-environments/placement-dispatch-reclaim.test.ts",
   "src/gateway/worker-environments/placement-dispatch-recovery-admission.test.ts",
   "src/gateway/worker-environments/placement-dispatch-recovery.test.ts",
   "src/gateway/worker-environments/placement-dispatch-reserve-refresh.test.ts",
   "src/gateway/worker-environments/placement-dispatch-shutdown.test.ts",
+  "src/gateway/worker-environments/placement-dispatch-source-reuse.test.ts",
   "src/gateway/worker-environments/placement-dispatch-staged-results.test.ts",
   "src/gateway/worker-environments/placement-dispatch-transport-authority.test.ts",
   "src/gateway/worker-environments/placement-empty-reserve.test.ts",
@@ -471,6 +478,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/placement-read-projection.snapshot.test.ts",
   "src/gateway/worker-environments/placement-read-projection.worker.test.ts",
   "src/gateway/worker-environments/placement-reclaim-acceptance.test.ts",
+  "src/gateway/worker-environments/placement-reclaim-disconnected.test.ts",
   "src/gateway/worker-environments/placement-reclaim-history.test.ts",
   "src/gateway/worker-environments/placement-reclaim-lifecycle.test.ts",
   "src/gateway/worker-environments/placement-repository-disk-activation.test.ts",
@@ -501,6 +509,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/prepared-pool-local-project.test.ts",
   "src/gateway/worker-environments/prepared-pool-maintenance.test.ts",
   "src/gateway/worker-environments/prepared-pool-presence-activation.test.ts",
+  "src/gateway/worker-environments/prepared-pool-presence-authority.test.ts",
   "src/gateway/worker-environments/prepared-pool-presence-effects.test.ts",
   "src/gateway/worker-environments/prepared-pool-presence-store.test.ts",
   "src/gateway/worker-environments/prepared-pool-presence.test.ts",
@@ -535,7 +544,6 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/provider-ssh-identity.test.ts",
   "src/gateway/worker-environments/repository-managed-identity.test.ts",
   "src/gateway/worker-environments/repository-project-access.test.ts",
-  "src/gateway/worker-environments/repository-publication-preparation.test.ts",
   "src/gateway/worker-environments/repository-retained-consumers.test.ts",
   "src/gateway/worker-environments/repository-workspace-snapshot.test.ts",
   "src/gateway/worker-environments/repository-workspace-startup.test.ts",
@@ -576,6 +584,9 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/worker-turn-detached-context.test.ts",
   "src/gateway/worker-environments/worker-turn-early-final.test.ts",
   "src/gateway/worker-environments/worker-turn-execution.test.ts",
+  "src/gateway/worker-environments/worker-turn-execution.web-search-allowance.test.ts",
+  "src/gateway/worker-environments/worker-turn-finalization-reconnect.test.ts",
+  "src/gateway/worker-environments/worker-turn-launcher-assembly.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-build-recovery.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-claim-admission.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-computer.test.ts",
@@ -616,7 +627,6 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-workspace-recovery-binding.test.ts",
   "src/gateway/worker-workspace-recovery-transcript.test.ts",
   "src/gateway/workspace-icon-http.test.ts",
-  "src/node-host/node-worker-publication-merge.test.ts",
   "test/model-account-catalog-authority.integration.test.ts",
   "test/plugins/browser-session-authority.gateway.test.ts",
   "test/plugins/chat-abort-codex.gateway.test.ts",
@@ -640,8 +650,6 @@ export const gatewayClientTestExclude = [
   "src/gateway/server-methods/**/*.test.ts",
 ];
 
-// Native Vitest subprocesses cold-import the real Gateway; keep their collection
-// outside concurrent files instead of expanding their process-lifecycle deadlines.
 export const gatewayServerSerialTestFiles = [
   "src/gateway/server.sessions.fixture-lifecycle.test.ts",
   "src/gateway/server.startup-fixture-lifetime.test.ts",
@@ -649,7 +657,6 @@ export const gatewayServerSerialTestFiles = [
   "src/gateway/server.plugin-reload-send-revocation.product.test.ts",
 ];
 
-// Canonical file ownership for the non-isolated Gateway server Vitest project.
 export const gatewayServerBackedHttpTestFiles = [
   "src/gateway/embeddings-http.test.ts",
   "src/gateway/models-http.test.ts",
@@ -659,17 +666,13 @@ export const gatewayServerBackedHttpTestFiles = [
   "src/gateway/sessions-history-http.test.ts",
 ];
 
-// Gateway methods needing native process state or a private module graph keep
-// the shared methods runner in isolated forks.
 export const gatewayMethodsIsolatedTestFiles = [
-  // Heap scans should not traverse objects from unrelated test files.
   "src/gateway/server-methods/chat-metadata-runtime.cache.test.ts",
   "src/gateway/server-methods/agent.test.ts",
   "src/gateway/server-methods/agent.visitor-access.test.ts",
   "src/gateway/server-methods/board.runtime-boundaries.test.ts",
   "src/gateway/server-methods/chat.reset-visible-yield.test.ts",
   "src/gateway/server-methods/environments.pairing-snapshot.test.ts",
-  // Status uses the host-owned shared SQLite broker.
   "src/gateway/server-methods/health.owner-routing.test.ts",
   "src/gateway/server-methods/sessions.send-yield-resume.test.ts",
   "src/gateway/server-methods/system-agent-nested-inference.integration.test.ts",
@@ -679,33 +682,27 @@ export const gatewayMethodsIsolatedTestFiles = [
   "src/gateway/server-methods/users-role.worker.test.ts",
   "src/gateway/server-methods/usage.test.ts",
   "src/gateway/server-methods/usage.sessions-usage.test.ts",
+  "src/gateway/server-methods/usage.row-attribution.test.ts",
 ];
 
 export const gatewayMethodsTestInclude = [
   "src/gateway/server-methods/**/*.test.ts",
   ...gatewayPluginTestFiles,
 ];
-// Gateway server tests that need private process state or a private module graph.
 export const gatewayServerIsolatedTestFiles = [
-  // Real Gateway startup requires the host-owned shared-state broker.
+  "src/gateway/control-ui-session-pr-prepared-read.retention.test.ts",
   "src/gateway/operator-admission.table.test.ts",
   "src/gateway/cli-context-usage.gateway.integration.test.ts",
-  // Real provider and subagent lifecycle registrations must survive the whole scenario.
   "src/gateway/gateway.prompt-cache.test.ts",
   "src/gateway/gateway-plugin-notice.prompt-cache.test.ts",
   "src/gateway/server.subagent-prompt-recent.gateway.test.ts",
-  // Native provider imports must not retain a previous file's retired shared-state owner.
   "src/gateway/setup-inference.first-signin.integration.test.ts",
   "test/plugins/deep-research-recovery.gateway.test.ts",
-  // Sibling threads can fork and retain listener sockets until exec on Linux.
   "src/gateway/server/plugin-legacy-listeners.test.ts",
-  // Native source captures must not retain this fixture's forbidden process constructors.
   "src/gateway/server-startup-post-attach.test.ts",
   "src/gateway/server.agent-artifact-apis.test.ts",
-  // Exercise real config publication without neighboring Gateway module mocks.
   "src/gateway/server.agents.config-readiness.test.ts",
   "src/gateway/server-worker-environment-startup.state.test.ts",
-  // A failed native close permanently fences this process's metadata owner.
   "src/gateway/server-close.agent-databases.test.ts",
   "src/gateway/server-close.supervisor-failure.test.ts",
   "src/gateway/server-close.placement.test.ts",
@@ -724,7 +721,6 @@ export const gatewayServerIsolatedTestFiles = [
   "src/gateway/server.chat-queued-followup-operator-authority.product.test.ts",
   "src/gateway/server-chat.retired-projection.test.ts",
   "src/gateway/server-plugin-subagent-runtime.overrides.test.ts",
-  // Loads the real plugin runtime that neighboring server tests replace with mocks.
   "src/gateway/server.feature-session-actions.test.ts",
   "src/gateway/server.chat-cli-auth.test.ts",
   "src/gateway/server.chat-recovered-output.test.ts",

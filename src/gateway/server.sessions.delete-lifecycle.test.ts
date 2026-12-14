@@ -521,7 +521,6 @@ test("sessions.delete serializes a patch behind asynchronous runtime cleanup", a
   let patchSettled = false;
   const patchPreflight = createDeferred();
   const prepareTargets = patchPreparation.prepareSessionPatchTargets;
-  // Placement reads also run during fixture initialization, before patch captures its target.
   const preflight = vi
     .spyOn(patchPreparation, "prepareSessionPatchTargets")
     .mockImplementation((input) => {
@@ -703,7 +702,6 @@ test("sessions.delete closes child ACP runtimes spawned from the deleted parent"
   }
   await expectSessionDeleteSucceeds({ key: "acp-parent" });
 
-  // Both runtimes must close, otherwise the child's ACP process is orphaned (#68916).
   const closedKeys = (
     acpManagerMocks.closeSession.mock.calls as unknown as Array<[{ sessionKey?: string }]>
   ).map((call) => call[0]?.sessionKey);
@@ -770,7 +768,6 @@ test("sessions.delete returns unavailable when active run does not stop", async 
       ),
       signal,
     );
-    // The short mutation releases before draining; its admission closure stays held.
     expect(readSessionControllerAdmissionError({ target })).toMatchObject({
       code: "OPENCLAW_DIRECT_ABORT",
     });

@@ -32,7 +32,6 @@ it("keeps Markdown worker inputs independent of another lane's test inventory", 
   ];
   for (const file of inputs) {
     const original = new URL(`../../${file}`, import.meta.url);
-    // The old flag owner is copied too, so this exercises the pre-fix import chain.
     if (fs.existsSync(original)) {
       const destination = path.join(cwd, file);
       fs.mkdirSync(path.dirname(destination), { recursive: true });
@@ -110,7 +109,6 @@ it("invalidates qualification when the test adds a dependency or global inputs c
   expect(select()).toEqual([changedTest, unchanged]);
   expect(select([changed, "test/setup.env.ts"])).toEqual([changedTest, unchanged]);
   expect(select([])).toEqual([changedTest, unchanged]);
-  expect(select(["config/test-lines-allocations/markdown.txt"])).toEqual([changedTest, unchanged]);
 });
 
 it("invalidates common configuration changes and rejects symlink input substitution", () => {
@@ -123,32 +121,23 @@ it("invalidates common configuration changes and rejects symlink input substitut
   expect(select()).toEqual([changedTest, unchanged]);
 });
 
-it("admits qualified companions and allocations only alongside a Markdown source", () => {
+it("admits qualified companions only alongside a Markdown source", () => {
   const { select } = fixture();
   const companion = "src/transport.test.ts";
-  const allocation = "config/test-lines-allocations/transport.txt";
   const independent = (file: string) => file === companion;
-  expect(select([changed, companion, allocation], independent)).toEqual([changedTest]);
+  expect(select([changed, companion], independent)).toEqual([changedTest]);
   expect(select([changed, companion])).toEqual([changedTest, unchanged]);
   expect(select([changed, changedTest])).toEqual([changedTest, unchanged]);
-  expect(select([changed, `${root}companion.spec.ts`])).toEqual([changedTest, unchanged]);
-  expect(select([companion, allocation], independent)).toEqual([changedTest, unchanged]);
+  expect(select([companion], independent)).toEqual([changedTest, unchanged]);
 });
 
 it("admits regular production companions but keeps helpers, fixtures and missing inputs conservative", () => {
   const { cwd, select } = fixture();
-  const companions = [
-    "src/runtime.ts",
-    "extensions/example/src/runtime.ts",
-    "packages/example/runtime.mjs",
-  ];
+  const companions = ["src/runtime.ts", "extensions/example/src/runtime.ts"];
   const excluded = [
     "src/test-utils/runtime.ts",
     "src/runtime.test-support.ts",
-    "src/fixtures/runtime.ts",
     "packages/example/vitest.config.ts",
-    "packages/example/scripts/generate.ts",
-    "scripts/runtime.ts",
   ];
   for (const file of [...companions, ...excluded]) {
     fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
@@ -176,7 +165,7 @@ it("retains a qualified test when a production companion changes its input closu
 
 it("shares the qualification graph with selection when changes include a non-source input", () => {
   const { cwd } = fixture();
-  const changes = [changed, "config/test-lines-allocations/transport.txt"];
+  const changes = [changed, "docs/transport.md"];
   const scans = vi.spyOn(sourceFacts, "readTestSelectorSourceFacts");
   try {
     expect(createTestInputFingerprint(cwd, changes)([unchanged])).not.toBeNull();

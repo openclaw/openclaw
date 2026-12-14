@@ -1,5 +1,6 @@
 import type { SessionsListResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import type { SessionOwnerOption } from "../../lib/session-owner.ts";
 import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
 import type { SessionsGroupBy } from "../../lib/sessions/table-grouping.ts";
 import type { buildSessionsListQuery } from "./list-query.ts";
@@ -18,12 +19,12 @@ export type SessionsPageState = TranscriptSearchState & {
   sortColumn: "key" | "updated";
   sortDir: "asc" | "desc";
   groupBy: SessionsGroupBy;
-  page: number;
-  pageSize: number;
+  visibleRows: number;
   result: SessionsListResult | null;
   roster: Promise<null> | null;
   loading: boolean;
   refreshing: boolean;
+  preparingArchivedDelete: boolean;
   error: unknown;
   activeMinutes: string;
   limit: string;
@@ -31,7 +32,9 @@ export type SessionsPageState = TranscriptSearchState & {
   includeUnknown: boolean;
   statusFilter: SessionArchivedFilter;
   searchQuery: string;
-  expandedSessionKey: string | null;
+  groupFilter: string | null;
+  ownerFilter: string | null;
+  ownerOptions: readonly SessionOwnerOption[];
   selectedSessions: Map<string, SessionDeleteRow>;
   sessionMenu: SessionsPageMenuProps["menu"] | null;
   sessionMenuWork: SessionsPageMenuProps["work"];

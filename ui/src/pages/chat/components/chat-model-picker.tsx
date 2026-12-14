@@ -20,6 +20,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
 import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
 import {
+  compactModelOptionName,
   isModelPickerOptionSelected,
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerTargetGroup,
@@ -46,7 +47,6 @@ export type ChatModelPickerParams = {
   disabled: boolean;
   disabledReason?: string;
   modelCatalogState?: ModelCatalogState;
-  /** Lets a lazy route wrap catalog status without adding its read to Chat boot. */
   renderModelCatalogStatus?: (render: () => SolidElement) => SolidElement;
   modelSelectionLocked: boolean;
   selectionScopeDescription?: string;
@@ -55,7 +55,6 @@ export type ChatModelPickerParams = {
   targetGroups?: readonly ChatModelPickerTargetGroup[];
   selectedModelValue: string;
   selectedAgentRuntime?: string;
-  /** Pin recorded on the session row; only then does an unavailable Default row reset. */
   sessionModelPinned: boolean;
   sessionKey: string;
   triggerModelLabel: string;
@@ -83,7 +82,6 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
         params.modelCatalogState.hasSnapshot &&
         !params.modelCatalogState.pendingProviders?.length &&
         params.modelOptions.length === 0 &&
-        // Automatic selection exists even before the first account is configured.
         (!params.accountSection ||
           params.accountSection.viewProps(0).selectionKind === "automatic") &&
         !params.targetGroups?.length &&
@@ -108,7 +106,6 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
 
 function ModelPickerPopover(params: ChatModelPickerParams) {
   const search = createChatModelSearch();
-  // Retain the panel after first use so expanded model lists survive dismissal.
   const [choicesMounted, mountChoices] = createSignal(false);
   const pickerOverlay = createChatPickerOverlay((target) => {
     search.setOpen(target.open);
@@ -172,6 +169,11 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       ? params.triggerBrandedLabel
       : undefined;
   };
+  const visibleTriggerLabel = () => {
+    const label = brandedLabel() ?? triggerLabel();
+    const model = triggerModel();
+    return label && model && showProviderIcon() ? compactModelOptionName(model, label) : label;
+  };
   return (
     <ChatModelSearchContext value={search}>
       <details
@@ -212,7 +214,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
               ]}
             />
           </Show>
-          <span class="chat-controls__inline-select-label">{brandedLabel() ?? triggerLabel()}</span>
+          <span class="chat-controls__inline-select-label">{visibleTriggerLabel()}</span>
           {contextWindowBadge() ? (
             <span
               class="chat-controls__locked-model-badge chat-controls__model-context-badge"

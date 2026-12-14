@@ -5,7 +5,10 @@ import type {
   ModelProviderConfig,
   ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
+import {
+  coerceSecretRef,
+  normalizeResolvedSecretInputString,
+} from "openclaw/plugin-sdk/secret-input";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -164,8 +167,6 @@ function hasExplicitRemoteOllamaApiProvider(
 export function shouldUseSyntheticOllamaAuth(
   providerConfig: Partial<ModelProviderConfig> | undefined,
 ): boolean {
-  // Explicit literal credentials and refs belong to configured auth, not the
-  // synthetic local no-auth path.
   const apiKey = readOllamaStringValue(providerConfig?.apiKey);
   if (
     coerceSecretRef(providerConfig?.apiKey) ||
@@ -207,6 +208,7 @@ export async function resolveOllamaDiscoveryResult(params: {
     configuredBaseUrl?: string,
     opts?: {
       apiKey?: string;
+      headers?: Record<string, string>;
       discoveryMode?: "strict";
       onListedModels?: (names: string[]) => void;
     },
@@ -221,9 +223,6 @@ export async function resolveOllamaDiscoveryResult(params: {
   const hasRemoteOllamaApiProvider = hasExplicitRemoteOllamaApiProvider(
     params.ctx.config.models?.providers,
   );
-  // Hosted Ollama Cloud models are provider-managed, and the plugin can opt out of discovery;
-  // both use only configured models. Self-hosted endpoints always list `/api/tags`, so a model
-  // pulled after setup appears beside the configured rows instead of being pinned out.
   const configuredBaseUrl = readProviderBaseUrl(explicit);
   const skipDiscovery =
     params.pluginConfig.discovery?.enabled === false ||
@@ -247,8 +246,6 @@ export async function resolveOllamaDiscoveryResult(params: {
     const explicitApiKey = explicitRef
       ? resolvedDiscoveryApiKey
       : readOllamaStringValue(configuredApiKey);
-    // Only discoveryApiKey proves a SecretRef resolved. Keep its reference in
-    // config, even when the credential bytes happen to equal a local marker.
     if (explicitRef && !explicitApiKey) {
       return null;
     }
@@ -269,8 +266,6 @@ export async function resolveOllamaDiscoveryResult(params: {
     if (resolvedApiKey && resolvedApiKey !== envValue && !isOllamaApiKeyMarker(resolvedApiKey)) {
       return { apiKey: resolvedApiKey, discoveryApiKey: resolvedDiscoveryApiKey ?? resolvedApiKey };
     }
-    // Ambient cloud credentials must not reach local servers; synthetic local
-    // auth belongs only in config, never in HTTP discovery headers.
     return { apiKey: OLLAMA_DEFAULT_API_KEY };
   };
   const auth = resolveOllamaDiscoveryAuth();
@@ -307,10 +302,22 @@ export async function resolveOllamaDiscoveryResult(params: {
           modelIds = names;
         },
         discoveryMode: "strict",
+        ...(explicit?.headers
+          ? {
+              headers: Object.fromEntries(
+                Object.entries(explicit.headers).flatMap(([name, value]) => {
+                  const header = normalizeResolvedSecretInputString({
+                    value,
+                    path: `models.providers.ollama.headers[${JSON.stringify(name)}]`,
+                  });
+                  return header === undefined ? [] : [[name, header]];
+                }),
+              ),
+            }
+          : {}),
         ...(discoveryApiKey ? { apiKey: discoveryApiKey } : {}),
       });
       const api = explicit?.api ?? provider.api;
-      // Keep configured settings while filling provider-owned model size and native thinking metadata.
       const configuredModels = new Map(explicit?.models?.map((model) => [model.id, model]));
       return {
         ...(modelIds
@@ -336,15 +343,31 @@ export async function resolveOllamaDiscoveryResult(params: {
               if (!sameEndpoint) {
                 return [];
               }
+              const usesNativeApi = (configured.api ?? api) === "ollama";
               const thinkingLevelMap =
-                (configured.api ?? api) === "ollama" && configured.thinkingLevelMap === undefined
+                usesNativeApi && configured.thinkingLevelMap === undefined
                   ? model.thinkingLevelMap
                   : undefined;
-              return thinkingLevelMap || model.parameterCount !== undefined
+              const contextWindow =
+                usesNativeApi && configured.contextWindow === undefined
+                  ? model.contextWindow
+                  : undefined;
+              const contextTokens =
+                usesNativeApi &&
+                configured.contextTokens === undefined &&
+                model.contextTokens !== undefined
+                  ? Math.min(model.contextTokens, configured.contextWindow ?? model.contextTokens)
+                  : undefined;
+              return thinkingLevelMap ||
+                model.parameterCount !== undefined ||
+                contextWindow !== undefined ||
+                contextTokens !== undefined
                 ? [
                     {
                       ...configured,
                       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+                      ...(contextWindow !== undefined ? { contextWindow } : {}),
+                      ...(contextTokens !== undefined ? { contextTokens } : {}),
                       ...(model.parameterCount !== undefined
                         ? { parameterCount: model.parameterCount }
                         : {}),

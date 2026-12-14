@@ -874,7 +874,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
         throw missing;
       }
       const ownerName = owners.find((name) => /^owner-[0-9]+-[a-f0-9-]+$/.test(name));
-      if (ownerName && owners.length === 2 && owners.includes("lifetime")) {
+      if (ownerName && owners.every((name) => name === ownerName || name === "lifetime")) {
         const pid = Number(ownerName.split("-")[1]);
         let gone = false;
         try {
@@ -890,6 +890,15 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
           let leaseIdentity;
           try {
             lockIdentity = identityRecord(directory(path));
+            if (owners.length === 1) {
+              const owner = join(path, ownerName);
+              directory(owner);
+              if (readdirSync(path).length === 1) {
+                rmdirSync(owner);
+                rmdirSync(path);
+              }
+              continue;
+            }
             leaseIdentity = identityRecord(physicalFile(leasePath));
           } catch (inspectionError) {
             if (inspectionError.code !== "ENOENT") {

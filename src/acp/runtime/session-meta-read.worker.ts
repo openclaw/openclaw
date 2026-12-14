@@ -29,7 +29,6 @@ import type {
   AcpSessionRow,
 } from "./session-meta-read.types.js";
 
-/** Admission validates the marker before publishing metadata from the same statement. */
 export function prepareAcpSessionMetadataRead(
   command: Extract<AcpSessionReadCommand, { type: "acpSessions.metadata" }>,
 ) {
@@ -61,7 +60,6 @@ export function prepareAcpSessionMetadataRead(
             if (row.session_key === null) {
               return [];
             }
-            // A missing LEFT JOIN row makes all ACP fields nullable together.
             return [
               {
                 ...row,
@@ -85,8 +83,6 @@ export function prepareAcpSessionMetadataRead(
           ? { value_json: marker.content_version }
           : undefined;
       } catch (error) {
-        // A newer or malformed marker must keep its actionable refusal even if
-        // that version's ACP payload cannot be read by this build.
         failed = { error };
         return readStateSchemaContentVersionRow(db);
       }
@@ -128,7 +124,6 @@ function selectAcpResumeSessions(
   return rows
     .flatMap((row) => {
       const key = parseAcpDatabaseSessionKey(row.session_key);
-      // Point readers accept aliases; orphan metadata must not reattach through that coercion.
       return key?.agentId === agentId &&
         key.storeSessionKey === resolveSqliteSessionKey(key.storeSessionKey, agentId) &&
         !isInternalSessionEffectsKey(key.storeSessionKey) &&

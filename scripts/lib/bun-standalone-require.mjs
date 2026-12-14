@@ -48,7 +48,6 @@ export function createStandaloneRequireAdapter({ runtimeRoot, embeddedPaths, plu
         replacement:
           "{" +
           [...builtinModules]
-            // Image aliases such as ws retain their full-package implementation.
             .filter((specifier) => !Object.hasOwn(embeddedPaths, specifier))
             .toSorted((left, right) => left.localeCompare(right))
             .map(
@@ -133,7 +132,6 @@ globalThis.openclawStandaloneLoadJitiFactory = () => loadStandalonePluginRuntime
   };
 }
 
-/** Transfer compiled exports to interpreted plugins without reading virtual source files. */
 export function createStandaloneExternalModuleBootstrap() {
   return `const imageNamespace = "openclaw-image";
 globalThis.__openclawStandaloneExternalModulePath = (filename) => {
@@ -169,7 +167,6 @@ function ensureImageExports() {
 }`;
 }
 
-/** Route disk imports to their embedded module without changing the compiled loader. */
 export function createStandaloneModuleResolverBootstrap() {
   return `let resolving = false;
 if (isMainThread) Bun.plugin({ name: "openclaw-embedded-modules", setup(build) {

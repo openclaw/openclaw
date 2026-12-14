@@ -28,8 +28,6 @@ function compilerNodeOptions(value: string | undefined) {
   if (args === null) {
     return value;
   }
-  // Heap ceilings affect compilation resources, not emitted worker bytes.
-  // Preserve every other option, including module-resolution conditions.
   return JSON.stringify(
     args.filter((arg) => !/^--max-old-space-size=\d+$/u.test(arg.replaceAll("_", "-"))),
   );
@@ -103,7 +101,6 @@ function outputInventory(
   return outputs;
 }
 
-/** An inventory authorizes regular files and only their ancestor directories. */
 async function hasExactInventory(
   root: string,
   outputs: Record<string, string>,
@@ -188,17 +185,16 @@ async function transferRoots(source: string, target: string, outputs: Record<str
   }
 }
 
-/** Metadata preparation belongs to the compiler; joined cleanup does not load that graph. */
 export async function createVitestWorkerCache(
   root: string,
   directory: string,
   preset: VitestWorkerPreset = "full",
+  onVerified?: () => void,
 ) {
   if (!isCacheSlot(directory)) {
     return undefined;
   }
   const { CompilerInputSnapshot } = await import("./compiler-input-snapshot.mts");
-  // These absolute external URLs must return to the same exclusively reserved slot.
   const args = [
     `output=${fs.realpathSync(directory)}`,
     `preset=${preset}`,
@@ -210,7 +206,6 @@ export async function createVitestWorkerCache(
   let metadata: Promise<string> | undefined;
   const prepare = () =>
     (metadata ??= (async () => {
-      // Live cache handles need the signature, not the captured compiler inputs.
       const snapshot = new CompilerInputSnapshot(root, {
         toolchainFiles: resolveTsdownCompilerFiles(),
         generatorInputs: ["package.json", "pnpm-lock.yaml"],
@@ -237,18 +232,15 @@ export async function createVitestWorkerCache(
         if (!inventory || !matchesInventory(record, manifest, inventory)) {
           return undefined;
         }
-        // Changed source cannot reuse this generation; avoid walking its output tree.
-        await verifyVitestWorkerInputs(manifest);
+        await verifyVitestWorkerInputs(manifest, onVerified);
         if (!(await hasExactInventory(location.outputRoot, inventory, false))) {
           return undefined;
         }
-        await verifyVitestWorkerOutputs(location.outputRoot, manifest);
+        await verifyVitestWorkerOutputs(location.outputRoot, manifest, onVerified);
         outputs = inventory;
       } catch {
         return undefined;
       }
-      // No compiler runs on a hit. Observe resolution after the byte reads,
-      // immediately before transfer, rather than scanning the namespace twice.
       const signature = await prepare();
       if (inputSignature(signature, record.inputs, manifest.inputs) !== record.signature) {
         return undefined;
@@ -265,7 +257,6 @@ export async function createVitestWorkerCache(
   return {
     async restore(): Promise<VitestWorkerManifest | undefined> {
       const restored = await restoreGeneration();
-      // A miss still captures the inputs used by the next compilation.
       await prepare();
       return restored;
     },
@@ -279,7 +270,6 @@ export async function createVitestWorkerCache(
   };
 }
 
-/** Only the run owner may retain artifacts after every borrower and resource has joined. */
 export async function retainVitestWorkerArtifacts(
   root: string,
   directory: string,
@@ -300,7 +290,6 @@ export async function retainVitestWorkerArtifacts(
   if (!outputs || !(await hasExactInventory(directory, outputs, true))) {
     return false;
   }
-  // Rebuild the manifest from the owner's captured facts, never runtime-written metadata.
   const temporary = path.join(directory, `.manifest-${randomUUID()}.tmp`);
   try {
     await fs.promises.writeFile(temporary, bytes, { flag: "wx" });

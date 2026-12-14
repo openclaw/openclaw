@@ -3,7 +3,6 @@ import type { ResearchExecution } from "./execution.js";
 import { ResearchStartRejectedError } from "./job-state.js";
 import { assertManagedRequest } from "./managed.js";
 
-/** Validate before any durable job write; callers may safely unlock rejected starts. */
 export function assertResearchStart(
   request: ResearchRequest,
   context: ResearchExecution,

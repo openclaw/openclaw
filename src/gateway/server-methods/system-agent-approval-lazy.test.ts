@@ -12,8 +12,6 @@ afterEach(() => {
 });
 
 it("lists approvals without loading chat or config redaction", async () => {
-  // Collection-only cache warming skips this body, so it must not install
-  // throwing mocks that can poison the next file's real imports.
   vi.doMock("./approval-record-lookup.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("./approval-record-lookup.js")>()),
     listVisiblePendingApprovalRequests: listApprovals,

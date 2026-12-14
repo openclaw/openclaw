@@ -5,10 +5,6 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { bindJoinRequestPrompt } from "./join-request-prompt.tsx";
 import { bindOwnerAlertLink } from "./owner-alert-link.ts";
 
-/**
- * Owns the enabled feature's mounted lifetime: approval notifications, join request prompts,
- * owner alert links and open dialogs end with it.
- */
 export function OpenClawIdNotifications() {
   const context = useApplication();
   onSettled(() => {

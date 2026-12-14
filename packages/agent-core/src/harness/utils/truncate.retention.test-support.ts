@@ -32,7 +32,6 @@ const collect = async () => {
 const before = await collect();
 const results = makeResults();
 const held = await collect();
-// Reading or serializing a returned string can flatten it and hide source retention.
 for (const [index, result] of results.entries()) {
   const content = String.fromCharCode(65 + index).repeat(limit);
   assert.deepEqual(result, {

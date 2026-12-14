@@ -16,6 +16,7 @@ import type {
 } from "./package-manifest.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import type { PluginTrust } from "./plugin-trust.js";
+import type { PluginManifestModelDefaults } from "./provider-manifest-defaults.types.js";
 import type { PluginDependencySpecMap } from "./status-dependencies.types.js";
 
 export type PluginManifestContractListKey = Exclude<
@@ -41,18 +42,15 @@ export type PluginThemeArtwork = {
   icons?: Record<string, { svg: string }>;
   hats?: Record<string, { svg: string }>;
   critters?: Record<string, { svg: string; title?: string; crossMs?: number }>;
-  /** Base64 keeps the bytes immutable inside frozen metadata snapshots, which cannot freeze Buffers. */
   backgrounds?: Partial<Record<"light" | "dark", { base64: string }>>;
 };
 
 export type PluginManifestRecord = PluginManifestRecordStatic & {
-  /** Validated palettes and artwork captured by the immutable metadata generation. */
   themeDefinitions?: Array<{
     id: string;
     definition: ThemeDefinition;
     artwork?: PluginThemeArtwork;
   }>;
-  /** Process-local source selection, never persisted in the installed index. */
   sourcePreferred?: true;
   iconPath?: string;
   activityIconPath?: string;
@@ -64,12 +62,11 @@ export type PluginManifestRecord = PluginManifestRecordStatic & {
   format?: PluginFormat;
   bundleFormat?: PluginBundleFormat;
   bundleCapabilities?: string[];
-  /** Packaged, plugin-relative setup skill; invoked only by an explicit user action. */
   onboardingSkill?: string;
   channels: string[];
   providers: string[];
   providerDiscoverySource?: string;
-  /** Undefined is undeclared; null retains a rejected declaration without enabling full-entry fallback. */
+  manifestModelDefaults?: PluginManifestModelDefaults;
   capabilityCatalogSource?: string | null;
   cliBackends: string[];
   packageManifest?: OpenClawPackageManifest;

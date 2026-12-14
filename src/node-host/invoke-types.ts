@@ -18,6 +18,7 @@ export type SystemRunParams = {
   cwd?: string | null;
   env?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;
+  pty?: boolean;
   timeoutMs?: number | null;
   needsScreenRecording?: boolean | null;
   agentId?: string | null;
@@ -30,6 +31,7 @@ export type SystemRunParams = {
 };
 
 export type RunResult = {
+  pty?: true;
   exitCode?: number;
   timedOut: boolean;
   noOutputTimedOut?: boolean;

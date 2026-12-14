@@ -137,6 +137,20 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "provider-account-failed")
     }
 
+    func testPhoneSignInOffersPasteAsFallback() throws {
+        let app = try self.openProviderAccounts(scenario: "loopback", expanded: true)
+        app.buttons["model-auth-provider-google"].tap()
+        app.buttons["model-auth-option-google/google-ai-ultra"].tap()
+        let open = app.buttons["model-auth-external-url"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        self.attachScreenshot(named: "phone-sign-in")
+        let fallback = app.staticTexts["If sign-in doesn’t finish, paste the address from your browser."]
+        XCTAssertTrue(fallback.exists, "Expected the paste fallback below the sign-in button")
+        XCTAssertLessThan(open.frame.midY, fallback.frame.midY)
+        XCTAssertTrue(app.textFields["model-auth-field"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["model-auth-browser-fallback"].isHittable)
+    }
+
     func testModelSheetRootFlagsProviderThatNeedsSignIn() throws {
         self.launchApp(
             for: Self.chatScreenshotTarget,

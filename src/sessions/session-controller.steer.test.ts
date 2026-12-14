@@ -612,7 +612,6 @@ describe("steerSessionControllerOperation", () => {
   });
 
   it("joins duplicate receipts without holding later input behind the first commit", async () => {
-    // A native commit can wait on later input, such as the answer to a pending question.
     const commit = createDeferredCore();
     const accepted: string[] = [];
     const { operation, injected } = startTurn({
@@ -635,7 +634,6 @@ describe("steerSessionControllerOperation", () => {
     const duplicate = directSteer(operation, options("first", "duplicate"), "first");
     const second = directSteer(operation, options("second", "unrelated"), "second");
     try {
-      // Admission and injection are promise continuations; one macrotask drains them all.
       await nextTask();
       expect(injected).toEqual(["first", "second"]);
       expect(accepted).toEqual(["original", "duplicate", "unrelated"]);
@@ -692,9 +690,7 @@ describe("steerSessionControllerOperation", () => {
       { toolAuthorityPreparation: preparation() },
       "stale guidance",
     );
-    const rejected = expect(result).rejects.toThrow(
-      "The message input is no longer available. Start a new turn to retry.",
-    );
+    const rejected = expectRejected(result, "injection_unavailable");
     try {
       await gate.entered;
       operation.attachBackend(backend);
@@ -704,6 +700,41 @@ describe("steerSessionControllerOperation", () => {
     await rejected;
     expect(injected).toBe(false);
     expect(operation.abortSignal.aborted).toBe(false);
+  });
+
+  it("leaves an unaccepted steer available for the next turn when the receiver stops", async () => {
+    const gate = controllerGate();
+    const { operation, input } = startTurn();
+    const inject = vi.fn();
+    operation.attachBackend(
+      makeBackend("stopping-steer", {
+        queueMessage: async () => {
+          throw new Error("Expected asynchronous prepared injection");
+        },
+        async queueMessageAsync(_text, options, authority) {
+          await gate.run();
+          authority.assertCurrent();
+          inject();
+          options?.onQueueAccepted?.(true);
+        },
+      }),
+    );
+    const result = expectRejected(
+      steer(input, { toolAuthorityPreparation: preparation() }),
+      "injection_unavailable",
+    );
+    try {
+      await gate.entered;
+      expect(operation.abortByUser()).toBe(true);
+    } finally {
+      gate.release();
+    }
+    await result;
+    expect(inject).not.toHaveBeenCalled();
+    expectQueued(input);
+    operation.complete();
+    const claim = expectDefined(tryClaimSessionControllerTask(input), "retained fallback input");
+    releaseSessionControllerClaim(claim);
   });
 
   it("keeps an outcome-only duplicate caller source-bound without leaking its acceptance rejection", async () => {
@@ -728,8 +759,6 @@ describe("steerSessionControllerOperation", () => {
       ...options(),
       assertCurrent: authority.assertCurrent,
     });
-    // Production adoption callers may await only outcome. The other receipt
-    // still rejects on revocation and must not become an unhandled rejection.
     const rejected = expect(duplicate.outcome).rejects.toBe(authority.error);
     try {
       authority.revoke();

@@ -87,11 +87,9 @@ it.each([
 ])("$name", async ({ elapsed, wall }) => {
   const budget = await runRepairAndCaptureBudget({ elapsed, wall });
   expect(budget).toBe(30_000 - elapsed);
-  expect(budget).toBeGreaterThan(0);
 });
 
 it("hands the notice back when the owner turn failed before replying", async () => {
-  // The owner's models are out of quota too, so the repair turn starts and fails silently (#208152).
   mocks.enqueueSessionEventForHost.mockReturnValue({
     accepted: Promise.resolve({ ok: true }),
     settled: Promise.resolve({ status: "failed", executionStarted: true, delivered: false }),

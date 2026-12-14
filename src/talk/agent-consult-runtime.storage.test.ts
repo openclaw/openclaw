@@ -177,7 +177,6 @@ describe("voice consult concrete store ownership", () => {
 
 it.each([
   { chatType: "direct", senderIsOwner: true, contextMode: "fork", audience: "owner-private" },
-  // Meeting consults pass no ingress owner bit, so they never inherit owner-private memory.
   { chatType: "direct", senderIsOwner: undefined, contextMode: "fork", audience: "conversation" },
   { chatType: "group", senderIsOwner: true, contextMode: "isolated", audience: "conversation" },
 ] as const)(
@@ -211,7 +210,6 @@ it.each([
       parentSessionLifecycleRevision: root.lifecycleRevision,
       spawnedBySenderIsOwner: senderIsOwner === true,
     });
-    // The consult child's own turn is never the owner; only its receipt can carry that bit.
     const resolution = await resolveMemoryAudienceFromEntry(
       { agentId: "main", sessionKey, sessionId: child.sessionId, senderIsOwner: false, storePath },
       child,

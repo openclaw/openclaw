@@ -18,7 +18,6 @@ import {
 import { createSqliteWorkerTransferOwner } from "./sqlite-worker-transfer.js";
 import { ownedWorkerBytes } from "./worker-transfer-bytes.js";
 
-/** Retained inputs share the broker budget before they become queued jobs. */
 export class SqliteWorkerInputAdmission {
   private bytes = 0;
   private readonly opens = new Set<Promise<void>>();
@@ -70,14 +69,10 @@ export class SqliteWorkerInputAdmission {
     const settled = createDeferredCore();
     this.opens.add(settled.promise);
     const release = this.retain(bytes);
-    // Wait for a cold database's admission turn before the open FIFO. The turn owner
-    // opens its own worker inside that turn, so a FIFO holder waiting on the same
-    // turn would block that open and deadlock both.
     const enqueue = () =>
       runWithSqliteDatabaseAdmissionTurn(
         [databasePath],
         () =>
-          // Serialize aliases within each owner class without holding unrelated stores behind agent scans.
           runQueuedStoreWrite({
             queues: this.openQueue,
             storePath: carrierClass ?? "generic",
@@ -89,10 +84,7 @@ export class SqliteWorkerInputAdmission {
         signal,
         prepare,
       );
-    // Unknown actors register discovery/enqueue in invocation order before yielding. A published
-    // actor can attach independently, retaining the same input budget and drainage.
     try {
-      // Discovery failures still release this original input custody.
       return await (reuse
         ? Promise.resolve()
             .then(reuse)
@@ -154,7 +146,6 @@ export class SqliteWorkerInputAdmission {
           release();
           throw new SqliteWorkerError("SQLite worker input preparation is closed", "closed");
         }
-        // Enqueue takes custody in this same synchronous turn, including its oversized checks.
         handedOff = true;
         release();
         return dispatch();
@@ -169,7 +160,6 @@ export function prepareSqliteWorkerRequest(job: Job): SqliteWorkerRequest {
     job.request.type !== "execute" ||
     job.request.input.byteLength <= SQLITE_WORKER_MAX_MESSAGE_BYTES
   ) {
-    // Bun's serializer can return shared storage; dispatch must own transferable bytes.
     if ("input" in job.request) {
       job.request.input = ownedWorkerBytes(job.request.input);
     }

@@ -9,8 +9,6 @@ export function internalSessionConversationId(
   return channelId === INTERNAL_MESSAGE_CHANNEL ? sessionKey : undefined;
 }
 
-// Shipped agent-RPC source hints accepted without delivery. New internal wakes
-// carry MsgContext.InternalTurnSource; do not add wake labels as channels.
 const INTERNAL_NON_DELIVERY_CHANNELS = [
   "heartbeat",
   "cron",

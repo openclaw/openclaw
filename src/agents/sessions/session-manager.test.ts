@@ -70,7 +70,7 @@ async function expectRejectedAppend(
   append: () => unknown,
 ) {
   const before = [manager.getBranch(), await events()];
-  expect(append).toThrow("SQLite transcript changed while preparing rewrite");
+  expect(append).toThrow("Transcript changed while preparing rewrite");
   expect([manager.getBranch(), await events()]).toEqual(before);
 }
 
@@ -492,8 +492,6 @@ describe("SessionManager stale-parent rebase", () => {
   it.each(["appendMessage", "appendMessageAsync"] as const)(
     "rebases hidden nested tool activity after a same-turn source reply (%s)",
     async (method) => {
-      // Child coordination turns hide their records; a parallel message(action=send)
-      // can commit its reply before the nested send's activity is recorded.
       const { manager, persist, events } = await setup();
       const callId = manager.appendMessage(rebaseAssistant("calling tools"));
       await persist("source-reply", rebaseAssistant("reply for the human"), 3, callId);
@@ -545,7 +543,7 @@ describe("SessionManager stale-parent rebase", () => {
     });
     try {
       expect(() => manager.appendMessage(rebaseAssistant("stale reply", 4))).toThrow(
-        "SQLite transcript changed while preparing rewrite",
+        "Transcript changed while preparing rewrite",
       );
     } finally {
       spy.mockRestore();

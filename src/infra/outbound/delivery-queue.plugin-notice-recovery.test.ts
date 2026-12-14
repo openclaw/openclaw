@@ -15,7 +15,6 @@ import {
 } from "./delivery-queue.test-helpers.js";
 
 const ownerLog = vi.hoisted(() => ({ warn: vi.fn() }));
-// Observe only the completion owner's log; every other subsystem keeps its real logger.
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
   return {
@@ -37,7 +36,6 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
 });
 
-/** Restart state: the Gateway loads its configured plugins before recovery drains the queue. */
 function restartWith(plugin: "loaded" | "disabled" | "revoked") {
   const { registry } = createTestPluginRegistry();
   const record = createPluginRecord({
@@ -54,7 +52,6 @@ function restartWith(plugin: "loaded" | "disabled" | "revoked") {
   }
 }
 
-/** The row a crashed process left behind after admitting a plugin notice, before sending it. */
 function queueCrashedNotice() {
   return enqueueDelivery(
     {
@@ -106,14 +103,12 @@ it.each(["disabled", "revoked"] as const)(
     const { deliver, audits, result } = await recover();
     expect(deliver).not.toHaveBeenCalled();
     expect(result).toMatchObject({ recovered: 0, failed: 1 });
-    // The owner refusal is the only terminal record: a failed send audit with no result.
     expect(audits).toMatchObject([
       { action: "message.outbound.finished", outcome: "failed", resultCount: 0 },
     ]);
     expect(ownerLog.warn).toHaveBeenCalledWith(
       `Refusing a queued plugin notice: plugin "${PLUGIN_ID}" that posted this notice is no longer active`,
     );
-    // The refused intent leaves the pending queue, so no later pass sends it.
     expect(readQueueStatus(tmpDir(), id)).not.toBe("pending");
     const again = await recover();
     expect(again.deliver).not.toHaveBeenCalled();

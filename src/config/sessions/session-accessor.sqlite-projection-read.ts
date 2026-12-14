@@ -1,6 +1,7 @@
 import { sql, type InferResult, type RawBuilder } from "kysely";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import type { TranscriptDisplayPosition } from "../../chat/transcript-display-position.js";
-import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
+import { jsonArrayElements, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -40,6 +41,8 @@ import type {
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import {
   readTranscriptPayload,
+  transcriptEventDependencyNavigationSql,
+  transcriptEventResetNavigationSql,
   transcriptPredicateSql,
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
@@ -73,9 +76,7 @@ export type CurrentTranscriptProjection = {
   state: ReadonlyFacts<SessionTranscriptProjectionState>;
   contextMetadata?: ReadonlyFacts<SessionTranscriptContextMetadata>;
   contextStats?: ReadonlyFacts<SessionTranscriptContextStats>;
-  /** Cold payload access lasts only for this admitted read snapshot. */
   readColdPayload?: (seq: number) => string;
-  /** Installed by the history worker; accounting-only snapshots never resolve markers. */
   resolveVisibleHistory?: (projection: CurrentTranscriptProjection) => VisibleHistoryProjection;
 };
 
@@ -87,9 +88,7 @@ export type SessionTranscriptMessageEvent = {
 };
 
 export type SessionTranscriptMessageEventPage = {
-  /** Source offset for the next older bounded page, independent of rendered message count. */
   olderOffset?: number;
-  /** One source event exceeded a strict page byte limit and was skipped. */
   omittedOversized?: boolean;
   activeLeafEntryId?: string | null;
   deltaCursor?: string;
@@ -107,10 +106,7 @@ export type SessionTranscriptMessageAnchorPage = SessionTranscriptMessageEventPa
 };
 
 export type SessionTranscriptBoundedMessageTailPage = SessionTranscriptMessageEventPage & {
-  /** Role-matched individual oversized messages in the requested check range. */
   hasOversizedMessages?: boolean;
-  // `events` may remain sparse for salvage callers; this count marks the
-  // authoritative newest suffix before the first byte-budget omission.
   newestContiguousEventCount: number;
   scannedMessages: number;
   serializedBytes: number;
@@ -152,7 +148,6 @@ export function selectActiveTranscriptIdentityRows(database: Pick<TranscriptRead
 }
 
 export function selectActiveTranscriptEventRows(database: Pick<TranscriptReadDatabase, "db">) {
-  // Partial statistics must not turn a bounded active tail into a payload scan and sort.
   return getActiveTranscriptKysely(database)
     .selectFrom("session_transcript_active_events as active")
     .crossJoin("transcript_events as event")
@@ -160,7 +155,6 @@ export function selectActiveTranscriptEventRows(database: Pick<TranscriptReadDat
     .whereRef("event.seq", "=", "active.event_seq");
 }
 
-/** Missing upgrade-era facts retain native accounting without a reader backfill. */
 export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptReadDatabase, "db">) {
   return getActiveTranscriptKysely(database)
     .selectFrom("session_transcript_active_events as active")
@@ -172,7 +166,6 @@ export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptRead
     .select((eb) => [
       "active.event_seq",
       "active.active_position",
-      // An unconditional payload join would still visit overflow rows with known facts.
       /* kysely-allow-raw: missing facts alone evaluate the exact native byte-accounting expression. */
       sql<number>`CASE WHEN facts.seq IS NOT NULL THEN facts.serialized_bytes ELSE ${eb
         .selectFrom("transcript_events as event")
@@ -185,7 +178,52 @@ export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptRead
     ]);
 }
 
-/** Materialize only physical events already selected in the caller's admitted snapshot. */
+export function selectResetPlacementFactsSql(
+  database: Pick<TranscriptReadDatabase, "db">,
+  sessionId: string,
+) {
+  const marker = getActiveTranscriptKysely(database)
+    .selectFrom("transcript_event_identities as identity")
+    .innerJoin("transcript_events as event", (join) =>
+      join
+        .onRef("event.session_id", "=", "identity.session_id")
+        .onRef("event.seq", "=", "identity.seq"),
+    )
+    .select("identity.seq")
+    .where("identity.session_id", "=", sessionId)
+    .where("identity.event_type", "=", "custom")
+    .where(
+      jsonPathValue(
+        database.db,
+        transcriptEventResetNavigationSql(database.db, "event"),
+        sql.lit("$.customType"),
+      ),
+      "=",
+      BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+    );
+  const facts = getActiveTranscriptKysely(database)
+    .selectFrom("session_transcript_active_event_facts as facts")
+    .select("facts.dependency_navigation_json")
+    .where("facts.session_id", "=", sql.ref<string>("transcript_events.session_id")) // kysely-allow-raw: fixed outer column
+    .where("facts.seq", "=", sql.ref<number>("transcript_events.seq")); // kysely-allow-raw: fixed outer column
+  const eligible = getActiveTranscriptKysely(database)
+    .selectFrom("session_transcript_active_events as active")
+    .select("active.context_eligible")
+    .where("active.session_id", "=", sql.ref<string>("transcript_events.session_id")) // kysely-allow-raw: fixed outer column
+    .where("active.event_seq", "=", sql.ref<number>("transcript_events.seq")); // kysely-allow-raw: fixed outer column
+  const fallback = transcriptEventDependencyNavigationSql(
+    database.db,
+    sql.lit(0),
+    "transcript_events",
+  );
+  const type = transcriptPredicateSql(database.db, "navigation_type");
+  return /* kysely-allow-raw: facts row first, else the same bodiless projection the facts owner stores. */ sql<
+    string | null
+  >`CASE WHEN EXISTS ${marker} AND (${type} = 'custom'
+      OR (${type} = 'message' AND ${transcriptPredicateSql(database.db, "message_role")} = 'assistant' AND coalesce((${eligible}), 0) = 0))
+    THEN coalesce((${facts}), ${fallback}) END`;
+}
+
 export function readSnapshotEventRows(
   projection: CurrentTranscriptProjection,
   eventSeqs: readonly number[],
@@ -226,7 +264,6 @@ export function readSnapshotEventRows(
       sql<number>`(SELECT CAST(value AS BIGINT) FROM ${jsonArrayElements(projection.database.db, sql.val(JSON.stringify(eventSeqs)))})`,
     ),
   ).rows;
-  // Identity-only rows intentionally omit payloads; never refill them from cold storage.
   if (!identitiesOnly && projection.readColdPayload) {
     for (const row of rows) {
       if (row.event_json === null && row.event_zstd === null) {
@@ -244,7 +281,6 @@ type OversizedRowIdentity = {
   message_role?: string | null;
 };
 
-/** Indexed identities for rows a page serves as stand-ins; never selects a payload. */
 export function readSnapshotEventStandIns(
   projection: CurrentTranscriptProjection,
   eventSeqs: readonly number[],
@@ -261,7 +297,6 @@ export function readSnapshotEventStandIns(
 }
 
 function oversizedRowStandIn(row: OversizedRowIdentity): TranscriptEvent {
-  // Non-message rows keep the untyped stand-in the boundary reader serves.
   return oversizedTranscriptStandIn({
     id: row.event_id,
     parentId: row.parent_id,
@@ -284,7 +319,6 @@ export function parseActiveTranscriptMessageRow(
   row: Pick<TranscriptPayloadRecord, "event_json" | "event_zstd" | "event_utf8_bytes"> & {
     event_seq: number;
     message_position: number | null;
-    /** Set by selectBoundedMessagePayload when the payload was not selected. */
     oversized?: number | null;
   } & OversizedRowIdentity,
   projection: Pick<CurrentTranscriptProjection, "readColdPayload">,
@@ -297,8 +331,6 @@ export function parseActiveTranscriptMessageRow(
       ? oversizedRowStandIn({ ...row, event_type: "message" })
       : JSON.parse(readProjectionTranscriptPayload(projection, row, row.event_seq)),
     eventSeq: row.event_seq,
-    // Gateway cursors use the visible-message ordinal, matching the JSONL index.
-    // Raw event seq includes headers/control rows and would make pages overlap.
     seq: row.message_position + 1,
   };
 }
@@ -343,11 +375,6 @@ export function selectMessagePayload(query: ReturnType<typeof selectMessageRows>
   ]);
 }
 
-/**
- * Display pages select an oversized message's indexed identity, never its payload, so
- * the stand-in bound page admission charged is also all the reader holds in memory.
- * Compressed and cold rows are capped below every stand-in threshold by the schema.
- */
 export function selectBoundedMessagePayload(
   database: Pick<TranscriptReadDatabase, "db">,
   query: ReturnType<typeof selectMessageRows>,
@@ -360,7 +387,6 @@ export function selectBoundedMessagePayload(
         .onRef("identity.seq", "=", "active.event_seq"),
     )
     .select((eb) => {
-      // Page admission charges recorded bytes plus one JSONL separator.
       const oversized = eb(
         eb(transcriptEventReadBytesSql("event"), "+", 1),
         ">",
@@ -447,7 +473,6 @@ function buildProjectionSnapshotQuery(
   sessionId: RawBuilder<string>,
 ) {
   const db = getActiveTranscriptKysely(database);
-  // The target survives empty and archived transcripts, which have no hot event rows.
   const target = db.selectNoFrom(sessionId.as("session_id")).as("target");
   return db
     .selectFrom(target)
@@ -539,7 +564,6 @@ function buildProjectionSnapshotQuery(
     ]);
 }
 
-// Cache compilation only; bindings and rows belong to each read snapshot.
 const projectionSnapshotReader = createSqliteQueryCache((db: EngineConnection) =>
   prepareSqliteQuerySync<
     string,
@@ -566,7 +590,6 @@ function readProjectionSnapshot(database: TranscriptReadDatabase, sessionId: str
     return { ...retained.facts, contextStats: retained.contextStats };
   }
   const row = projectionSnapshotReader(database.db)(sessionId).rows[0]!;
-  // Unordered accounting borrows totals only after SQL pins the same transcript snapshot.
   const accounting = readSessionTranscriptProjectionReceipt(database, sessionId, {
     generation: row.generation ?? null,
     rawSeq: row.latest_seq,
@@ -606,7 +629,6 @@ function readProjectionSnapshot(database: TranscriptReadDatabase, sessionId: str
   };
 }
 
-/** Read one admitted connection without acquiring a writer or scheduling reconciliation. */
 export function readCurrentProjectionSnapshot<T>(
   database: TranscriptReadDatabase,
   resolved: CurrentTranscriptProjection["resolved"],
@@ -685,7 +707,6 @@ export function readCurrentProjectionSnapshot<T>(
       });
 }
 
-/** Borrow the caller's existing transaction without opening a store or scheduling reconciliation. */
 export function withBorrowedProjectionSnapshot<T>(
   database: TranscriptReadDatabase,
   resolved: CurrentTranscriptProjection["resolved"],

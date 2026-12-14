@@ -95,7 +95,8 @@ vi.mock("./approval-bridge.js", () => ({
     handleCodexAppServerApprovalRequestMock(...args),
 }));
 
-vi.mock("./provider-capabilities.js", () => ({
+vi.mock("./provider-capabilities.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-capabilities.js")>()),
   resolveCodexProviderWebSearchSupportForClient: (...args: unknown[]) =>
     resolveCodexProviderWebSearchSupportForClientMock(...args),
 }));
@@ -443,7 +444,6 @@ export async function runSideQuestionWithManagedWebSearchCall(
 
 export function createPendingClient({ interrupt = true, policyRelay = false } = {}) {
   if (policyRelay) {
-    // A pass-through before_tool_call policy is what installs the side thread's native hook relay.
     initializeGlobalHookRunner(
       createMockPluginRegistry([{ hookName: "before_tool_call", handler: vi.fn() }]),
     );
@@ -461,6 +461,8 @@ function sideRequestResult(method: string) {
       return threadResult("side-thread");
     case "turn/start":
       return turnStartResult("turn-1");
+    case "config/read":
+      return { config: {}, layers: [] };
     case "thread/inject_items":
     case "thread/unsubscribe":
       return {};

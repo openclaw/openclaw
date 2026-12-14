@@ -5,18 +5,18 @@ import SwiftUI
 enum SessionFamilyRow: Identifiable, Equatable {
     case session(ChatSessionSidebarModel.Node, depth: Int)
     /// Reveals the next page of a parent's children.
-    case showMore(parentID: String, depth: Int, hiddenCount: Int)
+    case showMore(parentID: String, depth: Int, hiddenCount: Int, nextLimit: Int)
 
     var id: String {
         switch self {
         case let .session(node, _): node.id
-        case let .showMore(parentID, _, _): "showMore:\(parentID)"
+        case let .showMore(parentID, _, _, _): "showMore:\(parentID)"
         }
     }
 
     var depth: Int {
         switch self {
-        case let .session(_, depth), let .showMore(_, depth, _): depth
+        case let .session(_, depth), let .showMore(_, depth, _, _): depth
         }
     }
 }
@@ -39,26 +39,28 @@ enum SessionFamilyRows {
             var rows: [SessionFamilyRow] = [.session(node, depth: depth)]
             guard !node.children.isEmpty, !collapsed.contains(node.id) else { return rows }
             let limit = shownChildren[node.id] ?? self.pageSize
-            let visible = node.children.enumerated().filter { index, child in
-                index < limit || self.contains(child, where: keepsVisible)
-            }.map(\.element)
+            var visible: [ChatSessionSidebarModel.Node] = []
+            var hidden = 0
+            var nextLimit = limit
+            for (index, child) in node.children.enumerated() {
+                if index < limit || self.contains(child, where: keepsVisible) {
+                    visible.append(child)
+                } else {
+                    hidden += 1
+                    if hidden <= self.pageSize { nextLimit = index + 1 }
+                }
+            }
             rows += self.rows(
                 visible,
                 depth: depth + 1,
                 collapsed: collapsed,
                 shownChildren: shownChildren,
                 keepsVisible: keepsVisible)
-            let hidden = node.children.count - visible.count
             if hidden > 0 {
-                rows.append(.showMore(parentID: node.id, depth: depth + 1, hiddenCount: hidden))
+                rows.append(.showMore(parentID: node.id, depth: depth + 1, hiddenCount: hidden, nextLimit: nextLimit))
             }
             return rows
         }
-    }
-
-    /// The limit after one more "Show more" tap.
-    static func nextLimit(after current: Int?) -> Int {
-        (current ?? self.pageSize) + self.pageSize
     }
 
     /// Every session of a family, the parent first.
@@ -80,18 +82,16 @@ struct SessionFamilyDisclosure: View {
     let parentID: String
     let childCount: Int
     let isExpanded: Bool
-    let font: Font
-    let countFont: Font
+    let chevronFont: Font
     let toggle: () -> Void
 
     var body: some View {
         Button(action: self.toggle) {
             HStack(spacing: 5) {
                 Text(verbatim: self.childCount.formatted())
-                    .font(self.countFont)
                     .monospacedDigit()
                 Image(systemName: "chevron.right")
-                    .font(self.font)
+                    .font(self.chevronFont)
                     .rotationEffect(.degrees(self.isExpanded ? 90 : 0))
             }
             .foregroundStyle(OpenClawSidebarPalette.muted)
@@ -111,13 +111,11 @@ struct SessionFamilyDisclosure: View {
 /// "Show more" under a parent's last visible child; each tap lists up to `SessionFamilyRows.pageSize` more.
 struct SessionFamilyShowMoreButton: View {
     let leading: CGFloat
-    let font: Font
     let action: () -> Void
 
     var body: some View {
         Button(action: self.action) {
             Text(verbatim: Self.title)
-                .font(self.font)
                 .foregroundStyle(OpenClawSidebarPalette.muted)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.leading, self.leading)

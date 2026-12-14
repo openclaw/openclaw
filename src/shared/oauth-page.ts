@@ -6,8 +6,6 @@ const PHONE_MEDIA =
   "@media(max-width:768px),(max-width:932px) and (max-height:500px) and (orientation:landscape)";
 const MASCOT = renderOpenClawMascot("openclaw-oauth-mascot-shell");
 
-// Callback transports admit exactly these bytes through their stylesheet CSP hash.
-// Status geometry and theme tokens follow the Gateway's standalone availability page.
 export const OAUTH_PAGE_STYLES = `
 :root{color-scheme:light;--bg:#f8f8f8;--text:#353535;--text-strong:#202020;--muted:#5e5e5e;--detail-bg:#f1f2f5;--mascot-ground:radial-gradient(closest-side,rgb(32 32 32/.16),rgb(32 32 32/.06) 60%,transparent);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;line-height:1.55;letter-spacing:-.01em;color:var(--text);background:var(--bg);-webkit-font-smoothing:antialiased}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0e1015;--text:#bcbcc0;--text-strong:#f4f4f5;--muted:#8e8e97;--detail-bg:#22252a;--mascot-ground:radial-gradient(closest-side,rgb(0 0 0/.42),rgb(0 0 0/.16) 60%,transparent)}}
@@ -62,7 +60,6 @@ export function renderOAuthPage(options: {
 </html>`;
 }
 
-/** Renders the local OAuth callback success page after provider authentication completes. */
 export function oauthSuccessHtml(message: string): string {
   return renderOAuthPage({
     title: "Account connected",
@@ -71,7 +68,6 @@ export function oauthSuccessHtml(message: string): string {
   });
 }
 
-/** Renders the local OAuth callback error page without exposing raw credential material. */
 export function oauthErrorHtml(message: string, details?: string): string {
   return renderOAuthPage({
     title: "Sign-in incomplete",

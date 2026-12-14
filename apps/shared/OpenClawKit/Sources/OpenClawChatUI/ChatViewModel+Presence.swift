@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import OpenClawKit
-import OpenClawProtocol
 
 /// Who has this Gateway open and which chats they show, read on the chat's own connection, and
 /// the chat this presentation last told the Gateway it shows.
@@ -78,6 +77,11 @@ extension OpenClawChatViewModel {
     /// More than one person can sign in to this Gateway, so a chat can have several people in it.
     public var gatewayHasMultiplePeople: Bool {
         self.sessionPresence.routeID != nil && self.sessionPresence.hasMultiplePeople
+    }
+
+    public var viewedSessionID: String? {
+        guard let declared = self.sessionPresence.declared, declared == self.currentSessionTarget else { return nil }
+        return self.sessionId
     }
 
     /// Declares the chat while you can see it, and reads the roster once per connection.

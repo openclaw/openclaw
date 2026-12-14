@@ -1,4 +1,3 @@
-// Register suite mocks before imports that read the install catalog.
 import "./missing-configured-plugin-install.suite.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -342,7 +341,6 @@ it.each<[string, boolean?]>([
       configuredPluginIds: new Set(pluginIds),
       configuredChannelIds: new Set(),
     });
-    // Both reasons must apply to exercise stale-runtime/dependency precedence.
     expect(context.installedPluginIdsWithStaleVersionBoundRuntimePackages.has(first.pluginId)).toBe(
       true,
     );
@@ -482,7 +480,6 @@ it.each<[string, boolean?]>([
       authorityRefused,
   );
   if (markerAtRefusal !== undefined) {
-    // Closed authority cannot remove persistent protection during compensation.
     expect(first.readMarker()).toBe(markerAtRefusal);
   }
   for (const [index, fixture] of fixtures.entries()) {

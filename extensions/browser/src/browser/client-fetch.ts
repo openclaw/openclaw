@@ -1,9 +1,3 @@
-/**
- * Browser control client transport.
- *
- * Sends requests to either an absolute HTTP browser-control URL or the local
- * in-process dispatcher, adding loopback auth and operator-facing diagnostics.
- */
 import { parseBrowserHttpUrl } from "openclaw/plugin-sdk/browser-cdp";
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
@@ -21,6 +15,7 @@ import { resolveBrowserConfig, resolveProfile } from "./config.js";
 import { resolveBrowserControlAuth } from "./control-auth.js";
 import {
   BROWSER_ACT_ERROR_CODES,
+  BrowserControlUnavailableError,
   parseBrowserErrorPayload,
   type BrowserActErrorCode,
   type BrowserErrorPayload,
@@ -30,8 +25,6 @@ import {
 import { resolveBrowserRateLimitMessage } from "./rate-limit-message.js";
 import { getBrowserRequestScope } from "./request-scope.js";
 
-// Application-level error from the browser control service (service is reachable
-// but returned an error response). Must NOT be wrapped with "Can't reach ..." messaging.
 export class BrowserServiceError extends Error {
   readonly status?: number;
   readonly code?: BrowserActErrorCode;
@@ -83,7 +76,6 @@ function withLoopbackBrowserAuth(
     return { ...init, headers };
   }
 
-  // A registered listener owns its credential even when Gateway auth differs.
   for (const resolveAuth of [
     () => getBridgeAuthForPort(parseBrowserHttpUrl(url, "browser control URL").port),
     () => resolveBrowserControlAuth(getRuntimeConfig()),
@@ -98,9 +90,7 @@ function withLoopbackBrowserAuth(
         continue;
       }
       return { ...init, headers };
-    } catch {
-      // Fall through to the next auth source or continue without implicit auth.
-    }
+    } catch {}
   }
 
   return { ...init, headers };
@@ -113,15 +103,13 @@ const BROWSER_TOOL_TRANSIENT_MODEL_HINT =
   "This may be a transient browser error. Retry the browser tool once. " +
   "If the same error persists, use an alternative approach or inform the user that the browser is currently unavailable.";
 
-// Retry history already lives in the model transcript. Keep this classifier stateless so one
-// session's transient failure cannot suppress browser retries in another session.
 const BROWSER_TRANSIENT_NETWORK_ERROR_RE =
   /\b(?:ECONNRESET|ECONNABORTED|ENETRESET|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET))\b|fetch failed|network error|other side closed|socket (?:hang up|terminated)|connection (?:reset|aborted|timed out)/i;
+const BROWSER_CONNECTION_REFUSED_RE = /\bECONNREFUSED\b|connection refused/i;
 const BROWSER_PERSISTENT_FAILURE_RE =
-  /\bECONNREFUSED\b|connection refused|browser control (?:is )?(?:disabled|not enabled)|invalid (?:auth|authentication|credentials|password|token)|authentication (?:failed|required)|unauthorized/i;
+  /browser control (?:is )?(?:disabled|not enabled)|invalid (?:auth|authentication|credentials|password|token)|authentication (?:failed|required)|unauthorized/i;
 
 const BROWSER_ERROR_BODY_LIMIT_BYTES = 16 * 1024;
-// `response/body` supports 5M characters; 32 MiB covers worst-case JSON escaping while staying bounded.
 const BROWSER_SUCCESS_BODY_LIMIT_BYTES = 32 * 1024 * 1024;
 
 function decodeBrowserControlResponseUtf8(body: Uint8Array, status: number): string {
@@ -155,9 +143,7 @@ function resolveBrowserFetchOperatorHint(url: string): string {
         "is running and reachable. Restarting the OpenClaw gateway will not launch it."
       );
     }
-  } catch {
-    // Unknown profiles and unavailable config use the local diagnostics below.
-  }
+  } catch {}
   return `Run \`${formatCliCommand("openclaw browser doctor")}\` and check the Gateway logs.`;
 }
 
@@ -177,7 +163,12 @@ function appendBrowserToolModelHint(message: string, hint: string): string {
   return `${messageWithoutHints} ${hint}`;
 }
 
-type BrowserFetchFailureKind = "timeout" | "aborted" | "transient-network" | "persistent";
+type BrowserFetchFailureKind =
+  | "timeout"
+  | "aborted"
+  | "transient-network"
+  | "connection-refused"
+  | "persistent";
 
 function classifyBrowserFetchFailure(err: unknown): BrowserFetchFailureKind {
   const directCode = extractErrorCode(err);
@@ -187,6 +178,9 @@ function classifyBrowserFetchFailure(err: unknown): BrowserFetchFailureKind {
   const nameLower = err instanceof Error ? normalizeLowercaseStringOrEmpty(err.name) : "";
   if (nameLower === "aborterror") {
     return "aborted";
+  }
+  if (BROWSER_CONNECTION_REFUSED_RE.test(detail)) {
+    return "connection-refused";
   }
   if (BROWSER_PERSISTENT_FAILURE_RE.test(detail)) {
     return "persistent";
@@ -218,7 +212,11 @@ function resolveBrowserServiceModelHint(
   if (message.includes(BROWSER_TOOL_TRANSIENT_MODEL_HINT)) {
     return BROWSER_TOOL_TRANSIENT_MODEL_HINT;
   }
-  if (status === 401 || BROWSER_PERSISTENT_FAILURE_RE.test(message)) {
+  if (
+    status === 401 ||
+    BROWSER_CONNECTION_REFUSED_RE.test(message) ||
+    BROWSER_PERSISTENT_FAILURE_RE.test(message)
+  ) {
     return BROWSER_TOOL_PERSISTENT_MODEL_HINT;
   }
   if (status === 408 || status === 504) {
@@ -235,12 +233,10 @@ function resolveBrowserToolModelHint(kind: BrowserFetchFailureKind): string | un
   if (kind === "timeout" || kind === "transient-network") {
     return BROWSER_TOOL_TRANSIENT_MODEL_HINT;
   }
-  return kind === "persistent" ? BROWSER_TOOL_PERSISTENT_MODEL_HINT : undefined;
+  return kind === "aborted" ? undefined : BROWSER_TOOL_PERSISTENT_MODEL_HINT;
 }
 
 function discardResponseBody(res: Response): void {
-  // Do not await cancel: teed/debug streams can leave cancel pending forever
-  // (same invariant as Google Chat fetchOk / CDP probe release).
   void res.body?.cancel().catch(() => undefined);
 }
 
@@ -254,10 +250,15 @@ function enhanceDispatcherPathError(url: string, err: unknown): Error {
   return new Error(`${normalized} ${suffix}`, err instanceof Error ? { cause: err } : undefined);
 }
 
-function enhanceBrowserFetchError(url: string, err: unknown, timeoutMs: number): Error {
+function enhanceBrowserFetchError(
+  url: string,
+  err: unknown,
+  timeoutMs: number,
+  unavailableKind?: "timeout" | "transient-network" | "connection-refused",
+): Error {
   const operatorHint = resolveBrowserFetchOperatorHint(url);
   const msg = normalizeErrorMessage(err);
-  const kind = classifyBrowserFetchFailure(err);
+  const kind = unavailableKind ?? classifyBrowserFetchFailure(err);
   let message: string;
   if (kind === "timeout") {
     message = `Can't reach the OpenClaw browser control service (timed out after ${timeoutMs}ms). ${operatorHint} ${BROWSER_TOOL_TRANSIENT_MODEL_HINT}`;
@@ -271,7 +272,8 @@ function enhanceBrowserFetchError(url: string, err: unknown, timeoutMs: number):
       BROWSER_TOOL_PERSISTENT_MODEL_HINT,
     );
   }
-  return new Error(message, err instanceof Error ? { cause: err } : undefined);
+  const ErrorType = unavailableKind ? BrowserControlUnavailableError : Error;
+  return new ErrorType(message, err instanceof Error ? { cause: err } : undefined);
 }
 
 async function fetchHttpJson<T>(
@@ -284,18 +286,23 @@ async function fetchHttpJson<T>(
     const guarded = await fetchWithSsrFGuard({
       url,
       init,
-      // AbortController timer alone does not set Undici connect/headers floors;
-      // forward the resolved budget so a hung control peer fails closed via the
-      // guarded dispatcher instead of waiting on OS timeouts.
       timeoutMs,
       policy: { allowPrivateNetwork: true },
       auditContext: "browser-control-client",
+    }).catch((err: unknown) => {
+      const kind = classifyBrowserFetchFailure(err);
+      if (
+        !init.signal?.aborted &&
+        (kind === "timeout" || kind === "transient-network" || kind === "connection-refused")
+      ) {
+        throw enhanceBrowserFetchError(url, err, timeoutMs, kind);
+      }
+      throw err;
     });
     release = guarded.release;
     const res = guarded.response;
     if (!res.ok) {
       if (res.status === 429) {
-        // Do not reflect upstream response text into the error surface (log/agent injection risk)
         discardResponseBody(res);
         throw new BrowserServiceError(
           resolveBrowserRateLimitMessage(url, res.headers.get("retry-after")),
@@ -303,7 +310,6 @@ async function fetchHttpJson<T>(
           res.status,
         );
       }
-      // Overflow cancels the stream and releases its reader lock before the guarded fetch below.
       const body = await readResponseWithLimit(res, BROWSER_ERROR_BODY_LIMIT_BYTES).catch(
         () => undefined,
       );
@@ -312,9 +318,7 @@ async function fetchHttpJson<T>(
       if (text) {
         try {
           parsed = JSON.parse(text);
-        } catch {
-          // Plain-text errors remain part of the existing browser-control contract.
-        }
+        } catch {}
       }
       throw browserServiceErrorFromPayload(parsed, text || `HTTP ${res.status}`, res.status);
     }
@@ -328,7 +332,6 @@ async function fetchHttpJson<T>(
   }
 }
 
-/** Fetch JSON from browser control over HTTP or local dispatcher transport. */
 export async function fetchBrowserJson<T>(
   url: string,
   init?: RequestInit & { timeoutMs?: number },
@@ -358,9 +361,7 @@ export async function fetchBrowserJson<T>(
     if (typeof body === "string") {
       try {
         body = JSON.parse(body);
-      } catch {
-        // keep as string
-      }
+      } catch {}
     }
 
     const result = await withTimeout(
@@ -385,7 +386,6 @@ export async function fetchBrowserJson<T>(
 
     if (result.status >= 400) {
       if (result.status === 429) {
-        // Do not reflect upstream response text into the error surface (log/agent injection risk)
         throw new BrowserServiceError(
           resolveBrowserRateLimitMessage(url),
           undefined,
@@ -396,11 +396,9 @@ export async function fetchBrowserJson<T>(
     }
     return result.body as T;
   } catch (err) {
-    if (err instanceof BrowserServiceError) {
+    if (err instanceof BrowserServiceError || err instanceof BrowserControlUnavailableError) {
       throw err;
     }
-    // Dispatcher-path failures are service-operation failures, not network
-    // reachability failures. Keep the original context, but retain anti-retry hints.
     if (isDispatcherPath) {
       throw enhanceDispatcherPathError(url, err);
     }
