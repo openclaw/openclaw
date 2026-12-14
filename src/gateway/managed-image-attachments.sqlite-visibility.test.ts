@@ -23,6 +23,7 @@ import {
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { runWithSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
+import * as historyWorkers from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   onInternalDiagnosticEvent,
@@ -37,6 +38,8 @@ import {
   readAssistantDisplayContent,
 } from "../shared/assistant-display-content.js";
 import { withChannelReadAuthority } from "../shared/channel-read-authority.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -546,6 +549,42 @@ describe("managed attachment SQLite visibility", () => {
       expect(await b.artifact()).not.toBeNull();
     },
   );
+
+  it("defers cleanup once per unavailable store and retries after registry recovery", async () => {
+    const first = await fixture("missing");
+    const second = await fixture("missing");
+    const kept = await fixture();
+    for (const f of [first, second]) {
+      await seed(f, [message("different", null, "no attachment")]);
+    }
+    await seed(kept, [message(kept.messageId, null, [kept.block])]);
+    const dormant = { agentId: "legacy", path: path.join(stateDir, "legacy.sqlite") };
+    registerOpenClawAgentDatabase(dormant);
+    using reads = vi.spyOn(historyWorkers, "withSessionHistoryWorkerDatabase");
+    const attempts = () =>
+      reads.mock.calls.filter(([target]) => target.agentId === "legacy").length;
+    await cleanup();
+    expect(attempts()).toBe(1);
+    await expectRetained(first);
+    await expectRetained(second);
+    expect(fs.existsSync(dormant.path)).toBe(false);
+
+    openOpenClawAgentDatabase(dormant);
+    registerOpenClawAgentDatabase({ ...dormant, schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION - 1 });
+    await cleanup();
+    expect(attempts()).toBe(1);
+    await expectRetained(first);
+    await expectRetained(second);
+
+    registerOpenClawAgentDatabase(dormant);
+    await cleanup();
+    expect(attempts()).toBeGreaterThan(1);
+    for (const f of [first, second]) {
+      expect(await readManagedImageRecord(f.attachmentId, stateDir)).toBeNull();
+      expect(fs.existsSync(f.originalPath)).toBe(false);
+    }
+    await expectRetained(kept);
+  });
 
   it.each(["sqlite", "archive"] as const)(
     "retains media owned by oversized %s history while cleaning other sessions",

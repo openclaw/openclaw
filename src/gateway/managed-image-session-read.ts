@@ -43,6 +43,7 @@ export function prepareManagedImageRetentionRead(params: {
     | ReturnType<ReturnType<typeof prepareOpenClawAgentDatabaseRegistrySnapshotRead>["read"]>
     | undefined;
   let assertRegistryCurrent = params.assertCurrent;
+  let sourceUnavailable = false;
   return {
     assertCurrent: () => assertRegistryCurrent(),
     async read(
@@ -52,7 +53,10 @@ export function prepareManagedImageRetentionRead(params: {
         assertCurrent: () => void,
       ) => Promise<Set<string> | null>,
     ): Promise<Set<string> | null> {
-      params.assertCurrent();
+      assertRegistryCurrent();
+      if (sourceUnavailable) {
+        return null;
+      }
       const registry = await (snapshot ??= prepareOpenClawAgentDatabaseRegistrySnapshotRead({
         env,
         includeIncompatibleSchemaVersions: true,
@@ -70,6 +74,7 @@ export function prepareManagedImageRetentionRead(params: {
       for (const database of registry.result.entries) {
         // Old or unverifiable sources cannot establish destructive absence.
         if (database.schemaVersion !== OPENCLAW_AGENT_SCHEMA_VERSION) {
+          sourceUnavailable = true;
           return null;
         }
         try {
@@ -93,7 +98,11 @@ export function prepareManagedImageRetentionRead(params: {
                 env,
               });
               // A missing physical database also returns no entries, without this proof.
-              if (!exact.sharing || exact.sharing.placeholders.length > 0) {
+              if (!exact.sharing) {
+                sourceUnavailable = true;
+                return null;
+              }
+              if (exact.sharing.placeholders.length > 0) {
                 return null;
               }
               const identity = exact.sharing.databaseIdentity;
