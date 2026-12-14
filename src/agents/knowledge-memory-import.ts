@@ -84,7 +84,7 @@ export async function readLanceDbImportPage(
                 pluginRoot: plugin.rootDir,
               })
             : { lanceDbStatus: "plugin-required" };
-        const surfaceLabel = "LanceDB memory import reader";
+        const surfaceLabel = "saved memory reader";
         if (location.active) {
           return read(
             loadValidatedPublicSurfaceModule({

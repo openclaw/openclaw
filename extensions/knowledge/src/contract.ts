@@ -389,7 +389,7 @@ export const contract = defineFeatureContract({
       output: MemoryImportProgressOutput,
       tool: {
         name: "knowledge_memory_import_progress",
-        label: "Save or check Memory import progress",
+        label: "Check or save memory import progress",
       },
     },
     scribe_checkpoint: {

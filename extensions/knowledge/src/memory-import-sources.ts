@@ -360,7 +360,7 @@ async function attachSavedMemory(
     original.receivedBytes !== bytes.length ||
     original.evidence?.sha256 !== source.sha256
   ) {
-    throw new Error("Knowledge has not retained the complete original memory.");
+    throw new Error("Knowledge couldn’t copy the entire memory. Try again.");
   }
   return original.evidence;
 }
@@ -402,7 +402,7 @@ async function publishPage(
       })),
     });
     if (receipts.length !== values.length || receipts.some((r) => r.state !== "published")) {
-      throw new Error("Knowledge could not finish saving the selected memories.");
+      throw new Error("Knowledge couldn’t finish copying the selected memories. Try again.");
     }
     for (const [row, last] of versions) {
       if (last === row.requestId) {

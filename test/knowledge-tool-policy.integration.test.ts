@@ -132,7 +132,7 @@ it("copies whole saved rows on the first import and leaves published rows alone 
   const copy = { operation: "import_lancedb" };
   const workspace = declaration();
   expect(Check(workspace.parameters, copy)).toBe(false);
-  await expect(run(copy)).rejects.toThrow(/not selected/);
+  await expect(run(copy)).rejects.toThrow(/Saved memories weren’t selected/);
   Object.assign(f.context.toolBindings, {
     knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb"] },
     knowledge_memory_import_progress: new MemoryScribeWork(["memory-md", "lancedb"]).observe,

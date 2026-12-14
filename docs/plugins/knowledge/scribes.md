@@ -102,8 +102,8 @@ checks.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
-  **MEMORY.md and saved memories** includes this agent’s eligible memories from
-  [Memory (LanceDB)](/plugins/memory-lancedb) when available. The import copies
+  **This agent’s saved memories and MEMORY.md** also works when the file is missing.
+  If prompted, install or update the [Memory LanceDB plugin](/plugins/memory-lancedb). The import copies
   the original text into private Knowledge without sending it to the Scribe.
   Long memories can span several cited passages or numbered original files.
   The saved time identifies the source. It does not date the event.
@@ -400,7 +400,7 @@ is verified, and a newly joined channel is read on the next run.
 
 ## Start a scribe
 
-Select **Set up…**, **Import…**, or **Turn on…**, choose options, and start.
+Select **Set up…**, **Copy memories…**, or **Turn on…**, choose options, and start.
 Running a scribe once needs a connection with write access (`operator.write`).
 An ongoing scribe is an automation, so starting or changing one needs a Gateway
 administrator (`operator.admin`). Without it, the dialog only offers **Once**,

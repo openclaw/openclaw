@@ -29,12 +29,12 @@ type Completion = { readReceipt?: string };
 type ReadPosition = NonNullable<SourceReadPage["next"]>;
 const savedMemoryRecovery = {
   unavailable:
-    "LanceDB memories were skipped. Import them in the owner’s private chat outside the sandbox.",
+    "To copy saved memories, use the owner’s private chat outside the sandbox.",
   "migration-required":
-    "These memories have no assigned agent. Run openclaw doctor --fix, then restart OpenClaw.",
-  "plugin-required": "Make sure the Memory (LanceDB) plugin is installed, up to date, and allowed.",
+    "These saved memories aren’t assigned to an agent. Run openclaw doctor --fix and restart OpenClaw.",
+  "plugin-required": "Install or update the Memory LanceDB plugin and allow it to run.",
   failed:
-    "Could not read saved memories. If a memory changed or was deleted during import, restore the original.",
+    "Couldn’t read the saved memories. If one changed or was deleted, restore the original.",
 };
 type ImportProgress = {
   expectsLanceDb?: boolean;
@@ -355,13 +355,18 @@ export class MemoryScribeWork {
     const skipped = states.filter(({ state }) => state === "skipped").length;
     const reviewed = states.filter(({ state }) => state === "reviewed").length;
     const unverified = states.length - processed - skipped - reviewed;
-    const noun = [...this.files.keys()].some((path) => path.startsWith("lancedb:"))
-      ? "source"
-      : "file";
-    const files = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+    const memories = [...this.files].filter(([path]) => path.startsWith("lancedb:"));
+    const copied = memories.filter(([, file]) => file.state === "processed").length;
+    const known = memories.length - copied;
+    const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
+    const saved = (count: number) => `${count} saved memor${count === 1 ? "y" : "ies"}`;
+    const already = [
+      known ? saved(known) : "",
+      skipped > known ? files(skipped - known) : "",
+    ].filter(Boolean).join(" and ");
     const savedIssue =
       this.savedMemories === "pending"
-        ? "This run did not import the selected LanceDB memories."
+        ? "Couldn’t finish copying this agent’s saved memories."
         : this.savedMemories && this.savedMemories !== "complete"
           ? savedMemoryRecovery[this.savedMemories]
           : undefined;
@@ -373,9 +378,9 @@ export class MemoryScribeWork {
         : undefined,
     ].filter(Boolean);
     const workspaceIssue = !this.workspaceChecked
-      ? "This run did not check the selected Memory files."
+      ? "Couldn’t check the selected files."
       : missing.length
-        ? `This run did not finish checking ${missing.join(", ")}.`
+        ? `Couldn’t finish checking ${missing.join(", ")}.`
         : "";
     const issues = [workspaceIssue, savedIssue].filter(Boolean).join(" ");
     let counts: string;
@@ -383,16 +388,17 @@ export class MemoryScribeWork {
       counts = issues
         ? ""
         : this.savedMemories
-          ? "No saved memories or files to import."
-          : "No Memory files to import.";
+          ? "No saved memories or files to copy."
+          : "No files to copy.";
     } else if (skipped === states.length) {
-      counts = `${issues ? "" : "Nothing new to import. "}Already imported: ${files(skipped)}.`;
+      counts = `${issues ? "" : "Nothing new to copy. "}Already imported: ${already}.`;
     } else {
       counts = [
-        processed ? `Processed ${files(processed)}.` : undefined,
-        reviewed ? `Reviewed ${files(reviewed)} with no durable facts reported.` : undefined,
-        skipped ? `Skipped ${files(skipped)} already imported.` : undefined,
-        unverified ? `Could not confirm the import for ${files(unverified)}.` : undefined,
+        copied ? `Copied ${saved(copied)}.` : undefined,
+        processed > copied ? `Processed ${files(processed - copied)}.` : undefined,
+        reviewed ? `Checked ${files(reviewed)} and found nothing to save.` : undefined,
+        skipped ? `Already imported: ${already}.` : undefined,
+        unverified ? `Couldn’t confirm whether ${files(unverified)} finished copying.` : undefined,
       ]
         .filter(Boolean)
         .join(" ");
@@ -404,7 +410,7 @@ export class MemoryScribeWork {
       missing.length > 0 ||
       states.some(({ state, sha256 }) => state === "unverified" && (this.sources || sha256));
     return needsRetry
-      ? `Scribe status: needs attention — ${summary} Start the import again.`
+      ? `Scribe status: needs attention — ${summary} Try again.`
       : `Scribe status: done — ${summary}`;
   }
 }
