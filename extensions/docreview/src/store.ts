@@ -176,6 +176,24 @@ export class DocReviewStore {
     return document;
   }
 
+  /**
+   * The lookup the idempotent ingest runs: documents are keyed by their source
+   * reference, so re-ingesting the same reference returns the existing document
+   * instead of creating a second one. The newest match wins when one reference was
+   * recorded on more than one document (older non-idempotent ingests).
+   */
+  async findDocumentByReference(reference: string): Promise<DocumentRecord | undefined> {
+    const wanted = reference.trim();
+    if (!wanted) {
+      return undefined;
+    }
+    const documents = await this.listDocuments();
+    return documents
+      .filter((document) => document.sources.some((source) => source.reference === wanted))
+      .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+      .at(0);
+  }
+
   private async saveDocument(document: DocumentRecord): Promise<void> {
     const documents = await this.listDocuments();
     const next = documents.filter((candidate) => candidate.id !== document.id);
@@ -470,5 +488,17 @@ export class DocReviewStore {
   async setCurrentRevision(documentId: string, revisionId: string): Promise<void> {
     const document = await this.getDocument(documentId);
     await this.saveDocument({ ...document, currentRevisionId: revisionId });
+  }
+
+  /**
+   * Records one more source on an existing document. A re-ingest of the same
+   * reference keeps the document identity, and the source list keeps the provenance
+   * of every content version that arrived under that reference.
+   */
+  async appendDocumentSource(documentId: string, source: DocumentSource): Promise<DocumentRecord> {
+    const document = await this.getDocument(documentId);
+    const next: DocumentRecord = { ...document, sources: [...document.sources, source] };
+    await this.saveDocument(next);
+    return next;
   }
 }

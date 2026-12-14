@@ -198,6 +198,15 @@ const proofSchema = sparseObject({
   url: optionalStringSchema,
   note: optionalStringSchema,
 });
+/** The named review-link state the OpenReview sync writes onto one card file. */
+const reviewLinkSchema = sparseObject({
+  state: z.enum(["ingested", "skipped", "error"]),
+  detail: optionalStringSchema,
+  documentId: optionalStringSchema,
+  link: optionalStringSchema,
+})
+  .optional()
+  .catch(undefined);
 const artifactSchema = sparseObject({
   id: z.string(),
   createdAt: z.number(),
@@ -205,6 +214,7 @@ const artifactSchema = sparseObject({
   url: optionalStringSchema,
   path: optionalStringSchema,
   mimeType: optionalStringSchema,
+  review: reviewLinkSchema,
 });
 const attachmentSchema = sparseObject({
   id: z.string(),
@@ -214,6 +224,7 @@ const attachmentSchema = sparseObject({
   createdAt: z.number(),
   mimeType: optionalStringSchema,
   note: optionalStringSchema,
+  review: reviewLinkSchema,
 });
 const workerLogSchema = sparseObject({
   id: z.string(),

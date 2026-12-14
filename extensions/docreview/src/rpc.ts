@@ -8,7 +8,7 @@ import {
   type SpeechSegment,
 } from "./domain/speech.js";
 import type { VerdictDecision } from "./domain/verdict.js";
-import { docReviewErrorMessage } from "./errors.js";
+import { DocReviewError, docReviewErrorMessage } from "./errors.js";
 import { asRecord } from "./json.js";
 import type { CreateAnnotationRequest, DocReviewService } from "./service.js";
 
@@ -22,6 +22,31 @@ function stringParam(params: Record<string, unknown>, field: string): string {
     throw new Error(`${field} is required`);
   }
   return value;
+}
+
+function optionalStringParam(params: Record<string, unknown>, field: string): string | undefined {
+  const value = params[field];
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+/**
+ * Canonical base64 in, bytes out. A value that does not decode back to the exact
+ * string it came from is refused by name, so a mangled upload cannot silently ingest
+ * different bytes than the caller sent.
+ */
+function bytesParam(params: Record<string, unknown>, field: string): Uint8Array {
+  const value = stringParam(params, field);
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(value) || value.length % 4 !== 0) {
+    throw new Error(`${field} must be canonical base64`);
+  }
+  const bytes = Buffer.from(value, "base64");
+  if (bytes.toString("base64") !== value) {
+    throw new Error(`${field} must be canonical base64`);
+  }
+  if (bytes.byteLength === 0) {
+    throw new Error(`${field} must carry bytes`);
+  }
+  return new Uint8Array(bytes);
 }
 
 /**
@@ -46,7 +71,13 @@ export function registerDocReviewMethods(
           respond(
             false,
             undefined,
-            errorShape(ErrorCodes.INVALID_REQUEST, docReviewErrorMessage(error)),
+            errorShape(ErrorCodes.INVALID_REQUEST, docReviewErrorMessage(error), {
+              // The review error code travels to trusted consumers (the Workboard
+              // attachment sync), which must tell "not reviewable" from "failed".
+              ...(error instanceof DocReviewError
+                ? { details: { docReviewCode: error.code } }
+                : {}),
+            }),
           );
         }
       },
@@ -78,10 +109,35 @@ export function registerDocReviewMethods(
 
   write("docreview.document.ingest", async (params) => {
     const path = stringParam(params, "path");
+    const reference = optionalStringParam(params, "reference");
+    const idempotencyKey = optionalStringParam(params, "idempotencyKey");
+    if (idempotencyKey) {
+      // An explicit key opts the caller into the content-addressed ingest: the same key
+      // re-enters the same document instead of creating a second one.
+      return service().ingestFromPathIdempotent({
+        path,
+        ...(reference ? { reference } : {}),
+        idempotencyKey,
+      });
+    }
     return service().ingestFromPath({
       path,
       ...(typeof params.kind === "string" ? { kind: params.kind as "path" } : {}),
-      ...(typeof params.reference === "string" ? { reference: params.reference } : {}),
+      ...(reference ? { reference } : {}),
+    });
+  });
+  write("docreview.document.ingestBytes", async (params) => {
+    const name = stringParam(params, "name");
+    const bytes = bytesParam(params, "contentBase64");
+    const declaredMime = optionalStringParam(params, "declaredMime");
+    const reference = optionalStringParam(params, "reference");
+    const idempotencyKey = optionalStringParam(params, "idempotencyKey");
+    return service().ingestBytesIdempotent({
+      name,
+      bytes,
+      ...(declaredMime ? { declaredMime } : {}),
+      ...(reference ? { reference } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
     });
   });
   write("docreview.annotations.create", async (params) =>

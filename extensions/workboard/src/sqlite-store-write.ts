@@ -228,6 +228,7 @@ export function insertCard(
     path: (entry) => bindNull(entry.path),
     mime_type: (entry) => bindNull(entry.mimeType),
     created_at: (entry) => entry.createdAt,
+    review_json: (entry) => bindNull(entry.review ? JSON.stringify(entry.review) : undefined),
   });
   insertChildren(db, "workboard_card_attachments", card.id, metadata?.attachments, {
     id: (entry) => entry.id,
@@ -237,6 +238,7 @@ export function insertCard(
     mime_type: (entry) => bindNull(entry.mimeType),
     note: (entry) => bindNull(entry.note),
     created_at: (entry) => entry.createdAt,
+    review_json: (entry) => bindNull(entry.review ? JSON.stringify(entry.review) : undefined),
   });
   insertChildren(db, "workboard_card_diagnostics", card.id, metadata?.diagnostics, {
     card_id: () => card.id,

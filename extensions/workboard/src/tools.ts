@@ -12,6 +12,7 @@ import { buildWorkboardParallelismPatch } from "./card-parallelism.js";
 import { redactClaimToken } from "./card-redaction.js";
 import { buildWorkboardCardUpdatePatch } from "./card-update.js";
 import type { WorkboardClassificationChange } from "./classification-palette.js";
+import { linkAddedAttachmentToOpenReview, type OpenReviewGateway } from "./openreview-sync.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import type { WorkboardInteractionStamp } from "./store-inputs.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
@@ -346,6 +347,10 @@ export function createWorkboardTools(params: {
   context?: OpenClawPluginToolContext;
   store: WorkboardStore;
   gateway?: Parameters<typeof createWorkboardOrchestrationTools>[0]["gateway"];
+  /** Operator switch for the automatic OpenReview linking; default on (see openreview-sync). */
+  openReviewEnabled?: () => boolean;
+  /** Trusted in-process gateway the linking dispatches its ingest through; absent = no linking. */
+  openReviewGateway?: OpenReviewGateway;
 }): AnyAgentTool[] {
   const { store } = params;
   const ownerId = contextOwner(params.context);
@@ -547,11 +552,31 @@ export function createWorkboardTools(params: {
       name: "workboard_attachment_add",
       label: "Workboard Attachment Add",
       description:
-        "Store a small Workboard attachment in plugin SQLite KV and link it to the card.",
+        "Store a small Workboard attachment in plugin SQLite KV, link it to the card, and hand reviewable formats to OpenReview: the attachment records a named review state (ingested with its OpenReview deep link, skipped, or error) on the card.",
       parameters: toolSchemas.attachment_add,
-      execute: scopedCardMutation((id, record, scope) =>
-        store.addAttachment(id, record, scope, params.context?.assertInputCommitAllowed),
-      ),
+      execute: async (_toolCallId, rawParams) => {
+        const { record, id, scope } = await readScopedCardToolParams(rawParams);
+        const card = await store.addAttachment(
+          id,
+          record,
+          scope,
+          params.context?.assertInputCommitAllowed,
+        );
+        // One review attempt per stored attachment; a review problem is recorded on the
+        // attachment as a named state and never fails the add (see openreview-sync.ts).
+        if (params.openReviewEnabled?.() ?? true) {
+          const config = params.context?.runtimeConfig ?? params.context?.config;
+          await linkAddedAttachmentToOpenReview({
+            store,
+            gateway: params.openReviewGateway,
+            card,
+            cardId: id,
+            scope,
+            controlUiBasePath: config?.gateway?.controlUi?.basePath,
+          });
+        }
+        return jsonResult({ card: redactClaimToken(card) });
+      },
     },
     {
       name: "workboard_attachment_read",

@@ -35,6 +35,7 @@ CREATE TABLE "workboard_card_artifacts" (
   "path" text COLLATE "C",
   "mime_type" text COLLATE "C",
   "created_at" bigint NOT NULL,
+  "review_json" text COLLATE "C",
   PRIMARY KEY ("id")
 );
 
@@ -47,6 +48,7 @@ CREATE TABLE "workboard_card_attachments" (
   "mime_type" text COLLATE "C",
   "note" text COLLATE "C",
   "created_at" bigint NOT NULL,
+  "review_json" text COLLATE "C",
   PRIMARY KEY ("id")
 );
 

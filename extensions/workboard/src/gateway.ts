@@ -32,6 +32,11 @@ import {
   type WorkboardFileRoot,
 } from "./file-access.js";
 import {
+  backfillWorkboardReviewLinks,
+  linkAddedAttachmentToOpenReview,
+  type OpenReviewGateway,
+} from "./openreview-sync.js";
+import {
   presentWorkboardBoard,
   presentWorkboardBoards,
   requireReadableSessionReferences,
@@ -304,8 +309,14 @@ export function registerWorkboardGatewayMethods(params: {
     store: WorkboardFileAccessStore;
     roots: () => readonly WorkboardFileRoot[];
   };
+  /**
+   * Whether the automatic OpenReview linking runs. Operator configuration read live, so
+   * a config reload applies to the next add without a plugin restart. Default on.
+   */
+  openReview?: { enabled: () => boolean };
 }) {
   const { api } = params;
+  const openReview = params.openReview;
   const assertUploadsAllowed = (client: GatewayMethodContext["client"]) => {
     if (
       !client?.internal?.syntheticClient &&
@@ -736,11 +747,28 @@ export function registerWorkboardGatewayMethods(params: {
     }
     return attachment;
   });
-  register("workboard.cards.attachments.add", WRITE_SCOPE, ({ params: input, client }) =>
-    redactCardResult(
-      store.addAttachment(readId(input), input, undefined, () => assertUploadsAllowed(client)),
-    ),
-  );
+  register("workboard.cards.attachments.add", WRITE_SCOPE, async ({ params: input, client }) => {
+    const cardId = readId(input);
+    const card = await store.addAttachment(cardId, input, undefined, () =>
+      assertUploadsAllowed(client),
+    );
+    // One review attempt per stored attachment: the invisible part (which formats the
+    // reviewer can open) is decided by OpenReview's own sniffer, and whatever it
+    // decides is recorded on the attachment as a named state. The add call itself
+    // never fails for a review problem — the file is already stored. The operator can
+    // switch the whole linking off (default on); then the attachment simply keeps no
+    // review state and the add behaves as before.
+    if (openReview?.enabled() ?? true) {
+      await linkAddedAttachmentToOpenReview({
+        store,
+        gateway: api.runtime.gateway,
+        card,
+        cardId,
+        controlUiBasePath: api.config.gateway?.controlUi?.basePath,
+      });
+    }
+    return { card: redactClaimToken(card) };
+  });
   const fileAccess = params.fileAccess;
   register("workboard.artifacts.fileAccess", READ_SCOPE, async ({ params: input, client }) => {
     if (!fileAccess) {
@@ -794,6 +822,23 @@ export function registerWorkboardGatewayMethods(params: {
     store.upsertReviewRequest(id, input, undefined, api.config.gateway?.controlUi?.basePath),
   );
   reviewRequestMutation("resolve", (id, input) => store.resolveReviewRequest(id, input));
+  // Operator-invoked backfill over every card's attachments and path artifacts. The
+  // run is idempotent and reports created/skipped/error per file; it never changes a
+  // card's own status (see openreview-sync.ts).
+  register("workboard.reviewRequests.backfill", WRITE_SCOPE, async () => {
+    const gateway: OpenReviewGateway | undefined = api.runtime.gateway;
+    if (!gateway) {
+      throw new Error(
+        "The OpenReview backfill needs the Gateway plugin runtime; retry from a running Gateway.",
+      );
+    }
+    const basePath = api.config.gateway?.controlUi?.basePath;
+    return await backfillWorkboardReviewLinks({
+      store,
+      gateway,
+      ...(basePath === undefined ? {} : { controlUiBasePath: basePath }),
+    });
+  });
   register("workboard.cards.archive", WRITE_SCOPE, ({ params: input }) =>
     redactCardResult(
       store.archive(readId(input), input.archived, {

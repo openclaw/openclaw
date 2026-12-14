@@ -327,6 +327,25 @@ export type WorkboardVerification = {
   url?: string;
 };
 
+/**
+ * The named outcome of linking one card file (attachment or path artifact) to
+ * OpenReview. `ingested` carries the document id and deep link; `skipped` means the
+ * format or path cannot be reviewed and `detail` says why; `error` means the link
+ * attempt failed and `detail` records the failure. The state is written by the
+ * attachment/artifact sync, never accepted from card patches.
+ */
+export const WORKBOARD_REVIEW_LINK_STATES = ["ingested", "skipped", "error"] as const;
+export type WorkboardReviewLinkState = (typeof WORKBOARD_REVIEW_LINK_STATES)[number];
+
+export type WorkboardReviewLink = {
+  state: WorkboardReviewLinkState;
+  detail?: string;
+  /** OpenReview document id the file was ingested as. */
+  documentId?: string;
+  /** Deep link into the OpenReview editor; site-relative path or http(s) URL. */
+  link?: string;
+};
+
 export type WorkboardArtifact = {
   id: string;
   createdAt: number;
@@ -334,6 +353,8 @@ export type WorkboardArtifact = {
   url?: string;
   path?: string;
   mimeType?: string;
+  /** Set on path artifacts the sync has run for; see `WorkboardReviewLink`. */
+  review?: WorkboardReviewLink;
 };
 
 export type WorkboardAttachment = {
@@ -344,6 +365,8 @@ export type WorkboardAttachment = {
   byteSize: number;
   mimeType?: string;
   note?: string;
+  /** Set on attachments the sync has run for; see `WorkboardReviewLink`. */
+  review?: WorkboardReviewLink;
 };
 
 export type WorkboardWorkerLog = {

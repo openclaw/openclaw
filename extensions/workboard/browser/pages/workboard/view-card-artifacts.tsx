@@ -1,6 +1,11 @@
 /** @jsxImportSource @solidjs/web */
-import type { WorkboardArtifact, WorkboardAttachment } from "@openclaw/workboard-contract";
+import type {
+  WorkboardArtifact,
+  WorkboardAttachment,
+  WorkboardReviewLink,
+} from "@openclaw/workboard-contract";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { isSafeWorkboardReviewRequestLink } from "../../../src/review-request-link.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { workboardCardSessionKey } from "../../lib/workboard/card-state.ts";
@@ -40,6 +45,8 @@ type ArtifactRow = {
   note?: string;
   /** Set only on attachment rows: the record the download and the in-app viewer act on. */
   attachment?: WorkboardAttachment;
+  /** The named OpenReview link state the sync recorded for this row, when it ran. */
+  review?: WorkboardReviewLink;
 };
 
 function lastSegment(value: string): string {
@@ -49,6 +56,19 @@ function lastSegment(value: string): string {
       .split(/[\\/]/)
       .pop() || value
   );
+}
+
+/**
+ * The deep link a row's review state carries, when it is an ingested and safe link. A
+ * skipped or failed state has no link; an unsafe stored value is shown as state only,
+ * never turned into a navigation.
+ */
+function reviewLinkHref(review: WorkboardReviewLink | undefined): string | undefined {
+  return review?.state === "ingested" &&
+    review.link &&
+    isSafeWorkboardReviewRequestLink(review.link)
+    ? review.link
+    : undefined;
 }
 
 function webUrl(value: string | undefined): string | undefined {
@@ -80,6 +100,7 @@ function artifactRow(artifact: WorkboardArtifact): ArtifactRow {
     ...(path && isMarkdownArtifact(path, artifact.mimeType) ? { previewPath: path } : {}),
     ...(path ? { path } : {}),
     ...(path ? { reference: path } : url && !href ? { reference: url } : {}),
+    ...(artifact.review ? { review: artifact.review } : {}),
   };
 }
 
@@ -92,6 +113,7 @@ function attachmentRow(attachment: WorkboardAttachment): ArtifactRow {
     label: attachment.fileName,
     type: [attachment.mimeType || t("workboard.artifactAttachment"), size].join(" · "),
     ...(attachment.note?.trim() ? { note: attachment.note.trim() } : {}),
+    ...(attachment.review ? { review: attachment.review } : {}),
     attachment,
   };
 }
@@ -430,7 +452,35 @@ export function CardArtifacts(props: {
                   {(reference) => <code class="workboard-artifacts__reference">{reference()}</code>}
                 </Show>
                 <Show when={row().note}>{(note) => <p>{note()}</p>}</Show>
+                <Show
+                  when={
+                    row().review && row().review?.state !== "ingested" ? row().review : undefined
+                  }
+                >
+                  {(review) => (
+                    <p class="workboard-artifacts__review-state">
+                      <span class="workboard-artifacts__review-state-label">
+                        {review().state === "skipped"
+                          ? t("workboard.artifactReviewSkipped")
+                          : t("workboard.artifactReviewError")}
+                      </span>
+                      <Show when={review().detail}>{(detail) => <> {detail()}</>}</Show>
+                    </p>
+                  )}
+                </Show>
                 <div class="workboard-artifacts__actions">
+                  <Show when={reviewLinkHref(row().review)}>
+                    {(href) => (
+                      <a
+                        class="btn workboard-artifacts__action"
+                        href={href()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t("workboard.artifactOpenInReview")}
+                      </a>
+                    )}
+                  </Show>
                   <Show when={row().href}>
                     {(href) => (
                       <a
