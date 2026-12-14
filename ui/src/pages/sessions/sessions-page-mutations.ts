@@ -308,7 +308,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         ...filters
       } = sessionListOptions(scope.context);
       const agentId = scope.context.agentSelection.state.scopeId?.trim();
-      const listOptions = { ...filters, ...(agentId ? { agentId } : {}) };
+      const listOptions = { ...filters, ...(agentId ? { agentId } : {}), excludeSubagents: true };
       const listed = await fetchPagedSessionRows({
         list: (offset) => scope.sessions.list({ ...listOptions, limit: 1000, offset }),
         isCurrent: () => isRequestScopeCurrent(scope),

@@ -1,4 +1,3 @@
-// Exercises packaged launcher version provenance without loading the runtime.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
