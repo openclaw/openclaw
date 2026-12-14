@@ -1,10 +1,35 @@
 import Foundation
+import GRDB
 import XCTest
 @testable import OpenClawChatUI
 
 @MainActor
 final class ChatRewindRefreshTests: XCTestCase {
     private let target = OpenClawChatMessage(role: "user", content: [], timestamp: nil, transcriptMessageID: "target")
+
+    func testRewindRevisionStaysOutOfOfflineSessionRows() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let baseline = #"{"key":"agent:main:thread","agentId":"main","sessionId":"id","label":"Thread"}"#
+        let original = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(baseline.utf8))
+        var live = original
+        live.lifecycleRevision = "cut"
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        await databases.store(gatewayID: "gateway").storeSessions([live], agentID: "main")
+        let stored = try await databases.cacheQueue.read { db in
+            try String.fetchOne(db, sql: "SELECT payload_json FROM cached_agent_sessions")
+        }
+        let payload = try XCTUnwrap(stored)
+        XCTAssertEqual(
+            try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? NSDictionary,
+            try JSONSerialization.jsonObject(with: Data(baseline.utf8)) as? NSDictionary)
+        try databases.close()
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let rows = await reopened.store(gatewayID: "gateway").loadSessions(agentID: "main")
+        XCTAssertEqual(rows, [original])
+        XCTAssertEqual(live.lifecycleRevision, "cut")
+    }
 
     func testRewindRefreshesOnceRegardlessOfEventOrder() async throws {
         for phase in [Phase.rewind, .history, .branches, .finished, nil] {
