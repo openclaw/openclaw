@@ -38,7 +38,7 @@ async function capturePath(target: string) {
     }
     throw error;
   });
-  return { requested, parent, entry, stat, target: await resolvePath(requested) };
+  return { requested, parent, entry, stat };
 }
 
 type WorkspacePath = Awaited<ReturnType<typeof capturePath>>;
@@ -145,7 +145,17 @@ export async function prepareWorkspaceRemoval(
       }
     }
   }
-  const workspaces = await Promise.all(workspaceDirs.map(capturePath));
+  const workspaces = await Promise.all(
+    workspaceDirs.map(async (dir) => {
+      const workspace = await capturePath(dir);
+      // Final links can be unlinked even when their target loops or is unreadable.
+      // Only a resolved target can authorize metadata cleanup elsewhere.
+      const target = workspace.stat?.isSymbolicLink()
+        ? await realpathViaExistingPrefix(workspace.entry)
+        : workspace.entry;
+      return { ...workspace, target };
+    }),
+  );
   for (const workspace of workspaces) {
     const containsRetained = [...protectedEntries].some((target) =>
       isPathInside(workspace.entry, target),
@@ -178,13 +188,17 @@ export async function prepareWorkspaceRemoval(
   // A selected link keeps target metadata only when the complete batch keeps
   // that target. Preserve every configured spelling for legacy marker hashes.
   const metadata = selected.flatMap((workspace) => {
+    const target = workspace.target;
+    if (!target) {
+      return [];
+    }
     const removal = removals.find(
       (candidate) =>
         !candidate.stat?.isSymbolicLink() &&
-        (candidate.entry === workspace.target ||
-          (candidate.stat?.isDirectory() && isPathInside(candidate.entry, workspace.target))),
+        (candidate.entry === target ||
+          (candidate.stat?.isDirectory() && isPathInside(candidate.entry, target))),
     );
-    return removal ? [{ ...workspace, removalEntry: removal.entry }] : [];
+    return removal ? [{ ...workspace, target, removalEntry: removal.entry }] : [];
   });
   return {
     workspaces: removals,

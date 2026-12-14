@@ -550,6 +550,35 @@ it.runIf(process.platform !== "win32").each([false, true])(
   },
 );
 
+it.runIf(process.platform !== "win32")(
+  "workspace-only uninstall removes a looping link and preserves real session data",
+  async () => {
+    const state = await makeState();
+    const loop = state.path("looping-workspace");
+    const healthy = state.path("healthy-workspace");
+    await fs.symlink(loop, loop, "dir");
+    await fs.mkdir(healthy);
+    const session = {
+      agentId: "main",
+      sessionKey: "agent:main:retained",
+      storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+    };
+    const entry = { sessionId: "retained-session", updatedAt: Date.now() };
+    await replaceSessionEntry(session, entry);
+    await closeOpenClawAgentDatabaseByPathAsync(session.storePath, session.agentId);
+    await state.writeConfig({
+      agents: { entries: { main: { workspace: loop }, other: { workspace: healthy } } },
+    });
+    const configBefore = await fs.readFile(state.configPath);
+    await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+    for (const removed of [loop, healthy]) {
+      await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await fs.readFile(state.configPath)).toEqual(configBefore);
+    expect(loadSessionEntry(session)).toMatchObject(entry);
+  },
+);
+
 it("preserves a live unmanaged Gateway workspace when uninstall selects service and workspace only", async () => {
   const state = await makeState();
   await state.writeConfig({ agents: { defaults: { workspace: state.workspaceDir } } });

@@ -700,6 +700,28 @@ describe("cleanup path removals", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "unlinks a looping final link without blocking a healthy workspace (link first: %s)",
+    async (linkFirst) => {
+      const fixture = await cleanupFixture();
+      const loop = path.join(fixture.tmpRoot, "loop");
+      const healthy = path.join(fixture.tmpRoot, "healthy");
+      await fs.symlink(loop, loop, "dir");
+      await fs.mkdir(healthy);
+      await expect(
+        removeWorkspaceDirs(linkFirst ? [loop, healthy] : [healthy, loop], fixture.runtime, {
+          retainedState: fixture,
+          removeStateRows: true,
+        }),
+      ).resolves.toEqual([]);
+      for (const removed of [loop, healthy]) {
+        await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      expect(await fs.readFile(fixture.configPath, "utf8")).toBe("{}");
+      expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([false, true])(
     "removes overlapping workspaces once and settles every selected identity (child first: %s)",
     async (childFirst) => {
