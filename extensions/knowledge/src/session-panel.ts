@@ -439,11 +439,12 @@ export function registerSessionPanel(host: ControlUiHost) {
           lookup &&
           event &&
           typeof event === "object" &&
-          "key" in event &&
-          typeof event.key === "string" &&
-          host.sessions.normalizeKey(event.key) === sessionKey &&
-          "sessionId" in event &&
-          event.sessionId !== sessionId
+          "sessionKey" in event &&
+          typeof event.sessionKey === "string" &&
+          host.sessions.normalizeKey(event.sessionKey) === sessionKey &&
+          (("sessionId" in event && event.sessionId !== sessionId) ||
+            ("reason" in event &&
+              (event.reason === "delete" || event.reason === "reset" || event.reason === "new")))
         ) {
           releaseLookup();
           if (sync()) {

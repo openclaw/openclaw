@@ -18,7 +18,7 @@ function mountPanel(cold = false, pending?: Promise<void>) {
   const request = vi.fn(async (method: string, params: { payload: { operation: string } }) => {
     if (method === "sessions.describe") {
       await pending;
-      return { session: row };
+      return { session: row.sessionId ? row : null };
     }
     switch (params.payload.operation) {
       case "status":
@@ -113,6 +113,37 @@ it("loads the exact chat even when newer substring matches fill the search windo
       }),
     }),
   );
+});
+
+it("follows same-key resets and deletion without a navigation roster", async () => {
+  const { onEvent, request, row } = mountPanel(true);
+  await vi.waitFor(() => expect(cards()).toHaveLength(3));
+  const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
+  request.mockClear();
+  changed({ sessionKey: "agent:main:other", reason: "reset", sessionId: "other" });
+  changed({ sessionKey: row.key, reason: "patch", sessionId: row.sessionId });
+  expect(request).not.toHaveBeenCalled();
+
+  row.sessionId = "replacement";
+  changed({ sessionKey: row.key, reason: "reset", sessionId: row.sessionId });
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith(
+      "plugins.sessionAction",
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          operation: "session_activity",
+          input: expect.objectContaining({ sessionId: "replacement" }),
+        }),
+      }),
+    ),
+  );
+  expect(cards()).toHaveLength(3);
+  request.mockClear();
+  const deletedId = row.sessionId;
+  row.sessionId = "";
+  changed({ sessionKey: row.key, reason: "delete", sessionId: deletedId });
+  await vi.waitFor(() => expect(cards()).toHaveLength(0));
+  expect(request).toHaveBeenCalledOnce();
 });
 
 it("ignores an exact lookup that finishes while the panel is hidden", async () => {
