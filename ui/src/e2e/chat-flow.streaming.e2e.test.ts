@@ -15,6 +15,7 @@ import {
   transcript as chatTranscript,
 } from "./chat-flow-fixtures.test-support.ts";
 import {
+  captureUiProof,
   createChatFlowE2eSuite,
   expectRequestCountStable,
   requireRecord,
@@ -205,15 +206,24 @@ suite.define(() => {
       );
       const gatewayErrorText =
         "Agent failed before reply: Session became active in another runner; wait for it to finish before continuing.\nTo view logs, run `openclaw logs --follow` in a terminal.";
+      const historyReads = (await gateway.getRequests("chat.history")).length;
+      await captureUiProof(suite, page, `chat-early-error-${label}`, "before-feedback.png");
       await gateway.emitGatewayEvent(
-        "chat",
-        chatEvent(runId, "main", "error", {
-          errorMessage: gatewayErrorText,
-          message: timedText("assistant", gatewayErrorText),
-        }),
+        "agent",
+        agentEvent(
+          runId,
+          "main",
+          "notice",
+          { phase: "chat_error", message: gatewayErrorText },
+          2,
+          Date.now(),
+        ),
       );
       const alert = page.locator(".chat-error");
       await alert.waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+      await expectRequestCountStable(gateway, "chat.history", historyReads);
+      await captureUiProof(suite, page, `chat-early-error-${label}`, "feedback-before-history.png");
       expect(await alert.locator(".app-toast__message").textContent()).toBe(gatewayErrorText);
       expect(
         await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
@@ -235,6 +245,15 @@ suite.define(() => {
       expect(await chatTranscript(page).getByText(`Error: ${gatewayErrorText}`).count()).toBe(0);
       expect(await alert.getByRole("button", { name: "Dismiss error" }).count()).toBe(1);
       expect(await alert.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
+      await gateway.emitGatewayEvent(
+        "chat",
+        chatEvent(runId, "main", "error", {
+          errorMessage: gatewayErrorText,
+          message: timedText("assistant", gatewayErrorText),
+        }),
+      );
+      await gateway.waitForRequest("chat.history", { after: historyReads });
+      expect(await alert.count()).toBe(1);
       await expectRequestCountStable(gateway, "chat.send", 1);
       await sendMessage(page, "retry after error");
       await waitForRequests(gateway, "chat.send", 2);

@@ -1529,6 +1529,13 @@ describe("agent event handler", () => {
         await waitForFast(() => expect(h.clearAgentRunContext).toHaveBeenCalled());
         expect(h.chat()).toEqual([]);
         expect(h.targetedChat()).toEqual([]);
+        expect(h.targetedAgent()).toHaveLength(owned ? 0 : 1);
+        if (!owned) {
+          expect(h.targetedAgent()[0]?.[1]).toMatchObject({
+            stream: "notice",
+            data: { phase: "chat_error", message: "Synthetic settled failure" },
+          });
+        }
         publication.resolve(true);
         await h.handler.dispose();
         await waitForFast(() => expect(h.chat()).toHaveLength(1));

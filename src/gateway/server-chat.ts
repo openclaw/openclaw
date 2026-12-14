@@ -549,10 +549,21 @@ export function createAgentEventHandler({
             };
             const failureNotice = opts.failureNotice;
             if (!failureNotice) {
-              sendLivePayload("chat", terminalSessionKey, payload, {
-                ...terminalDelivery,
-                ...(targetConnIds ? { targetConnIds } : {}),
-              });
+              if (targetConnIds) {
+                sendLivePayload(
+                  "agent",
+                  terminalSessionKey,
+                  {
+                    ...terminalPayload,
+                    ts: timestamp,
+                    stream: "notice",
+                    data: { phase: "chat_error", message: payload.errorMessage },
+                  },
+                  { ...terminalDelivery, targetConnIds },
+                );
+                return;
+              }
+              sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
               return;
             }
             void failureNotice.then((notice) => {

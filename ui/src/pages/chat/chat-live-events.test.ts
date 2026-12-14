@@ -217,3 +217,39 @@ it("preserves live ordering across one shared import and retires superseded pane
     expect(pane.state.chatMessages).toEqual([]);
   }
 });
+
+it("shows settled failure feedback without reading history before its terminal", async () => {
+  pendingImport.release();
+  const pane = await harness();
+  const runId = "run-held-failure-history";
+  const message = "The selected model does not support Ultrafast.";
+  pane.chat(runId, "delta", "");
+  await vi.waitFor(() => expect(pane.state.chatRunId).toBe(runId));
+  const request = vi.spyOn(pane.state.client!, "request");
+  request.mockClear();
+  const historyReads = () => request.mock.calls.filter(([method]) => method === "chat.history");
+  pane.send("agent", {
+    sessionKey: pane.state.sessionKey,
+    runId,
+    seq: 2,
+    ts: 2,
+    stream: "notice",
+    data: { phase: "chat_error", message },
+  });
+  await vi.waitFor(() =>
+    expect(pane.state.chatRunError).toMatchObject({ runId, summary: message }),
+  );
+  expect(pane.state.chatRunId).toBeNull();
+  expect(pane.state.guardianNotices).toEqual([]);
+  expect(historyReads()).toHaveLength(0);
+  pane.send("chat", {
+    sessionKey: pane.state.sessionKey,
+    runId,
+    seq: 2,
+    state: "error",
+    errorMessage: message,
+  });
+  await vi.waitFor(() => expect(historyReads()).toHaveLength(1));
+  expect(pane.state.chatRunError).toMatchObject({ runId, summary: message });
+  expect(pane.state.chatRunId).toBeNull();
+});

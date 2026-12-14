@@ -492,17 +492,32 @@ describe("gateway server chat lifecycle", () => {
               }),
         );
         mockGetReplyFromConfigOnce((...args) => getReplyFromConfig(...args));
-        const shown = terminalEvent(ws, runId);
+        const shown = replayConflict
+          ? terminalEvent(ws, runId)
+          : onceMessage(
+              ws,
+              (frame) =>
+                frame.event === "agent" &&
+                frame.payload?.runId === runId &&
+                frame.payload.stream === "notice" &&
+                asOptionalRecord(frame.payload.data)?.phase === "chat_error",
+            );
+        void shown.catch(() => undefined);
         const observed = terminalEvent(reader, runId);
         try {
           await sendChatAndExpectStarted(runId, "Synthetic failing request");
           await writing.promise;
           expect(await readNotices()).toEqual([]);
-          expect((await shown).payload).toMatchObject({
-            state: "error",
-            ...(replayConflict ? { errorMessage: copy } : {}),
-          });
-          expect(terminals).toHaveLength(1);
+          const feedback = (await shown).payload;
+          expect(feedback).toMatchObject(
+            replayConflict
+              ? { state: "error", errorMessage: copy }
+              : {
+                  stream: "notice",
+                  data: { phase: "chat_error", message: expect.any(String) },
+                },
+          );
+          expect(terminals).toHaveLength(replayConflict ? 1 : 0);
           if (replayConflict) {
             await observed;
           } else {
@@ -513,7 +528,9 @@ describe("gateway server chat lifecycle", () => {
           release.resolve();
           expect((await observed).payload).toMatchObject({ state: "error" });
           if (historyReady) {
-            expect((await historyReady).payload).toEqual(terminals[0]);
+            expect((await historyReady).payload).toMatchObject({
+              errorMessage: asOptionalRecord(feedback?.data)?.message,
+            });
             expect(await readNotices(ws)).toHaveLength(1);
           }
           if (replayConflict) {
@@ -530,7 +547,7 @@ describe("gateway server chat lifecycle", () => {
             },
           ]);
           await settleGatewayFixture();
-          expect(terminals).toHaveLength(replayConflict ? 1 : 2);
+          expect(terminals).toHaveLength(1);
           expect(observedTerminals).toHaveLength(1);
         } finally {
           release.resolve();
