@@ -293,19 +293,29 @@ export async function resolveDeviceFolderWorkspaceAccess(
       ) {
         return false;
       }
+      if (devicePaths.isAbsolute(resolved)) {
+        return true;
+      }
       const prefix = resolved.slice(0, resolved.length - plain.length);
-      const atPath = `${prefix}@${resolved.slice(prefix.length)}`;
-      const found = (
-        await run("get", {
-          path: devicePaths.isAbsolute(atPath) ? atPath : `./${atPath}`,
-          files: [],
-        })
-      ).file;
-      return Boolean(found && !found.missing);
+      const directory = prefix.replace(/[\\/]+$/, "");
+      const entryName = comparable(`@${resolved.slice(prefix.length).split(/[\\/]/)[0]}`);
+      const listed = await run("list", {
+        ...(directory ? { path: `./${directory}` } : {}),
+        files: [],
+      });
+      const browser = "browser" in listed ? listed.browser : undefined;
+      if (!browser || browser.truncated) {
+        return true;
+      }
+      return browser.entries.some(
+        (browserEntry) =>
+          comparable(browserEntry.path.replace(/^\.\//, "").split("/").at(-1) ?? "") === entryName,
+      );
     };
     const reusableActivity = async (
       files: {
         path: string;
+        name?: string;
         workspacePath?: string;
         missing?: boolean;
         size?: number;
@@ -326,6 +336,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
         }
         file.workspacePath = resolved;
         file.path = resolved;
+        file.name = devicePaths.basename(resolved) || resolved;
       }
     };
     if (!literalPath) {

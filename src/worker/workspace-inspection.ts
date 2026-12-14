@@ -28,6 +28,8 @@ export async function inspectSessionWorkspace(
       result = await readSessionFileDownloadWindow({ ...workspace, ...request, assertCurrent });
       break;
     case "list": {
+      // Activity resolves against the device's current files like the read tool would now; the
+      // transcript keeps only the requested spelling, so a row names and opens its current match.
       const readPaths = new Map<string, string>();
       for (const file of request.files) {
         if (file.kind !== "read" || readPaths.has(file.path)) {
@@ -37,8 +39,16 @@ export async function inspectSessionWorkspace(
         if (!isPathInside(root, candidate)) {
           continue;
         }
-        const selected = await selectReadPath(candidate, (path) => access(path));
-        if (selected.kind === "exact" || selected.kind === "variant") {
+        const selected = await selectReadPath(candidate, (path) => access(path)).catch(
+          (error: unknown) => {
+            if (!(error instanceof Error && "code" in error)) {
+              throw error;
+            }
+            return undefined;
+          },
+        );
+        assertCurrent();
+        if (selected?.kind === "exact" || selected?.kind === "variant") {
           readPaths.set(file.path, selected.absolutePath);
         }
       }

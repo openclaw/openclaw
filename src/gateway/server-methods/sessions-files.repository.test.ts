@@ -959,22 +959,30 @@ it.each([
     using connection = createSessionFileDownloadClient();
     sessionKey = `agent:main:dashboard:device-folder-activity-${reader}-${variant === "plain only" ? "plain" : "both"}`;
     if (reader === "older") {
-      // An older device inspector resolves activity by stripping a leading @.
+      // An older device inspector strips a leading @ when resolving activity and exact reads.
       const currentReader = run.getMockImplementation()!;
       run.mockImplementation(async (command) => {
         const input = JSON.parse(command.input!);
         if (input.operation !== "list") {
-          return currentReader(command);
+          return typeof input.path === "string"
+            ? currentReader({
+                ...command,
+                input: JSON.stringify({
+                  ...input,
+                  path: input.path.replace(/^\.\//, "").replace(/^@/, ""),
+                }),
+              })
+            : currentReader(command);
         }
         const requested = new Map<string, string>();
-        const files = (input.files as { path: string; kind: string }[]).map((file) => {
+        const strippedFiles = (input.files as { path: string; kind: string }[]).map((file) => {
           const stripped = file.path.startsWith("@") ? file.path.slice(1) : file.path;
           requested.set(stripped, file.path);
-          return { ...file, path: stripped };
+          return { path: stripped, kind: file.kind };
         });
         const result = await currentReader({
           ...command,
-          input: JSON.stringify({ ...input, files }),
+          input: JSON.stringify({ ...input, files: strippedFiles }),
         });
         const output = JSON.parse(result.stdout);
         for (const file of output.files ?? []) {
@@ -1089,6 +1097,7 @@ it("resolves device Read activity through the read tool's unique filename match"
     expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
       "curly unique\n",
     );
+    expect(unique).toMatchObject({ name: "d\u2019accord.txt" });
     expect(listed.files).toContainEqual(
       expect.objectContaining({ path: "e\u2018clair.txt", missing: true }),
     );
@@ -1096,10 +1105,59 @@ it("resolves device Read activity through the read tool's unique filename match"
     expect(await files.error("get", "d'accord.txt")).toMatchObject({
       details: { type: "session_file_not_found" },
     });
+
+    // A sibling created after the read is a new current match: the row names the file it opens.
+    writeFile("d'accord.txt", "created later\n");
+    const relisted = await files.ok("list");
+    const current = relisted.files.find(
+      (file: { kind: string; path: string }) => file.kind === "read" && file.path.startsWith("d"),
+    ) as { path: string; name: string; missing?: boolean };
+    expect(current).toMatchObject({ path: "d'accord.txt", name: "d'accord.txt", missing: false });
+    expect((await files.ok("get", current.path)).file.content).toBe("created later\n");
+    expect((await files.ok("get", "d\u2019accord.txt")).file.content).toBe("curly unique\n");
+    for (const row of relisted.files as { path: string; name: string; missing?: boolean }[]) {
+      if (!row.missing) {
+        expect(row.name).toBe(path.basename(row.path));
+      }
+    }
   } finally {
     mocks.visibleMessages = [];
   }
 });
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "keeps device folder browsing when a read activity path is inaccessible",
+  async () => {
+    sessionKey = "agent:main:dashboard:device-folder-activity-inaccessible";
+    writeFile("README.md", "device readme\n");
+    fs.mkdirSync(path.join(workspace, "private"));
+    writeFile("private/report.txt", "secret\n");
+    fs.chmodSync(path.join(workspace, "private"), 0o000);
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      {
+        sessionId,
+        deviceFolder: { deviceId: "paired-device", path: workspace },
+        spawnedCwd: gatewayRoot,
+        lifecycleRevision,
+        updatedAt: Date.now(),
+      },
+    );
+    mocks.visibleMessages = [assistantToolCall("read", { path: "private/report.txt" })];
+    try {
+      const listed = await files.ok("list");
+      expect(listed.browser.entries.map((entry: { path: string }) => entry.path)).toContain(
+        "README.md",
+      );
+      expect(listed.files).toContainEqual(
+        expect.objectContaining({ path: "private/report.txt", missing: true }),
+      );
+    } finally {
+      fs.chmodSync(path.join(workspace, "private"), 0o755);
+      mocks.visibleMessages = [];
+    }
+  },
+);
 
 it("keeps the device folder page when expanded activity exceeds the inspection bound", async () => {
   sessionKey = "agent:main:dashboard:device-folder-activity-bound";
