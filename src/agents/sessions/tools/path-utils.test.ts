@@ -3,7 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { normalizeFileReferencePrefix } from "../../sandbox-paths.js";
-import { getReadPathVariants, resolveToCwd } from "./path-utils.js";
+import { resolveToCwd, selectReadPath } from "./path-utils.js";
 
 describe("resolveToCwd", () => {
   const cwd = path.resolve("workspace");
@@ -41,12 +41,20 @@ describe("resolveToCwd", () => {
   );
 });
 
-describe("getReadPathVariants", () => {
-  it("keeps the parent path unchanged for every filename fallback", () => {
+describe("selectReadPath", () => {
+  it("keeps the parent path unchanged for every filename fallback", async () => {
     const cwd = path.resolve("workspace");
     const parent = path.join(cwd, "cafe\u0301 d'accord 9.30 PM\u202Farchive");
     const filePath = path.join(parent, "re\u0301sume\u0301 9.30 PM d'accord.txt");
-    const variants = getReadPathVariants(filePath);
+    const variants: string[] = [];
+    const selected = await selectReadPath(filePath, async (candidate) => {
+      if (candidate !== filePath) {
+        variants.push(candidate);
+      }
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+
+    expect(selected.kind).toBe("missing");
 
     expect(variants.length).toBeGreaterThan(0);
     expect(new Set(variants.map((variant) => path.dirname(variant)))).toEqual(new Set([parent]));
