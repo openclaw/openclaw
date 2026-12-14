@@ -27,7 +27,7 @@ export { MISTRAL_MODEL_TRANSPORT_PATCH };
 type ThinkingLevelEfforts = Partial<Record<ModelThinkingLevel, string | null>>;
 
 function completeEffortMap(efforts: Record<string, string>) {
-  const thinkingLevelMap: ThinkingLevelEfforts = { off: efforts.off ?? null };
+  const thinkingLevelMap: ThinkingLevelEfforts = { off: null };
   for (const level of ENABLED_THINKING_LEVELS) {
     thinkingLevelMap[level] = efforts[level] ?? null;
   }
@@ -76,12 +76,18 @@ function sameValue(left: unknown, right: unknown): boolean {
 
 function resolveMistralModelPatch(model: MistralReasoningModel) {
   const { reasoningEffortMap, ...reasoning } = resolveMistralReasoningCompat(model);
-  const effortMap = reasoningEffortMap ? completeEffortMap(reasoningEffortMap) : undefined;
+  const accepted = asOptionalObjectRecord(model.compat)?.supportedReasoningEfforts;
+  const effortMap =
+    reasoningEffortMap && !Array.isArray(accepted)
+      ? completeEffortMap(reasoningEffortMap)
+      : undefined;
   return {
     compat: {
       ...MISTRAL_MODEL_TRANSPORT_PATCH,
       ...reasoning,
-      ...(effortMap ? { reasoningEffortMap: effortMap.completed } : {}),
+      ...(reasoningEffortMap
+        ? { reasoningEffortMap: effortMap?.completed ?? reasoningEffortMap }
+        : {}),
     },
     unlisted: effortMap?.unlisted ?? [],
   };

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { OpenAICompletionsOptions } from "../../packages/ai/src/provider-options.js";
 import { buildOpenAICompletionsParams } from "../../packages/ai/src/transports/openai-completions-params.js";
 import { makeCompletionsModel } from "../../packages/ai/src/transports/openai-completions.test-support.js";
 import {
@@ -18,7 +19,10 @@ const transportCompat = {
 
 const emptyContext = { systemPrompt: "system", messages: [], tools: [] };
 
-function mistralRequestParams(model: Record<string, unknown>, reasoningEffort: string) {
+function mistralRequestParams(
+  model: Record<string, unknown>,
+  reasoningEffort: OpenAICompletionsOptions["reasoningEffort"],
+) {
   return buildOpenAICompletionsParams(
     makeCompletionsModel({
       provider: "mistral",
@@ -26,7 +30,7 @@ function mistralRequestParams(model: Record<string, unknown>, reasoningEffort: s
       ...applyMistralModelCompat(model),
     }),
     emptyContext,
-    { reasoningEffort, reasoning: true } as never,
+    { reasoningEffort },
   );
 }
 
@@ -370,6 +374,34 @@ describe("mistral reasoning_effort request shape", () => {
     expect(params).toMatchObject({ reasoning_effort: "high" });
   });
 
+  it("keeps accepted efforts alongside an explicit off mapping", () => {
+    const compat = {
+      supportedReasoningEfforts: ["none", "low", "medium", "high"],
+      reasoningEffortMap: { off: "none" },
+    };
+    const model = { id: "custom", reasoning: true, compat };
+    expect(mistralRequestParams(model, "high")).toMatchObject({ reasoning_effort: "high" });
+    expect(mistralRequestParams(model, "off")).toMatchObject({ reasoning_effort: "none" });
+    expect(
+      resolveThinkingProfile({ provider: "mistral", modelId: model.id, compat })?.levels.map(
+        ({ id }) => id,
+      ),
+    ).toEqual(["off", "low", "medium", "high"]);
+  });
+
+  it("does not clamp an enabled request to off when max is available", () => {
+    const model = {
+      id: "custom",
+      reasoning: true,
+      compat: {
+        reasoningEffortMap: { off: "none", max: "max" },
+        thinkingLevels: ["off", "xhigh", "max"],
+      },
+    };
+    expect(mistralRequestParams(model, "xhigh")).toMatchObject({ reasoning_effort: "max" });
+    expect(mistralRequestParams(model, "off")).toMatchObject({ reasoning_effort: "none" });
+  });
+
   it("omits enabled levels for a map that lists only off", () => {
     const model = {
       id: "mistral-future-reasoner",
@@ -397,9 +429,9 @@ describe("mistral reasoning_effort request shape", () => {
   });
 
   it("omits the parameter for a model that does not reason", () => {
-    expect(mistralRequestParams({ id: "codestral-latest" }, "high")).not.toHaveProperty(
-      "reasoning_effort",
-    );
+    expect(
+      mistralRequestParams({ id: "codestral-latest", reasoning: false }, "high"),
+    ).not.toHaveProperty("reasoning_effort");
   });
 });
 
@@ -409,6 +441,13 @@ describe("Mistral thinking controls", () => {
   it("hides effort choices without a usable mapping on the direct route", () => {
     const off = { levels: [{ id: "off" }], defaultLevel: "off" };
     expect(resolveThinkingProfile(context)).toEqual(off);
+    expect(
+      resolveThinkingProfile({
+        ...context,
+        modelId: "mistral-large-latest",
+        compat: { supportedReasoningEfforts: [] },
+      }),
+    ).toEqual(off);
     expect(resolveThinkingProfile({ ...context, modelId: "deepseek-v4-1-flash-1017" })).toEqual(
       off,
     );
@@ -419,6 +458,16 @@ describe("Mistral thinking controls", () => {
         compat: { reasoningEffortMap: { off: "none" } },
       }),
     ).toEqual(off);
+  });
+
+  it("keeps Large 4 controls after a partial effort override", () => {
+    expect(
+      resolveThinkingProfile({
+        ...context,
+        modelId: "mistral-large-latest",
+        compat: { reasoningEffortMap: { low: "low" } },
+      }),
+    ).toEqual({ levels: [{ id: "low" }, { id: "medium" }, { id: "high" }], defaultLevel: "high" });
   });
 
   it("leaves explicit support and other runtimes in control", () => {

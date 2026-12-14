@@ -2,6 +2,7 @@ import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderThinkingProfile,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveEffortThinkingProfile } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
@@ -72,7 +73,11 @@ export function resolveMistralReasoningCompat(
   model: MistralReasoningModel,
 ): MistralReasoningCompat {
   const compat = asOptionalObjectRecord(model.compat);
-  if (compat?.supportsReasoningEffort === false) {
+  if (
+    compat?.supportsReasoningEffort === false ||
+    (Array.isArray(compat?.supportedReasoningEfforts) &&
+      compat.supportedReasoningEfforts.length === 0)
+  ) {
     return { supportsReasoningEffort: false };
   }
   const bundled = model.id === undefined ? undefined : BUNDLED_REASONING_EFFORT_MAPS.get(model.id);
@@ -105,11 +110,26 @@ export function resolveThinkingProfile(
     compat: context.compat,
     thinkingLevelMap: context.thinkingLevelMap,
   });
-  if (
-    supportsReasoningEffort &&
-    (!reasoningEffortMap || ENABLED_THINKING_LEVELS.some((level) => reasoningEffortMap[level]))
-  ) {
-    return undefined;
+  if (supportsReasoningEffort) {
+    const accepted = context.compat?.supportedReasoningEfforts;
+    if (accepted?.length) {
+      return resolveEffortThinkingProfile(accepted);
+    }
+    const bundled = manifest.modelCatalog.providers.mistral.models.find(
+      (row) => row.id === context.modelId,
+    )?.compat;
+    if (bundled?.thinkingLevels) {
+      const levels = ENABLED_THINKING_LEVELS.filter((level) =>
+        bundled.thinkingLevels.includes(level),
+      ).map((id) => ({ id }));
+      return {
+        levels,
+        defaultLevel: levels.find(({ id }) => id === bundled.defaultThinkingLevel)?.id,
+      };
+    }
+    if (!reasoningEffortMap || ENABLED_THINKING_LEVELS.some((level) => reasoningEffortMap[level])) {
+      return undefined;
+    }
   }
   return { levels: [{ id: "off" }], defaultLevel: "off" };
 }
