@@ -1,5 +1,6 @@
 import type { App } from "@slack/bolt";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildSlackMessageDispatchReplayKey } from "../message-dispatch-dedupe.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import { createInboundSlackTestContext } from "../message-handler/prepare.test-helpers.js";
 import { createSlackSystemEventRouteResolver } from "../system-event-session.js";
@@ -278,6 +279,34 @@ describe("registerSlackMessageEvents", () => {
       }),
     );
     expect(messageQueueMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the newest queued DM when Slack delivers an earlier edit last", async () => {
+    const { ctx, handler } = createHandlers("message");
+    const ts = "123.000001";
+    const key = buildSlackMessageDispatchReplayKey({
+      accountId: ctx.accountId,
+      channelId: "D1",
+      ts,
+    })!;
+    const pending = { user: "U1", text: "BLUE", editedAt: Number(ts) };
+    ctx.queuedMessages = new Map([[key, pending]]);
+    const change = {
+      type: "message",
+      subtype: "message_changed",
+      channel: "D1",
+      channel_type: "im",
+    };
+    const edit = (text: string, revision: string) =>
+      handler({
+        event: { ...change, message: { user: "U1", ts, text, edited: { ts: revision } } },
+        body: {},
+      });
+    await edit("GREEN", "123.000003");
+    await edit("GOLD", "123.000002");
+    expect(pending.text).toBe("GREEN");
+    await edit("", "123.000004");
+    expect(pending.text).toBe("");
   });
 
   it("rehydrates assistant DM message_changed events with a metadata user as inbound messages", async () => {

@@ -1,6 +1,7 @@
 import { findMarkdownLinkSourceSpans } from "../../packages/markdown-core/src/link-spans.js";
 import { decodeResponseBytes } from "../agents/tools/web-shared.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import { normalizeInboundTextNewlines } from "../auto-reply/reply/inbound-text.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { applyTemplate } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -55,7 +56,46 @@ async function fetchLinkContent(params: {
   }
 }
 
+function collectLinks(message: string, maxLinks: number, prepared?: ReadonlyMap<string, string>) {
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (const [start, end] of findMarkdownLinkSourceSpans(message)) {
+    chunks.push(message.slice(cursor, start), " ");
+    cursor = end;
+  }
+  chunks.push(message.slice(cursor));
+  const seen = new Set<string>();
+  const links: string[] = [];
+  for (const match of chunks.join("").matchAll(BARE_LINK_RE)) {
+    const raw = match[0]?.trim();
+    if (!raw || (prepared && !prepared.has(raw))) {
+      continue;
+    }
+    const parsed = URL.parse(raw);
+    if (
+      !parsed ||
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      isBlockedHostnameOrIp(parsed.hostname) ||
+      seen.has(raw)
+    ) {
+      continue;
+    }
+    seen.add(raw);
+    links.push(raw);
+    if (links.length >= maxLinks) {
+      break;
+    }
+  }
+  return links;
+}
+
+export type PreparedLinkOutputs = {
+  suffix: string;
+  render: (message: string) => string;
+};
+
 export async function applyLinkUnderstanding(params: {
+  onPrepared?: (links: PreparedLinkOutputs) => void;
   ctx: MsgContext;
   cfg: OpenClawConfig;
   signal?: AbortSignal;
@@ -81,35 +121,7 @@ export async function applyLinkUnderstanding(params: {
     typeof config.maxLinks === "number" && Number.isFinite(config.maxLinks) && config.maxLinks > 0
       ? Math.floor(config.maxLinks)
       : DEFAULT_MAX_LINKS;
-  const chunks: string[] = [];
-  let cursor = 0;
-  for (const [start, end] of findMarkdownLinkSourceSpans(message)) {
-    chunks.push(message.slice(cursor, start), " ");
-    cursor = end;
-  }
-  chunks.push(message.slice(cursor));
-  const seen = new Set<string>();
-  const links: string[] = [];
-  for (const match of chunks.join("").matchAll(BARE_LINK_RE)) {
-    const raw = match[0]?.trim();
-    if (!raw) {
-      continue;
-    }
-    const parsed = URL.parse(raw);
-    if (
-      !parsed ||
-      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
-      isBlockedHostnameOrIp(parsed.hostname) ||
-      seen.has(raw)
-    ) {
-      continue;
-    }
-    seen.add(raw);
-    links.push(raw);
-    if (links.length >= maxLinks) {
-      break;
-    }
-  }
+  const links = collectLinks(message, maxLinks);
   if (links.length === 0) {
     return;
   }
@@ -120,6 +132,7 @@ export async function applyLinkUnderstanding(params: {
   }
 
   const outputs: string[] = [];
+  const byUrl = params.onPrepared ? new Map<string, string>() : undefined;
   const timeoutMs =
     config.timeoutSeconds != null
       ? resolveTimeoutMs(config.timeoutSeconds, DEFAULT_LINK_TIMEOUT_SECONDS)
@@ -212,7 +225,10 @@ export async function applyLinkUnderstanding(params: {
     if (params.signal?.aborted) {
       break;
     }
-    outputs.push(output || fetched.content);
+    const raw = output || fetched.content;
+    const text = byUrl ? normalizeInboundTextNewlines(raw) : raw;
+    outputs.push(text);
+    byUrl?.set(url, text);
   }
 
   if (outputs.length === 0 || params.signal?.aborted) {
@@ -233,4 +249,13 @@ export async function applyLinkUnderstanding(params: {
     );
   }
   finalizeInboundContext(params.ctx, { forceBodyForCommands: true });
+  if (byUrl) {
+    params.onPrepared?.({
+      suffix: `\n\n${suffix}`,
+      render: (text) => {
+        const retained = collectLinks(text, byUrl.size, byUrl).map((url) => byUrl.get(url));
+        return retained.length ? `\n\n${retained.join("\n")}` : "";
+      },
+    });
+  }
 }

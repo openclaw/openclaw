@@ -53,6 +53,7 @@ export type { SlackActionClientOpts } from "./action-context.js";
 
 export type SlackMessageSummary = {
   ts?: string;
+  edited?: { ts?: string };
   text?: string;
   user?: string;
   user_profile?: SlackMessageUserProfile;

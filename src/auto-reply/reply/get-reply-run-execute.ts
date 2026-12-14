@@ -446,6 +446,10 @@ export async function executePreparedReplyRun(
         ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
         : undefined,
     prompt: queuedBody,
+    queuedLinks: params.queuedLinks,
+    ...(opts?.turnAdoptionLifecycle?.queuedMessage && ctx.MediaUnderstanding?.length
+      ? { queuedMessageMedia: ctx.MediaUnderstanding }
+      : {}),
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({
       sourceTurnId,

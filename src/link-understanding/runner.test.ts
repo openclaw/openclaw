@@ -3,7 +3,7 @@ import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { LinkModelConfig, LinkToolsConfig } from "../config/types.tools.js";
 import * as globals from "../globals.js";
-import { applyLinkUnderstanding } from "./apply.js";
+import { applyLinkUnderstanding, type PreparedLinkOutputs } from "./apply.js";
 
 const { fetchMock, commandMock } = vi.hoisted(() => ({
   fetchMock: vi.fn(),
@@ -190,6 +190,29 @@ it("keeps link enrichment in the video transcript without copying the model-only
   expect(ctx.agentText).toBe(`${modelText}\n\nPage summary`);
   expect(ctx.MediaUnderstandingTranscriptText).toBe(`${caption}\n\nPage summary`);
   expect(ctx.RawBody).toBe(caption);
+});
+
+it("keeps only the queued link outputs still requested after an edit", async () => {
+  const keep = "https://example.com/keep";
+  const body = [source, keep, "https://example.com/extra"].join(" ");
+  const ctx: MsgContext = { Body: body, MediaUnderstandingTranscriptText: body };
+  mockGuardedFetch("old\r\npage");
+  mockGuardedFetch("kept\rpage");
+  let links: PreparedLinkOutputs | undefined;
+  await applyLinkUnderstanding({
+    ctx,
+    cfg: cfg({ command: "curl", args: ["{{LinkUrl}}"] }, { maxLinks: 2 }),
+    onPrepared: (prepared) => {
+      links = prepared;
+    },
+  });
+  expect(links?.suffix).toBe("\n\nold\npage\nkept\npage");
+  expect(ctx.agentText?.slice(body.length)).toBe(links?.suffix);
+  expect(ctx.MediaUnderstandingTranscriptText).toBe(ctx.agentText);
+  expect(links?.render("replace https://example.com/page2 " + keep)).toBe("\n\nkept\npage");
+  expect(links?.render("https://new.test https://other.test " + keep)).toBe("\n\nkept\npage");
+  expect(links?.render("no links")).toBe("");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it("cancellation overrides successful exit without fallback or context changes", async () => {
