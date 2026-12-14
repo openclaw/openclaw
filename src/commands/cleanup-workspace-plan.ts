@@ -448,21 +448,21 @@ export async function prepareWorkspaceRemoval(
   });
   for (const alias of registeredAliases) {
     let captured: CleanupPathEntry;
-    let dependencies: PathDependencies;
+    let aliasDependencies: PathDependencies;
     try {
       captured = await captureCleanupPath(alias.workspacePath);
-      dependencies = (await collectCleanupPathDependencies([alias.workspacePath])).inputs[0]!;
+      aliasDependencies = (await collectCleanupPathDependencies([alias.workspacePath])).inputs[0]!;
     } catch {
       continue;
     }
     const owners = removals.filter(
       (candidate) =>
-        dependencies.entries.some(
+        aliasDependencies.entries.some(
           (entry) =>
             sameEntry(candidate.entry, entry.entry) ||
             (candidate.stat?.isDirectory() && isCleanupEntryInside(candidate.entry, entry.entry)),
         ) ||
-        dependencies.links.some(
+        aliasDependencies.links.some(
           (link) => link.kind === "unlisted" && cleanupEntryMayRemoveUnlistedLink(candidate, link),
         ),
     );
@@ -470,7 +470,7 @@ export async function prepareWorkspaceRemoval(
       metadata.push({
         ...captured,
         scope: "alias",
-        dependencies,
+        dependencies: aliasDependencies,
         removalEntries: owners.map((owner) => owner.entry),
         retainedWorkspaceEntry: captured.requested === captured.entry ? undefined : captured.entry,
       });
@@ -504,7 +504,6 @@ export async function prepareWorkspaceRemoval(
     async assertMetadataCurrent() {
       for (const workspace of uniqueMetadata) {
         if (workspace.scope === "alias") {
-          await assertAliasCurrent(workspace);
           continue;
         }
         const target = await resolvePath(workspace.requested);

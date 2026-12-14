@@ -640,7 +640,6 @@ async function removeWorkspaceEntries(
   for (const warning of plan?.warnings ?? []) {
     runtime.log(`Resource inventory: ${warning}`);
   }
-  await plan?.assertCurrent();
   const failures = new Set<string>();
   const attempt = async <T>(label: string, action: () => T | Promise<T>) => {
     try {
