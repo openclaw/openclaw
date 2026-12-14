@@ -3,9 +3,12 @@ import {
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { renewAgentDatabaseMaintenanceAuthorityIfPresent } from "../../state/openclaw-agent-db-lease.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { SessionColdRecord } from "./session-cold-storage-codec.js";
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
@@ -87,6 +90,40 @@ function createColdEventInserter(
   };
 }
 
+export function invalidateSessionColdCleanupMarkInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  session_id: string,
+): void {
+  const db = getNodeSqliteKysely<DB>(database.db);
+  if (
+    !isPostgresSqlConnection(database.db) &&
+    tableExists(database.db, SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE)
+  ) {
+    executeSqliteQuerySync(
+      database.db,
+      db
+        .insertInto("session_transcript_cold_cleanup_marks")
+        .columns(["session_id", "archive_sha256", "archived_at", "epoch"])
+        .expression(
+          db
+            .selectFrom("session_transcript_cold_archives")
+            .select((eb) => ["session_id", "archive_sha256", "archived_at", eb.val(1).as("epoch")])
+            .where("session_id", "=", session_id),
+        )
+        .onConflict((conflict) =>
+          conflict.column("session_id").doUpdateSet((eb) => ({
+            epoch: eb("session_transcript_cold_cleanup_marks.epoch", "+", 1),
+            verified_rule: null,
+            verified_at: null,
+            verified_max_seq: null,
+            archive_sha256: eb.ref("excluded.archive_sha256"),
+            archived_at: eb.ref("excluded.archived_at"),
+          })),
+        ),
+    );
+  }
+}
+
 export function writeSessionColdRecordsInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   session_id: string,
@@ -94,6 +131,7 @@ export function writeSessionColdRecordsInTransaction(
   mode: "restore" | "navigation",
 ): void {
   const db = getNodeSqliteKysely<DB>(database.db);
+  invalidateSessionColdCleanupMarkInTransaction(database, session_id);
   const insertEvents = createColdEventInserter(database, session_id, mode);
   const eventRows: Parameters<typeof insertEvents>[0][number][] = [];
   const identityRows: DB["transcript_event_identities"][] = [];

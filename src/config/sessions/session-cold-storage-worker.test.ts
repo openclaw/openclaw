@@ -16,15 +16,22 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.j
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { SessionColdCleanupCursor } from "./session-accessor.sqlite-archive-types.js";
+import { readTranscriptGenerationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import { rewriteTranscriptEventRowsExact } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { retainSessionColdNavigationInTransaction } from "./session-cold-storage-navigation.js";
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
-import { selectSessionColdBatch } from "./session-cold-storage-selection.js";
+import { writeSessionColdRecordsInTransaction } from "./session-cold-storage-records.js";
+import {
+  SESSION_COLD_CLEANUP_RULE_VERSION,
+  selectSessionColdBatch,
+} from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
   mutateSessionColdTranscriptInWorker,
   prepareColdSweepNavigation,
 } from "./session-cold-storage-worker.js";
+import * as coldStorage from "./session-cold-storage.js";
 import {
   createSessionColdStorageFixture,
   currentId,
@@ -596,4 +603,254 @@ it("archives the next eligible window in the same pass after an oversized window
     expect(result.archivedTranscripts).toBe(1);
     expect(readSessionColdTranscript(fixture.database(), currentId)?.event_count).toBe(1);
     expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
+  }));
+
+function seedFileArchive(fixture: Fixture, archivedAt = 1) {
+  const hash = "a".repeat(64);
+  const header = JSON.stringify({ type: "session", id: historicalId, version: 3 });
+  runOpenClawAgentWriteTransaction(({ db }) => {
+    db.prepare("DELETE FROM session_transcript_fts_rows WHERE session_id = ?").run(historicalId);
+    db.prepare("DELETE FROM transcript_events WHERE session_id = ?").run(historicalId);
+    db.prepare(
+      "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,created_at) VALUES(?,0,?,?,1)",
+    ).run(historicalId, header, Buffer.byteLength(header));
+    db.prepare(
+      "INSERT INTO session_transcript_cold_archives(session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage) VALUES(?,'gen-1',?,?,1,100,100,0,?,'file')",
+    ).run(historicalId, `${hash}.jsonl.zst`, hash, archivedAt);
+  }, fixture.options);
+  const maxSeq = Number(
+    fixture
+      .database()
+      .prepare("SELECT max(seq) AS seq FROM transcript_events WHERE session_id = ?")
+      .get(historicalId)?.seq,
+  );
+  return { hash, maxSeq };
+}
+
+function readMark(fixture: Fixture) {
+  return fixture
+    .database()
+    .prepare(
+      "SELECT archive_sha256, archived_at, epoch, verified_rule, verified_max_seq, verified_at IS NOT NULL AS verified FROM session_transcript_cold_cleanup_marks WHERE session_id = ?",
+    )
+    .get(historicalId);
+}
+
+function writeVerdicts(
+  fixture: Fixture,
+  verdicts: {
+    sessionId: string;
+    archiveSha256: string;
+    archivedAt: number;
+    maxSeq: number;
+    observedEpoch: number | null;
+  }[],
+) {
+  return mutateSessionColdTranscriptInWorker(
+    {
+      kind: "cold-maintain",
+      databaseOptions: fixture.options,
+      cleanupMarks: { install: false, verdicts },
+    },
+    undefined,
+    () => {},
+  );
+}
+
+function invalidateMark(fixture: Fixture) {
+  runOpenClawAgentWriteTransaction(
+    (database) => writeSessionColdRecordsInTransaction(database, historicalId, [], "restore"),
+    fixture.options,
+  );
+}
+
+it("records clean-scan verdicts only for the archive and epoch they observed", () =>
+  withFixture(async (fixture) => {
+    const { hash, maxSeq } = seedFileArchive(fixture);
+    const verdict = {
+      sessionId: historicalId,
+      archiveSha256: hash,
+      archivedAt: 1,
+      maxSeq,
+      observedEpoch: null,
+    };
+    writeVerdicts(fixture, [{ ...verdict, archiveSha256: "b".repeat(64) }]);
+    expect(readMark(fixture)).toBeUndefined();
+    writeVerdicts(fixture, [verdict]);
+    expect(readMark(fixture)).toEqual({
+      archive_sha256: hash,
+      archived_at: 1,
+      epoch: 0,
+      verified_rule: SESSION_COLD_CLEANUP_RULE_VERSION,
+      verified_max_seq: maxSeq,
+      verified: 1,
+    });
+
+    invalidateMark(fixture);
+    const invalidated = {
+      archive_sha256: hash,
+      archived_at: 1,
+      epoch: 1,
+      verified_rule: null,
+      verified_max_seq: null,
+      verified: 0,
+    };
+    expect(readMark(fixture)).toEqual(invalidated);
+    writeVerdicts(fixture, [{ ...verdict, observedEpoch: 0 }]);
+    writeVerdicts(fixture, [verdict]);
+    expect(readMark(fixture)).toEqual(invalidated);
+    writeVerdicts(fixture, [{ ...verdict, observedEpoch: 1 }]);
+    expect(readMark(fixture)).toMatchObject({ epoch: 1, verified: 1 });
+  }));
+
+it("keeps a mark unverified when payload is written between the scan snapshot and the verdict", () =>
+  withFixture(async (fixture) => {
+    seedFileArchive(fixture);
+    const select = () => {
+      const selected = selectSessionColdBatch({
+        databaseOptions: fixture.options,
+        admissionIdentities: [],
+        liveSessionKeys: [],
+        cooledSessionIds: [],
+        beforeMs: 0,
+        maxTranscripts: 128,
+        maxBytes: 4096,
+      });
+      assert(selected.found);
+      return selected.value.cleanupMarkVerdicts;
+    };
+    const first = select();
+    expect(first).toMatchObject([{ sessionId: historicalId, observedEpoch: null }]);
+    invalidateMark(fixture);
+    writeVerdicts(fixture, first);
+    expect(readMark(fixture)).toMatchObject({ epoch: 1, verified: 0 });
+
+    const second = select();
+    expect(second).toMatchObject([{ sessionId: historicalId, observedEpoch: 1 }]);
+    invalidateMark(fixture);
+    writeVerdicts(fixture, second);
+    expect(readMark(fixture)).toMatchObject({ epoch: 2, verified: 0 });
+    writeVerdicts(fixture, select());
+    expect(readMark(fixture)).toMatchObject({ epoch: 2, verified: 1 });
+  }));
+
+it("reverifies a mark for a replaced archive time with the same digest", () =>
+  withFixture(async (fixture) => {
+    const { hash, maxSeq } = seedFileArchive(fixture);
+    const verdict = {
+      sessionId: historicalId,
+      archiveSha256: hash,
+      archivedAt: 1,
+      maxSeq,
+      observedEpoch: null,
+    };
+    writeVerdicts(fixture, [verdict]);
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare("UPDATE session_transcript_cold_archives SET archived_at = 2").run();
+    }, fixture.options);
+    writeVerdicts(fixture, [{ ...verdict, observedEpoch: 0 }]);
+    expect(readMark(fixture)).toMatchObject({ archived_at: 1, epoch: 0 });
+    const selected = selectSessionColdBatch({
+      databaseOptions: fixture.options,
+      admissionIdentities: [],
+      liveSessionKeys: [],
+      cooledSessionIds: [],
+      beforeMs: 0,
+      maxTranscripts: 128,
+      maxBytes: 4096,
+    });
+    assert(selected.found);
+    expect(selected.value.cleanupMarkVerdicts).toEqual([
+      { ...verdict, archivedAt: 2, observedEpoch: 0 },
+    ]);
+    writeVerdicts(fixture, selected.value.cleanupMarkVerdicts);
+    expect(readMark(fixture)).toMatchObject({ archive_sha256: hash, archived_at: 2, verified: 1 });
+  }));
+
+it("bumps the mark epoch in the restore rows phase and drops it with the session", () =>
+  withFixture(async (fixture) => {
+    const { hash, maxSeq } = seedFileArchive(fixture);
+    writeVerdicts(fixture, [
+      { sessionId: historicalId, archiveSha256: hash, archivedAt: 1, maxSeq, observedEpoch: null },
+    ]);
+    const archive = readSessionColdTranscript(fixture.database(), historicalId);
+    assert(archive);
+    const { archive_blob: _blob, ...metadata } = archive;
+    const restored = mutateSessionColdTranscriptInWorker(
+      {
+        kind: "cold-restore",
+        databaseOptions: fixture.options,
+        sessionId: historicalId,
+        archive: metadata,
+      },
+      { phase: "rows", records: [] },
+      () => {},
+    );
+    expect(restored.restorePending).toBe(true);
+    expect(readMark(fixture)).toMatchObject({ epoch: 1, verified: 0 });
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare("DELETE FROM session_windows WHERE session_id = ?").run(historicalId);
+    }, fixture.options);
+    expect(readMark(fixture)).toBeUndefined();
+  }));
+
+it("invalidates the mark when an exact rewrite lands on a file-archived session", () =>
+  withFixture(async (fixture) => {
+    const { hash, maxSeq } = seedFileArchive(fixture);
+    writeVerdicts(fixture, [
+      { sessionId: historicalId, archiveSha256: hash, archivedAt: 1, maxSeq, observedEpoch: null },
+    ]);
+    expect(readMark(fixture)).toMatchObject({ epoch: 0, verified: 1 });
+    vi.spyOn(coldStorage, "restoreSessionColdTranscript").mockResolvedValue();
+    const header = { type: "session", id: historicalId, version: 3 } as const;
+    const generation =
+      readTranscriptGenerationInTransaction(
+        openOpenClawAgentDatabase(fixture.options),
+        historicalId,
+      ) ?? null;
+    await expect(
+      rewriteTranscriptEventRowsExact(fixture.scope, {
+        expectedGeneration: generation,
+        rows: [
+          {
+            seq: maxSeq,
+            expectedEventJson: JSON.stringify(header),
+            event: { ...header, title: "rewritten" },
+          },
+        ],
+      }),
+    ).resolves.not.toBeNull();
+    expect(readMark(fixture)).toMatchObject({
+      archive_sha256: hash,
+      epoch: 1,
+      verified_rule: null,
+      verified_max_seq: null,
+      verified: 0,
+    });
+  }));
+
+it("leaves an absent mark table absent when a cold archive is written", () =>
+  withFixture(async (fixture) => {
+    seedFileArchive(fixture);
+    fixture.database().exec("DROP TABLE session_transcript_cold_cleanup_marks");
+    await closeOpenClawAgentDatabasesAsync();
+    invalidateMark(fixture);
+    expect(
+      fixture
+        .database()
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE name = 'session_transcript_cold_cleanup_marks'",
+        )
+        .get(),
+    ).toBeUndefined();
+    writeVerdicts(fixture, []);
+    expect(readMark(fixture)).toBeUndefined();
+    expect(
+      fixture
+        .database()
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE name = 'session_transcript_cold_cleanup_marks'",
+        )
+        .get(),
+    ).toEqual({ name: "session_transcript_cold_cleanup_marks" });
   }));

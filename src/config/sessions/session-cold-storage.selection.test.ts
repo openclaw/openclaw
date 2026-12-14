@@ -24,7 +24,11 @@ import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import * as coldMutations from "./session-cold-storage-mutation.js";
-import { selectSessionColdBatch } from "./session-cold-storage-selection.js";
+import {
+  SESSION_COLD_CLEANUP_MARK_REVERIFY_MS,
+  SESSION_COLD_CLEANUP_RULE_VERSION,
+  selectSessionColdBatch,
+} from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
   restoreSessionColdTranscript,
@@ -575,4 +579,202 @@ it("restores the captured cold source for compaction preflight", async () => {
   expect(prepared.status).toBe("preflight");
   expect(prepared.reads.extractedRows).toBe(3);
   expectHistoryUnchanged();
+});
+
+function selectColdCleanup(
+  store: ColdStore,
+  cleanupCursor?: { sessionId: string; afterSeq?: number },
+) {
+  const scans: number[] = [];
+  const snapshot = snapshots.runSqliteReadSnapshotSync;
+  const observer = vi
+    .spyOn(snapshots, "runSqliteReadSnapshotSync")
+    .mockImplementation((database, run, options) => {
+      if (options?.operationLabel !== "cold transcript selection") {
+        return snapshot(database, run, options);
+      }
+      const reads = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database),
+        ["scan"],
+        (sql) =>
+          sql.includes('from "transcript_events"') && sql.includes('"seq" >') ? "scan" : null,
+      );
+      try {
+        return snapshot(database, run, options);
+      } finally {
+        scans.push(reads.counts.scan);
+        reads.restore();
+      }
+    });
+  try {
+    const selected = selectSessionColdBatch({
+      databaseOptions: store.options,
+      admissionIdentities: [],
+      liveSessionKeys: [],
+      cooledSessionIds: [],
+      beforeMs: 1,
+      maxTranscripts: 1,
+      maxBytes: 64 * 1024 * 1024,
+      cleanupCursor,
+    });
+    if (!selected.found) {
+      throw new Error("Cold selection database was not found");
+    }
+    return { ...selected.value, scans: scans.reduce((total, count) => total + count, 0) };
+  } finally {
+    observer.mockRestore();
+  }
+}
+
+type ColdStore = Awaited<ReturnType<typeof createSessionColdStorageFixture>>;
+
+async function archiveCleanHistory(name: string) {
+  const store = await createSessionColdStorageFixture(state.statePath(`${name}.sqlite`));
+  await expect(maintain(maintenanceConfig(store.scope.storePath))).resolves.toMatchObject({
+    archivedTranscripts: 1,
+  });
+  const db = store.database();
+  db.exec("DELETE FROM session_transcript_cold_cleanup_marks");
+  const archive = readSessionColdTranscript(db, historicalId)!;
+  expect(archive.storage).toBe("file");
+  const maxSeq = Number(
+    db
+      .prepare("SELECT max(seq) AS seq FROM transcript_events WHERE session_id = ?")
+      .get(historicalId)?.seq,
+  );
+  return { store, db, archive, maxSeq };
+}
+
+it("records a verdict only after a complete clean scan from the first row", async () => {
+  const { store, db, archive, maxSeq } = await archiveCleanHistory("verdict-marks");
+  const verdict = {
+    sessionId: historicalId,
+    archiveSha256: archive.archive_sha256,
+    archivedAt: archive.archived_at,
+    maxSeq,
+    observedEpoch: null,
+  };
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [verdict],
+    installCleanupMarks: false,
+  });
+  expect(selectColdCleanup(store, { sessionId: historicalId, afterSeq: 0 })).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+  });
+  const leftover = '{"type":"message","message":{"role":"user","content":"leftover"}}';
+  db.prepare(
+    "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,created_at) VALUES(?,?,?,?,1)",
+  ).run(historicalId, maxSeq + 1, leftover, Buffer.byteLength(leftover));
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [historicalId],
+    cleanupMarkVerdicts: [],
+  });
+  db.prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq > ?").run(
+    historicalId,
+    maxSeq,
+  );
+  db.exec("DROP TABLE session_transcript_cold_cleanup_marks");
+  await closeOpenClawAgentDatabasesAsync();
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+    installCleanupMarks: true,
+  });
+});
+
+it("skips the row scan of a verified archive only while every mark fact still matches", async () => {
+  const { store, db, archive, maxSeq } = await archiveCleanHistory("verified-marks");
+  const now = Date.now();
+  const verified = {
+    epoch: 3,
+    archive_sha256: archive.archive_sha256,
+    archived_at: archive.archived_at,
+    verified_rule: SESSION_COLD_CLEANUP_RULE_VERSION,
+    verified_at: now,
+    verified_max_seq: maxSeq,
+  };
+  const setMark = (mark: typeof verified) => {
+    db.prepare("DELETE FROM session_transcript_cold_cleanup_marks").run();
+    db.prepare(
+      "INSERT INTO session_transcript_cold_cleanup_marks(session_id,archive_sha256,archived_at,epoch,verified_rule,verified_at,verified_max_seq) VALUES(?,?,?,?,?,?,?)",
+    ).run(
+      historicalId,
+      mark.archive_sha256,
+      mark.archived_at,
+      mark.epoch,
+      mark.verified_rule,
+      mark.verified_at,
+      mark.verified_max_seq,
+    );
+  };
+  setMark(verified);
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+    cleanupCursor: { sessionId: historicalId },
+    scans: 0,
+  });
+  for (const stale of [
+    { verified_rule: SESSION_COLD_CLEANUP_RULE_VERSION + 1 },
+    { archive_sha256: "f".repeat(64) },
+    { archived_at: archive.archived_at + 1 },
+    { verified_at: now - SESSION_COLD_CLEANUP_MARK_REVERIFY_MS - 1 },
+    { verified_max_seq: maxSeq - 1 },
+  ]) {
+    setMark({ ...verified, ...stale });
+    const selected = selectColdCleanup(store);
+    expect(selected.scans).toBeGreaterThan(0);
+    expect(selected.cleanupMarkVerdicts).toEqual([
+      {
+        sessionId: historicalId,
+        archiveSha256: archive.archive_sha256,
+        archivedAt: archive.archived_at,
+        maxSeq,
+        observedEpoch: 3,
+      },
+    ]);
+  }
+  setMark(verified);
+  expect(selectColdCleanup(store, { sessionId: historicalId, afterSeq: 0 }).scans).toBeGreaterThan(
+    0,
+  );
+  db.prepare(
+    "INSERT INTO session_transcript_fts_rows(id, session_id, message_id) VALUES(?,?,?)",
+  ).run(987_654, historicalId, "orphan-cleanup-row");
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [historicalId],
+    cleanupMarkVerdicts: [],
+  });
+});
+
+it("verifies archives through maintenance and drops the mark when restoration completes", async () => {
+  const store = await createSessionColdStorageFixture(state.statePath("restore-marks.sqlite"));
+  const config = maintenanceConfig(store.scope.storePath);
+  await expect(maintain(config)).resolves.toMatchObject({ archivedTranscripts: 1 });
+  await expect(maintain(config)).resolves.toMatchObject({ archivedTranscripts: 0 });
+  const archive = readSessionColdTranscript(store.database(), historicalId)!;
+  const marks = () =>
+    store
+      .database()
+      .prepare(
+        "SELECT session_id, archive_sha256, archived_at, epoch, verified_rule FROM session_transcript_cold_cleanup_marks",
+      )
+      .all();
+  expect(marks()).toEqual([
+    {
+      session_id: historicalId,
+      archive_sha256: archive.archive_sha256,
+      archived_at: archive.archived_at,
+      epoch: 0,
+      verified_rule: SESSION_COLD_CLEANUP_RULE_VERSION,
+    },
+  ]);
+  await restoreSessionColdTranscript(store.scope);
+  expect(readSessionColdTranscript(store.database(), historicalId)).toBeUndefined();
+  expect(marks()).toEqual([]);
+  expect(store.snapshot().events.filter((row) => row.session_id === historicalId)).toEqual(
+    store.original.events.filter((row) => row.session_id === historicalId),
+  );
 });
