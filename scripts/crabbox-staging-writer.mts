@@ -22,6 +22,7 @@ export async function prepareStagingWriter(
   invocation: WriterStart,
   pipeStderr: boolean,
   graceMs: number,
+  closureTimeoutMs: number,
 ) {
   const generation = randomUUID();
   const entry = new URL(
@@ -91,14 +92,14 @@ export async function prepareStagingWriter(
       if (signal && child.exitCode === null && child.signalCode === null) {
         child.kill(signal);
       }
-      const status = await Promise.race([
-        closed,
-        delay(signal ? graceMs * 2 + 1_000 : graceMs, undefined, { ref: false }),
-      ]);
+      const timeoutMs = signal ? graceMs * 2 + 1_000 : closureTimeoutMs;
+      const status = await Promise.race([closed, delay(timeoutMs, undefined, { ref: false })]);
       if (status !== writerOwnerStatus.closed && status !== writerOwnerStatus.groupFailed) {
-        throw Object.assign(new Error("Independent staging writer closure was not confirmed"), {
-          processTreeState: "indeterminate",
-        });
+        const reason =
+          status === undefined
+            ? `Timed out after ${timeoutMs} ms waiting for the staging writer closure receipt`
+            : "Staging writer exited without confirming its closure receipt";
+        throw Object.assign(new Error(reason), { processTreeState: "indeterminate" });
       }
       onTerminated();
       if (status === writerOwnerStatus.groupFailed) {

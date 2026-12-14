@@ -4028,7 +4028,7 @@ let capturedLeaseId = "";
 let scriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 let wsl2ScriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 const preparationAbort = new AbortController();
-const childKillGraceMs = resolveChildKillGraceMs(process.env);
+const childKillGraceMs = resolveChildCleanupTimeoutMs(process.env, 5_000);
 let runningChild: ChildProcess | undefined;
 let childTreeSettled = true;
 let childTreeShutdownStarted = false;
@@ -4041,6 +4041,9 @@ const signalExitCodes = new Map<Signal, number>([
 ]);
 for (const signal of signalExitCodes.keys()) {
   process.on(signal, () => {
+    if (childTreeShutdownStarted && !cancellationSignal && ownedStagingWriter && runningChild) {
+      runningChild.kill(signal);
+    }
     cancellationSignal ??= signal;
     if (runningChild) {
       void exitAfterChildTreeTermination(
@@ -4362,6 +4365,7 @@ if (sourceStaging?.recorded) {
         },
         captureLeaseTimingJSON,
         childKillGraceMs,
+        resolveChildCleanupTimeoutMs(process.env, 120_000),
       );
     } catch (error) {
       console.error("[crabbox] staging writer owner could not start: " + (error as Error).message);
@@ -4597,12 +4601,12 @@ async function exitAfterChildTreeTermination(
   process.exit(exitCode);
 }
 
-function resolveChildKillGraceMs(env: ProcessEnv) {
+function resolveChildCleanupTimeoutMs(env: ProcessEnv, fallbackMs: number) {
   if (!env.VITEST || !env.OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS) {
-    return 5_000;
+    return fallbackMs;
   }
   const value = Number.parseInt(env.OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS, 10);
-  return Number.isFinite(value) && value >= 0 ? value : 5_000;
+  return Number.isFinite(value) && value >= 0 ? value : fallbackMs;
 }
 
 function resolveMetadataProbeTimeoutMs(env: ProcessEnv) {

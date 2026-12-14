@@ -35,19 +35,15 @@ function admitted(generation: string) {
 
 function attestClosure(generation: string) {
   const path = directory + "/" + writerClosureName(generation);
+  const fd = openSync(path, "wx", 0o600);
   try {
-    const fd = openSync(path, "wx", 0o600);
-    try {
-      fsyncSync(fd);
-      fsyncSync(rootFd);
-    } catch (error) {
-      unlinkSync(path);
-      throw error;
-    } finally {
-      closeSync(fd);
-    }
+    fsyncSync(fd);
+    fsyncSync(rootFd);
   } catch (error) {
-    console.error("[crabbox] staging settlement receipt failed: " + (error as Error).message);
+    unlinkSync(path);
+    throw error;
+  } finally {
+    closeSync(fd);
   }
 }
 

@@ -799,7 +799,7 @@ type WrapperCleanupProof =
   | { kind: "preparation"; cleanupFails?: boolean }
   | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
-  | { kind: "escaped"; interrupted?: boolean }
+  | { kind: "escaped"; interrupted?: boolean; late?: boolean }
   | { kind: "removal"; target: "script" | "source"; exitCode: 0 | 23 };
 
 type WrapperFixtureIdentity = { pid: number; parentPid: number; cwd: string };
@@ -882,6 +882,7 @@ async function runWrapperCleanupProof(
   testSignal: AbortSignal,
 ): Promise<void> {
   const interruptedWriter = proof.kind === "escaped" && proof.interrupted === true;
+  const lateWriter = proof.kind === "escaped" && proof.late === true;
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const cooperative = proof.kind === "signal" && proof.cooperative;
   const scriptRemoval = proof.kind === "removal" && proof.target === "script";
@@ -1051,7 +1052,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
         OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER: interruptedWriter ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT: cooperative ? ".crabbox/captures/shutdown.txt" : "",
         OPENCLAW_FAKE_CRABBOX_RUN_STATUS: proof.kind === "removal" ? String(proof.exitCode) : "0",
-        ...(proof.kind === "escaped"
+        ...(proof.kind === "escaped" && !lateWriter
           ? { VITEST: "true", OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS: "100" }
           : {}),
         OPENCLAW_FAKE_CRABBOX_ARTIFACTS: JSON.stringify({
@@ -1270,6 +1271,11 @@ child.once("exit", (code, signal) => {
           expect(isProcessAlive(descendantPid)).toBe(true);
           expect(readJson(claimPath).repoRoot).toBe(identity!.cwd);
           expect(existsSync(identity!.cwd)).toBe(true);
+          if (lateWriter) {
+            await waitForOwnedPidsToExit([identity!.pid], testSignal);
+            await delay(6_000);
+            writeFileSync(releasePath, "release");
+          }
           if (interruptedWriter) {
             const phases: WrapperReadinessPhase[] = readJson(phasesPath);
             const producerPid = phases.find(({ phase }) => phase === "loading wrapper")!.pid!;
@@ -1387,7 +1393,9 @@ child.once("exit", (code, signal) => {
         }
         const expectedStatus =
           proof.kind === "escaped"
-            ? 1
+            ? lateWriter
+              ? 0
+              : 1
             : proof.kind === "removal"
               ? proof.exitCode || 1
               : proof.kind === "stdin" || entrypoint === "pnpm"
@@ -1436,7 +1444,7 @@ child.once("exit", (code, signal) => {
           if (preparationIdentity) {
             expect(isProcessAlive(preparationIdentity.pid)).toBe(false);
           }
-        } else if (proof.kind === "escaped") {
+        } else if (proof.kind === "escaped" && !lateWriter) {
           expect(output).toContain("child cleanup failed");
           expect(output).toContain("child cleanup is unverified; temporary source retained");
           expect(output).toContain(identity!.cwd);
@@ -1453,6 +1461,9 @@ child.once("exit", (code, signal) => {
         } else {
           identity ??= readJson(identityPath);
           expect(isProcessAlive(identity!.pid), output).toBe(false);
+          if (lateWriter) {
+            expectFileText(fixtureRoot, "escaped.release.read", "original source\n");
+          }
           if (hasDescendant) {
             expect(isProcessAlive(descendantPid), output).toBe(false);
           }
@@ -6950,7 +6961,12 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
     { kind: "stdin", target: "macos" },
     { kind: "stdin", target: "capsule" },
     { kind: "escaped" },
-    ...(process.platform === "linux" ? [{ kind: "escaped" as const, interrupted: true }] : []),
+    ...(process.platform === "linux"
+      ? [
+          { kind: "escaped" as const, late: true },
+          { kind: "escaped" as const, interrupted: true },
+        ]
+      : []),
     { kind: "removal", target: "script", exitCode: 0 },
     { kind: "removal", target: "source", exitCode: 23 },
   ])(
