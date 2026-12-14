@@ -62,14 +62,14 @@ async function tunnelApi(claw: LinkedClaw, config = acknowledgedInviteIssuer()) 
   return { call, service, log, effects };
 }
 
-async function sasApproval(claw: LinkedClaw) {
+async function sasApproval(claw: LinkedClaw, additionalPeers: IrohEndpointKey[] = []) {
   const newDevice = await generateEd25519Signer();
   const newPeer = formatIrohEndpointKey(randomBytes(32)) as IrohEndpointKey;
   const cert = await signStatement(
     "OwnerDeviceCert",
     {
       device_pub: formatEd25519PublicKey(newDevice.publicKey),
-      peer_keys: [newPeer],
+      peer_keys: [newPeer, ...additionalPeers],
       label: "Firefox on Linux",
       scope: "owner",
       caps: [...OWNER_CAPABILITIES],
@@ -79,7 +79,7 @@ async function sasApproval(claw: LinkedClaw) {
     },
     claw.device,
   );
-  return { cert, newPeer, change: await claw.sign({ op: "add_owner_device", cert }) };
+  return { cert, newPeer, newDevice, change: await claw.sign({ op: "add_owner_device", cert }) };
 }
 
 describe("OpenClaw ID tunnel API", () => {
@@ -399,6 +399,37 @@ describe("OpenClaw ID tunnel API", () => {
     expect((await call(claw.w1, "GET", "statements")).status).toBe(405);
     expect((await call(claw.w1, "GET", "nothing-here")).status).toBe(404);
   });
+
+  it.each([
+    ["first", 200],
+    ["second", 200],
+    ["root", 409],
+    ["nonmatching", 409],
+  ] as const)(
+    "confirms legacy invitations by signing certificate, not listing order: %s",
+    async (kind, status) => {
+      const claw = await linkedClaw();
+      const { change, newPeer, newDevice } = await sasApproval(claw, [claw.w1]);
+      expect(await claw.authority.submit(change, "tunnel")).toMatchObject({ ok: true });
+      const { call, service } = await tunnelApi(claw, (await inviteIssuer()).config);
+      const invite = await ownerInvite(claw, { email: "bob@example.test" });
+      const signer = kind === "second" ? newDevice : kind === "root" ? claw.root : claw.device;
+      const cap = await signStatement("InviteCap", invite.cap.body, signer);
+      expect(
+        await service.registerInvite("local_operator", { cap, proofKey: invite.proofKey }),
+      ).toMatchObject({ ok: true });
+      const peer = kind === "nonmatching" ? newPeer : claw.w1;
+      const result = await call(peer, "POST", "invites", {
+        cap,
+        proof_key: bytesToBase64url(invite.proofKey),
+      });
+      expect(result).toMatchObject(
+        status === 200
+          ? { status, body: { status: "applied" } }
+          : { status, body: { error: { code: "invite_used" } } },
+      );
+    },
+  );
 
   it("confirms the same owner's saved invitation after the issuer recovers", async () => {
     const claw = await linkedClaw();

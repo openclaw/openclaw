@@ -104,6 +104,7 @@ export type RedemptionSender = {
 class TunnelOwnerLost extends Error {}
 
 export type TunnelInviteOwner = {
+  peerKey: IrohEndpointKey;
   submitter: NonNullable<InviteReport["tunnelSubmitter"]>;
   isCurrent: () => boolean;
 };
@@ -118,7 +119,7 @@ function ownerForPeer(state: AuthorityState, peerKey: IrohEndpointKey, now: numb
 function savedTunnelInviteTarget(
   current: StoredClaw,
   input: InviteRegistration,
-  submitter: TunnelInviteOwner["submitter"],
+  caller: TunnelInviteOwner,
 ): InvitePublicationTarget | undefined {
   const parsed = parseStatement(input.cap, "InviteCap");
   if (!parsed.ok) {
@@ -131,9 +132,6 @@ function savedTunnelInviteTarget(
   if (
     invite?.status !== "open" ||
     !invite.created_by ||
-    (report?.tunnelSubmitter
-      ? !isDeepStrictEqual(report.tunnelSubmitter, submitter)
-      : invite.created_by !== submitter.ownerDevice) ||
     !isDeepStrictEqual(invite.cap, cap) ||
     invite.proof_key !== bytesToHex(input.proofKey) ||
     profile?.placeholder ||
@@ -143,9 +141,14 @@ function savedTunnelInviteTarget(
   }
   const creator =
     invite.created_by === "root"
-      ? current.authority?.anchor.root_pub
-      : current.authority?.owner_devices[invite.created_by]?.cert.body.device_pub;
-  return creator === signer
+      ? undefined
+      : current.authority?.owner_devices[invite.created_by]?.cert.body;
+  const matchesCaller = report?.tunnelSubmitter
+    ? isDeepStrictEqual(report.tunnelSubmitter, caller.submitter)
+    : creator?.peer_keys.includes(caller.peerKey);
+  const signingKey =
+    invite.created_by === "root" ? current.authority?.anchor.root_pub : creator?.device_pub;
+  return matchesCaller && signingKey === signer
     ? { clawId: cap.claw_id, inviteId: cap.invite_id, secretHash: cap.secret_hash }
     : undefined;
 }
@@ -416,6 +419,7 @@ export function createOpenClawIdAuthority(
       const peerSeq = ownerPeerListedSeq(owner[1], peerKey);
       const { binding } = record;
       return {
+        peerKey,
         submitter: { ownerDevice, listedSeq },
         isCurrent: () => {
           const live = record?.authority?.owner_devices[ownerDevice];
@@ -602,7 +606,7 @@ export function createOpenClawIdAuthority(
         if (!result.ok) {
           const target =
             result.code === "invite_used" && caller
-              ? savedTunnelInviteTarget(current, input, caller.submitter)
+              ? savedTunnelInviteTarget(current, input, caller)
               : undefined;
           if (events.length > 0) {
             await commit(current, assertCurrent);
