@@ -313,6 +313,7 @@ function boundPendingInputs(page: ChatPendingInputsPage) {
   const pendingInputs = {
     items,
     total: page.total,
+    ...(page.queuedCount !== undefined ? { queuedCount: page.queuedCount } : {}),
     ...(page.nextBefore !== undefined ? { nextBefore: page.nextBefore } : {}),
   };
   return { pendingInputs, truncated };
