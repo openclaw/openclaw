@@ -22,6 +22,20 @@ export type RequesterOrigin = Readonly<{
   senderE164?: string | null;
 }>;
 
+type RequesterSenderKey = Extract<keyof RequesterOrigin, `sender${string}`>;
+
+/**
+ * Spread to remove a requester's sender identity. It lists every sender fact, aliases included,
+ * so a sender-free requester cannot still match a sender-keyed tool policy.
+ */
+export const NO_REQUESTER_SENDER = {
+  senderId: undefined,
+  senderAliases: undefined,
+  senderName: undefined,
+  senderUsername: undefined,
+  senderE164: undefined,
+} as const satisfies { readonly [K in RequesterSenderKey]-?: undefined };
+
 type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | "chatType"> & {
   requesterOrigin?: RequesterOrigin;
   agentAccountId?: string | null;

@@ -244,6 +244,8 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       remoteJid,
       group,
       participantJid,
+      // The provider's other address for the sender (phone JID or LID), when it sends one.
+      senderAlternateJid: (group ? msg.key?.participantAlt : msg.key?.remoteJidAlt) ?? undefined,
       from,
       senderE164,
       groupSubject,

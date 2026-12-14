@@ -406,7 +406,9 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         pushName: senderName,
         sender: resolveComparableIdentity({
           jid: inbound.participantJid,
-          lid: !inbound.group && isLidJid(inbound.remoteJid) ? inbound.remoteJid : undefined,
+          lid: [inbound.group ? undefined : inbound.remoteJid, inbound.senderAlternateJid].find(
+            (jid) => isLidJid(jid),
+          ),
           e164: inbound.senderE164 ?? undefined,
           name: senderName,
         }),

@@ -1,7 +1,8 @@
 import fsSync from "node:fs";
 import path from "node:path";
+import { resolveToolsBySender } from "openclaw/plugin-sdk/channel-policy";
 import { describe, expect, it, vi } from "vitest";
-import { getIdentityAliasIds } from "./identity.js";
+import { getIdentityAliasIds, getPrimaryIdentityId, getSenderIdentity } from "./identity.js";
 import {
   imageOps,
   nextMessageId,
@@ -171,6 +172,40 @@ describe("web monitor inbox reply context", () => {
       expect(inbound.platform.sender).toMatchObject({ lid: remoteJid, e164: "+" + phone });
       expect(getIdentityAliasIds(inbound.platform.sender)).toEqual([remoteJid]);
     }
+    await listener.close();
+  });
+
+  it.each([
+    { kind: "DM", remoteJid: "999@s.whatsapp.net", key: { remoteJidAlt: "777:3@lid" } },
+    {
+      kind: "group",
+      remoteJid: "123@g.us",
+      key: { participant: "999@s.whatsapp.net", participantAlt: "777:3@lid" },
+    },
+  ])("keeps a LID toolsBySender deny for a $kind sender addressed by phone JID", async (row) => {
+    const onMessage = vi.fn(async () => {});
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    const upsert = buildNotifyMessageUpsert({
+      id: nextMessageId("lid-alt"),
+      remoteJid: row.remoteJid,
+      text: "ping",
+      timestamp: 1_700_000_000,
+      pushName: "Tester",
+    });
+    Object.assign(upsert.messages[0]!.key, row.key);
+    sock.ev.emit("messages.upsert", upsert);
+    await waitForMessageCalls(onMessage, 1);
+
+    const sender = getSenderIdentity(inboundMessage(onMessage));
+    expect(getPrimaryIdentityId(sender)).toBe("+999");
+    expect(
+      resolveToolsBySender({
+        toolsBySender: { "id:777@lid": { deny: ["exec"] } },
+        messageProvider: "whatsapp",
+        senderId: getPrimaryIdentityId(sender),
+        senderAliases: getIdentityAliasIds(sender),
+      }),
+    ).toEqual({ deny: ["exec"] });
     await listener.close();
   });
 
