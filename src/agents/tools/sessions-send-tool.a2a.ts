@@ -92,15 +92,14 @@ function remainingStreamText(
       }
       continue;
     }
+    const approved =
+      (block.delivery?.status === "pending" ? block.delivery.captionRemainder : undefined) ??
+      block.approvedText;
     if (shouldSkipReplyPart(block.delivery, target)) {
       chars.fill("", offset, end);
-    } else if (
-      end > offset &&
-      block.delivery?.status === "pending" &&
-      block.delivery.captionRemainder
-    ) {
+    } else if (end > offset && approved !== undefined) {
       const leading = chars[offset]?.match(/^\s*/u)?.[0] ?? "";
-      chars[offset] = leading + block.delivery.captionRemainder;
+      chars[offset] = leading + approved;
       chars.fill("", offset + 1, end);
     }
     offset = end;
@@ -186,6 +185,15 @@ export async function runSessionsSendA2AFlow(params: {
         callGateway: gatewayCall,
         untilTerminal: true,
       }));
+    const requesterAgentId =
+      params.requesterAgentId ?? parseAgentSessionKey(params.requesterSessionKey)?.agentId;
+    const sameSessionSourceReply = Boolean(
+      params.requesterSessionKey &&
+      params.requesterSessionKey === params.targetSessionKey &&
+      requesterAgentId &&
+      params.targetAgentId &&
+      normalizeAgentId(requesterAgentId) === normalizeAgentId(params.targetAgentId),
+    );
     let reply: string | undefined;
     let replyTruncated = false;
     let failure = false;
@@ -205,6 +213,14 @@ export async function runSessionsSendA2AFlow(params: {
         error: wait.error,
         sourceReplyDelivered: wait.sourceReplyDelivered,
       });
+    } else if (
+      sameSessionSourceReply &&
+      wait.terminalReply?.disposition === "empty" &&
+      !wait.terminalReply.code &&
+      params.reply?.finalParts?.some((part) => part.mediaUrls?.length) &&
+      params.reply.finalParts.every((part) => !part.text)
+    ) {
+      reply = "";
     } else {
       if (wait.terminalReply?.disposition !== "visible") {
         return;
@@ -220,15 +236,6 @@ export async function runSessionsSendA2AFlow(params: {
       }
     }
 
-    const requesterAgentId =
-      params.requesterAgentId ?? parseAgentSessionKey(params.requesterSessionKey)?.agentId;
-    const sameSessionSourceReply = Boolean(
-      params.requesterSessionKey &&
-      params.requesterSessionKey === params.targetSessionKey &&
-      requesterAgentId &&
-      params.targetAgentId &&
-      normalizeAgentId(requesterAgentId) === normalizeAgentId(params.targetAgentId),
-    );
     if (sameSessionSourceReply) {
       if (wait.sourceReplyDelivered && !failure) {
         return;

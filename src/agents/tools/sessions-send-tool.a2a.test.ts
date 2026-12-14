@@ -179,6 +179,23 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
+  it("retries a retained file when the text snapshot is empty", async () => {
+    await runFlow({
+      ...topic,
+      reply: {
+        status: "ok",
+        terminalReply: { disposition: "empty" },
+        finalParts: [{ text: "", mediaUrls: [file] }],
+      },
+    });
+    expect(gatewayCalls.filter((c) => c.method === "send")).toHaveLength(1);
+    expect(requireGatewayCall("send").params).toMatchObject({
+      message: "",
+      mediaUrls: [file],
+      threadId: "554",
+    });
+  });
+
   it("keeps a hook-removed caption out of a file retry after a media block", async () => {
     await runFlow({
       ...topic,
@@ -328,6 +345,7 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
 
   it.each([
     { terminalReply: { disposition: "silent" as const }, replyText: "stale visible result" },
+    { terminalReply: { disposition: "empty" as const, code: "message-tool-not-called" as const } },
     {
       terminalReply: { disposition: "visible" as const, text: "HEARTBEAT_OK" },
       replyText: "HEARTBEAT_OK",
@@ -336,7 +354,7 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     await runFlow({
       requesterChannel: "discord",
       runId: "run-silent",
-      reply: { status: "ok", ...reply },
+      reply: { status: "ok", ...reply, finalParts: [{ text: "", mediaUrls: [file] }] },
     });
 
     expectNoSend();

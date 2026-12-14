@@ -55,6 +55,9 @@ function createRetainedAnswer() {
     if (kind === "block") {
       part = {
         sourceText: hasText || sourceText ? (metadata?.blockSourceText ?? sourceText ?? text) : "",
+        ...(hasText && metadata?.blockSourceText !== undefined && metadata.blockSourceText !== text
+          ? { approvedText: text }
+          : {}),
         assistantMessageIndex: metadata?.assistantMessageIndex,
         assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
         mediaUrls,
@@ -68,6 +71,7 @@ function createRetainedAnswer() {
       part.delivery = outcome;
       if (outcome.status === "rejected") {
         if ("sourceText" in part && typeof part.sourceText === "string") {
+          delete part.approvedText;
           const source = part.sourceText.replace(/\s+/gu, "");
           part.sourceText = { length: Array.from(source).length, digest: sha256Hex(source) };
         } else if ("text" in part) {
