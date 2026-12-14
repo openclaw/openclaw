@@ -3398,6 +3398,13 @@ JS
       git -C "$repo" worktree add -q --detach "$prefix/releases/older/openclaw"
       trial releases/older/openclaw
       plan "$repo"
+      (
+        printf '%s\\n' "$launcher" > "$repo/.git/openclaw-launcher"
+        cp "$release/dist/entry.js" "$repo/dist/entry.js"
+        export refuse=1
+        gateway_before_install="" install_openclaw_from_git "$repo"
+        test ! -e "$repo/.git/openclaw-launcher"
+      ) >&2
       git -C "$repo" worktree add -q --detach "$HOME/sibling"
       trial "$HOME/sibling"
       plan "$repo"

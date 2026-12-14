@@ -3140,25 +3140,25 @@ install_openclaw_from_git() {
         if [[ "${gateway_before_install:-}" == blocked-release ]]; then
             ui_error "Could not safely update the running Gateway. Check openclaw update status before reinstalling."
             return 1
-        elif [[ "${gateway_before_install:-}" == "running-release "* ]]; then
+        elif [[ "$gateway_before_install" == "running-release "* || "$gateway_before_install" == "verify-release "* ]]; then
             if ! { IFS= read -r -d '' service_node && IFS= read -r -d '' launcher; } < <(
-                resolve_running_git_launcher "$wrapper_node" "${gateway_before_install#running-release }" < "$gateway_status_before"
+                resolve_running_git_launcher "$wrapper_node" "${gateway_before_install#* }" < "$gateway_status_before"
             ); then
                 ui_error "Could not verify how the running Gateway starts. Check openclaw gateway status --deep."
                 return 1
             fi
-            gateway_before_install=running-release
+            gateway_before_install="${gateway_before_install%% *}"
             if [[ "$wrapper_node" == /* ]]; then ref_bin="${wrapper_node%/*}:"; fi
         fi
     fi
 
     local git_ref
-    git_ref="$(PATH="$ref_bin$PATH" resolve_git_openclaw_ref "${gateway_before_install:-}")" || return 1
+    git_ref="$(PATH="$ref_bin$PATH" resolve_git_openclaw_ref "$launcher")" || return 1
     classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
     if [[ -z "$GIT_REF_KIND" ]]; then
         ui_info "Using git ref: ${git_ref}"
         checkout_git_openclaw_ref "$repo_dir" "$git_ref" "$service_node" "$launcher"
-    elif [[ "${gateway_before_install:-}" == running-release ]]; then
+    elif [[ -n "$launcher" ]]; then
         ui_error "The checkout has local changes. Save them before reinstalling the running Gateway."
         return 1
     else
@@ -3218,21 +3218,39 @@ resolve_running_git_launcher() {
     cd "$2" || return 1
     "$1" --import tsx --input-type=module -e '
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { resolveManagedServiceNodeRunner, resolveServiceEntrypointIndex } from "./src/daemon/service-layout.ts";
-import { isManagedReleaseLauncher } from "./src/update/launcher.ts";
+import * as launcher from "./src/update/launcher.ts";
 const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
 const runtime = resolveManagedServiceNodeRunner(service.command);
 const args = service.command.programArguments;
 const entry = args[resolveServiceEntrypointIndex(args)];
-if (!runtime || !path.isAbsolute(runtime) || !entry || !(await isManagedReleaseLauncher(entry, process.env))) process.exit(1);
+if (!runtime || !path.isAbsolute(runtime) || !entry) process.exit(1);
+if (launcher.isManagedReleaseLauncher) {
+  if (!(await launcher.isManagedReleaseLauncher(entry, process.env))) process.exit(1);
+} else {
+  const { resolvePrefix, hasReleaseUpdateOwner } = await import("./src/update/store.ts");
+  if (entry !== path.resolve(resolvePrefix(), "openclaw-launcher.mjs") || !(await hasReleaseUpdateOwner())) process.exit(1);
+  const { readRegularFile } = await import("@openclaw/fs-safe/advanced");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-launcher-"));
+  try {
+    const expected = fs.readFileSync(await launcher.writeLauncher(dir));
+    const actual = await readRegularFile({filePath:entry, maxBytes:expected.length});
+    if (!actual.buffer.equals(expected)) throw new Error("The installed launcher was modified.");
+  } finally {
+    fs.rmSync(dir, {recursive:true, force:true});
+  }
+}
 process.stdout.write(runtime + "\0" + entry + "\0");
 '
 }
 
 update_running_git_gateway() {
     local node_bin="$1" launcher="$2" commit="$3"
-    run_quiet_step "Updating the running Gateway" "$node_bin" "$launcher" update --sha "$commit" --yes || return 1
+    if [[ "$gateway_before_install" == running-release ]]; then
+        run_quiet_step "Updating the running Gateway" "$node_bin" "$launcher" update --sha "$commit" --yes || return 1
+    fi
     run_quiet_step "Checking the running Gateway" verify_gateway_release "$launcher" "{\"commit\":\"$commit\"}" "" "$node_bin"
 }
 
@@ -4058,10 +4076,15 @@ function runtime() {
       if (!release.test(root) || release.test(installRoot) || config?.mismatch) return "blocked-release";
       const prefix = path.resolve(root, "../../..");
       const trial = JSON.parse(fs.readFileSync(path.join(prefix, "releases", ".trial"), "utf8"));
-      return trial.phase === "committed" && fs.realpathSync(path.resolve(prefix, trial.previous)) === installRoot &&
-        fs.realpathSync(path.resolve(prefix, trial.target)) === root && fs.realpathSync(path.join(prefix, "openclaw")) === root &&
-        commonDir(root) === commonDir(installRoot)
-        ? "running-release " + root : "blocked-release";
+      if (trial.phase !== "committed" || fs.realpathSync(path.resolve(prefix, trial.target)) !== root ||
+          fs.realpathSync(path.join(prefix, "openclaw")) !== root || commonDir(root) !== commonDir(installRoot)) return "blocked-release";
+      const previous = fs.realpathSync(path.resolve(prefix, trial.previous));
+      if (previous === installRoot) return "running-release " + root;
+      const marker = fs.statSync(installRoot + "/.git").isDirectory() ? ".git/openclaw-launcher" : ".openclaw-launcher";
+      if (/^releases\/[^/]+\/openclaw$/.test(path.relative(prefix, previous)) &&
+          fs.readFileSync(path.join(installRoot, marker), "utf8").trim() === path.join(prefix, "openclaw-launcher.mjs"))
+        return "verify-release " + root;
+      return "blocked-release";
     } catch { return "blocked-release"; }
   }
   if (root === installRoot) return state;
@@ -4464,7 +4487,7 @@ main() {
     OPENCLAW_BIN="$(resolve_installed_openclaw_bin || true)"
     warn_duplicate_openclaw_global_installs || true
 
-    if [[ "$gateway_before_install" == running-release ]]; then
+    if [[ "$gateway_before_install" == running-release || "$gateway_before_install" == verify-release ]]; then
         ui_success "The Gateway is running the requested Git revision"
         finish_install true true "$final_git_dir" false
         return $?

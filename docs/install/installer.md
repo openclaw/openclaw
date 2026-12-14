@@ -43,10 +43,13 @@ On macOS, when the last successful update switched the running Gateway from
 this checkout to a Git release, `install.sh` uses the service's Node runtime
 to update the Gateway to the requested commit. The previous release remains
 available for rollback. The installer checks the running build before rebuilding
-the terminal CLI. The update needs a Git upstream. If the last update switched between
-two releases, the installer cannot verify which checkout owns the Gateway.
-It leaves the service alone. Run `openclaw update status` from the active
-installation and use `openclaw update` there.
+the terminal CLI. The update needs a Git upstream.
+
+If that rebuild fails after the Gateway switches, retry with the same commit.
+While the checkout still forwards to the verified launcher, the installer can
+check the running build and finish the CLI without another update. A trial
+between two releases cannot identify the original checkout for a new switch.
+Use `openclaw update` from the active installation to change revisions.
 
 For a running Git release, the installer stops before checkout if it cannot
 resolve the requested npm tag. You can retry with a full Git commit SHA.

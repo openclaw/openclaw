@@ -340,7 +340,7 @@ resolve_git_openclaw_ref() {
             resolved_version="$(installer_npm_view "openclaw" "dist-tags.${requested:-latest}" 2>/dev/null || true)"
             if is_published_npm_version "$resolved_version"; then
                 echo "v${resolved_version}"
-            elif [[ "${1:-}" == running-release ]]; then
+            elif [[ -n "${1:-}" ]]; then
                 installer_error "Could not find the requested OpenClaw release. Check your connection or specify a Git commit with --version." >&2
                 return 1
             elif [[ -z "$requested" || "$requested" == "latest" ]]; then
