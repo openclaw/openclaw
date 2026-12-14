@@ -580,7 +580,9 @@ it("refuses enabled host command creation for a sandbox-required role without sa
             if (role === "write" && enabled !== false) {
               await expect(creation).rejects.toMatchObject({
                 code: "INVALID_REQUEST",
-                message: expect.stringContaining("your role requires a sandbox"),
+                message: expect.stringMatching(
+                  /did not create this automation.*the role it uses requires a sandbox/,
+                ),
                 details: { mutationAccepted: false },
               });
               expect(await readJobs()).toEqual(before);
