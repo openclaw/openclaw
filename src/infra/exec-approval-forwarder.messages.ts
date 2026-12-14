@@ -18,7 +18,10 @@ import {
 } from "../plugin-sdk/approval-terminal.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
-import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
+import {
+  formatExecApprovalEnvOverrides,
+  resolveExecApprovalCommandDisplay,
+} from "./exec-approval-command-display.js";
 import { formatExecApprovalExpiresIn } from "./exec-approval-reply.js";
 import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
 import {
@@ -72,8 +75,9 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   };
   appendField("cwd", "CWD");
   appendField("nodeId", "Node");
-  if (Array.isArray(request.request.envKeys) && request.request.envKeys.length > 0) {
-    lines.push(`Env overrides: ${request.request.envKeys.join(", ")}`);
+  const overrides = formatExecApprovalEnvOverrides(request.request.envKeys);
+  if (overrides) {
+    lines.push(overrides);
   }
   appendField("host", "Host");
   appendField("agentId", "Agent");

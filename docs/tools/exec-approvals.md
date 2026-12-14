@@ -784,6 +784,10 @@ When a prompt is required, the gateway broadcasts
 app resolve it via `exec.approval.resolve`, then the gateway forwards the
 approved request to the node host.
 
+Live Control UI prompts, Telegram approval messages, and text replies list
+environment override key names as **Env overrides: A, B**, never their values.
+The approval remains bound to the exact environment values.
+
 An approval accepted before its prompt deadline remains valid during the
 Gateway's live handoff window. Crossing the prompt deadline during dispatch
 does not undo that decision. Closed runs, expired handoff windows, and reused

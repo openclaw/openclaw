@@ -1,6 +1,10 @@
 import { sanitizeExecApprovalDisplayText } from "./exec-approval-text-sanitize.js";
 import type { ExecApprovalRequestPayload } from "./exec-approvals.js";
 
+export function formatExecApprovalEnvOverrides(keys?: readonly string[]): string | undefined {
+  return Array.isArray(keys) && keys.length > 0 ? `Env overrides: ${keys.join(", ")}` : undefined;
+}
+
 export function resolveExecApprovalCommandDisplay(request: ExecApprovalRequestPayload): {
   commandText: string;
   commandPreview: string | null;

@@ -1,10 +1,12 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { parseApprovalRequestedEvent, type ExecApprovalRequest } from "../../app/exec-approval.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { createSessionEventState, emitGatewayEvent } from "./chat-state.test-support.ts";
 import {
   applySessionApprovalEvent,
   recordSessionApprovalReplay,
+  currentInlineSessionApproval,
   currentParticipantSessionApproval,
   projectSessionApprovalReplay as project,
   reconcileSessionApprovalEvent as reconcile,
@@ -55,6 +57,54 @@ const ancestorProjection = {
 };
 
 describe("session approval projection", () => {
+  it.each(["session", "global"])("keeps live override names when %s arrives first", (first) => {
+    const { state } = createSessionEventState({ sessionKey: host, chatSessionApprovalQueue: [] });
+    const approval = {
+      id: "exec-1",
+      urlPath: "/approve/exec-1",
+      status: "pending",
+      createdAtMs: 1_000,
+      expiresAtMs: 10_000,
+      presentation: { kind: "exec", commandText: "pwd", allowedDecisions: ["allow-once", "deny"] },
+    };
+    const live = parseApprovalRequestedEvent("exec.approval.requested", {
+      id: approval.id,
+      createdAtMs: approval.createdAtMs,
+      expiresAtMs: approval.expiresAtMs,
+      request: { command: "pwd", sessionKey: host, envKeys: ["TZ"] },
+    });
+    if (!live) {
+      throw new Error("Expected a live exec approval");
+    }
+    const select = (queue: ExecApprovalRequest[]) =>
+      currentInlineSessionApproval(state, "main", queue, (request) => request.sessionKey === host);
+    const pending = { ...event(), approval: { ...approval, canDecide: false } };
+    if (first === "global") {
+      expect(select([live])?.request.envKeys).toEqual(["TZ"]);
+    }
+    emitGatewayEvent(state, "session.approval", pending);
+    if (first === "session") {
+      expect(select([{ ...live, id: "other" }])?.request.envKeys).toBeUndefined();
+      expect(select([{ ...live, createdAtMs: 999 }])?.request.envKeys).toBeUndefined();
+    }
+    expect(select([live])).toMatchObject({ canDecide: false, request: { envKeys: ["TZ"] } });
+    expect(select([])?.request.envKeys).toBeUndefined();
+    recordSessionApprovalReplay(state, { ...replay(), approvals: [approval] }, "main");
+    emitGatewayEvent(state, "session.approval", {
+      ...pending,
+      phase: "terminal",
+      updatedAtMs: 3_000,
+      approval: {
+        ...approval,
+        status: "denied",
+        decision: "deny",
+        reason: "user",
+        resolvedAtMs: 3_000,
+      },
+    });
+    expect(select([live])).toBeNull();
+  });
+
   it("preserves exact eligibility and turn attribution in events and replay", () => {
     const turnActor = { id: "profile:pat", label: "Pat" };
     const approval = {
