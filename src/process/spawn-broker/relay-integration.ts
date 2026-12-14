@@ -138,6 +138,7 @@ function createServiceChildCleanup() {
 
 export function spawnServiceChildRelay(params: {
   executionIntent?: ProcessExecutionIntent;
+  sandboxTransport?: true;
   workerUrl: URL;
   stdio: SpawnOptions["stdio"];
   env: NodeJS.ProcessEnv;
@@ -167,6 +168,7 @@ export function spawnServiceChildRelay(params: {
       }
       return spawnProcess(limited.command, limited.args, {
         stdio: params.stdio,
+        sandboxTransport: params.sandboxTransport,
         detached: params.detached,
         windowsHide: true,
         env,

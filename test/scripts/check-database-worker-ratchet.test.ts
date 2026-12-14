@@ -8,6 +8,7 @@ import { inventory, loadInventorySources } from "../../scripts/database-worker-i
 import * as inventoryProcess from "../../scripts/lib/database-worker-inventory-process.mts";
 import * as managedCommand from "../../scripts/lib/managed-child-process.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -130,11 +131,7 @@ it.each([
 
 function sourceFixture(sources: Record<string, string>) {
   const root = tempDirs.make("openclaw-sqlite-ratchet-");
-  const write = (file: string, source: string) => {
-    const target = path.join(root, file);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, source);
-  };
+  const { write } = fixtureFiles(root);
   Object.entries(sources).forEach(([file, source]) => write(file, source));
   return { root, write };
 }

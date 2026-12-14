@@ -11,6 +11,7 @@ import {
   WORKER_TOOL_ADMISSION_METHOD,
 } from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import { WORKER_TURN_STEER_RECEIPT_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { hasInternalDiagnosticEventInterest } from "../../../infra/diagnostic-event-listener-presence.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -42,6 +43,7 @@ const workerMethods = new Set<string>([
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_CANCEL_METHOD,
   WORKER_MODEL_OBSERVATION_METHOD,
+  WORKER_TURN_STEER_RECEIPT_METHOD,
 ]);
 const rpcDiagnostics = channel("openclaw.gateway.rpc");
 let activeHandlers = 0;
