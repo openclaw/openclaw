@@ -107,13 +107,21 @@ function toolCallMessage(id: string, timestamp: number) {
 
 describe("harness context engine lifecycle", () => {
   it.each(["assemble", "prompt"] as const)(
-    "keeps local legacy preparation unread and propagates custody failures (%s)",
+    "keeps preparation failures unread and propagates custody failures (%s)",
     async (operation) => {
+      onTestFinished(() => clearMemoryPluginState());
       const failure = new Error("notice custody unavailable");
       const beforePrompt = vi.fn(async () => {
         throw failure;
       });
-      const contextEngine = createContextEngine({ info: { id: "legacy", name: "Legacy" } });
+      const assemble = vi.fn<ContextEngine["assemble"]>(async ({ messages }) => ({
+        messages,
+        estimatedTokens: 0,
+      }));
+      const contextEngine = createContextEngine({
+        info: { id: "legacy", name: "Legacy" },
+        assemble,
+      });
       const params = {
         ...promptDefaults,
         contextEngine,
@@ -129,12 +137,26 @@ describe("harness context engine lifecycle", () => {
           : prepareHarnessContextEnginePrompt(params);
       await run();
       expect(beforePrompt).not.toHaveBeenCalled();
-      vi.mocked(contextEngine.assemble).mockClear();
+      assemble.mockClear();
       contextEngine.info.id = "configured";
       await expect(run()).rejects.toBe(failure);
-      expect(contextEngine.assemble).not.toHaveBeenCalled();
+      expect(assemble).not.toHaveBeenCalled();
       expect(params.onAssemblyError).not.toHaveBeenCalled();
       expect(params.warn).not.toHaveBeenCalled();
+      beforePrompt.mockClear();
+      registerMemoryPromptPreparation(
+        "memory-preparation",
+        vi.fn().mockRejectedValueOnce(new Error("memory unavailable")).mockResolvedValue([]),
+      );
+      const fallback = await run();
+      expect(operation === "assemble" ? fallback : fallback?.messages).toEqual(
+        operation === "assemble" ? undefined : [],
+      );
+      expect(beforePrompt).not.toHaveBeenCalled();
+      expect(assemble).not.toHaveBeenCalled();
+      expect(
+        operation === "assemble" ? params.onAssemblyError : params.warn,
+      ).toHaveBeenCalledOnce();
     },
   );
 
@@ -236,9 +258,13 @@ describe("harness context engine lifecycle", () => {
     },
   );
 
-  it.each(["repair", "bounding"] as const)(
-    "falls back when plugin output fails during %s",
-    async (phase) => {
+  it.each([
+    ["prompt", "repair"],
+    ["prompt", "bounding"],
+    ["assemble", "bounding"],
+  ] as const)(
+    "falls back when plugin output fails during %s %s",
+    async (operation, phase) => {
       const messages = [textMessage("user", "Valid pipeline history", 1)];
       const original = JSON.stringify(messages);
       const malformed = textMessage("assistant", "Malformed plugin output", 2);
@@ -262,19 +288,22 @@ describe("harness context engine lifecycle", () => {
         systemPromptAddition: "Invalid plugin instructions",
       }));
       const warn = vi.fn();
-      const result = await prepareHarnessContextEnginePrompt({
-        ...promptDefaults,
-        contextEngine: lease.engine,
-        messages,
-        warn,
-      });
-      expect(result.messages).toEqual(messages);
-      expect(Buffer.byteLength(JSON.stringify(result.messages))).toBeLessThanOrEqual(1024);
+      const params = { ...promptDefaults, contextEngine: lease.engine, messages, warn };
+      if (operation === "assemble") {
+        expect(
+          await assembleHarnessContextEngine({ ...params, onAssemblyError: warn }),
+        ).toBeUndefined();
+        expect(warn).toHaveBeenCalledExactlyOnceWith(expect.any(TypeError));
+      } else {
+        const result = await prepareHarnessContextEnginePrompt(params);
+        expect(result.messages).toEqual(messages);
+        expect(Buffer.byteLength(JSON.stringify(result.messages))).toBeLessThanOrEqual(1024);
+        expect(result.systemPrompt).toBe("Required instructions");
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining("context engine assemble failed, using pipeline messages:"),
+        );
+      }
       expect(JSON.stringify(messages)).toBe(original);
-      expect(result.systemPrompt).toBe("Required instructions");
-      expect(warn).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("context engine assemble failed, using pipeline messages:"),
-      );
     },
   );
 
