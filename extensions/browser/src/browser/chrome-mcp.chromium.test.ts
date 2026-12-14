@@ -206,6 +206,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
             targetId: tab!.targetId,
             timeoutMs: 10_000,
           });
+        await page.getByLabel("PIN", { exact: true }).evaluate((element) => {
+          Object.defineProperty(element, "value", { get: () => "decoy" });
+        });
         const root = await capture();
         const routes = fixture.mcpRoutes(profileName, profile);
         const response = createBrowserRouteResponse();
@@ -238,14 +241,26 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         expect(value("Security code")).toBe(REDACTED_FIELD_VALUE);
 
         await page.setContent(
-          '<input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN"></button>',
+          '<input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN" onclick="document.title=1"></button>',
         );
         await page.locator("input").evaluate((element) => {
-          Object.defineProperty(element, "getAttribute", { value: null });
+          Object.defineProperty(element, "getAttribute", { value: null, configurable: true });
+          Object.preventExtensions(element);
         });
         const failed = await capture();
         expect(JSON.stringify(failed)).not.toContain("SECRET-PIN");
-        expect(snapshotRef(failed, "button", REDACTED_FIELD_VALUE)).toBeTruthy();
+        await clickChromeMcpElement({
+          profileName,
+          profile,
+          targetId: tab!.targetId,
+          uid: snapshotRef(failed, "button", REDACTED_FIELD_VALUE),
+        });
+        expect(await page.title()).toBe("1");
+        await page.locator("input").evaluate((element) => {
+          Reflect.deleteProperty(element, "getAttribute");
+          element.setAttribute("type", "text");
+        });
+        expect(JSON.stringify(await capture())).not.toContain("SECRET-PIN");
       });
     }, 120_000);
 

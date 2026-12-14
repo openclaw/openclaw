@@ -39,20 +39,24 @@ export function describeSnapshotField(element: Element): FieldDescriptor | null 
     return null;
   }
   const tagName = element.tagName;
-  let type = element.getAttribute("type");
-  if (tagName.toLowerCase() === "input") {
-    const password = Symbol.for("openclaw.browser.password");
+  let type = Element.prototype.getAttribute.call(element, "type");
+  let value: string | undefined;
+  if (element instanceof HTMLInputElement) {
+    // Remember identity even on non-extensible inputs, before a value lookup
+    // can fail. The document retains neither field values nor detached nodes.
+    const key = Symbol.for("openclaw.browser.passwordInputs");
+    const owner: Document & { [key]?: WeakSet<HTMLInputElement> } = element.ownerDocument;
     if (type?.toLowerCase() === "password") {
-      Reflect.defineProperty(element, password, { value: true, configurable: true });
-    } else if (Object.hasOwn(element, password)) {
+      (owner[key] ??= new WeakSet()).add(element);
+    } else if (owner[key]?.has(element)) {
       type = "password";
     }
+    // Input wrappers can shadow value. AX may report only bullets or omit a
+    // value identical to the accessible name, so read the DOM accessor.
+    value = Reflect.get(HTMLInputElement.prototype, "value", element);
+  } else if (element instanceof HTMLTextAreaElement) {
+    value = Reflect.get(HTMLTextAreaElement.prototype, "value", element);
   }
-  // AX may supply only bullets and Playwright can omit a value equal to the name.
-  const value =
-    element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-      ? element.value
-      : undefined;
   return { tagName, type, autocomplete: element.getAttribute("autocomplete"), value };
 }
 

@@ -412,6 +412,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             playwrightAria: await snapshotAriaViaPlaywright({ ...target, cdpPolicy: {} }),
             cdpAria: await snapshotAria({ wsUrl }),
           });
+          await page.getByLabel("PIN", { exact: true }).evaluate((element) => {
+            Object.defineProperty(element, "value", { get: () => "decoy" });
+          });
           const masked = await capture();
           expect(masked.aiFull.snapshot).toContain("/placeholder: [redacted]");
           expect(masked.aiFull.snapshot).toContain("/placeholder: Your password");
@@ -470,10 +473,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
 
     it("masks copied names when Chromium cannot inspect a masked password", async () => {
       await withSnapshotPage(
-        '<input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN"></button>',
+        '<input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN" onclick="document.title=1"></button>',
         async ({ page, target }) => {
           await page.locator("input").evaluate((element) => {
-            Object.defineProperty(element, "getAttribute", { value: null });
+            Object.defineProperty(element, "getAttribute", { value: null, configurable: true });
+            Object.preventExtensions(element);
           });
           const opts = { ...target, cdpPolicy: {} };
           const aria = await snapshotAriaViaPlaywright(opts);
@@ -481,6 +485,14 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           expect(JSON.stringify([aria, role])).not.toContain("SECRET-PIN");
           expect(role.snapshot).toContain('button "[redacted]"');
           expect(aria.nodes.find((node) => node.role === "button")?.name).toBe("[redacted]");
+          const ref = Object.keys(role.refs).find((key) => role.refs[key]?.role === "button");
+          await clickViaPlaywright({ ...opts, ref: ref!, timeoutMs: 2500 });
+          expect(await page.title()).toBe("1");
+          await page.locator("input").evaluate((element) => {
+            Reflect.deleteProperty(element, "getAttribute");
+            element.setAttribute("type", "text");
+          });
+          expect(JSON.stringify(await snapshotRoleViaPlaywright(opts))).not.toContain("SECRET-PIN");
         },
       );
     }, 30_000);
