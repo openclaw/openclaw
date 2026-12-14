@@ -77,7 +77,6 @@ it.skipIf(process.platform === "win32")(
             : [
                 [
                   name,
-                  // Git records the link target and type, while link permissions vary by host.
                   stat.isSymbolicLink() ? "symlink" : stat.mode & 0o777,
                   stat.isSymbolicLink() ? readlinkSync(path) : readFileSync(path),
                 ],
@@ -95,7 +94,6 @@ it.skipIf(process.platform === "win32")(
       mkdirSync(expected);
       mkdirSync(actual);
       const archive = join(root, `${suffix}.tar`);
-      // Preserve Git's canonical file modes even under group-writable or private umasks.
       git("-c", "tar.umask=0022", "archive", `--output=${archive}`, "HEAD", "--", ...paths);
       execFileSync("tar", ["-xpf", archive, "-C", expected]);
       const before = objects(repo);
@@ -165,8 +163,6 @@ it.skipIf(process.platform === "win32")(
         paths.length ? 100 : 0,
       );
       if (paths.length) {
-        // Four selected files plus their commit and ancestor trees; the hundred
-        // unrelated subtrees must never be expanded or have their blobs opened.
         expect(readFileSync(trace, "utf8").trim().split("\n").length).toBeLessThanOrEqual(9);
       }
     }

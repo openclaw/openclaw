@@ -1693,6 +1693,8 @@ const startupEnglish = {
       threads: "Sessions",
       pinned: "Pinned",
       otherSessions: "Other",
+      multiAgent: "Multi-agent",
+      agentSessions: "Sessions for {agent}",
       groups: "Groups",
       coding: "Coding",
       catalogViewOptions: "View options",

@@ -1690,7 +1690,6 @@ src/gateway/server-methods/chat-transcript-persistence.ts	4
 src/gateway/server-methods/chat-tts-markers.ts	1
 src/gateway/server-methods/config-write-flow.ts	1
 src/gateway/server-methods/config.ts	1
-src/gateway/server-methods/cron.ts	1
 src/gateway/server-methods/doctor.ts	2
 src/gateway/server-methods/exec-approvals.ts	1
 src/gateway/server-methods/memory-search.ts	3
@@ -2126,7 +2125,7 @@ src/security/audit-extra.sync.ts	7
 src/security/audit-model-refs.ts	5
 src/security/audit-plugins-trust.ts	5
 src/security/config-regex.ts	1
-src/security/fix.ts	5
+src/security/fix.ts	2
 src/security/installed-plugin-dirs.ts	1
 src/security/safe-regex.ts	1
 src/sessions/input-provenance.ts	3
@@ -2202,7 +2201,7 @@ src/tui/components/chat-log.ts	1
 src/tui/embedded-backend.ts	1
 src/tui/gateway-chat.ts	1
 src/tui/tui-autocomplete.ts	1
-src/tui/tui-command-handlers.ts	5
+src/tui/tui-command-handlers.ts	3
 src/tui/tui-event-handlers.ts	1
 src/tui/tui-formatters.ts	2
 src/tui/tui-session-actions.ts	2
