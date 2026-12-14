@@ -22,18 +22,13 @@ struct ChatErrorToastTextTests {
     }
 
     @Test func `an empty chat that couldn't load names what failed and never shows the raw error`() {
-        let unknown = chatLoadFailurePresentation(for: "INVALID_REQUEST: session store returned 500")
+        let unknown = chatLoadFailurePresentation(for: .unrecognized)
         #expect(unknown.title == "Couldn’t load this chat")
         #expect(unknown.message == nil)
         #expect(unknown.systemImage == "exclamationmark.bubble")
 
-        let timeout = chatLoadFailurePresentation(for: "chat.history timed out after 15000ms")
+        let timeout = chatLoadFailurePresentation(for: .timedOut)
         #expect(timeout.title == "Couldn’t load this chat")
         #expect(timeout.message == "The gateway took too long to respond.")
-
-        let offline = chatLoadFailurePresentation(for: "gateway not connected")
-        #expect(offline.title == "Couldn’t load this chat")
-        #expect(offline.message == "Reconnect to your gateway to continue.")
-        #expect(offline.systemImage == "wifi.slash")
     }
 }

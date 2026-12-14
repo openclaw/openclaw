@@ -1,3 +1,4 @@
+import OpenClawKit
 import SwiftUI
 
 struct ChatAssistantIntroCard: View {
@@ -74,6 +75,9 @@ struct ChatDelayedLoadingIndicator: View {
 }
 #endif
 
+/// An empty chat's notice. On iPhone it reads like the app's other empty pages (`OpenClawUnavailableView`): the
+/// same type, colors and filled symbol, the same capsule action and one gap between the text and that action,
+/// whether or not there is a line of help.
 struct ChatNoticeCard: View {
     let systemImage: String
     let title: String
@@ -81,15 +85,32 @@ struct ChatNoticeCard: View {
     let actionTitle: String?
     let action: (() -> Void)?
 
+    #if os(iOS)
+    /// `ContentUnavailableView` sets its actions about 30 pt under a line of help but only 10 under a bare title;
+    /// the app evens both out to one gap.
+    private static let underTitle: CGFloat = 14
+    private static let underHelp: CGFloat = -6
+    /// The capsule keeps the app's size, and its touch area reaches this far around it, at least as large as the
+    /// large button it replaced.
+    private static let touchOutset: CGFloat = 10
+    private static let touchSideOutset: CGFloat = 8
+    /// Red Hat Display's line height sets the title lower under the symbol than the system font would.
+    @ScaledMetric(relativeTo: .title2) private var titleLift: CGFloat = 4
+    #endif
+
     var body: some View {
         ContentUnavailableView {
             #if os(iOS)
-            // Like the app's other empty pages: a 22 pt title over a 15 pt line, and the system's symbol size.
             Label {
                 Text(self.title)
                     .font(OpenClawChatTypography.display(size: 22, weight: .semibold, relativeTo: .title2))
+                    .foregroundStyle(Color(uiColor: OpenClawIOSBrand.strongText))
+                    .padding(.top, -self.titleLift)
+                    .accessibilityAddTraits(.isHeader)
             } icon: {
                 Image(systemName: self.systemImage)
+                    .symbolVariant(.fill)
+                    .foregroundStyle(Color(uiColor: OpenClawIOSBrand.tertiaryText))
             }
             #else
             Label(self.title, systemImage: self.systemImage)
@@ -99,28 +120,44 @@ struct ChatNoticeCard: View {
             if let message {
                 Text(message)
                     #if os(iOS)
-                        .font(OpenClawChatTypography.body(
-                            size: OpenClawChatTypography.transcriptBodySize,
-                            weight: .regular,
-                            relativeTo: .subheadline))
+                        .font(OpenClawChatTypography.body(size: 16, weight: .regular, relativeTo: .callout))
+                        .foregroundStyle(Color(uiColor: OpenClawIOSBrand.secondaryText))
                     #else
                         .font(OpenClawChatTypography.body)
                     #endif
             }
         } actions: {
             if let actionTitle, let action {
+                #if os(iOS)
+                ZStack {
+                    // The touch area around the capsule, for the same action; VoiceOver reads the capsule only.
+                    Button(action: action) {
+                        Color.clear.contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHidden(true)
+                    Button(action: action) {
+                        Text(actionTitle)
+                            .font(OpenClawChatTypography.display(size: 15, weight: .semibold, relativeTo: .subheadline))
+                            .padding(.horizontal, 4)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .tint(Color(uiColor: OpenClawIOSBrand.text))
+                    .padding(.vertical, Self.touchOutset)
+                    .padding(.horizontal, Self.touchSideOutset)
+                }
+                .fixedSize()
+                .padding(.top, (self.message == nil ? Self.underTitle : Self.underHelp) - Self.touchOutset)
+                #else
                 Button(action: action) {
                     Text(actionTitle)
                         .font(OpenClawChatTypography.body(size: 15, weight: .semibold, relativeTo: .subheadline))
                 }
                 .buttonStyle(.borderedProminent)
-                #if os(iOS)
-                .tint(OpenClawChatTheme.prominentFill)
-                .foregroundStyle(OpenClawChatTheme.prominentForeground)
-                #else
                 .tint(OpenClawChatTheme.accent)
-                #endif
                 .controlSize(.large)
+                #endif
             }
         }
     }

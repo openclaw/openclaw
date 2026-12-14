@@ -1438,9 +1438,8 @@ extension OpenClawChatView {
                     notice.card
                         .padding(.horizontal, 24)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    #if os(iOS)
-                    let presentation = chatLoadFailurePresentation(for: error)
+                } else if let failure = self.loadFailure(showing: error) {
+                    let presentation = chatLoadFailurePresentation(for: failure.reason)
                     ChatNoticeCard(
                         systemImage: presentation.systemImage,
                         title: presentation.title,
@@ -1449,7 +1448,7 @@ extension OpenClawChatView {
                         action: { self.viewModel.refresh() })
                         .padding(.horizontal, 24)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    #else
+                } else {
                     let presentation = chatErrorPresentation(for: error)
                     ChatNoticeCard(
                         systemImage: presentation.systemImage,
@@ -1459,7 +1458,6 @@ extension OpenClawChatView {
                         action: { self.viewModel.refresh() })
                         .padding(.horizontal, 24)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    #endif
                 }
             } else if let identity = self.draftIdentity {
                 GeometryReader { geometry in
@@ -1478,6 +1476,17 @@ extension OpenClawChatView {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+
+    /// On iPhone, the failed history read the empty chat is showing, if `error` is still its text; any other
+    /// error (a model's sign-in, say) keeps its own card.
+    private func loadFailure(showing error: String) -> ChatLoadFailure? {
+        #if os(iOS)
+        guard let failure = self.viewModel.chatLoadFailure, failure.errorText == error else { return nil }
+        return failure
+        #else
+        return nil
+        #endif
     }
 
     private var activeErrorText: String? {
