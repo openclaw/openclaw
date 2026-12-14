@@ -131,13 +131,18 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
 export function describeEndedTaskCommands(
   matches: (session: ProcessSession) => boolean,
   endedAt: number,
+  settledAt = endedAt,
 ): string | undefined {
   const sessions = listExecSessionsForCancellation()
     .filter(matches)
     .toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
-  const stopped = sessions.filter(
-    (session) => !session.exited || session.finalizing || (session.endedAt ?? 0) >= endedAt,
-  );
+  const stopped = sessions.filter((session) => {
+    const cutoff =
+      session.startedAt >= endedAt && !session.requestCancelled && !session.cancellationRequested
+        ? Math.max(endedAt, settledAt)
+        : endedAt;
+    return !session.exited || session.finalizing || (session.endedAt ?? 0) >= cutoff;
+  });
   const unread = sessions.filter(
     (session) =>
       !stopped.includes(session) &&

@@ -553,7 +553,14 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
 
 export function describeReadyEndedSubagentCommands(entry: SubagentRunRecord | undefined) {
   const ended = entry && endedSubagentTask(entry);
-  return ended ? describeEndedTaskCommands(ended.matches, ended.endedAt) : undefined;
+  if (!entry || !ended) {
+    return undefined;
+  }
+  return describeEndedTaskCommands(
+    ended.matches,
+    ended.endedAt,
+    entry.delivery?.deliveredAt ?? entry.delivery?.announcedAt,
+  );
 }
 
 export function captureSubagentRetainedWork() {

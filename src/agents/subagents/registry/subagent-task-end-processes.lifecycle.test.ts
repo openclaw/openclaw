@@ -13,7 +13,14 @@ import { recordOperationBackendRunId } from "../../../sessions/session-controlle
 import { isPidAlive } from "../../../shared/pid-alive.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outcome.js";
-import { getSession, listRunningSessions } from "../../bash-process-registry.js";
+import {
+  addSession,
+  getSession,
+  listRunningSessions,
+  markBackgrounded,
+  markExited,
+} from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { createExecTool } from "../../bash-tools.exec-run.js";
 import { killAllControlledSubagentRuns } from "./subagent-control-kill.js";
 import { describeReadyEndedSubagentCommands } from "./subagent-registry-execution-cleanup.js";
@@ -22,6 +29,7 @@ import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import { registerSubagentRun } from "./subagent-registry.js";
 import { writeChildSession } from "./subagent-registry.persistence.test-support.js";
+import { seedSubagentRunForReadTest } from "./subagent-registry.test-helpers.js";
 import { admitRequesterTurnForTest } from "./subagent-requester-turn-liveness.test-support.js";
 
 const fixture = useSubagentControlFixture();
@@ -287,6 +295,35 @@ it.skipIf(process.platform === "win32")(
   },
   60_000,
 );
+
+it("reports a normally exited review command as a result, not a stopped command", () => {
+  const runId = "review-report";
+  const childSessionKey = "agent:main:subagent:review-report";
+  const endedAt = Date.now() - 3_000;
+  const command = createProcessSessionFixture({
+    id: "review-command",
+    command: "printf review",
+    startedAt: endedAt + 1_000,
+  });
+  command.sessionKey = childSessionKey;
+  command.startedByTaskRunId = runId;
+  addSession(command);
+  markBackgrounded(command);
+  markExited(command, 0, null, "completed");
+  seedSubagentRunForReadTest({
+    runId,
+    childSessionKey,
+    childAgentId: "main",
+    spawnMode: "run",
+    endedAt,
+    outcome: { status: "ok" },
+    delivery: { status: "delivered", deliveredAt: Date.now() + 1_000 },
+  });
+  const report = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
+  expect(report).toContain("Commands that exited before the task ended");
+  expect(report).toContain("printf review");
+  expect(report).not.toContain("stopped");
+});
 
 it("a later publication of an ended child's row leaves a replacement session's processes", async () => {
   if (process.platform === "win32") {
