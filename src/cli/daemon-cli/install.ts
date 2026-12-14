@@ -106,6 +106,7 @@ import {
   normalizeEnvVarKey,
 } from "../../infra/host-env-security.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
+import { realpathViaExistingPrefix } from "../../infra/path-containment.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { applyProcessEnvKeys, resolveEnvironmentValue } from "../../infra/process-env.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
@@ -259,6 +260,14 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     OPENCLAW_WINDOWS_TASK_NAME: savedEnv.OPENCLAW_WINDOWS_TASK_NAME,
     ...(resolveIsConfigReadOnly(savedEnv) ? { OPENCLAW_CONFIG_READONLY: "1" } : {}),
   };
+  for (const file of [stateDir, scope.OPENCLAW_CONFIG_PATH]) {
+    const resolved = await realpathViaExistingPrefix(file);
+    if (!resolved || isPathInside(npmRoot, file) || isPathInside(npmRoot, resolved)) {
+      throw new Error(
+        "Keep the Gateway state and configuration outside the npm package before switching to Git.",
+      );
+    }
+  }
   await spawnCommand(
     [process.execPath, path.join(root, "openclaw.mjs"), "doctor", "--fix", "--non-interactive"],
     { env: scope, stdin: "ignore", stdout: "inherit", stderr: "inherit" },

@@ -538,7 +538,10 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   const shellState = path.join(root, ".openclaw-cutover");
   const savedHome = path.join(temporary.make("home-alias-"), "saved home");
   const state = path.join(savedHome, ".openclaw-cutover");
-  await fs.mkdir(shellState);
+  const storage = path.join(root, "storage");
+  const profile = path.join(storage, "profile");
+  await fs.mkdir(profile, { recursive: true });
+  await fs.symlink(profile, shellState, "junction");
   await fs.symlink(root, savedHome, "junction");
   const config = path.join(state, "openclaw.json");
   const savedConfig = '{"gateway":{"mode":"local"}}';
@@ -666,6 +669,11 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
       );
     await writeLauncher(withState("C:relative"));
     await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
+    await writeLauncher(content);
+    await expect(runInstallerDisabledGatewayRefresh(storage)).rejects.toThrow(
+      /outside the npm package/iu,
+    );
+    await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
     await writeLauncher(withState(state + path.sep));
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
     expect(JSON.parse(await fs.readFile(doctorProof, "utf8"))).toMatchObject({ state, config });
