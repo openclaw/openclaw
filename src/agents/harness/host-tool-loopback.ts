@@ -16,9 +16,9 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
-import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { createMcpLoopbackToolSearchSurface } from "../../gateway/mcp-http.tool-search.js";
 import { registerTurnObject } from "../../infra/turn-object-census.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { resolveUserPath } from "../../utils.js";
 import {
