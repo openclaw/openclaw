@@ -1588,34 +1588,31 @@ describe("createTelegramBot", () => {
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-plugin-1");
   });
 
-  it("releases the cost button while its reply still owns the pending input", async () => {
+  it("keeps a Cost button pending until its replay key is saved", async () => {
     await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
-    const ctx = makeCallbackRetryContext({ id: "cost", data: "tgcmd:/usage cost", messageId: 10 });
-    const update = { update_id: 7821, callback_query: ctx.callbackQuery };
     const writing = createDeferred<void>();
     const saved = createDeferred<void>();
-    replySpy.mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+    const commit = messageDispatchDedupe.commitTelegramMessageDispatchReplay;
+    using save = vi.spyOn(messageDispatchDedupe, "commitTelegramMessageDispatchReplay");
+    save.mockImplementationOnce(async (params) => {
+      writing.resolve();
+      await saved.promise;
+      await commit(params);
+    });
+    replySpy.mockImplementation(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       const turn = opts?.turnAdoptionLifecycle;
-      const lane = readReplyInputLane(turn);
-      if (turn && lane) {
-        lane.release();
-        await turn.onAdopted();
-      }
+      readReplyInputLane(turn)?.release();
+      await turn?.onAdopted();
       return undefined;
     });
-    const replay = await runWithTelegramSpooledReplayUpdate(
-      update,
-      () => getCallbackHandler()({ ...ctx, update }),
-      {
-        abortSignal: new AbortController().signal,
-        onAdopted: () => {
-          writing.resolve();
-          return saved.promise;
-        },
-        onDeferred: () => {},
-        onAbandoned: () => {},
-      },
-    );
+    const press = (id: string, update_id: number) => {
+      const ctx = makeCallbackRetryContext({ id, data: "tgcmd:/usage cost", messageId: 10 });
+      const update = { update_id, callback_query: ctx.callbackQuery };
+      return runWithTelegramSpooledReplayUpdate(update, () =>
+        getCallbackHandler()({ ...ctx, update, me: telegramBotInfoForTest }),
+      );
+    };
+    const replay = await press("cost", 7821);
     try {
       await writing.promise;
       expect(replay.deferredWork?.isSettled()).toBe(false);
@@ -1623,6 +1620,13 @@ describe("createTelegramBot", () => {
       saved.resolve();
     }
     await expect(replay.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+    await (
+      await press("cost", 7822)
+    ).deferredWork?.task;
+    await (
+      await press("new-cost", 7823)
+    ).deferredWork?.task;
+    expect(replySpy).toHaveBeenCalledTimes(2);
   });
 
   it("respects native command callback ownership", async () => {

@@ -250,6 +250,7 @@ export function createTelegramMessagePipeline({
     onTurnDeferred?: () => void;
   }): Promise<TelegramMessageProcessingResult> => {
     let dispatchDedupeCommitted = false;
+    let callbackReplayClaimed = false;
     let spooledReplayFinalResult: TelegramMessageProcessingResult | undefined;
     let spooledReplayFinalization: Promise<TelegramMessageProcessingResult> | undefined;
     const durableMediaReplay =
@@ -335,6 +336,35 @@ export function createTelegramMessagePipeline({
       }
     };
     try {
+      const callback = params.ctx.update?.callback_query;
+      if (
+        spooledReplay &&
+        callback &&
+        params.onTurnDeferred &&
+        /^\/usage\s+costs?$/i.test(params.msg.text?.trim() ?? "")
+      ) {
+        const botUserId = params.ctx.me?.id ?? opts.botInfo?.id;
+        if (botUserId == null || !callback.id) {
+          throw new Error("Telegram callback identity is unavailable");
+        }
+        const claim = await claimTelegramMessageDispatchReplay({
+          guard: replayGuard,
+          accountId,
+          botUserId,
+          msg: params.msg,
+          callbackQueryId: callback.id,
+        });
+        if (claim.kind === "duplicate") {
+          return await finalizeSpooledReplayResult({ kind: "completed" });
+        }
+        if (claim.kind !== "claimed") {
+          throw new Error("Telegram callback replay claim is unavailable");
+        }
+        params.dispatchDedupeClaims = mergeDispatchDedupeClaims(params.dispatchDedupeClaims, [
+          claim.handle,
+        ]);
+        callbackReplayClaimed = true;
+      }
       const runtimeCfg = getRuntimeConfig();
       const runtimeTelegramCfg = resolveTelegramAccount({ cfg: runtimeCfg, accountId }).config;
       const replyChainNodes = await buildReplyChainForMessage(params.msg);
@@ -604,6 +634,7 @@ export function createTelegramMessagePipeline({
             dispatchDedupeCommitted = true;
           },
           onTurnDeferred: params.onTurnDeferred,
+          callbackReplayClaimed,
           spooledReplayAbortSignal: params.spooledReplayAbortSignal,
           spooledReplayParticipant: processingParticipant,
           finalizeSpooledReplayResult,

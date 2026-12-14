@@ -31,6 +31,7 @@ type TelegramMessageProcessorTurnContext = {
   telegramCfg: TelegramAccountConfig;
   onDispatchStart?: () => Promise<void> | void;
   onTurnDeferred?: () => void;
+  callbackReplayClaimed?: boolean;
   spooledReplayAbortSignal?: AbortSignal;
   spooledReplayParticipant?: TelegramSpooledReplayDeferredParticipant;
   finalizeSpooledReplayResult?: (
