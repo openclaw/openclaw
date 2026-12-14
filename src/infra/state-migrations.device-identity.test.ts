@@ -27,7 +27,6 @@ import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sql
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { hasLegacyDeviceIdentityPath } from "./state-migrations.device-identity-repair.js";
 
-// Pass-through: counts credential-store opens so the boot read's cost stays observable.
 vi.mock("./node-sqlite.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./node-sqlite.js")>();
   return { ...actual, openNodeSqliteDatabase: vi.fn(actual.openNodeSqliteDatabase) };
@@ -498,7 +497,6 @@ describe("legacy device identity Doctor migration", () => {
     );
   }
 
-  /** Coarse boot gate (`hasLegacyStateSources`) asks this predicate on an unauthorized detection. */
   function bootGateSeesWork(): boolean {
     return detect(false).sources.some(hasLegacyDeviceIdentityPath);
   }
@@ -523,12 +521,10 @@ describe("legacy device identity Doctor migration", () => {
 
       expect(detect().hasLegacy).toBe(false);
       expect(bootGateSeesWork()).toBe(false);
-      // Detection opens nothing for writing and leaves no journal or sidecar behind.
       expect({
         client: snapshotFiles(path.dirname(resolveClientCredentialStorePath(env))),
         state: snapshotFiles(path.join(stateDir, "state")),
       }).toEqual(before);
-      // Explicit Doctor still reports the retained file and does not reimport it.
       expect(await migrate()).toEqual({ changes: [], warnings: [], notices: [CONSUMED_NOTICE] });
       await expect(fsp.readFile(sourcePath)).resolves.toEqual(bytes);
     },
@@ -543,9 +539,7 @@ describe("legacy device identity Doctor migration", () => {
     opened.mockClear();
     expect(bootGateSeesWork()).toBe(false);
     const storePath = resolveClientCredentialStorePath(env);
-    const credentialOpens = opened.mock.calls.filter(([target]) =>
-      String(target).includes(storePath),
-    );
+    const credentialOpens = opened.mock.calls.filter(([target]) => target.includes(storePath));
     expect(credentialOpens).toHaveLength(1);
   });
 
@@ -587,13 +581,11 @@ describe("legacy device identity Doctor migration", () => {
     expect((await migrate()).warnings).toEqual([]);
     expect(bootGateSeesWork()).toBe(false);
     seedInvalidCanonical();
-    // On main the retained file made boot take the pass, whose full detection repairs the row.
     expect(bootGateSeesWork()).toBe(true);
     expect(detect()).toMatchObject({ hasLegacy: true, hasInvalidCanonical: true });
   });
 
   it("never settles a source the importer would still act on", async () => {
-    // Each state: detection's answer, then the importer forced to run on the same state.
     const cases: Array<[string, () => Promise<void>]> = [
       ["unrecorded JSON", async () => void (await writeLegacy())],
       [
@@ -650,20 +642,19 @@ describe("legacy device identity Doctor migration", () => {
     }
   });
 
-  // Known gap, owned by the boot scan (openclaw/openclaw#204775 comment 7260554711): once the
-  // consumed JSON no longer short-circuits `hasLegacyStateSources`, its legacy `agent/` scan runs
-  // and throws on an orphan WAL in a scoped state directory. This pins today's behavior.
-  it("lets the boot scan reach an orphan legacy agent WAL once the JSON is settled", async () => {
+  it("routes an orphan legacy agent WAL to the migration owner once the JSON is settled", async () => {
     await writeLegacy();
     expect((await migrate()).warnings).toEqual([]);
     const agentDir = path.join(stateDir, "agent");
     await fsp.mkdir(agentDir, { recursive: true });
     await fsp.writeFile(path.join(agentDir, "openclaw-agent.sqlite-wal"), "");
-    await expect(hasLegacyStateSources(stateDir, {}, env, [])).rejects.toThrow(
-      "main database is missing",
+    const inventory = { targets: [], metadataRows: [], registeredAgents: [] };
+    await expect(hasLegacyStateSources(stateDir, {}, env, inventory)).resolves.toBe(true);
+    expect(await fsp.readFile(path.join(agentDir, "openclaw-agent.sqlite-wal"))).toEqual(
+      Buffer.alloc(0),
     );
     await fsp.rm(path.join(agentDir, "openclaw-agent.sqlite-wal"));
-    await expect(hasLegacyStateSources(stateDir, {}, env, [])).resolves.toBe(false);
+    await expect(hasLegacyStateSources(stateDir, {}, env, inventory)).resolves.toBe(false);
   });
 
   it("requires exclusive state ownership", async () => {

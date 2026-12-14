@@ -440,7 +440,11 @@ async function detectLegacyStateMigrationsInReadSnapshot(
   const auditLogs = detectDoctorOwnedState(detectLegacyAuditLogs);
   const managedOutgoingImages = detectDoctorOwnedState(detectLegacyManagedOutgoingImages);
   const apns = detectDoctorOwnedState(detectLegacyApnsRegistrations);
-  const deviceAuth = detectDoctorOwnedState(detectLegacyDeviceAuth);
+  const deviceAuth = detectLegacyDeviceAuth({
+    stateDir,
+    env,
+    doctorOnlyStateMigrations: params.doctorOnlyStateMigrations,
+  });
   const sharedAuthStore = await detectSharedAuthStoreMigration({
     stateDir,
     env,

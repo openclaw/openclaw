@@ -307,7 +307,6 @@ describe("legacy device-auth Doctor migration", () => {
 
       expect(detectForDoctor()).toMatchObject({ sourcePresent: true, hasLegacy: false });
       expect(listing()).toEqual(before);
-      // Explicit Doctor still reports the retained file without reimporting it.
       expect(await migrate()).toEqual({ changes: [], warnings: [], notices: [CONSUMED_NOTICE] });
       expect((await readToken())?.token).toBe("legacy-token");
       expect(readSource()).toEqual(original);

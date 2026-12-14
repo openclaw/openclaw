@@ -16,6 +16,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { discoverDatabases, hasLegacyStateSources } from "../state/state-upgrade-databases.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import {
   detectLegacyStateMigrations,
@@ -98,6 +99,8 @@ it.skipIf(process.platform === "win32")(
       beforeCleanupOutcome.exec("ALTER TABLE worktrees DROP COLUMN run_end_cleanup_json;");
     }
 
+    const inventory = await discoverDatabases(linkedStateDir, cfg, env);
+    await expect(hasLegacyStateSources(linkedStateDir, cfg, env, inventory)).resolves.toBe(true);
     const detected = await detect();
     expect(detected.preview).toContain(
       "- Managed worktrees: canonicalize 2 persisted paths for symlinked state directories",
@@ -132,5 +135,9 @@ it.skipIf(process.platform === "win32")(
     await service.acquire(live.id);
     await expect(service.removeIfLossless(live.id)).resolves.toBe(true);
     await expect(fs.stat(live.path)).rejects.toMatchObject({ code: "ENOENT" });
+    openOpenClawStateDatabase({ env })
+      .db.prepare("UPDATE worktrees SET provisioned_paths_json = NULL WHERE id = ?")
+      .run(moved.id);
+    await expect(hasLegacyStateSources(linkedStateDir, cfg, env, inventory)).resolves.toBe(true);
   },
 );
