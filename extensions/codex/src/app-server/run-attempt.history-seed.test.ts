@@ -32,6 +32,7 @@ import {
   readTranscriptMessagesByIdentity,
 } from "./sqlite-session.test-helpers.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
+import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 setupRunAttemptTestHooks();
 
@@ -587,9 +588,29 @@ it("delivers a missed tool result with its call to a reused host-seeded thread",
     timestamp: later + 2,
   });
   await transcript.appendMessageAsync(previous("OFF_THREAD_ANSWER", later + 3));
+  // The thread's own later call reuses the id; its result is already in the thread.
+  await transcript.appendMessageAsync(
+    attachCodexMirrorIdentity(
+      {
+        ...assistantMessage("", later + 4),
+        content: [{ type: "toolCall", id: "missed-call", name: "read", arguments: {} }],
+        stopReason: "toolUse",
+      },
+      "codex-app-server:thread-selected-1:native-call",
+    ),
+  );
+  await transcript.appendMessageAsync({
+    role: "toolResult",
+    toolCallId: "missed-call",
+    toolName: "read",
+    content: [{ type: "text", text: "NATIVE_RESULT_CODE" }],
+    isError: false,
+    timestamp: later + 5,
+  });
   const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
   expect(delivered).toContain("OFF_THREAD_ANSWER");
   expect(delivered).toContain("MISSED_RESULT_CODE");
+  expect(delivered).not.toContain("NATIVE_RESULT_CODE");
 });
 
 it("delivers missed turns as text when their restored media cannot fit", async () => {
