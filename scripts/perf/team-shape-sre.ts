@@ -235,6 +235,8 @@ type Coverage = {
   last: number;
   completed: number;
   longestGapMs: number;
+  totalWaitMs: number;
+  totalRequestMs: number;
   calls: number;
   lastDurationMs: number;
 };
@@ -253,6 +255,8 @@ function recordCoverage(
     completed: latestIssue ? result.completedAt : observed.completed,
     calls: (observed?.calls ?? 0) + 1,
     lastDurationMs: latestIssue ? result.durationMs : observed.lastDurationMs,
+    totalWaitMs: (observed?.totalWaitMs ?? 0) + (observed ? issuedAt - observed.completed : 0),
+    totalRequestMs: (observed?.totalRequestMs ?? 0) + result.completedAt - issuedAt,
     longestGapMs: Math.max(
       observed?.longestGapMs ?? 0,
       observed ? issuedAt - observed.completed : 0,
@@ -281,6 +285,29 @@ function coversWindow(span: unknown, intervalMs: number, window: { start: number
     window.end - span.completed <= gap &&
     isCount(span.longestGapMs) &&
     span.longestGapMs <= gap
+  );
+}
+
+function coversStormWindow(
+  span: unknown,
+  intervalMs: number,
+  window: { start: number; end: number },
+) {
+  if (
+    !coversWindow(span, intervalMs, window) ||
+    !isRecord(span) ||
+    !isCount(span.calls) ||
+    !isCount(span.totalWaitMs) ||
+    !isCount(span.totalRequestMs) ||
+    !isCount(span.completed) ||
+    !isCount(span.first)
+  )
+    return false;
+  const requestedWait = (span.calls - 1) * intervalMs;
+  return (
+    span.completed - span.first === span.totalWaitMs + span.totalRequestMs &&
+    span.totalWaitMs >= (span.calls - 1) * Math.max(0, intervalMs - 1) - 2 &&
+    span.totalWaitMs <= requestedWait + Math.max(2 * intervalMs, requestedWait * 0.05)
   );
 }
 
@@ -699,7 +726,7 @@ export async function startSreFaultModes(params: {
         participants.length === params.storm.connections &&
         participants.every((participant) =>
           params.storm!.methods.every((method) =>
-            coversWindow(participant.coverage[method], params.storm!.intervalMs, window),
+            coversStormWindow(participant.coverage[method], params.storm!.intervalMs, window),
           ),
         );
       const failure =
@@ -903,7 +930,7 @@ export function stormEvidenceProblem(
     for (const method of requested.methods) {
       const span = participant.coverage[method];
       if (
-        !coversWindow(span, requested.intervalMs, window) ||
+        !coversStormWindow(span, requested.intervalMs, window) ||
         !isRecord(span) ||
         !isCount(span.calls) ||
         !isCount(span.first) ||

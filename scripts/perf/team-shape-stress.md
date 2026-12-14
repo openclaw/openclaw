@@ -457,6 +457,11 @@ verdicts require a supported effect record. Smoke, allocation and retention runs
 timing verdict. Only untraced timing arms with workload timestamps covering the
 matched campaign duration can supply no-fault latency anchors.
 
+For each refused-call client and method, recorded reply time is separate from
+between-request waiting. Cumulative timer drift may exceed the requested waiting
+by at most two intervals or five percent, whichever is larger. Slow Gateway replies
+do not consume this jitter allowance; sustained sender under-rate invalidates the replay.
+
 ## Restart chaos with model traffic
 
 This opt-in scenario extends the same controller with real Gateway processes,

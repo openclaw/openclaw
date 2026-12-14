@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { readOwnNestedToolActivity } from "../../src/sessions/nested-tool-activity.ts";
 
 export function parseStressSpawnReceipt(text: string) {
   const invalid = () => new Error("stress subagent spawn did not return an accepted native child");
@@ -16,8 +17,10 @@ export function parseStressSpawnReceipt(text: string) {
     accepted.context !== "isolated" ||
     accepted.completionTarget !== "parent" ||
     typeof accepted.runId !== "string" ||
+    !accepted.runId.trim() ||
     typeof accepted.childSessionKey !== "string" ||
-    !accepted.childSessionKey.startsWith("agent:main:subagent:")
+    !accepted.childSessionKey.startsWith("agent:main:subagent:") ||
+    !accepted.childSessionKey.slice("agent:main:subagent:".length).trim()
   ) {
     throw invalid();
   }
@@ -81,6 +84,8 @@ function optionalFrameEnvelope(payload: Record<string, unknown>): boolean {
   return (
     typeof payload.messageId === "string" &&
     isRecord(payload.session) &&
+    (payload.sessionId === undefined || nonempty(payload.sessionId)) &&
+    (payload.session.sessionId === undefined || nonempty(payload.session.sessionId)) &&
     !(
       payload.sessionId !== undefined &&
       payload.session.sessionId !== undefined &&
@@ -119,9 +124,7 @@ function classifyMessageReceipt(
   }
   const receipt = nested
     ? committed
-      ? isRecord(message.details)
-        ? message.details
-        : undefined
+      ? readOwnNestedToolActivity(message)?.details
       : nestedToolBody(message)
     : hasBodyContent(message.content) && message;
   if (!receipt) return "malformed";
@@ -246,6 +249,7 @@ export function createTeamStressFanoutReceipts(
           foregroundEvents.add(JSON.stringify([sessionKey, event]));
         const identity = JSON.stringify([
           sessionKey,
+          payload.sessionId ?? (isRecord(payload.session) ? payload.session.sessionId : undefined),
           event,
           payload.messageId,
           payload.messageSeq,
@@ -261,11 +265,7 @@ export function createTeamStressFanoutReceipts(
           options.optionalRosterClient
         ) {
           const prior = hiddenFrameCandidates.get(identity);
-          if (
-            !optionalFrameEnvelope(payload) ||
-            !nonempty(payload.sessionId) ||
-            (prior && prior.sessionId !== payload.sessionId)
-          ) {
+          if (!optionalFrameEnvelope(payload) || !nonempty(payload.sessionId)) {
             requiredFrameWitnesses.add(identity);
           } else if (!prior) {
             hiddenFrameCandidates.set(identity, {

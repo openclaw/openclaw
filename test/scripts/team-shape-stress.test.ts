@@ -59,6 +59,16 @@ it("extracts only accepted child IDs and never puts rejected receipt bytes in di
   for (const receipt of [value, { status: "completed", value }]) {
     expect(parseStressSpawnReceipt(JSON.stringify(receipt))).toEqual(ids);
   }
+  for (const invalidIds of [
+    { runId: "" },
+    { runId: "  " },
+    { childSessionKey: "agent:main:subagent:" },
+    { childSessionKey: "agent:main:subagent:  " },
+  ]) {
+    expect(() => parseStressSpawnReceipt(JSON.stringify({ ...value, ...invalidIds }))).toThrow(
+      "did not return an accepted native child",
+    );
+  }
   for (const text of ['{"private-sentinel":', '{"status":"private-sentinel"}']) {
     expect(() => parseStressSpawnReceipt(text)).toThrow(
       /^stress subagent spawn did not return an accepted native child$/,
@@ -909,7 +919,16 @@ it("withholds comparative output for missing or mismatched fault evidence", () =
   const coverage = Object.fromEntries(
     storm.methods.map((method) => [
       method,
-      { first: 1, last: 2001, completed: 2003, longestGapMs: 1998, calls: 2, lastDurationMs: 2 },
+      {
+        first: 1,
+        last: 2001,
+        completed: 2003,
+        longestGapMs: 1998,
+        totalWaitMs: 1998,
+        totalRequestMs: 4,
+        calls: 2,
+        lastDurationMs: 2,
+      },
     ]),
   );
   const valid = {

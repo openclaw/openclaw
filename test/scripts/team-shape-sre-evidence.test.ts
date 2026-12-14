@@ -294,7 +294,16 @@ it("requires every preset client and method, not just matching aggregate counts"
   const coverage = Object.fromEntries(
     storm.methods.map((method) => [
       method,
-      { first: 1, last: 2001, completed: 2003, longestGapMs: 1998, calls: 2, lastDurationMs: 2 },
+      {
+        first: 1,
+        last: 2001,
+        completed: 2003,
+        longestGapMs: 1998,
+        totalWaitMs: 1998,
+        totalRequestMs: 4,
+        calls: 2,
+        lastDurationMs: 2,
+      },
     ]),
   );
   const evidence = {
@@ -1275,3 +1284,114 @@ it.runIf(process.platform !== "win32")(
     expect(await stressBuildDigest(dist)).toBeNull();
   },
 );
+
+it("distinguishes sustained sender drift from slow Gateway replies", () => {
+  const storm = resolveRefusedCallStormOptions({
+    preset: "workboard-forbidden",
+    connections: "1",
+  })!;
+  const count = 101;
+  const check = (wait: number, reply: number) => {
+    const first = 1,
+      last = first + (count - 1) * (wait + reply),
+      completed = last + reply;
+    const span = {
+      first,
+      last,
+      completed,
+      calls: count,
+      lastDurationMs: reply,
+      longestGapMs: wait,
+      totalWaitMs: (count - 1) * wait,
+      totalRequestMs: count * reply,
+    };
+    const window = { start: first, end: completed };
+    return stormEvidenceProblem(
+      {
+        ...storm,
+        valid: true,
+        window,
+        grantedScopes: storm.scopes,
+        calls: count * storm.methods.length,
+        participants: [
+          {
+            connection: 0,
+            coverage: Object.fromEntries(storm.methods.map((method) => [method, span])),
+          },
+        ],
+        byMethod: Object.fromEntries(
+          storm.methods.map((method) => [
+            method,
+            {
+              count,
+              p99Ms: reply,
+              codes: { FORBIDDEN: count },
+              messages: { "missing scope: operator.read": count },
+            },
+          ]),
+        ),
+      },
+      storm,
+      window,
+    );
+  };
+  expect(check(3900, 1)).toBeTruthy();
+  expect(check(2000, 1901)).toBeUndefined();
+});
+
+it("requires a valid durable nested result before excusing hidden delivery", async () => {
+  const activity = createNestedToolActivity({
+    runId: "run",
+    scopeId: "scope",
+    afterEntryId: null,
+    startOrder: 0,
+    toolCallId: "call",
+    toolName: "read",
+    input: {},
+    result: { content: [] },
+    isError: false,
+    startedAt: 1,
+    timestamp: 2,
+  });
+  for (const malformed of [false, true]) {
+    const receipts = createTeamStressFanoutReceipts(2, [], {
+      optionalRosterClient: (i) => i === 1,
+    });
+    receipts.trackForeground(["parent"], false);
+    receipts.observe(0, "sessions.changed", {
+      sessionKey: "parent",
+      sessionId: "session",
+      messageId: "one",
+      phase: "message",
+      session: { hasActiveRun: true },
+    });
+    await receipts.verifyHiddenReceipts(async () => ({
+      ...activity,
+      display: false,
+      ...(malformed ? { details: { ...activity.details, result: null } } : {}),
+    }));
+    if (malformed) expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+    else expect(() => receipts.assertComplete()).not.toThrow();
+  }
+});
+
+it("does not merge visible receipts from distinct session incarnations", () => {
+  for (const reversed of [false, true]) {
+    const receipts = createTeamStressFanoutReceipts(3, [], {
+      optionalRosterClient: (i) => i === 2,
+    });
+    receipts.trackForeground(["parent"], false);
+    for (const client of [0, 1]) {
+      const sessionId = (reversed ? 1 - client : client) === 0 ? "session-a" : "session-b";
+      receipts.observe(client, "session.message", {
+        sessionKey: "parent",
+        sessionId,
+        messageId: "same",
+        messageSeq: 1,
+        session: { sessionId, hasActiveRun: true },
+        message: { role: "toolResult", toolName: "read", toolCallId: "call", content: [] },
+      });
+    }
+    expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+  }
+});
