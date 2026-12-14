@@ -421,7 +421,7 @@ export function installWebMonitorInboxUnitTestHooks() {
       } catch (error) {
         errors.push(error);
       }
-      // Listener drain does not retire the database worker. Join every owned
+      // Listener drain does not close the database resources. Join every owned
       // database before unlinking its root, including after a failed test.
       const closed = await Promise.allSettled(
         [...tempDirs.dirs].map((root) =>

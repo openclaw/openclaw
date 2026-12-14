@@ -1,11 +1,7 @@
-import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import type { GroupMetadata } from "baileys";
-import {
-  closeOpenClawStateDatabaseByPathAsync,
-  getTrackedWorkerLifecycleSnapshot,
-} from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   EXPECTED_WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES,
@@ -408,35 +404,54 @@ describe("web monitor inbox state lifecycle", () => {
 
   const observations: {
     root: string;
-    workersBefore: number;
-    workersActive: number;
+    databasePath: string;
+    closedDatabasePaths: string[];
     databaseCreated: boolean;
     listenerClosed: boolean;
     deliberateFailure: boolean;
-    removals: { workers: number; rootAbsent: boolean }[];
+    removals: { databaseClosed: boolean; rootAbsent: boolean }[];
   }[] = [];
+  const closeDatabase = sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync;
   const remove = fs.rmSync;
-  let restoreRemovalObserver: () => void;
+  let restoreObservers: () => void;
 
   beforeAll(() => {
-    const observer = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+    // Record this path's fulfilled close; seeing only the call would miss a
+    // teardown that removes the root without awaiting its database resources.
+    const closeObserver = vi
+      .spyOn(sqliteRuntimeTesting, "closeOpenClawStateDatabaseByPathAsync")
+      .mockImplementation(async (...args) => {
+        const result = await closeDatabase(...args);
+        const [databasePath] = args;
+        observations
+          .find((observation) => observation.databasePath === databasePath)
+          ?.closedDatabasePaths.push(databasePath);
+        return result;
+      });
+    const removalObserver = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
       const observation = observations.find(({ root }) => root === target);
-      const workers = observation ? getTrackedWorkerLifecycleSnapshot().workerCount : 0;
+      const databaseClosed = observation
+        ? observation.closedDatabasePaths.includes(observation.databasePath)
+        : false;
       remove(target, options);
-      observation?.removals.push({ workers, rootAbsent: !fs.existsSync(observation.root) });
+      observation?.removals.push({ databaseClosed, rootAbsent: !fs.existsSync(observation.root) });
     });
-    restoreRemovalObserver = () => observer.mockRestore();
+    restoreObservers = () => {
+      closeObserver.mockRestore();
+      removalObserver.mockRestore();
+    };
   });
 
   async function receiveMessage(fail: boolean) {
+    const root = getWhatsAppRuntime().state.resolveStateDir();
     const observation = {
-      root: getWhatsAppRuntime().state.resolveStateDir(),
-      workersBefore: getTrackedWorkerLifecycleSnapshot().workerCount,
-      workersActive: 0,
+      root,
+      databasePath: path.join(root, "state", "openclaw.sqlite"),
+      closedDatabasePaths: [] as string[],
       databaseCreated: false,
       listenerClosed: false,
       deliberateFailure: false,
-      removals: [] as { workers: number; rootAbsent: boolean }[],
+      removals: [] as { databaseClosed: boolean; rootAbsent: boolean }[],
     };
     observations.push(observation);
     const onMessage = vi.fn(async () => {});
@@ -452,10 +467,7 @@ describe("web monitor inbox state lifecycle", () => {
         }),
       );
       await waitForMessageCalls(onMessage, 1);
-      observation.databaseCreated = fs.existsSync(
-        path.join(observation.root, "state", "openclaw.sqlite"),
-      );
-      observation.workersActive = getTrackedWorkerLifecycleSnapshot().workerCount;
+      observation.databaseCreated = fs.existsSync(observation.databasePath);
     } finally {
       await listener.close();
       observation.listenerClosed = true;
@@ -475,25 +487,20 @@ describe("web monitor inbox state lifecycle", () => {
       // cannot satisfy the expected body failure or hide a missed interception.
       await settleInboundWork();
       expect(observations).toHaveLength(2);
-      const firstObservation = observations[0];
-      assert.ok(firstObservation);
-      const baseline = firstObservation.workersBefore;
       expect(new Set(observations.map(({ root }) => root)).size).toBe(2);
       expect(observations.map(({ deliberateFailure }) => deliberateFailure)).toEqual([false, true]);
       for (const observation of observations) {
         expect(observation.databaseCreated).toBe(true);
         expect(observation.listenerClosed).toBe(true);
-        expect(observation.workersBefore).toBe(baseline);
-        expect(observation.workersActive).toBeGreaterThan(baseline);
-        expect(observation.removals).toEqual([{ workers: baseline, rootAbsent: true }]);
+        expect(observation.removals).toEqual([{ databaseClosed: true, rootAbsent: true }]);
+        expect(observation.closedDatabasePaths).toEqual([observation.databasePath]);
         expect(fs.existsSync(observation.root)).toBe(false);
       }
-      expect(getTrackedWorkerLifecycleSnapshot().workerCount).toBe(baseline);
     } finally {
-      restoreRemovalObserver();
+      restoreObservers();
       // Keep negative-control runs bounded without changing the teardown verdict.
-      for (const { root } of observations) {
-        await closeOpenClawStateDatabaseByPathAsync(path.join(root, "state", "openclaw.sqlite"));
+      for (const { root, databasePath } of observations) {
+        await closeDatabase(databasePath);
         remove(root, { recursive: true, force: true });
       }
     }
