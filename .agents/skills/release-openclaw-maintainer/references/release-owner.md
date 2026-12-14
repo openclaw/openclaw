@@ -60,6 +60,9 @@ arbitrary later candidate. A new channel, identity, scope, or material risk
 requires a new decision. Tool access and green CI are not approval; enforced
 signing and workflow environment gates still apply.
 
+For authority to move or recreate a beta tag, see
+[unpublished beta tags](../../../../docs/reference/RELEASING.md#unpublished-beta-tags).
+
 Carry explicit channel/contact restrictions and approved gate exceptions through
 candidate changes and handoffs alongside that authority. A version-wide grant
 remains scoped to that version; an attempt-bound grant does not expand to later
@@ -125,8 +128,9 @@ Make intake explicit:
   a flake or publisher retry does not satisfy it.
 - **Qualified/publishing:** preserve the candidate and exact artifacts. A new
   product change returns to preparation and qualification before publication;
-  after a final tag or published version, it needs a new version. Never smuggle
-  changes into a publisher retry.
+  after a final tag or published version, it needs a new version. For a tagged
+  beta, follow the [unpublished beta tag policy](../../../../docs/reference/RELEASING.md#unpublished-beta-tags).
+  Never put source changes into a publisher retry.
 
 A manager notification alone does not reopen intake. Acknowledge the disposition
 and reason so the manager can route the fix without polling or duplicate work.

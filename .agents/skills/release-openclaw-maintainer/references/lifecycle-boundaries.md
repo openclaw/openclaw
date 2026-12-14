@@ -90,10 +90,11 @@ PR with the issue-ledger update; keep a findings notes file from the start of th
 release so it can be written from evidence.
 
 Published versions and final tags are immutable. Reuse successful exact-source
-artifacts; do not rebuild or republish as an implicit retry. The active release
-is the work queue: no opportunistic moving-main fixes or backports. Classify
-failures, repair their owner, retry the affected surface, then reassess rather
-than repeating the full release.
+artifacts; do not rebuild or republish as an implicit retry. Candidate replacement
+after tagging follows the [unpublished beta tag policy](../../../../docs/reference/RELEASING.md#unpublished-beta-tags),
+not publication recovery. The active release is the work queue: no opportunistic
+moving-main fixes or backports. Classify failures, repair their owner, retry the
+affected surface, then reassess rather than repeating the full release.
 
 Required publication proofs and enforced environment approvals remain required.
 A passing sibling cannot replace missing required evidence. Successfully publish

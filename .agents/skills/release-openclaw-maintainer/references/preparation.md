@@ -31,6 +31,9 @@ Choose beta trains from stable/beta tags only; historical alpha-only tags do
 not consume a train. Continue an existing beta train with its next `beta.N` when appropriate,
 otherwise increment the highest stable/beta patch and start at `beta.1`.
 Prefer `-beta.N`, never new numeric-only beta suffixes.
+For a source fix after tagging, see
+[unpublished beta tags](../../../../docs/reference/RELEASING.md#unpublished-beta-tags)
+before deciding whether to keep the beta number.
 
 | Track           | Branch/version                                                 | Registry selector                                                |
 | --------------- | -------------------------------------------------------------- | ---------------------------------------------------------------- |
