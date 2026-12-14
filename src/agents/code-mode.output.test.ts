@@ -167,6 +167,69 @@ describe("Code Mode output provenance", () => {
     clearToolSearchCatalog(h.ctx);
   });
 
+  it("renders parallel shell results as plain-text blocks with one-line headers", async () => {
+    const shell = pluginToolWithExecute("shell", "Shell", async (_id, input) => {
+      const { command } = input as { command: string };
+      const aggregated = `${command} line 1\n${command} line 2`;
+      const exitCode = command === "false" ? 1 : 0;
+      return textResult(exitCode ? `${aggregated}\n\n(Command exited with code 1)` : aggregated, {
+        status: "completed",
+        exitCode,
+        durationMs: 1200,
+        aggregated,
+        cwd: "/repo",
+      });
+    });
+    shell.parameters = {
+      type: "object",
+      properties: { command: { type: "string" } },
+      required: ["command"],
+    };
+    const h = createCatalogCodeModeHarness([shell]);
+    const parallel = await h.execute(
+      `return await Promise.all([shell({ command: "pwd" }), shell({ command: "false" })]);`,
+      "render",
+    );
+    expect(resultText(parallel)).toBe(
+      [
+        "[1] shell: pwd (exit 0, 1.2s)",
+        "pwd line 1",
+        "pwd line 2",
+        "",
+        "[2] shell: false (exit 1, 1.2s)",
+        "false line 1",
+        "false line 2",
+        "",
+        "(Command exited with code 1)",
+      ].join("\n"),
+    );
+    const mixed = await h.execute(
+      `return [await shell({ command: "pwd" }), { rows: 2 }];`,
+      "render-mixed",
+    );
+    expect(resultText(mixed)).toBe(`[${JSON.stringify("pwd line 1\npwd line 2")},{"rows":2}]`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("keeps shared tool text when headers differ and never grows past the JSON", async () => {
+    const save = pluginToolWithExecute("save", "Save", async () =>
+      textResult("Saved", { ok: true, path: "/repo/a" }),
+    );
+    save.parameters = { type: "object", properties: { command: { type: "string" } } };
+    const h = createCatalogCodeModeHarness([save]);
+    const ambiguous = await h.execute(
+      `return [await save({ command: "first" }), await save({ command: "second" })];`,
+      "ambiguous",
+    );
+    expect(resultText(ambiguous)).toBe("[1]\nSaved\n\n[2]\nSaved");
+    const wide = await h.execute(
+      `return Array(3).fill(await save({ command: ${JSON.stringify("x".repeat(100))} }));`,
+      "wide",
+    );
+    expect(resultText(wide)).toBe('["Saved","Saved","Saved"]');
+    clearToolSearchCatalog(h.ctx);
+  });
+
   it("keeps a substituted tool text opaque to other tools' texts", async () => {
     const own = JSON.stringify({ payload: { ok: true } });
     const h = createCatalogCodeModeHarness([

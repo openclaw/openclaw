@@ -346,6 +346,16 @@ indexed JSON objects; use `Array.from(...)` when you want a JSON array. Final
 returned values do not invoke custom `toJSON` methods. Convert special values
 explicitly, such as returning `date.toISOString()` for a date string.
 
+In model-facing text, a returned or emitted tool value renders as that tool's own
+text when the text is smaller than the value's JSON. An array whose every element
+is such a tool value, such as `await Promise.all([exec(a), exec(b)])`, renders as
+numbered plain-text blocks when those blocks are no larger than the array's JSON.
+Each block starts with a one-line header: the tool name, the executed `title` or
+first `command` line, and the exit code and duration when the result reports
+them. When different calls return identical values and text, their blocks keep
+only the number because the label is ambiguous. Mixed arrays and other
+structured data stay JSON. The guest always receives the JSON value.
+
 Final value conversion runs within the cell. Output and tool calls created by
 property getters follow the ordinary settlement and suspension rules before
 the cell completes.
