@@ -163,15 +163,18 @@ markers. If none of those names is present, a file such as `Skill.md` or
 `SKILLS.md` qualifies only if the extraction drive finds it under a supported
 name. This rule also applies to pinned GitHub skill directories.
 
-ClawHub installs the instructions as `SKILL.md`. If a skill also includes
-`skills.md`, the singular file (for example, `SKILL.MD` or `Skill.md`) supplies
-the instructions and `skills.md` stays in place. With only a plural file,
-ClawHub copies it to `SKILL.md` and keeps the original.
+An existing `SKILL.md` stays in place. Without it, a directory containing
+[child skills](/tools/skills) stays a group. For example, with `skills.md` and
+`child/SKILL.md`, OpenClaw keeps the child discoverable. Adding a parent
+`SKILL.md` would hide it.
 
-A folder named like `SKILL.md`, even with different capitalization, would
-conflict with the instructions in a backup. ClawHub refuses that install or
-update and leaves any installed version in place. Choose a version without
-the conflicting folder. Multiple singular files are also refused.
+For a single skill, ClawHub renames a singular file such as `SKILL.MD` or
+`Skill.md` to `SKILL.md` and keeps any separate `skills.md`. With only a
+plural file, ClawHub copies it to `SKILL.md` and keeps the original.
+
+If creating `SKILL.md` would conflict with a folder such as `SKILL.MD` in
+backups, the install or update stops before replacement. Choose a version
+without the conflicting folder.
 
 Run `openclaw skills update <slug>` for an already-installed legacy skill. You can
 use `@owner/<slug>` when that owner matches the recorded install; add `--global`

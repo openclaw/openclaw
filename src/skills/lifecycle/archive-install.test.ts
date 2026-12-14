@@ -33,7 +33,7 @@ async function writeZipArchive(params: {
 }): Promise<void> {
   const zip = new JSZip();
   for (const [entryPath, content] of Object.entries(params.entries)) {
-    zip.file(entryPath, content);
+    zip.file(entryPath, content, { createFolders: false });
   }
   await fs.writeFile(
     params.archivePath,
@@ -226,48 +226,77 @@ describe("skill archive install", () => {
     },
   );
 
+  async function installClawHubZip(entries: Record<string, string>) {
+    const root = await tempDirs.make("openclaw-skill-archive-install-");
+    const archivePath = path.join(root, "legacy.zip");
+    await writeZipArchive({ archivePath, entries });
+    const result = await withExtractedArchiveRoot({
+      archivePath,
+      tempDirPrefix: "openclaw-skill-clawhub-test-",
+      timeoutMs: 120_000,
+      rootMarkers: clawHubMarkers,
+      onExtracted: (extractedRoot) =>
+        installExtractedSkillRoot({
+          workspaceDir: path.join(root, "workspace"),
+          slug: "legacy",
+          extractedRoot,
+          mode: "install",
+          rootMarkers: clawHubMarkers,
+        }),
+    });
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+    return result.targetDir;
+  }
+
+  it("keeps a canonical skill beside an implicit case-variant resource folder", async (context) => {
+    if (!(await isCaseSensitiveFileSystem(await tempDirs.make("skill-case-")))) {
+      context.skip();
+      return;
+    }
+    const dir = await installClawHubZip({
+      "mydir/SKILL.md": skillFileContent("Canonical"),
+      "mydir/SKILL.MD/resource.txt": "resource",
+    });
+    await expect(read(dir)).resolves.toBe(skillFileContent("Canonical"));
+    await expect(read(dir, "SKILL.MD/resource.txt")).resolves.toBe("resource");
+  });
+
+  it("keeps grouped skills discoverable beneath a plural marker", async () => {
+    const dir = await installClawHubZip({
+      "mydir/skills.md": skillFileContent("Parent"),
+      "mydir/child/SKILL.md": skillFileContent("Child"),
+    });
+    await expect(fs.stat(path.join(dir, "SKILL.md"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(read(dir, "child/SKILL.md")).resolves.toBe(skillFileContent("Child"));
+    await expect(read(dir, "skills.md")).resolves.toBe(skillFileContent("Parent"));
+  });
+
   it.each(["SKILL.md", "skill.md", "skills.md", "SKILL.MD"])(
     "installs a single-root ClawHub archive with marker %s",
     async (marker) => {
-      const root = await tempDirs.make("openclaw-skill-archive-install-");
-      const archivePath = path.join(root, "legacy.zip");
-      const workspaceDir = path.join(root, "workspace");
-      await writeZipArchive({
-        archivePath,
-        entries: {
-          [`mydir/${marker}`]: skillFileContent("Legacy Marker"),
-        },
+      const dir = await installClawHubZip({
+        [`mydir/${marker}`]: skillFileContent("Legacy Marker"),
       });
-
-      const result = await withExtractedArchiveRoot({
-        archivePath,
-        tempDirPrefix: "openclaw-skill-clawhub-test-",
-        timeoutMs: 120_000,
-        rootMarkers: clawHubMarkers,
-        onExtracted: async (extractedRoot) =>
-          await installExtractedSkillRoot({
-            workspaceDir,
-            slug: `legacy-${marker.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-            extractedRoot,
-            mode: "install",
-            rootMarkers: clawHubMarkers,
-          }),
-      });
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) {
-        return;
-      }
-      const files = await fs.readdir(result.targetDir);
+      const files = await fs.readdir(dir);
       expect(files.filter((name) => name.toLowerCase() === "skill.md")).toEqual(["SKILL.md"]);
-      await expect(read(result.targetDir)).resolves.toBe(skillFileContent("Legacy Marker"));
+      await expect(read(dir)).resolves.toBe(skillFileContent("Legacy Marker"));
       if (marker === "skills.md") {
-        await expect(read(result.targetDir, marker)).resolves.toBe(
-          skillFileContent("Legacy Marker"),
-        );
+        await expect(read(dir, marker)).resolves.toBe(skillFileContent("Legacy Marker"));
       }
     },
   );
+
+  it("reports a missing ClawHub directory without its extraction path", async () => {
+    const { extractedRoot, install } = await fixture("Missing");
+    await fs.rm(extractedRoot, { recursive: true });
+    expect(await install("missing", { rootMarkers: clawHubMarkers })).toMatchObject({
+      ok: false,
+      error:
+        "ClawHub skill source directory is missing. Check the skill reference or choose another version.",
+    });
+  });
 
   it.each(["Skill.md", "SKILLS.md"])(
     "accepts %s only when a supported marker resolves to it",
@@ -315,8 +344,9 @@ describe("skill archive install", () => {
     await fs.writeFile(path.join(extractedRoot, "SKILL.MD/resource.txt"), "resource");
     expect(await install("files", { rootMarkers: clawHubMarkers })).toMatchObject({
       ok: false,
-      error:
+      error: expect.stringContaining(
         "A folder named SKILL.MD would conflict with SKILL.md in backups. Choose another version.",
+      ),
     });
     await expect(fs.stat(path.join(workspaceDir, "skills/files"))).rejects.toMatchObject({
       code: "ENOENT",

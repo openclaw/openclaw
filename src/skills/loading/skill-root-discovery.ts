@@ -145,14 +145,14 @@ function hasSkillFileCandidate(skillDir: string): boolean {
   return inspectSkillFileCandidate(skillDir).present;
 }
 
-function containsDiscoverableSkill(
+export function containsDiscoverableSkill(
   dir: string,
   opts: {
     maxCandidateDirs: number;
     skipTopLevelDirName?: string;
     includeRoot?: boolean;
     symlinkCandidates?: boolean;
-  },
+  } = { maxCandidateDirs: DEFAULT_MAX_CANDIDATES_PER_ROOT },
 ): boolean {
   const discoveryBudget = createSkillDiscoveryBudget(opts.maxCandidateDirs);
   const queue: Array<{ dir: string; depth: number }> = [{ dir, depth: 0 }];

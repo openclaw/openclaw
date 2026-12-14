@@ -9,8 +9,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ArchiveLogger } from "../../infra/archive.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
-import { ignoreMissingPath } from "../../infra/errno.js";
-import { formatErrorMessage, isMissingPathError } from "../../infra/errors.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { pathExists } from "../../infra/fs-safe.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import {
@@ -23,6 +22,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { evaluateSkillInstallPolicy } from "../../plugins/install-security-scan.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
 import type { InstallPolicyOrigin, InstallPolicySource } from "../../security/install-policy.js";
+import { containsDiscoverableSkill } from "../loading/skill-root-discovery.js";
 import { resolveWorkspaceSkillInstallDir } from "./install-paths.js";
 import {
   dispatchCommittedSkillChangeBestEffort,
@@ -64,64 +64,50 @@ function installFailure(
   return { ok: false, error, failureKind };
 }
 
-async function resolveSkillArchiveRoot(rootDir: string, rootMarkers: readonly string[]) {
-  if (!rootMarkers.includes("skills.md")) {
-    for (const marker of rootMarkers) {
-      if (await pathExists(path.join(rootDir, marker))) {
-        return {};
-      }
+async function hasSkillArchiveRoot(
+  rootDir: string,
+  rootMarkers: readonly string[],
+): Promise<boolean> {
+  for (const candidate of rootMarkers) {
+    if (await pathExists(path.join(rootDir, candidate))) {
+      return true;
     }
-    return undefined;
   }
+  return false;
+}
 
-  const entries = await fs.readdir(rootDir, { withFileTypes: true }).catch((error: unknown) => {
-    if (isMissingPathError(error)) {
-      throw new Error(
-        "ClawHub skill source directory is missing. Check the skill reference or choose another version.",
-      );
-    }
-    throw error;
-  });
-  const files = entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
-  const singular = files.filter((name) => name.toLowerCase() === "skill.md");
-  if (singular.length > 1) {
-    throw new Error("This skill has conflicting SKILL.md files. Choose another version.");
+async function normalizeClawHubInstructions(stageDir: string) {
+  const entries = await fs.readdir(stageDir, { withFileTypes: true });
+  if (entries.some((entry) => entry.isFile() && entry.name === "SKILL.md")) {
+    return;
   }
-  const folder = entries.find(
-    (entry) => entry.isDirectory() && entry.name.toLowerCase() === "skill.md",
-  );
-  if (folder) {
+  const canonical = path.join(stageDir, "SKILL.md");
+  if (
+    entries.some((entry) => entry.isDirectory()) &&
+    !(await pathExists(canonical)) &&
+    containsDiscoverableSkill(stageDir)
+  ) {
+    return;
+  }
+  const singular = entries.find((entry) => entry.name.toLowerCase() === "skill.md");
+  if (singular?.isDirectory()) {
     throw new Error(
-      `A folder named ${folder.name} would conflict with SKILL.md in backups. Choose another version.`,
+      `A folder named ${singular.name} would conflict with SKILL.md in backups. Choose another version.`,
     );
   }
-  let marker = rootMarkers.find((name) => files.includes(name));
-  if (!marker) {
-    const alias = singular[0] ?? files.find((name) => name.toLowerCase() === "skills.md");
-    if (!alias) {
-      return undefined;
-    }
-    const entry = await fs.lstat(path.join(rootDir, alias.toLowerCase())).catch(ignoreMissingPath);
-    if (!entry?.isFile()) {
-      return undefined;
-    }
-    marker = alias;
-  }
-  if (marker === "SKILL.md") {
-    return {};
-  }
-  const afterCopy = async (stageDir: string) => {
-    const canonical = path.join(stageDir, "SKILL.md");
-    const alias = singular[0];
-    if (!alias) {
-      await fs.copyFile(path.join(stageDir, marker), canonical, constants.COPYFILE_EXCL);
-      return;
-    }
+  if (singular?.isFile()) {
     const intermediate = path.join(stageDir, `.openclaw-skill-${randomUUID()}`);
-    await fs.rename(path.join(stageDir, alias), intermediate);
+    await fs.rename(path.join(stageDir, singular.name), intermediate);
     await fs.rename(intermediate, canonical);
-  };
-  return { afterCopy };
+    return;
+  }
+  const plural = entries.find(
+    (entry) => entry.isFile() && entry.name.toLowerCase() === "skills.md",
+  );
+  if (!plural) {
+    throw new Error("archive is missing SKILL.md");
+  }
+  await fs.copyFile(path.join(stageDir, plural.name), canonical, constants.COPYFILE_EXCL);
 }
 
 const TRANSIENT_ARCHIVE_ERROR_PATTERNS = [
@@ -274,11 +260,19 @@ export async function applyExtractedSkillRoot(
         "invalid-request",
       );
     }
-    const root = await resolveSkillArchiveRoot(
-      params.extractedRoot,
-      params.rootMarkers ?? DEFAULT_SKILL_ARCHIVE_ROOT_MARKERS,
-    );
-    if (!root) {
+    const isClawHub = params.rootMarkers?.includes("skills.md");
+    if (
+      !(await hasSkillArchiveRoot(
+        params.extractedRoot,
+        params.rootMarkers ?? DEFAULT_SKILL_ARCHIVE_ROOT_MARKERS,
+      ))
+    ) {
+      if (isClawHub && !(await pathExists(params.extractedRoot))) {
+        return installFailure(
+          "ClawHub skill source directory is missing. Check the skill reference or choose another version.",
+          "invalid-request",
+        );
+      }
       return installFailure("archive is missing SKILL.md", "invalid-request");
     }
     let targetDir: string;
@@ -329,7 +323,7 @@ export async function applyExtractedSkillRoot(
       timeoutMs: params.timeoutMs ?? 120_000,
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
-      afterCopy: root.afterCopy,
+      afterCopy: isClawHub ? normalizeClawHubInstructions : undefined,
       beforePersistentApply: params.beforePersistentApply,
       authorizeMutation: params.authorizeMutation,
       requireExistingTarget: Boolean(params.deferCommit && expectedClawHubState),
