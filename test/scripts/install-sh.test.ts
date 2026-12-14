@@ -399,9 +399,12 @@ describe("install.sh", () => {
       repo="$tmp/repo"
       node_dir="node-bin"
       cd "$tmp"
-      mkdir -p "$repo/.git" "$repo/dist" "$node_dir"
+      git init -q "$repo"
+      mkdir -p "$repo/dist" "$node_dir"
       repo="$(cd "$repo" && pwd -P)"
       printf 'process.stdout.write("fixture-version\\n");\n' > "$repo/dist/entry.js"
+      git -C "$repo" add -f dist/entry.js
+      git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
       cat > "$node_dir/node" <<'NODE'
 #!/usr/bin/env bash
 printf 'fake-node:%s\\n' "$*"
@@ -426,16 +429,6 @@ NODE
       ui_info() { :; }
       ui_success() { :; }
       ui_error() { printf 'error:%s\\n' "$*"; }
-      git() {
-        if [[ "$1" == "--git-dir=$repo/.git" && "$2" == "--work-tree=$repo" && "$3" == "rev-parse" && "$6" == "HEAD^{commit}" ]]; then
-          return 0
-        fi
-        if [[ "$1" == "-C" && "$3" == "status" ]]; then
-          return 0
-        fi
-        printf 'unexpected git:%s\\n' "$*" >&2
-        return 1
-      }
 
       install_openclaw_from_git "$repo"
       wrapper="$HOME/.local/bin/openclaw"
