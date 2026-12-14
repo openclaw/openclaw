@@ -660,30 +660,30 @@ export async function upgradeStateDirectory(params: {
                   }
                 }
                 const postSessionPluginMigration = legacy?.postSessionPluginMigration;
-                if (
+                const sessionRepairNeeded =
                   (postSessionPluginMigration &&
                     postSessionPluginMigration.step.requiredness !== "not-required") ||
-                  (await hasStartupSessionImportSources(stateDir, mandatoryConfig, env))
-                ) {
+                  (await hasStartupSessionImportSources(stateDir, mandatoryConfig, env));
+                const startup = sessionRepairNeeded
+                  ? (await import("./agent-database-startup.js")).getAgentDatabaseStartupAdmission()
+                  : undefined;
+                if (sessionRepairNeeded && (legacyWork || startup)) {
                   upgraded = true;
                   const { noteSessionTranscriptHealth } =
                     await import("../commands/doctor-session-transcripts.js");
                   const [
-                    { getAgentDatabaseStartupAdmission },
                     { readSqliteDatabaseIntegrityVerification },
                     { OPENCLAW_AGENT_SCHEMA_VERSION },
                     { canonicalMigrationFilePath },
                     { readEngineAnchorIdentity },
                     { readSqliteUserVersion },
                   ] = await Promise.all([
-                    import("./agent-database-startup.js"),
                     import("../infra/sqlite-database-admission.js"),
                     import("./openclaw-agent-db-contract.js"),
                     import("../infra/session-sqlite-migration-manifest.js"),
                     import("../infra/database-engine/physical-store-inspection.js"),
                     import("../infra/sqlite-user-version.js"),
                   ]);
-                  const startup = getAgentDatabaseStartupAdmission();
                   const agentInventory = new Map(
                     inventory.targets
                       .filter((target) => target.kind === "agent")

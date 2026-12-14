@@ -556,7 +556,7 @@ export function assertRetainedDoctorSessionTargetsCurrent(
       ({ owner }) => !selected.some((target) => isDeepStrictEqual(target, owner.target)),
     )
   ) {
-    throw new Error("Retained legacy session import targets changed before settlement");
+    throw new Error("No current import target matches a retained legacy session store.");
   }
 }
 
