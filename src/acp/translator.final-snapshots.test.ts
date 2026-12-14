@@ -248,6 +248,34 @@ describe("acp final chat snapshots", () => {
     ]);
   });
 
+  it("ends visibly when a follow started by reconnect recovery fails its wait", async () => {
+    const messages: Record<string, unknown>[] = [];
+    let followUpRunId = "";
+    const h = createPromptScenario({
+      request: (method, params) => {
+        if (method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY) {
+          return { sessionId: "session-id", messages };
+        }
+        if (method === "agent.wait" && params?.runId === followUpRunId) {
+          return { status: "ok" };
+        }
+        if (method === "agent.wait" && params?.runId === "run-a") {
+          throw new Error("agent run was not found");
+        }
+        return {};
+      },
+    });
+    const { result, runId } = await h.active();
+    followUpRunId = runId;
+    messages.push(steeredUserRow(runId));
+    h.agent.handleGatewayDisconnect("closed");
+    h.agent.handleGatewayReconnect();
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(h.sessionUpdate)).toEqual([
+      "session-1:[OpenClaw interruption] Full reply recovery unavailable (wait-failed). Check the session history.",
+    ]);
+  });
+
   it("cancels a steered follow-up while the consuming run is still active", async () => {
     const messages: Record<string, unknown>[] = [];
     const h = createPromptScenario({

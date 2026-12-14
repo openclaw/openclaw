@@ -211,7 +211,6 @@ export class AcpTranslatorDisconnects {
         continue;
       }
       if (result && currentPending.replyRunId) {
-        currentPending.disconnectContext = undefined;
         this.followSteerTarget(currentPending, currentPending.replyRunId);
         continue;
       }

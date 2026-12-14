@@ -1000,6 +1000,7 @@ export class AcpTranslatorPromptStream {
 
   private async followSteerTarget(pending: AcpPendingPrompt, runId: string): Promise<void> {
     pending.replyRunId = runId;
+    pending.disconnectContext = undefined;
     const signal = this.sessionStore.getSession(pending.sessionId)?.abortController?.signal;
     try {
       let result: AcpAgentWaitResult;
