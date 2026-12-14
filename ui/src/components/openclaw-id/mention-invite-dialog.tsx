@@ -249,15 +249,31 @@ export function showMentionInviteDialog(params: {
         });
       };
       const retry = async (invite: CreatedInvite) => {
-        if (busy() || modal.settled || !latest(canManage) || !inviteLink.canUse()) {
+        const isCurrent = peopleCurrent;
+        if (
+          busy() ||
+          modal.settled ||
+          !isCurrent?.() ||
+          !latest(canManage) ||
+          !inviteLink.canUse()
+        ) {
           return;
         }
         setBusy(true);
-        setError(null);
         try {
           const request = host.bindRequest();
           const { link: current } = await request<{ link: Link }>("openclawId.people");
+          if (!isCurrent()) {
+            return;
+          }
           setLink(current);
+          const row = current.invites?.find(
+            (entry) => entry.inviteId === invite.registration.inviteId,
+          );
+          if (row && row.status !== "open") {
+            return;
+          }
+          setError(null);
           await retainInvite(
             await retryInvitePublication(request, current, params.client.gatewayUrl, invite),
           );

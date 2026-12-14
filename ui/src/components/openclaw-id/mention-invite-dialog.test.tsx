@@ -276,8 +276,10 @@ it("keeps the same invitation after an owner key read fails but closes on verifi
   expect(url()).toBeUndefined();
 });
 
-it.each(["Mention them", "Close", "Claim", "Unsupported"])("same invite: %s", async (action) => {
-  const link = await ownerLink();
+const recoveryCases = ["Mention them", "Close", "Claim", "Claim during Retry", "Unsupported"];
+
+it.each(recoveryCases)("same invite: %s", async (action) => {
+  let link = await ownerLink();
   const authority: Record<string, unknown>[] = [];
   let retries = 0;
   const request = vi.fn(async (method: string, params?: unknown) => {
@@ -309,9 +311,11 @@ it.each(["Mention them", "Close", "Claim", "Unsupported"])("same invite: %s", as
   const real = await realInvites();
   const clock = vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 11, 1, 12).getTime());
   let savedUrl = "";
+  let inviteId = "";
   createInvite.mockImplementation(async (...args: Parameters<typeof real.createInvite>) => {
     const invite = await real.createInvite(...args);
     savedUrl = invite.url;
+    inviteId = invite.registration.inviteId;
     return invite;
   });
   const dana = { profileId: "placeholder-dana", displayName: "dana@example.test", online: false };
@@ -340,6 +344,22 @@ it.each(["Mention them", "Close", "Claim", "Unsupported"])("same invite: %s", as
     return;
   }
   if (action !== "Mention them") {
+    const reserved = { ...link, invites: [{ inviteId, status: "pending" }] };
+    if (action === "Claim during Retry") {
+      request.mockImplementationOnce(async () => {
+        const previous = link;
+        link = reserved;
+        publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
+        return { link: previous };
+      });
+      button("Retry")!.click();
+      await vi.waitFor(() => expect(document.body.textContent).toContain("already in use"));
+      expect(authority).toHaveLength(1);
+      expect(copy()).toBeNull();
+      button("Close")!.click();
+      await expect(done).resolves.toBeUndefined();
+      return;
+    }
     if (action === "Claim") {
       resolvePerson.mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
     }
@@ -347,10 +367,6 @@ it.each(["Mention them", "Close", "Claim", "Unsupported"])("same invite: %s", as
     const close = button("Close")!;
     close.focus();
     await vi.waitFor(() => expect(copy()).not.toBeNull());
-    const reserved = {
-      ...link,
-      invites: [{ inviteId: authority[1]!.inviteId, status: "pending" }],
-    };
     const writeText = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: () => writeText() } });
     const previousCopy = copy()!;
