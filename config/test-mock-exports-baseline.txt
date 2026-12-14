@@ -4666,7 +4666,6 @@
 ["src/gateway/worker-environments/worker-session-tool-executor.test-support.ts","../../agents/tools/sessions-send-tool.js","47505de586b6af7117a2198b10fca71fdefad1bb6a864baa76d67dc831dda563",1]
 ["src/gateway/worker-environments/worker-session-tool-executor.test-support.ts","../session-utils-store-worker.js","92675cda23511bd0a737f564ac82024143d778b17b4ce0c5863afa3c64c33b29",1]
 ["src/gateway/worker-environments/worker-tool-authority.test.ts","../../agents/tools/gateway.js","f1967daf35d0139d126f7c70a72502ade9650dd33b34ae4637843138247bd489",1]
-["src/gateway/worker-environments/worker-turn-launcher.lazy.test.ts","./workspace-result-finalize.js","e0bbf5797e7ca6f116232a6ed6920bf6d0c4d8c34c229e564bdcfaeacca2e69b",1]
 ["src/gateway/ws-log.redaction.test.ts","../logging/config.js","982f844437865e3a3b5b6869b297ca59ea9ff5123728b602ebb645365f9e8203",1]
 ["src/globals.test.ts","../packages/terminal-core/src/theme.js","9a1d8031bf0d77701aee614f6e34eb12668111dba29f4060ef64fa6088662e51",1]
 ["src/globals.test.ts","./global-state.js","fb74c28fa3ff1a06f2ecfd50e782954d2ecb1e92cf51fa7bec0228bf49fdcc17",1]
