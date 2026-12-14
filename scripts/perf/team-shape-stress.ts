@@ -4,7 +4,6 @@ import {
   closeSync,
   createReadStream,
   existsSync,
-  globSync,
   mkdirSync,
   lstatSync,
   openSync,
@@ -23,6 +22,7 @@ import { parse as parseYaml } from "yaml";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { readProcessMachineIdentity } from "../../src/infra/current-machine-identity.ts";
 import { runManagedCommand } from "../lib/managed-child-process.mts";
+import { pnpmLockfileDocuments } from "../lib/pnpm-lockfile-documents.mjs";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import {
   resolveSrePreload,
@@ -511,37 +511,45 @@ export async function stressBuildDigest(
 ): Promise<string | null> {
   try {
     const directory = realpathSync(workspacePath ?? directoryPath);
-    const workspaceFile = path.join(directory, "pnpm-workspace.yaml");
-    let workspaceInputs: string[] = [];
-    if (workspacePath && existsSync(workspaceFile)) {
-      const workspace: unknown = parseYaml(readFileSync(workspaceFile, "utf8"));
-      if (
-        !isRecord(workspace) ||
-        !Array.isArray(workspace.packages) ||
-        !workspace.packages.every(
-          (value): value is string => typeof value === "string" && value.length > 0,
-        )
-      ) {
+    const inside = (relative: string) =>
+      relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    const lockFile = path.join(directory, "pnpm-lock.yaml");
+    const workspaceInputs: string[] = [];
+    if (workspacePath && existsSync(lockFile)) {
+      if (!lstatSync(lockFile).isFile()) {
         return null;
       }
-      const patterns = workspace.packages;
-      if (
-        patterns.some((value) => {
-          const pattern = value.startsWith("!") ? value.slice(1) : value;
-          return !pattern || path.isAbsolute(pattern) || pattern.split(/[\\/]/u).includes("..");
-        })
-      ) {
+      const lock: unknown = parseYaml(
+        pnpmLockfileDocuments(readFileSync(lockFile, "utf8")).dependencies,
+      );
+      if (!isRecord(lock) || !isRecord(lock.importers)) {
         return null;
       }
-      workspaceInputs = globSync(
-        patterns.filter((value) => !value.startsWith("!")),
-        {
-          cwd: directory,
-          exclude: patterns.filter((value) => value.startsWith("!")).map((value) => value.slice(1)),
-        },
-      )
-        .map((value) => path.normalize(value))
-        .filter((value) => value !== ".");
+      for (const [key, importer] of Object.entries(lock.importers)) {
+        if (
+          !key ||
+          !isRecord(importer) ||
+          path.isAbsolute(key) ||
+          key.split(/[\\/]/u).includes("..")
+        ) {
+          return null;
+        }
+        const input = path.normalize(key);
+        if (input === ".") {
+          continue;
+        }
+        const member = realpathSync(path.join(directory, input));
+        const relative = path.relative(directory, member);
+        if (
+          !relative ||
+          !inside(relative) ||
+          !statSync(member).isDirectory() ||
+          !lstatSync(path.join(member, "package.json")).isFile()
+        ) {
+          return null;
+        }
+        workspaceInputs.push(relative);
+      }
     }
     const inputs = workspacePath
       ? [
@@ -575,9 +583,7 @@ export async function stressBuildDigest(
       return parts.some((part, i) => i > 0 && parts[i - 1] === "node_modules" && caches.has(part));
     };
     const covered = (relative: string) =>
-      relative !== ".." &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative) &&
+      inside(relative) &&
       !excluded(relative) &&
       inputs.some(
         (input) => !input || relative === input || relative.startsWith(`${input}${path.sep}`),

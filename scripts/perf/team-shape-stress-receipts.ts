@@ -111,7 +111,7 @@ function optionalFrameEnvelope(payload: Record<string, unknown>): boolean {
 function classifyMessageReceipt(
   payload: Record<string, unknown>,
   committed = false,
-): "body-omitted" | "malformed" | "required-frame" | "optional-frame" {
+): "body-omitted" | "malformed" | "required-frame" | "optional-frame" | "unverified-frame" {
   const message = payload.message;
   if (!isRecord(message)) {
     return Object.hasOwn(payload, "message") ? "malformed" : "body-omitted";
@@ -147,7 +147,14 @@ function classifyMessageReceipt(
   ) {
     return "malformed";
   }
-  const eligibility = nested ? (isRecord(message.details) ? message.details : undefined) : receipt;
+  const projected = nested && !committed && !Object.hasOwn(message, "details");
+  const eligibility = projected
+    ? receipt
+    : nested
+      ? isRecord(message.details)
+        ? message.details
+        : undefined
+      : receipt;
   if (eligibility?.isError !== undefined && typeof eligibility.isError !== "boolean") {
     return "malformed";
   }
@@ -167,7 +174,9 @@ function classifyMessageReceipt(
     !receipt.subagentCollectionErrors &&
     !message.subagentCompletions &&
     !message.subagentCollectionErrors
-    ? "optional-frame"
+    ? projected
+      ? "unverified-frame"
+      : "optional-frame"
     : "required-frame";
 }
 
@@ -189,7 +198,7 @@ export function createTeamStressFanoutReceipts(
   const identityFailures = new Set<string>();
   const rowDecoders = new Map<number, GatewaySessionRowEvents>();
   let rowBaselineFailed = false;
-  const hiddenFrameCandidates = new Map<string, Record<string, unknown>>();
+  const committedReceiptCandidates = new Map<string, Record<string, unknown>>();
   const bodyProjections = new Map<string, Map<string, number[]>>();
   const bodyFailures = new Map<string, string>();
   const injected = new Map<string, number[]>();
@@ -224,6 +233,36 @@ export function createTeamStressFanoutReceipts(
           throw new Error(`missing foreground ${event}: ${key}`);
         }
       }
+    }
+  }
+  function rememberCommittedReceipt(
+    identity: string,
+    payload: Record<string, unknown>,
+    wireReceipt?: Record<string, unknown>,
+  ) {
+    const session = isRecord(payload.session) ? payload.session : undefined;
+    const sessionId = payload.sessionId ?? session?.sessionId;
+    if (!optionalFrameEnvelope(payload) || !nonempty(sessionId)) {
+      requiredFrameWitnesses.add(identity);
+      return;
+    }
+    if (!committedReceiptCandidates.has(identity)) {
+      committedReceiptCandidates.set(identity, {
+        sessionKey: payload.sessionKey,
+        sessionId,
+        messageId: payload.messageId,
+        session: { incognito: session?.incognito, hasActiveRun: session?.hasActiveRun },
+        ...(Object.hasOwn(payload, "hasActiveRun") ? { hasActiveRun: payload.hasActiveRun } : {}),
+        ...(wireReceipt
+          ? {
+              wireReceipt: {
+                toolName: wireReceipt.toolName,
+                toolCallId: wireReceipt.toolCallId,
+                isError: wireReceipt.isError,
+              },
+            }
+          : {}),
+      });
     }
   }
   return {
@@ -328,25 +367,7 @@ export function createTeamStressFanoutReceipts(
           typeof payload.messageId === "string" &&
           options.optionalRosterClient
         ) {
-          const prior = hiddenFrameCandidates.get(identity);
-          if (!optionalFrameEnvelope(payload) || !nonempty(payload.sessionId)) {
-            requiredFrameWitnesses.add(identity);
-          } else if (!prior) {
-            hiddenFrameCandidates.set(identity, {
-              sessionKey,
-              sessionId: payload.sessionId,
-              messageId: payload.messageId,
-              session: isRecord(payload.session)
-                ? {
-                    incognito: payload.session.incognito,
-                    hasActiveRun: payload.session.hasActiveRun,
-                  }
-                : undefined,
-              ...(Object.hasOwn(payload, "hasActiveRun")
-                ? { hasActiveRun: payload.hasActiveRun }
-                : {}),
-            });
-          }
+          rememberCommittedReceipt(identity, payload);
         }
         if (event === "session.message" && (options.requiresBody || options.optionalRosterClient)) {
           const kind = classifyMessageReceipt(payload);
@@ -366,7 +387,10 @@ export function createTeamStressFanoutReceipts(
             bodyFailures.set(sessionKey, "required viewer received a bodyless message");
           }
           const projection =
-            (kind === "required-frame" || kind === "optional-frame") && isRecord(payload.message)
+            (kind === "required-frame" ||
+              kind === "optional-frame" ||
+              kind === "unverified-frame") &&
+            isRecord(payload.message)
               ? bodyProjectionHash(payload.message)
               : undefined;
           if (projection) {
@@ -376,6 +400,16 @@ export function createTeamStressFanoutReceipts(
               bodyProjections.set(identity, projections);
             }
             record(projections, projection, client);
+          }
+          if (
+            kind === "unverified-frame" &&
+            options.optionalRosterClient &&
+            isRecord(payload.message)
+          ) {
+            const receipt = nestedToolBody(payload.message);
+            if (receipt) {
+              rememberCommittedReceipt(identity, payload, receipt);
+            }
           }
           if (kind === "optional-frame" && options.optionalRosterClient) {
             record(optionalFrameWitnesses, identity, client);
@@ -406,10 +440,10 @@ export function createTeamStressFanoutReceipts(
         pendingInjections().length === 0
       );
     },
-    async verifyHiddenReceipts(
+    async verifyCommittedReceipts(
       readMessage: (sessionKey: string, sessionId: string, messageId: string) => Promise<unknown>,
     ) {
-      for (const [identity, payload] of hiddenFrameCandidates) {
+      for (const [identity, payload] of committedReceiptCandidates) {
         const key = payload.sessionKey as string;
         const counts = sessionReceipts.get(key)?.get(identity);
         if (!foregroundKeys.has(key) || !counts || requiredFrameWitnesses.has(identity)) {
@@ -428,15 +462,29 @@ export function createTeamStressFanoutReceipts(
           payload.sessionId as string,
           payload.messageId as string,
         );
-        if (
-          isRecord(message) &&
-          message.display === false &&
-          classifyMessageReceipt({ ...payload, message }, true) === "optional-frame"
-        ) {
+        if (!isRecord(message)) {
+          continue;
+        }
+        if (isRecord(payload.wireReceipt)) {
+          const committed = readOwnNestedToolActivity(message)?.details;
+          if (
+            message.display === false ||
+            !committed ||
+            committed.toolName !== payload.wireReceipt.toolName ||
+            committed.toolCallId !== payload.wireReceipt.toolCallId ||
+            (payload.wireReceipt.isError !== undefined &&
+              committed.isError !== payload.wireReceipt.isError)
+          ) {
+            continue;
+          }
+        } else if (message.display !== false) {
+          continue;
+        }
+        if (classifyMessageReceipt({ ...payload, message }, true) === "optional-frame") {
           optionalFrameWitnesses.set(identity, [...counts]);
         }
       }
-      hiddenFrameCandidates.clear();
+      committedReceiptCandidates.clear();
     },
     assertComplete() {
       assertRoundEvents();
@@ -512,7 +560,7 @@ export function createTeamStressFanoutReceipts(
       requiredFrameWitnesses.clear();
       publicationSessions.clear();
       identityFailures.clear();
-      hiddenFrameCandidates.clear();
+      committedReceiptCandidates.clear();
       bodyProjections.clear();
       bodyFailures.clear();
       foregroundEvents.clear();

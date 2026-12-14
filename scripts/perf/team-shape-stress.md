@@ -362,8 +362,8 @@ identity before setup; the full harness source tree is bound to the baseline. Or
 comparison campaigns record that tree identity too. Each selected Gateway build
 is checked against its recorded identity before the arm and after measurement;
 a rebuild invalidates the arm instead of silently reusing old hashes.
-Delivery identities and counts are sealed at workload cutoff; committed hidden-receipt
-lookups run only after measurement stops. Completed probes are saved at cutoff before
+Delivery identities and counts are sealed at workload cutoff; committed receipt
+lookups for omitted deliveries run only after measurement stops. Completed probes are saved at cutoff before
 later diagnostic or preload-control failures can discard them. An unacknowledged
 preload stop invalidates comparison evidence without hiding those observations.
 
@@ -371,10 +371,11 @@ Both the workload timestamps and telemetry must cover the requested duration for
 each untraced timing arm. Invalid timing evidence withholds paired comparisons;
 measured service failures stay visible. For workspace builds, the identity covers `dist`,
 `dist-runtime`, installed `node_modules`, `packages`, `src`, `extensions`, and non-hidden
-root package files, including executable bits. Workspace package directories are selected
-from `pnpm-workspace.yaml`, so shared pnpm aliases for the UI, examples, and tooling are
-covered too. Package globs respect their exclusions; links outside all selected inputs or
-the checkout remain refused. This covers SDK/dependency links and the
+root package files, including executable bits. Additional workspace package directories come from the frozen
+`pnpm-lock.yaml` dependency importers, using pnpm's resolved membership rather than
+re-expanding workspace globs. Shared aliases for the UI, examples, and tooling are
+covered too. Package manifests must be regular files inside the checkout; links outside
+all selected inputs or the checkout remain refused. This covers SDK/dependency links and the
 source-side `node_modules/openclaw` reference to the root package without following cycles.
 Links must resolve within those fingerprinted inputs; Windows workspace junctions may use
 absolute targets. Escapes, missing targets, and special files are refused. The transient `.cache`, `.unrun`, `.vite`, and `.vite-temp`
@@ -428,8 +429,10 @@ message body (`roster-message-bodies-optional`). Body entitlement is separate:
 roster clients may receive a required event without its body, but error and other
 non-skippable events must still arrive. Exact subscribers and clients that request
 full bodies must receive the body. Any body actually delivered must be well-formed,
-and delivered bodies for the same message revision must agree. All other
-receipt checks stay on, including exactly-once delivery of committed `chat.inject`
+and delivered bodies for the same message revision must agree. Public nested-tool frames
+omit private receipt details; missing roster frames require a matching committed call
+identity and successful receipt. A missing, contradictory, or failed receipt grants no
+exemption. All other receipt checks stay on, including exactly-once delivery of committed `chat.inject`
 messages to every client. Use the same setting on every arm.
 
 Fault mode heap-limit: `--gateway-preload scripts/perf/sre-heap-ballast-preload.mjs`

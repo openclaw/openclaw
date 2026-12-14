@@ -8336,7 +8336,7 @@ try {
     );
   }
   if (teamStressFanout) {
-    await teamStressFanout.verifyHiddenReceipts(async (sessionKey, sessionId, messageId) => {
+    await teamStressFanout.verifyCommittedReceipts(async (sessionKey, sessionId, messageId) => {
       const { readSessionMessageByIdAsync } =
         await import("../../src/gateway/session-transcript-readers.js");
       const result = await readSessionMessageByIdAsync({ sessionKey, sessionId, env }, messageId, {

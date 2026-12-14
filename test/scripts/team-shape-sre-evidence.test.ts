@@ -24,6 +24,7 @@ import {
   stressBuildMatches,
 } from "../../scripts/perf/team-shape-stress.ts";
 import { judgeUsabilityTargets } from "../../scripts/perf/team-shape-usability-targets.ts";
+import { projectChatDisplayMessage } from "../../src/gateway/chat-display-projection.js";
 import {
   createNestedToolActivity,
   nestedToolActivityContent,
@@ -691,6 +692,60 @@ it("validates structured tool-call blocks before certifying identical delivery",
   }
 });
 
+it("verifies omitted roster frames from the actual public nested-tool projection", async () => {
+  const stored = createNestedToolActivity({
+    runId: "run",
+    scopeId: "scope",
+    afterEntryId: null,
+    startOrder: 0,
+    toolCallId: "call",
+    toolName: "read",
+    input: { path: "fixture" },
+    result: { content: [{ type: "text", text: "done" }] },
+    isError: false,
+    startedAt: 1,
+    timestamp: 2,
+  });
+  const projected = projectChatDisplayMessage(stored);
+  expect(projected).not.toHaveProperty("details");
+  expect(projected?.content).toHaveLength(2);
+  for (const canonical of [
+    stored,
+    undefined,
+    { ...stored, details: { ...stored.details, isError: true } },
+    { ...stored, details: { ...stored.details, toolCallId: "different" } },
+    { ...stored, details: { ...stored.details, toolName: "exec" } },
+    { ...stored, display: false },
+  ]) {
+    const receipts = createTeamStressFanoutReceipts(3, [], {
+      optionalRosterClient: (client) => client === 2,
+      requiresBody: (client) => client !== 2,
+    });
+    receipts.trackForeground(["parent"], false);
+    for (const client of [0, 1]) {
+      receipts.observe(client, "session.message", {
+        sessionKey: "parent",
+        sessionId: "fixture-session",
+        messageId: "message",
+        messageSeq: 4,
+        hasActiveRun: true,
+        session: { sessionId: "fixture-session", hasActiveRun: true },
+        message: projected,
+      });
+    }
+    expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+    receipts.seal();
+    const read = vi.fn(async () => canonical);
+    await receipts.verifyCommittedReceipts(read);
+    expect(read).toHaveBeenCalledExactlyOnceWith("parent", "fixture-session", "message");
+    if (canonical === stored) {
+      expect(() => receipts.assertComplete()).not.toThrow();
+    } else {
+      expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+    }
+  }
+});
+
 it("allows hidden tool invalidations only after verifying the committed receipt", async () => {
   const success = {
     role: "toolResult",
@@ -721,7 +776,7 @@ it("allows hidden tool invalidations only after verifying the committed receipt"
       });
     }
     const read = vi.fn(async () => message);
-    await receipts.verifyHiddenReceipts(read);
+    await receipts.verifyCommittedReceipts(read);
     expect(read).toHaveBeenCalledExactlyOnceWith("parent", "fixture-session", "hidden");
     if (message === success) {
       expect(() => receipts.assertComplete()).not.toThrow();
@@ -745,7 +800,7 @@ it("still requires every terminal and ordinary change frame", async () => {
       receipts.observe(client, "sessions.changed", { sessionKey: "parent", ...frame });
     }
     const read = vi.fn(async () => undefined);
-    await receipts.verifyHiddenReceipts(read);
+    await receipts.verifyCommittedReceipts(read);
     expect(read).not.toHaveBeenCalled();
     expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
   }
@@ -776,7 +831,7 @@ it("keeps per-round requirements while deferring hidden reads until sealed", asy
     message: null,
   });
   const read = vi.fn(async () => undefined);
-  await receipts.verifyHiddenReceipts(read);
+  await receipts.verifyCommittedReceipts(read);
   expect(read).not.toHaveBeenCalled();
   expect(() => receipts.assertComplete()).not.toThrow();
   const missing = createTeamStressFanoutReceipts(1, []);
@@ -802,7 +857,7 @@ it("uses committed nested-tool details rather than a successful content fallback
       phase: "message",
       session: { hasActiveRun: true },
     });
-    await receipts.verifyHiddenReceipts(async () => ({
+    await receipts.verifyCommittedReceipts(async () => ({
       role: "custom",
       customType: "openclaw.nested-tool.v1",
       display: false,
@@ -1140,7 +1195,7 @@ it.each(["session.message", "sessions.changed"])(
           });
         }
         const read = vi.fn(async () => body);
-        await receipts.verifyHiddenReceipts(read);
+        await receipts.verifyCommittedReceipts(read);
         expect(read).not.toHaveBeenCalled();
         if (allDelivered) {
           expect(() => receipts.assertComplete()).not.toThrow();
@@ -1237,7 +1292,7 @@ it.each(["session.message", "sessions.changed"])(
         session: { sessionId: rowId, hasActiveRun: true },
         ...(event === "session.message" ? { message } : {}),
       });
-      await receipts.verifyHiddenReceipts(async () => message);
+      await receipts.verifyCommittedReceipts(async () => message);
       if (rowId === "session-a") {
         expect(() => receipts.assertComplete()).not.toThrow();
       } else {
@@ -1351,9 +1406,10 @@ it("fingerprints workspace build links and their runtime inputs without test cac
     );
   };
   write("package.json", '{"name":"openclaw","type":"module","exports":{".":"./dist/entry.js"}}');
+  write("pnpm-workspace.yaml", "verifyDepsBeforeRun: false\n");
   write(
-    "pnpm-workspace.yaml",
-    "packages:\n  - .\n  - ui\n  - examples/*\n  - tools/*\n  - '!tools/excluded'\n",
+    "pnpm-lock.yaml",
+    "---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\n---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\n  ui: {}\n  examples/ai-chat: {}\n  tools/solid-lint: {}\n",
   );
   write("ui/package.json", '{"name":"openclaw-control-ui"}');
   write("ui/src/runtime.ts", "export const ui=1;");
@@ -1408,6 +1464,7 @@ it("fingerprints workspace build links and their runtime inputs without test cac
     "examples/ai-chat/package.json",
     "tools/solid-lint/package.json",
     "pnpm-workspace.yaml",
+    "pnpm-lock.yaml",
   ]) {
     const original = fs.readFileSync(path.join(directory, name));
     fs.appendFileSync(path.join(directory, name), "\nchanged");
@@ -1430,6 +1487,41 @@ it("fingerprints workspace build links and their runtime inputs without test cac
   link("node_modules/excluded", "tools/excluded");
   expect(await stressBuildDigest(dist, directory)).toBeNull();
   fs.unlinkSync(path.join(directory, "node_modules/excluded"));
+  expect(await stressBuildMatches(identity)).toBe(true);
+  const lock = path.join(directory, "pnpm-lock.yaml");
+  const lockBytes = fs.readFileSync(lock);
+  fs.writeFileSync(lock, "lockfileVersion: '9.0'\nimporters:\n  '../outside': {}\n");
+  expect(await stressBuildDigest(dist, directory)).toBeNull();
+  fs.writeFileSync(
+    lock,
+    "lockfileVersion: '9.0'\nimporters:\n  'tools/excluded/no-manifest': {}\n",
+  );
+  fs.mkdirSync(path.join(directory, "tools/excluded/no-manifest"));
+  expect(await stressBuildDigest(dist, directory)).toBeNull();
+  fs.writeFileSync(lock, lockBytes);
+  expect(await stressBuildMatches(identity)).toBe(true);
+  const outsidePackage = temporary.make("outside-workspace-package-");
+  fs.writeFileSync(path.join(outsidePackage, "package.json"), '{"name":"outside"}');
+  const outsideLink = path.join(directory, "tools/outside");
+  fs.symlinkSync(
+    process.platform === "win32"
+      ? outsidePackage
+      : path.relative(path.dirname(outsideLink), outsidePackage),
+    outsideLink,
+    "junction",
+  );
+  fs.writeFileSync(lock, "lockfileVersion: '9.0'\nimporters:\n  'tools/outside': {}\n");
+  expect(await stressBuildDigest(dist, directory)).toBeNull();
+  fs.writeFileSync(lock, lockBytes);
+  fs.unlinkSync(outsideLink);
+  if (process.platform !== "win32") {
+    const saved = path.join(directory, ".saved-lock");
+    fs.renameSync(lock, saved);
+    fs.symlinkSync(".saved-lock", lock);
+    expect(await stressBuildDigest(dist, directory)).toBeNull();
+    fs.unlinkSync(lock);
+    fs.renameSync(saved, lock);
+  }
   expect(await stressBuildMatches(identity)).toBe(true);
   const dependency = path.join(dist, "extensions/codex/node_modules/dependency");
   fs.unlinkSync(dependency);
@@ -1529,7 +1621,7 @@ it("requires a valid durable nested result before excusing hidden delivery", asy
       phase: "message",
       session: { hasActiveRun: true },
     });
-    await receipts.verifyHiddenReceipts(async () => ({
+    await receipts.verifyCommittedReceipts(async () => ({
       ...activity,
       display: false,
       ...(malformed ? { details: { ...activity.details, result: null } } : {}),
