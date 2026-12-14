@@ -161,6 +161,20 @@ it.each(["standalone", "root options"])("refreshes a legacy profile with %s", as
   }
 });
 
+it("leaves a legacy profile client command untouched", async () => {
+  const { legacy, profile, programArguments, installArgs } = await legacyProfile();
+  native.read.mockResolvedValue({
+    programArguments: [...programArguments, "health"],
+    environment: profile,
+    sourcePath: legacy,
+  });
+  const before = await fs.readFile(legacy);
+  await expect(
+    stageSystemdService({ ...installArgs, env: profile, programArguments }),
+  ).rejects.toThrow("service was left unchanged");
+  expect(await fs.readFile(legacy)).toEqual(before);
+});
+
 it("refuses an unknown legacy launcher without suggesting a service override", async () => {
   const { stage, programArguments, profile } = await legacyProfile();
   programArguments.splice(0, 2, path.join(profile.HOME, "wrapper"));

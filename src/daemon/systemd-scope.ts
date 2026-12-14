@@ -4,7 +4,8 @@ import path from "node:path";
 import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveStandaloneSidecarRoot } from "../../cli-invocation.mjs";
-import { buildParseArgv, getPrimaryCommand } from "../cli/argv.js";
+import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
+import { buildParseArgv } from "../cli/argv.js";
 import { isValidProfileName, normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import {
@@ -390,7 +391,7 @@ export async function resolveLegacySystemdInstallEnvironment(
   if (
     !command ||
     entry === undefined ||
-    getPrimaryCommand(["node", ...command.programArguments.slice(entry)]) !== "gateway" ||
+    !isForegroundGatewayRunArgv(["node", ...command.programArguments.slice(entry)]) ||
     (await systemdInstallationIdentity(command.environment)) !==
       (await systemdInstallationIdentity({ ...env, ...environment }))
   ) {
