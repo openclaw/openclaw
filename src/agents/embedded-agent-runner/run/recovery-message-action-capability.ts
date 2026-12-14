@@ -6,7 +6,6 @@ import type { ChannelId } from "../../../channels/plugins/types.public.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
-  resolveMessageActionTurnCapabilityLifetime,
 } from "../../../gateway/message-action-turn-capability.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel-normalize.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
@@ -31,7 +30,6 @@ type RecoveryMessageActionCapabilityParams = Pick<
   | "senderName"
   | "senderUsername"
   | "senderE164"
-  | "timeoutMs"
 >;
 
 export function createRecoveryMessageActionTurnCapability(
@@ -72,6 +70,6 @@ export function createRecoveryMessageActionTurnCapability(
       hasRepliedRef: params.hasRepliedRef,
       sameChannelThreadRequired: readChannelSourceTurnSameThreadRequired(params),
     },
-    ...resolveMessageActionTurnCapabilityLifetime(params.timeoutMs),
+    expiresWithRun: true,
   });
 }

@@ -4,7 +4,9 @@ import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveLegacyStateDirs, resolveStateDir } from "../config/paths.js";
-import { isMissingPathError } from "../infra/errno.js";
+import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-read.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
+import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { formatDoctorStateRepairFailure } from "../infra/state-repair-message.js";
@@ -52,9 +54,10 @@ export function resolveLegacyWorkspaceSourcePaths(
   workspaceDir: string,
   options?: { env?: NodeJS.ProcessEnv; homedir?: () => string },
 ): LegacyWorkspaceSourcePaths {
+  const workspacePath = resolveUserPath(workspaceDir, options?.env, options?.homedir);
   const sources = createLegacyWorkspaceSourcePaths(
-    workspaceDir,
-    resolveCanonicalWorkspacePath(workspaceDir),
+    workspacePath,
+    resolveCanonicalWorkspacePath(workspacePath),
     options,
   );
   sources.siblingAttestationPaths = uniqueSiblingPaths(sources.siblingAttestationPaths);
@@ -64,10 +67,15 @@ export function resolveLegacyWorkspaceSourcePaths(
 function createLegacyWorkspaceSourcePaths(
   workspaceDir: string,
   canonicalDirectoryPath: string,
-  options?: { env?: NodeJS.ProcessEnv; homedir?: () => string },
+  options?: {
+    env?: NodeJS.ProcessEnv;
+    homedir?: () => string;
+    stateDir?: string;
+    stateDirOnly?: boolean;
+  },
   scope: "workspace" | "alias" = "workspace",
 ): LegacyWorkspaceSourcePaths {
-  const workspacePath = path.resolve(resolveUserPath(workspaceDir));
+  const workspacePath = path.resolve(resolveUserPath(workspaceDir, options?.env));
   const canonicalIdentity = createWorkspaceStateIdentity(
     normalizeWorkspaceIdentityPath(canonicalDirectoryPath),
   );
@@ -78,9 +86,13 @@ function createLegacyWorkspaceSourcePaths(
   const workspacePaths =
     scope === "workspace" ? [workspacePath, canonicalDirectoryPath] : [workspacePath];
   const env = options?.env ?? process.env;
+  // Known workspaces retain historical-root cleanup; discovered names only
+  // authorize claims inside the state root selected for this operation.
   const stateDirs = [
-    resolveStateDir(env, options?.homedir),
-    ...resolveLegacyStateDirs(options?.homedir),
+    options?.stateDir ?? resolveStateDir(env, options?.homedir),
+    ...(options?.stateDirOnly
+      ? []
+      : resolveLegacyStateDirs(options?.homedir ?? (() => resolveRequiredHomeDir(env)))),
   ];
   return {
     workspacePath,
@@ -133,6 +145,59 @@ export function legacyWorkspaceSiblingAttestationMayExist(filePath: string): boo
   } catch {
     return false;
   }
+}
+
+export async function isLegacyWorkspaceAttestationDirectory(stateDir: string): Promise<boolean> {
+  const directory = path.join(stateDir, LEGACY_WORKSPACE_ATTESTATION_DIRNAME);
+  const entries = await fs.promises
+    .readdir(directory, { withFileTypes: true })
+    .catch((error: unknown) => {
+      // Without a readable inventory there is no positive authority to remove
+      // this directory, which may itself be a user's workspace.
+      if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
+        return [];
+      }
+      throw error;
+    });
+  if (entries.length === 0) {
+    return false;
+  }
+  for (const entry of entries) {
+    const name = entry.name.endsWith(WORKSPACE_DOCTOR_CLAIM_SUFFIX)
+      ? entry.name.slice(0, -WORKSPACE_DOCTOR_CLAIM_SUFFIX.length)
+      : entry.name;
+    if (!entry.isFile() || !/^[a-f0-9]{64}\.attested$/.test(name)) {
+      return false;
+    }
+    const opened = await openRootFile({
+      absolutePath: path.join(directory, entry.name),
+      rootPath: stateDir,
+      boundaryLabel: "state directory",
+      maxBytes: LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES,
+      rejectHardlinks: true,
+      rejectSymlinks: true,
+    });
+    // This directory can also be an agent workspace. Only positive marker
+    // evidence authorizes removing it; unreadable or redirected files stay.
+    if (!opened.ok) {
+      return false;
+    }
+    try {
+      const bytes = await readFileDescriptorBounded(
+        opened.fd,
+        LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES,
+      );
+      const header = `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`;
+      if (bytes.subarray(0, header.length).toString("utf8") !== header) {
+        return false;
+      }
+    } catch {
+      return false;
+    } finally {
+      fs.closeSync(opened.fd);
+    }
+  }
+  return true;
 }
 
 function findUnmigratedWorkspaceSource(
@@ -285,6 +350,9 @@ function sameSiblingAttestationEntry(
 export async function prepareLegacyWorkspaceStateReset(
   workspaceDir: string,
   options?: {
+    stateDir?: string;
+    stateDirOnly?: boolean;
+    env?: NodeJS.ProcessEnv;
     scope?: "workspace" | "alias";
     retainedEntry?: {
       workspaceEntry: string;
@@ -294,14 +362,19 @@ export async function prepareLegacyWorkspaceStateReset(
 ): Promise<LegacyWorkspaceResetPlan> {
   // Unlinking an alias retires its lexical claims, not the surviving target's
   // setup state or canonical claims. It must also work for unresolved targets.
+  const workspacePath = resolveUserPath(workspaceDir, options?.env);
   const sources = createLegacyWorkspaceSourcePaths(
-    workspaceDir,
+    workspacePath,
     options?.scope === "alias"
-      ? path.resolve(resolveUserPath(workspaceDir))
-      : await resolveCanonicalWorkspacePathAsync(workspaceDir),
-    undefined,
+      ? path.resolve(workspacePath)
+      : await resolveCanonicalWorkspacePathAsync(workspacePath),
+    options,
     options?.scope,
   );
+  if (options?.stateDirOnly) {
+    sources.setupStatePaths = [];
+    sources.siblingAttestationPaths = [];
+  }
   const siblingKeys = await Promise.all(
     sources.siblingAttestationPaths.map(async (candidate) => {
       const parent = await fs.promises
