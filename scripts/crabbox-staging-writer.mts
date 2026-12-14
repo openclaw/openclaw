@@ -56,13 +56,13 @@ export async function prepareStagingWriter(
   }
   const { promise: exited, resolve: reportExit } = Promise.withResolvers<WriterExit>();
   const { promise: ready, resolve: reportReady } = Promise.withResolvers<boolean>();
-  const { promise: interrupted, resolve: interrupt } = Promise.withResolvers<void>();
+  const { promise: interrupted, resolve: interrupt } = Promise.withResolvers<number>();
   child.on("message", (message: "ready" | WriterExit) => {
     if (message === "ready") {
       reportReady(true);
     } else {
       if (message.signal) {
-        interrupt();
+        interrupt(graceMs);
       }
       reportExit(message);
     }
@@ -80,7 +80,7 @@ export async function prepareStagingWriter(
     return undefined;
   }
   function cancel(signal: NodeJS.Signals) {
-    interrupt();
+    interrupt(graceMs * 2 + 1_000);
     if (child.exitCode === null && child.signalCode === null) {
       child.kill(signal);
     }
@@ -110,7 +110,7 @@ export async function prepareStagingWriter(
       const status = await Promise.race([
         closed,
         deadline(closureTimeoutMs),
-        interrupted.then(() => deadline(graceMs * 2 + 1_000)),
+        interrupted.then(deadline),
       ]);
       if (status !== writerOwnerStatus.closed && status !== writerOwnerStatus.groupFailed) {
         const reason =

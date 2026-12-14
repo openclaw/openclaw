@@ -59,6 +59,8 @@ async function ownWriter() {
     await import("../src/process/supervisor/linux-child-subreaper.ts");
   const tree = acquireLinuxChildSubreaper();
   const graceMs = Number(graceArg);
+  const stop = new AbortController();
+  let stopSignal: NodeJS.Signals | undefined;
   let cancelDeadline: number | undefined;
   let child: ReturnType<typeof spawn> | undefined;
   let group: Promise<string | void> | undefined;
@@ -68,11 +70,20 @@ async function ownWriter() {
       runTaskkill: spawnSync,
       forceKillDelayMs: graceMs,
       drainTimeoutMs: graceMs,
+      stopControl: {
+        signal: stop.signal,
+        getRequest: () =>
+          stopSignal
+            ? { signal: stopSignal, forceKillDelayMs: graceMs, forceKillOnLeaderExit: false }
+            : undefined,
+      },
     }).catch((error: unknown) => (error instanceof Error ? error.message : String(error))));
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
       if (cancelDeadline === undefined) {
         cancelDeadline = performance.now() + graceMs;
+        stopSignal = signal;
+        stop.abort();
         if (child) {
           void finalizeGroup(child, signal);
         }

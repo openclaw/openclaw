@@ -172,6 +172,7 @@ let finishing = false;
 for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
     const artifact = process.env.OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT;
+    if (process.env.OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT && signal !== "SIGINT") return;
     if (!artifact || finishing) return;
     finishing = true;
     setTimeout(() => {
@@ -304,12 +305,13 @@ async function main() {
   }
   if (process.env.OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH) {
     const escaped = Boolean(process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH);
-    const child = spawn(process.execPath, ["--input-type=module", "--eval", ${JSON.stringify(signalIgnoringDescendantScript)}], { detached: escaped, stdio: escaped ? ["ignore", "ignore", "inherit", "ipc"] : "ignore" });
+    const drainInterrupt = process.env.OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT;
+    const child = spawn(process.execPath, ["--input-type=module", "--eval", ${JSON.stringify(signalIgnoringDescendantScript)}], { detached: escaped, stdio: escaped || drainInterrupt ? ["ignore", "ignore", "inherit", "ipc"] : "ignore" });
     if (process.env.OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER === "1") {
       const release = process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH;
       // Keep the kernel owner waiting while the leaf independently reopens.
       const timer = setInterval(() => { if (fs.existsSync(release + ".read")) clearInterval(timer); }, 10);
-    } else if (escaped) child.once("message", () => {
+    } else if (escaped || drainInterrupt) child.once("message", () => {
       if (process.env.OPENCLAW_FAKE_CRABBOX_SIGNAL_EXIT === "1") process.kill(process.pid, "SIGTERM");
       else process.exit(0);
     });
@@ -799,10 +801,11 @@ type WrapperCleanupProof =
       provider?: "blacksmith-testbox" | "aws";
     }
   | { kind: "readiness" }
+  | { kind: "drainInterrupt" }
   | { kind: "preparation"; cleanupFails?: boolean }
   | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
-  | { kind: "escaped"; interrupted?: boolean; late?: boolean; signalExit?: boolean }
+  | { kind: "escaped"; outcome?: "interrupted" | "late" | "signalExit" }
   | { kind: "removal"; target: "script" | "source"; exitCode: 0 | 23 };
 
 type WrapperFixtureIdentity = { pid: number; parentPid: number; cwd: string };
@@ -884,11 +887,13 @@ async function runWrapperCleanupProof(
   proof: WrapperCleanupProof,
   testSignal: AbortSignal,
 ): Promise<void> {
-  const interruptedWriter = proof.kind === "escaped" && proof.interrupted === true;
-  const lateWriter = proof.kind === "escaped" && proof.late === true;
-  const signalExit = proof.kind === "escaped" && proof.signalExit === true;
+  const outcome = proof.kind === "escaped" ? proof.outcome : undefined;
+  const interruptedWriter = outcome === "interrupted";
+  const lateWriter = outcome === "late";
+  const signalExit = outcome === "signalExit";
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
-  const cooperative = proof.kind === "signal" && proof.cooperative;
+  const drainInterrupt = proof.kind === "drainInterrupt";
+  const cooperative = drainInterrupt || (proof.kind === "signal" && proof.cooperative);
   const scriptRemoval = proof.kind === "removal" && proof.target === "script";
   const preparationCleanupFailure = proof.kind === "preparation" && proof.cleanupFails;
   const readsStdin = proof.kind === "stdin" || scriptRemoval;
@@ -896,7 +901,10 @@ async function runWrapperCleanupProof(
   const blacksmith = retainedLease && !(proof.kind === "signal" && proof.provider === "aws");
   const leaseId = blacksmith ? "tbx_fixture" : "cbx_999999999999";
   const hasDescendant =
-    proof.kind === "signal" || proof.kind === "escaped" || proof.kind === "readiness";
+    drainInterrupt ||
+    proof.kind === "signal" ||
+    proof.kind === "escaped" ||
+    proof.kind === "readiness";
   const receipts =
     proof.kind === "signal" && proof.entrypoint === "pnpm" && proof.repeated
       ? await openFixtureReceiptChannel()
@@ -1055,6 +1063,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
         OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH: proof.kind === "escaped" ? releasePath : "",
         OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER: interruptedWriter ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_SIGNAL_EXIT: signalExit ? "1" : "",
+        OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT: drainInterrupt ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT: cooperative ? ".crabbox/captures/shutdown.txt" : "",
         OPENCLAW_FAKE_CRABBOX_RUN_STATUS: proof.kind === "removal" ? String(proof.exitCode) : "0",
         ...(proof.kind === "escaped" && !lateWriter && !signalExit
@@ -1249,7 +1258,7 @@ child.once("exit", (code, signal) => {
           exited = waitForProcessClose(runner, 20_000);
           entrypointClosed = exited;
           stop = () => {
-            runner.kill(proof.kind === "stdin" ? "SIGINT" : "SIGTERM");
+            runner.kill(proof.kind === "stdin" || drainInterrupt ? "SIGINT" : "SIGTERM");
           };
           forceStop = () => {
             runner.kill("SIGKILL");
@@ -1276,8 +1285,12 @@ child.once("exit", (code, signal) => {
           expect(isProcessAlive(descendantPid)).toBe(true);
           expect(readJson(claimPath).repoRoot).toBe(identity!.cwd);
           expect(existsSync(identity!.cwd)).toBe(true);
-          if (lateWriter) {
+          if (drainInterrupt || lateWriter) {
             await waitForOwnedPidsToExit([identity!.pid], testSignal);
+          }
+          if (drainInterrupt) {
+            stop();
+          } else if (lateWriter) {
             await delay(6_000);
             writeFileSync(releasePath, "release");
           }
@@ -1391,7 +1404,7 @@ child.once("exit", (code, signal) => {
         if (receipts) {
           await withinTest(receipts.waitForExit(wrapperPath), testSignal);
         }
-        if (cooperative) {
+        if (cooperative && entrypoint === "pnpm") {
           expect(isProcessAlive(entrypointPid), "terminal session still owns cleanup output").toBe(
             true,
           );
@@ -1403,7 +1416,7 @@ child.once("exit", (code, signal) => {
               : 1
             : proof.kind === "removal"
               ? proof.exitCode || 1
-              : proof.kind === "stdin" || entrypoint === "pnpm"
+              : drainInterrupt || proof.kind === "stdin" || entrypoint === "pnpm"
                 ? 130
                 : 143;
         const phases: WrapperReadinessPhase[] = readJson(phasesPath);
@@ -1451,6 +1464,9 @@ child.once("exit", (code, signal) => {
           }
         } else if (proof.kind === "escaped" && !lateWriter) {
           expect(output).toContain("child cleanup failed");
+          if (signalExit) {
+            expect(output).toContain("Timed out after 5000 ms");
+          }
           expect(output).toContain("child cleanup is unverified; temporary source retained");
           expect(output).toContain(identity!.cwd);
           expect(isProcessAlive(descendantPid)).toBe(true);
@@ -6968,9 +6984,10 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
     { kind: "escaped" },
     ...(process.platform === "linux"
       ? [
-          { kind: "escaped" as const, late: true },
-          { kind: "escaped" as const, signalExit: true },
-          { kind: "escaped" as const, interrupted: true },
+          { kind: "escaped" as const, outcome: "late" as const },
+          { kind: "drainInterrupt" as const },
+          { kind: "escaped" as const, outcome: "signalExit" as const },
+          { kind: "escaped" as const, outcome: "interrupted" as const },
         ]
       : []),
     { kind: "removal", target: "script", exitCode: 0 },
