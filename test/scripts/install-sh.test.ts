@@ -3682,6 +3682,22 @@ CLI
     expect(result.stdout).toContain("[4/4] Verifying installation");
   });
 
+  it("prints a runnable status command when the missing wrapper cannot be rebuilt", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      cd "$HOME"
+      git_gateway_release_seen=true
+      mkdir -p "my checkout/dist"
+      ln -s "$(type -P node)" "my node"
+      echo 'if (process.argv.slice(2).join(" ") !== "gateway status --deep") process.exit(1)' > "my checkout/dist/entry.js"
+      if prepare_stopped_git_gateway "$PWD/my node" "$PWD/my checkout" > failure.log 2>&1; then exit 1; fi
+      printf -v command 'OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 %q %q gateway status --deep' "$PWD/my node" "$PWD/my checkout/dist/entry.js"
+      grep -Fq "$command" failure.log || { cat failure.log; exit 1; }
+      bash -c "$command"
+    `);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+
   it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"

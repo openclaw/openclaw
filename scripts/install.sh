@@ -4043,9 +4043,11 @@ prepare_stopped_git_gateway() {
     if [[ -s "${gateway_status_before:-}" ]] && [[ "$(macos_gateway_runtime_from_status "$node" < "$gateway_status_before")" == running ]]; then
         return 0
     fi
+    local diagnostic
+    printf -v diagnostic 'OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 %q %q gateway status --deep' "$node" "$checkout/dist/entry.js"
     mktempfile current
     if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 bounded_probe_output "rebuilt openclaw daemon status" "$node" "$checkout/dist/entry.js" daemon status --no-probe --json > "$current"; then
-        ui_error "Could not check which release the saved Gateway will start. Run openclaw gateway status --deep, then retry."
+        ui_error "Could not check which release the saved Gateway will start. Run $diagnostic, then retry."
         return 1
     fi
     if [[ -z "${gateway_status_before:-}" ]]; then
@@ -4060,8 +4062,8 @@ prepare_stopped_git_gateway() {
     selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git < "$current")"
     case "$selection" in
         "stopped "*) owner="${selection#stopped }" ;;
-        unverified) ui_error "Could not check which release the saved Gateway will start. Run openclaw gateway status --deep, then retry."; return 1 ;;
-        missing-root) ui_error "Could not find the release directory for the saved Gateway. Run openclaw gateway status --deep and check the saved command before retrying."; return 1 ;;
+        unverified) ui_error "Could not check which release the saved Gateway will start. Run $diagnostic, then retry."; return 1 ;;
+        missing-root) ui_error "Could not find the release directory for the saved Gateway. Run $diagnostic and check the saved command before retrying."; return 1 ;;
         *) return 0 ;;
     esac
     if [[ ! -f "$checkout/$entry" && -f "$owner/$entry" ]]; then source_root="$owner"; fi
