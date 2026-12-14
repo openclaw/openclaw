@@ -776,12 +776,14 @@ it("counts only the scheduled turn in a shared chat even with a complete summary
   invoke.mockResolvedValue({ items: [5, 60].map(reviewClaim), nextBefore: null });
   const view = await render();
   expect(statusText(view)).toContain("On · No saves found for this run");
-  expect(view.textContent).toContain("Scribe reported: 9 claims written");
+  expect(view.textContent).toContain("Scribe reported: Filed");
   messages.length = 0;
   messages.push({ ...scheduledReply(), openclawAutomation: { kind: "cron", jobId: reviewJob.id } });
   expect(statusText(await render())).toContain("Couldn’t check what was saved");
   messages.length = 0;
-  expect(statusText(await render())).toContain("Couldn’t check what was saved");
+  const fallback = await render();
+  expect(statusText(fallback)).toContain("Couldn’t check what was saved");
+  expect(fallback.textContent).toContain("Scribe reported: 9 claims written");
   expect(invoke).toHaveBeenCalledTimes(1);
   messages.push(
     scheduledReply(),
@@ -793,6 +795,19 @@ it("counts only the scheduled turn in a shared chat even with a complete summary
   messages.splice(1, 1);
   messages.push({ ...userText("Any news?"), timestamp: nextReview });
   expect(statusText(await render())).toContain("Needs attention · Couldn’t check what was saved");
+});
+
+it("prefers the final scheduled reply over a successful summary even after another run", async () => {
+  const runs = [{ ...childRun(), sessionKey: "s-review" }];
+  const { job, render } = reviewHistory(runs, {
+    "s-review": [{ ...scheduledReply(), ...statusLine("failed", "Source offline") }],
+  });
+  const view = await render();
+  expect(statusText(view)).toContain("Failing · Recent runs: 1 of 1 failed");
+  expect(view.querySelector(".scribe-run")?.textContent).toContain("Source offline");
+  runs.unshift(childRun(nextReview));
+  job.state = { ...job.state, lastRunAtMs: nextReview };
+  expect(statusText(await render())).toMatch(/^On.*1 of 2 recent runs failed/);
 });
 
 it("ignores manual and unrelated automation replies in a former conversation", async () => {

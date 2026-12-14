@@ -703,10 +703,6 @@ async function loadRuns(
       if (run === latest && !execution.sharedJobId) {
         bounds = { since: execution.start, until: execution.end };
       }
-      const needsTurn = run === latest && execution.sharedJobId;
-      if (run.report && !needsTurn) {
-        return;
-      }
       let turn =
         run.sessionKey === session?.key
           ? parseScribeResult(messages, { run: execution })
@@ -735,8 +731,8 @@ async function loadRuns(
         }
         seen.add(cursor);
       }
-      run.report ??= turn.result;
-      if (needsTurn) {
+      run.report = turn.result ?? run.report;
+      if (run === latest && execution.sharedJobId) {
         bounds = turn;
       }
     }),
