@@ -31,6 +31,7 @@ import {
   resolveCodexThreadRolloutPath,
 } from "./protocol-validators.js";
 import type { CodexThreadResumeParams } from "./protocol.js";
+import { instructionPathKey } from "./remote-workspace-path.js";
 import {
   CodexAppServerScopedRequestRejectedError,
   isCodexThreadClosingError,
@@ -87,7 +88,6 @@ export type CodexResumeThreadContext = CodexThreadRequestContext & {
   ) => Promise<CodexPluginThreadConfig | undefined>;
   prebuiltFinalConfigPatch?: CodexThreadFinalConfigPatchResult;
   prepareResume: () => Promise<CodexThreadResumePreparation>;
-  /** Returns whether release acknowledged this physical connection’s subscription. */
   releaseRetainedThread: (assertCurrent: () => void) => Promise<boolean>;
 };
 
@@ -124,10 +124,7 @@ export async function resumeExistingCodexThread(
   const abandonClient =
     params.abandonClient ?? (() => closeCodexStartupClientBestEffort(params.client));
   try {
-    // Preparation reads must share resume recovery, before any subscription is acquired.
     const configuration = await context.prepareResume();
-    // Supervision resumes keep Codex's current selection, which a native switch can move
-    // past the stored binding; render the prompt for that model, as the supervised start does.
     const promptBinding =
       resumeBinding.connectionScope === "supervision" && configuration.model
         ? { ...resumeBinding, model: configuration.model }
@@ -150,19 +147,13 @@ export async function resumeExistingCodexThread(
       !threadUnloaded &&
       !clientBoundThread &&
       resumeBinding.connectionScope !== "supervision" &&
-      // This attempt owns one lease. Other leases and pending startups can
-      // keep the retired process, including its old writer, alive.
       (!sharedEntry || (sharedEntry.activeLeases <= 1 && sharedEntry.pendingAcquires === 0)) &&
       !hasCodexAppServerSiblingThreadWork(params.client, resumeBinding.threadId) &&
       !hasCodexAppServerSiblingRouteWork(params.client, resumeBinding.threadId)
     ) {
-      // Native reload requires Idle. A sibling keeps the old writer alive after
-      // retirement, so only an otherwise inactive client can recover this way.
       await abandonClient();
       throw new CodexThreadClientReplacementError();
     }
-    // A timed-out managed teardown must preserve history, never rotate a closing thread.
-    // External servers keep their native idle-thread reload path during resume.
     if (managedThreadUnloading) {
       configuration.assertConfigured();
     }
@@ -177,8 +168,6 @@ export async function resumeExistingCodexThread(
         context.nativeModelInputTools,
         resumeBinding,
       ));
-    // A cold thread has no scoped inventory yet. Build its complete config before
-    // resume (including scheduled tool ceilings), then admit the loaded thread below.
     const pluginThreadConfig =
       context.prebuiltPluginThreadConfig ??
       (params.pluginThreadConfig?.enabled
@@ -203,8 +192,6 @@ export async function resumeExistingCodexThread(
       typeof resumeParams.modelProvider === "string" && resumeParams.modelProvider.trim()
         ? resumeParams.modelProvider
         : undefined;
-    // Keep ownership accounting atomic with the resume request: a
-    // pre-aborted request retains no subscription, so it must not reserve.
     throwIfAborted();
     resumeReservation = params.reserveResumeThread?.(resumeBinding.threadId);
     const assertResumeCurrent = () => {
@@ -225,8 +212,6 @@ export async function resumeExistingCodexThread(
     const response = await lifecycleTiming.measure("thread-resume-request", () =>
       resumeCodexAppServerThread({
         client: params.client,
-        // Retiring the exact client keeps an indeterminate resume
-        // subscription from ever re-entering the shared pool.
         abandonClient,
         request: resumeParams,
         ...requestOptions,
@@ -239,8 +224,6 @@ export async function resumeExistingCodexThread(
                   if (!isCodexThreadClosingError(error, resumeBinding.threadId)) {
                     throw error;
                   }
-                  // Native can publish close before clearing its pending-unload guard.
-                  // Only this definite rejection permits one identical admission replay.
                   let closed: boolean;
                   try {
                     closed = await configuration.waitForUnload(true);
@@ -270,8 +253,6 @@ export async function resumeExistingCodexThread(
         "Codex resumed a different model provider than the one selected for this turn",
       );
     }
-    // Current-policy denial must release this subscription and stop, not retry
-    // as a fresh thread. A confirmed config change still follows normal rotation.
     const loadedPluginThreadConfig = await context.buildLoadedPluginThreadConfig?.(resumeBinding);
     if (
       loadedPluginThreadConfig &&
@@ -319,8 +300,6 @@ export async function resumeExistingCodexThread(
     policyOutcome = "acknowledged";
     assertHandoffCurrent();
     const resumePatch = {
-      // Resume moves native subscription ownership to this physical client.
-      // Keeping its previous client id disables warm reuse after every restart.
       clientId: params.client.getInstanceId(),
       pendingResumeConfiguration: undefined,
       threadPolicyFingerprint,
@@ -330,7 +309,6 @@ export async function resumeExistingCodexThread(
       cwd: params.cwd,
       rolloutPath: resolveCodexThreadRolloutPath(response.thread) ?? resumeBinding.rolloutPath,
       authProfileId,
-      // Loaded native threads can ignore resume overrides; keep the prepared model for turn/start.
       model: resumeParams.model ?? response.model ?? params.params.modelId,
       preserveNativeModel: resumeBinding.preserveNativeModel === true ? true : undefined,
       modelProvider: await normalizeBindingModelProvider(
@@ -378,6 +356,7 @@ export async function resumeExistingCodexThread(
     assertHandoffCurrent();
     recordCodexThreadReady(params, context, response.thread.id, "resumed");
     const activeTurnIds = readActiveCodexTurnIdsFromResume(response);
+    const sameWorkspace = instructionPathKey(response.cwd) === instructionPathKey(params.cwd);
     return {
       ...resumeBinding,
       threadId: response.thread.id,
@@ -395,15 +374,23 @@ export async function resumeExistingCodexThread(
       ),
       liveThreadEphemeralPolicy: createCodexPersistentThreadPolicy(params.refreshableInstructions),
       preparedOpenClawBaseInstructions: context.resolveOpenClawBaseInstructions(promptBinding),
+      preparedInstructionSources:
+        params.environmentSelection ||
+        resumeBinding.environmentSelectionFingerprint !== undefined ||
+        !sameWorkspace
+          ? null
+          : response.instructionSources,
       lifecycle: {
         action: "resumed",
+        resumeInstructionSources:
+          params.environmentSelection?.length === 1 && sameWorkspace
+            ? response.instructionSources
+            : undefined,
         ...(activeTurnIds.length ? { activeTurnIds } : {}),
       },
     };
   } catch (error) {
     resumeReservation?.release();
-    // Pre-write ownership conflicts and unsafe helper outcomes cannot rotate
-    // the binding. Overload is an exact pre-enqueue rejection, not a stale thread.
     if (
       !acceptedConfiguration &&
       (!(error instanceof CodexAppServerRpcError) ||
@@ -420,8 +407,6 @@ export async function resumeExistingCodexThread(
         error instanceof CodexAppServerUnsafeSubscriptionError
           ? error
           : new CodexThreadPolicyHandoffError(policyOutcome, error);
-      // Resumed threads own native history. Release only this subscription;
-      // deleting a rejected thread would also erase its history and descendants.
       const subscriptionReleased = await unsubscribeCodexThreadBestEffort(params.client, {
         threadId: resumeBinding.threadId,
         timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
@@ -433,15 +418,12 @@ export async function resumeExistingCodexThread(
         (handoffError instanceof CodexThreadPolicyHandoffError &&
           handoffError.outcome === "unknown")
       ) {
-        // Revoked cleanup authority cannot block retiring the exact client;
-        // detachment leaves sibling leases alive while preventing that client from being reacquired.
         if (resumeBinding.connectionScope === "supervision") {
           await retireUnsafeCodexTurnClientBestEffort(params.client, "session policy handoff");
         } else {
           try {
             await abandonClient();
           } catch (cause) {
-            // A secondary cleanup failure must not erase the native policy-write outcome.
             throw new CodexThreadPolicyHandoffError(
               handoffError instanceof CodexThreadPolicyHandoffError
                 ? handoffError.outcome
@@ -454,14 +436,11 @@ export async function resumeExistingCodexThread(
           }
         }
       }
-      // Only a confirmed ordinary app-config change may rotate after resume.
-      // Supervised policy writes and failed admission never replay accepted history.
       if (!ordinaryAppConfigChanged || !subscriptionReleased) {
         throw handoffError;
       }
       acceptedConfiguration.assertConfigured();
     }
-    // Missing native state cannot authorize discarding acknowledged conversation history.
     if (
       (!acceptedConfiguration && resumeBinding.historyCoveredThrough !== undefined) ||
       resumeBinding.pendingResumeConfiguration ||
@@ -473,7 +452,6 @@ export async function resumeExistingCodexThread(
     }
     embeddedAgentLog.warn("codex app-server thread resume failed; starting a new thread", {
       error,
-      // Error normalization drops custom fields; retain the failed RPC at the recovery boundary.
       rpcMethod: error instanceof CodexAppServerRpcError ? error.method : undefined,
     });
     stageBindingReplacement("rotating a stale thread binding");
@@ -584,8 +562,6 @@ export async function startFreshCodexThread(
     }
     throw cause;
   };
-  // A deny-by-default app becomes callable only under this exact thread's
-  // allowlist. Never persist or run the thread before Codex confirms it.
   try {
     await attestCodexThreadToolSurface({
       client: params.client,
@@ -630,7 +606,6 @@ export async function startFreshCodexThread(
     startParams,
     { model: response.model, modelProvider: bindingModelProvider ?? null },
   );
-  // An authored native base moves OpenClaw's base into the developer carrier.
   const baseInstructions = context.resolveOpenClawBaseInstructions();
   const startedBinding: CodexAppServerThreadBinding = {
     threadId: response.thread.id,
@@ -721,12 +696,9 @@ export async function startFreshCodexThread(
   );
   return {
     ...startedBinding,
-    // Stored native-auth bindings omit redundant provider attribution; this
-    // turn still reports the provider selected by the native runtime.
     modelProvider:
       response.modelProvider ?? requestModelProvider ?? startModelProvider ?? modelProvider,
     preparedOpenClawBaseInstructions: baseInstructions,
-    // Restricted ephemeral threads also need creation policy for fenced warm reuse.
     liveThreadEphemeralPolicy: startParams.ephemeral
       ? createCodexEphemeralThreadPolicy(
           {
@@ -741,8 +713,6 @@ export async function startFreshCodexThread(
           context.effectiveConfig.config,
         )
       : createCodexPersistentThreadPolicy(params.refreshableInstructions),
-    // Transient starts do not own the persisted binding, so their native
-    // subscriptions must be released instead of entering the warm cache.
     ...(!preserveExistingBinding
       ? {
           liveThreadConfigFingerprint: fingerprintCodexThreadConfig(
@@ -754,6 +724,7 @@ export async function startFreshCodexThread(
           ),
         }
       : {}),
+    preparedInstructionSources: response.instructionSources,
     lifecycle: {
       action: "started",
       ...(preserveExistingBinding ? { preserveExistingBinding: true as const } : {}),

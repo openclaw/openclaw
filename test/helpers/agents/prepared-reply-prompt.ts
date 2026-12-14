@@ -9,14 +9,12 @@ import { createTypingController } from "../../../src/auto-reply/reply/typing.js"
 import type { TemplateContext } from "../../../src/auto-reply/templating.js";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 
-// Snapshot generation also runs outside Vitest, so use real preparation factories.
 export async function preparePromptSnapshotReply(params: {
   ctx: TemplateContext;
   body: string;
   workspaceDir: string;
 }) {
   const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
-  // Preserve scenario metadata while supplying the canonical text preparation consumes.
   const { commandText, rawText } = finalizeInboundContextForSdk({ ...params.ctx });
   const sessionCtx = { ...params.ctx, commandText, rawText, agentText: params.body };
   const provider = "anthropic";

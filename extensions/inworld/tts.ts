@@ -7,19 +7,13 @@ const DEFAULT_INWORLD_BASE_URL = "https://api.inworld.ai";
 export const DEFAULT_INWORLD_VOICE_ID = "Sarah";
 export const DEFAULT_INWORLD_MODEL_ID = "inworld-tts-1.5-max";
 
-// Abort the read if the upstream stalls mid-body so a hung stream cannot pin the
-// socket and buffers open indefinitely.
 const INWORLD_UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
-// Error responses only need a short diagnostic snippet, never the whole body.
 const INWORLD_ERROR_BODY_MAX_BYTES = 8 * 1024;
 const INWORLD_ERROR_BODY_MAX_CHARS = 400;
 const INWORLD_ERROR_BODY_READ_IDLE_TIMEOUT_MS = 10_000;
 
-// Sentinel so the error-snippet reader can tell a cap overflow apart from an
-// unrelated read failure without leaking the (possibly hostile) body.
 class InworldErrorBodyOverflow extends Error {}
 
-// Overflow gets a fixed marker so hostile response bodies cannot enter diagnostics.
 async function readInworldErrorBodySnippet(response: Response): Promise<string> {
   let buffer: Buffer;
   try {
@@ -49,7 +43,6 @@ export const INWORLD_TTS_MODELS = [
   "inworld-tts-2-flash",
 ] as const;
 
-// TTS-2 uses delivery presets in place of temperature; other models do not accept them.
 export const INWORLD_DELIVERY_MODES = ["STABLE", "BALANCED", "CREATIVE"] as const;
 export type InworldDeliveryMode = (typeof INWORLD_DELIVERY_MODES)[number];
 
@@ -97,7 +90,6 @@ async function requestInworldText<T>(
       method: isTts ? "POST" : "GET",
       headers: {
         ...(isTts ? { "Content-Type": "application/json" } : {}),
-        // Dashboard credentials are already Base64-encoded; send them verbatim.
         Authorization: `Basic ${params.apiKey}`,
       },
       ...(request.kind === "tts" ? { body: request.body } : {}),
@@ -111,7 +103,6 @@ async function requestInworldText<T>(
       const errorBody = await readInworldErrorBodySnippet(response);
       throw new Error(`Inworld ${apiLabel} API error (${response.status}): ${errorBody}`);
     }
-    // TTS needs headroom for base64 and JSON overhead; voices are plain JSON.
     const body = await readResponseWithLimit(response, maxAudioBytes * (isTts ? 2 : 1), {
       chunkTimeoutMs: INWORLD_UPSTREAM_IDLE_TIMEOUT_MS,
       onOverflow: ({ size, maxBytes }) =>
@@ -125,11 +116,6 @@ async function requestInworldText<T>(
   }
 }
 
-/**
- * Calls the Inworld streaming TTS endpoint and concatenates every audio chunk
- * into a single buffer. The stream returns newline-delimited JSON, each line
- * carrying base64 audio in `result.audioContent`.
- */
 export async function inworldTTS(params: {
   text: string;
   apiKey: string;

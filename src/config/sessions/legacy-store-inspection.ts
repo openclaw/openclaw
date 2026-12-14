@@ -1,4 +1,3 @@
-// Shared source inspection for Doctor import and startup migration readiness only.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -30,15 +29,17 @@ export function listLegacySessionTranscriptFiles(directory: string): string[] {
     .map((item) => path.join(directory, item.name));
 }
 
+export function isEmptyLegacySessionIndex(storePath: string): boolean {
+  const issues: DoctorSessionSqliteIssue[] = [];
+  const source = readLegacySessionStoreEntries({ storePath }, issues, { allowMissingStore: true });
+  return source.bytes !== undefined && source.entries.length === 0 && issues.length === 0;
+}
+
 export function readLegacySessionStoreEntries(
   target: Pick<LegacySessionStoreTarget, "storePath">,
   issues: DoctorSessionSqliteIssue[],
   options: { allowMissingStore?: boolean; sourcePath?: string } = {},
 ): { entries: Array<{ sessionKey: string; entry: SessionEntry }>; bytes?: Buffer } {
-  // Open a file descriptor first, then stat and read through it to eliminate
-  // the TOCTOU race where a file can change between size validation and read.
-  // Use O_NONBLOCK so a path substituted with a FIFO cannot block waiting for
-  // a writer; fstat on the descriptor then rejects non-regular files.
   const openFlags =
     process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
   let fd: number;
@@ -83,7 +84,6 @@ export function readLegacySessionStoreEntries(
         });
         return { entries: [] };
       }
-      // Fail closed if the pinned file grows past the size validated above.
       raw = readFileDescriptorBoundedSync(fd, storeStat.size);
       parsed = JSON.parse(decodeUtf8Input(raw, `Legacy session index ${target.storePath}`));
     } catch (err) {
@@ -147,8 +147,6 @@ export function isLegacySessionRecordOwnedByTarget(
 export function shouldFilterLegacySessionRecordsByTarget(
   target: LegacySessionStoreTarget,
 ): boolean {
-  // Filtering depends on whether the authored store path encodes an owner,
-  // not on the configured/default owner selected for its SQLite target.
   return !resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).agentId;
 }
 
@@ -186,8 +184,6 @@ export function resolveLegacyTranscriptPaths(
     transcriptPaths.find((file) => verifiedSourcePaths?.has(path.resolve(file))) ??
     transcriptPaths.find((file) => fs.existsSync(file)) ??
     (relocatedPath ? defaultPath : undefined);
-  // Reads may retain a foreign root after archival, but recovery artifacts are direct
-  // files in this target's sessions directory. Their dependencies must stay local too.
   const transcriptDependencies = transcriptPaths.map((file) =>
     path.join(sessionsDir, path.basename(file)),
   );

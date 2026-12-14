@@ -68,7 +68,6 @@ export async function proveAcceptedDirectoryRetention(
   }
   await fs.rmdir(path.join(projection, "explicit-delete"));
   await synchronize(owner);
-  // Exercise canonical-to-projection classification too, without enrolling host cache bytes.
   await writeText(canonical, "accepted-host/.DS_Store", "host metadata");
   await prepare(owner);
   for (const directory of retained) {
@@ -154,7 +153,6 @@ export async function prepareLegacyArchiveRetention(params: {
       });
     });
   };
-  // Neither side of this authentic receipt owns an unrelated accepted baseline.
   await replaceBaseline(
     serializeWorkerWorkspaceManifest({
       ...archived.current,
@@ -171,7 +169,6 @@ export async function prepareLegacyArchiveRetention(params: {
     }),
   ).rejects.toThrow("Archive retention receipt changed");
   expect(retireSnapshot).not.toHaveBeenCalled();
-  // Earlier writers reserved archive receipts against their reduced Git base.
   await replaceBaseline(archived.baseManifestRaw);
 }
 
@@ -202,7 +199,6 @@ export async function proveArchivedInputRetention(
       removed.snapshotRef!,
     ]),
   ).toContain(input);
-  // Before this policy, host-index admission did not update source_paths_json.
   await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) => {
     await store.update(store.get()!, { source_paths_json: originalAdmission });
   });

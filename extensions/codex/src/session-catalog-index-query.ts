@@ -18,7 +18,6 @@ import type {
   CodexSessionCatalogPageParams,
 } from "./session-catalog-types.js";
 
-/** Keyset pagination remains valid when the anchor row is archived or deleted. */
 export function prepareCodexCatalogQuery(
   params: CodexSessionCatalogPageParams,
   prepared: CodexResidentCatalogCursor,
@@ -87,7 +86,6 @@ export function prepareCodexCatalogQuery(
       page.push(row);
     }
     if (anchor?.backwards && !page.length) {
-      // The preceding page disappeared; keep navigation at the current head.
       hasPrevious = false;
       for (const row of candidates()) {
         page.push(row);

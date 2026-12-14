@@ -141,7 +141,6 @@ describe("adopted thread restart wait", () => {
         userMessage: expect.stringContaining("That work is still running"),
       });
       expect(h.writes).toHaveLength(2);
-      // The whole wait is one lifecycle stage, not one per read.
       expect(spans).toEqual(["thread-read-adoption-status"]);
     } finally {
       await h.client.closeAndWait();
@@ -157,7 +156,6 @@ describe("provider review thread", () => {
     const binding = { threadId: "reviewed-thread" };
     expect(assertReviewedThread(acknowledgment("reviewed-thread"), binding)).toBe(binding);
     expect(assertReviewedThread(undefined, binding)).toBe(binding);
-    // A replaced or missing binding cannot reach the reviewed turn; only a fresh lifecycle can.
     for (const replaced of [{ threadId: "replacement-thread" }, undefined]) {
       expect(() => assertReviewedThread(acknowledgment("reviewed-thread"), replaced)).toThrow(
         "This chat's Codex thread isn't the one the provider reviewed. Reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",

@@ -3,8 +3,6 @@ import Foundation
 public enum DashboardRouteMap {
     public static let settingsPath = "/settings"
     public static let appearanceSettingsPath = "/settings/appearance"
-    public static let deviceSettingsPath = "/settings/device"
-    public static let devicePermissionsSettingsPath = "/settings/device/permissions"
     public static let cronJobsPagePath = "/automations"
     public static let activityPagePath = "/activity"
     public static let workboardPagePath = "/workboard"

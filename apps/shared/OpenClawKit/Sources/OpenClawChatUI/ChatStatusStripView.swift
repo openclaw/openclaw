@@ -145,7 +145,9 @@ struct ChatStatusStripView: View {
         removal: .opacity.animation(.easeIn(duration: 0.08)))
 
     private static func markID(_ status: OpenClawChatStatus) -> String {
-        status.tone == .progress ? "progress" : self.symbol(status)
+        if status.tone == .progress { return "progress" }
+        if let provider = status.providerMark { return "provider-\(provider)" }
+        return self.symbol(status)
     }
 
     private static func symbol(_ status: OpenClawChatStatus) -> String {
@@ -160,6 +162,8 @@ struct ChatStatusStripView: View {
                 ProgressView()
                     .controlSize(.small)
                     .tint(OpenClawChatTheme.muted)
+            } else if let provider = status.providerMark {
+                ChatProviderMark(providerID: provider)
             } else {
                 Image(systemName: Self.symbol(status))
             }
@@ -239,6 +243,43 @@ enum ChatStatusStripMetrics {
     static let fadeOut: Duration = .milliseconds(260)
     /// A shortened host keeps at least this much of itself; below it the sentence wraps instead.
     static let shortestName: CGFloat = 56
+}
+
+/// The selected model's missing or failed sign-in, as the strip's standing state: today's phrase with Sign in,
+/// which opens Provider accounts in the model sheet. With no model connected at all, the phrase says so and the
+/// action is Set up a model, to the same page. It leaves when the model can send again.
+struct ChatModelSignInStrip: ViewModifier {
+    static let id = "model-sign-in"
+
+    let viewModel: OpenClawChatViewModel
+    @Environment(\.openClawChatComposerPanels) private var panels
+
+    func body(content: Content) -> some View {
+        content.onChange(of: self.viewModel.composerModelAvailabilityMessage, initial: true) { _, message in
+            guard let message else {
+                self.viewModel.statusStrip.clear(Self.id)
+                return
+            }
+            let panels = self.panels
+            let noModel = self.viewModel.hasNoConnectedModel
+            let title = if self.viewModel.selectedModelUnavailableReason == .authFailed {
+                String(localized: "Sign in again")
+            } else if noModel {
+                String(localized: "Set up a model")
+            } else {
+                String(localized: "Sign in")
+            }
+            // The owner clears it, so a chat switch that keeps the same model doesn't drop it.
+            self.viewModel.statusStrip.post(OpenClawChatStatus(
+                id: Self.id,
+                priority: OpenClawChatStatusPriority.modelSignIn,
+                text: message,
+                tone: .error,
+                systemImage: noModel ? "exclamationmark.circle" : "key",
+                action: OpenClawChatStatus.Action(title: title) { panels?.openAccounts() },
+                scope: .app))
+        }
+    }
 }
 
 #endif

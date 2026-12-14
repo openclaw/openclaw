@@ -92,7 +92,6 @@ vi.mock("../../channels/plugins/index.js", () => ({
 
 const renderedSlackMentionPattern = "<@BOT> \\(Bek \\(Ops\\)\\)";
 
-// Model the plugin-owned exact substitution fact at the loaded-plugin seam.
 vi.mock("../../channels/plugins/registry-loaded.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../channels/plugins/registry-loaded.js")>()),
   getLoadedChannelPluginById: (id: string) =>
@@ -675,8 +674,6 @@ describe("handleInlineActions", () => {
       throw new Error("expected reply");
     }
     expect(result.reply).toEqual({ text: "⚙️ Compacted (76k → 934 tokens)" });
-    // Source suppression keeps the existing message-tool contract; command
-    // provenance permits final delivery beside an active session operation.
     expect(getReplyPayloadMetadata(result.reply as object)).toMatchObject({
       commandReply: true,
       deliverDespiteSourceReplySuppression: true,
@@ -744,7 +741,6 @@ describe("handleInlineActions", () => {
       text: "Sender help output",
       isStatusNotice: true,
     });
-    // The ordinary command pass still sees the full sender body; only one call selects /help.
     expect(
       handleCommandsMock.mock.calls
         .map(([commandParams]) => commandParams.command.commandBodyNormalized)

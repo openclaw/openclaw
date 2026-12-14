@@ -23,7 +23,6 @@ async function main(): Promise<void> {
     expectedOrigins,
     input: process.stdin,
     buildPairing: async (boundProfile) => {
-      // Config and relay-key work must remain behind the host's validation boundary.
       const { buildBrowserNativeHostPairing } =
         await import("./src/browser/extension-native-host.runtime.js");
       const profileIndex = process.argv.indexOf("--browser-profile");
@@ -35,7 +34,6 @@ async function main(): Promise<void> {
         await import("openclaw/plugin-sdk/process-runtime");
       const { ensureBrowserNativeRelay } =
         await import("./src/browser/extension-native-host.runtime.js");
-      // Resolve the sibling entry here, not relative to a shared runtime chunk.
       return await ensureBrowserNativeRelay(
         port,
         fileURLToPath(

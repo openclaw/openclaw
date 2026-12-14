@@ -58,10 +58,8 @@ extension OpenClawChatComposer {
                     ChatDictationDiscardButton {
                         ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
                     }
-                } else if expanded {
-                    self.cleanLeadingControls
-                } else {
-                    self.cleanAttachmentMenu
+                } else if !self.viewModel.usesSuggestionComposer {
+                    if expanded { self.cleanLeadingControls } else { self.cleanAttachmentMenu }
                 }
             }
             HStack(spacing: 0) {
@@ -223,7 +221,7 @@ extension OpenClawChatComposer {
     @ViewBuilder
     private var cleanPhoneModelControls: some View {
         // The cold catalog reveals the name and its options together; a cached choice is ready now.
-        if !self.viewModel.isWaitingForComposerModelName {
+        if !self.viewModel.usesSuggestionComposer, !self.viewModel.isWaitingForComposerModelName {
             self.cleanInlineModelPicker(compact: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             if self.viewModel.composerOffersEffortChoices {
@@ -517,13 +515,11 @@ extension OpenClawChatComposer {
         #endif
     }
 
-    /// The model chip opens sign-in itself when authentication blocks send. This row stands in for it only
-    /// while Talk or voice-note capture hides the chip.
+    /// The model chip opens sign-in itself when authentication blocks send. On the phone's clean composer the
+    /// status strip says so with Sign in, also while Talk or voice-note capture hides the chip, so no row.
     var showsModelSignInRow: Bool {
         #if os(iOS)
-        guard self.composerChrome == .clean else { return true }
-        if self.voiceNoteControl?.recorder.isRecording == true { return true }
-        return self.isTalkLive && self.viewModel.composerModelAvailabilityMessage != nil
+        self.composerChrome != .clean
         #else
         !self.usesDesktopModelMenu
         #endif
@@ -727,7 +723,8 @@ struct CleanComposerPhoneLayout: Layout {
             trailing = subviews[2].sizeThatFits(ProposedViewSize(
                 width: max(0, width - leadingEdge - trailingEdge), height: nil))
         }
-        let fieldX = self.expanded ? CleanChatComposerMetrics.editorInlineInset : leadingEdge + leading.width
+        let fieldX = self.expanded || leading.width == 0 ? CleanChatComposerMetrics.editorInlineInset :
+            leadingEdge + leading.width
         let fieldEnd = self.expanded ? width - fieldX : width - trailingEdge - trailing.width - gap
         let fieldWidth = max(0, fieldEnd - fieldX)
         let field = subviews[0].sizeThatFits(ProposedViewSize(width: fieldWidth, height: nil))
@@ -757,26 +754,5 @@ struct SlashPanelHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
-    }
-}
-
-struct ChatNewSessionSlashOption: View {
-    let optionsPresented: Binding<Bool>
-    let dismissInput: () -> Void
-
-    var body: some View {
-        Divider()
-        Button {
-            self.optionsPresented.wrappedValue = true
-            self.dismissInput()
-        } label: {
-            Label("New session options…", systemImage: "slider.horizontal.3")
-                .font(OpenClawChatTypography.footnoteSemiBold)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 14)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("chat-new-session-options")
     }
 }

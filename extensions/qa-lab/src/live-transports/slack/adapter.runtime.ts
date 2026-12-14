@@ -164,8 +164,6 @@ export async function createSlackQaTransportAdapter(
     flowSignal?.throwIfAborted();
   };
   const assertHandoff = options.agentE2e ? assertNativeActive : undefined;
-  // Stop admission on cancellation, but let dispatched writes retain late receipts
-  // until the SDK's HTTP deadline. This also covers uploadV2's external upload body.
   const nativeOptions = options.agentE2e
     ? {
         rejectRateLimitedCalls: true,
@@ -318,8 +316,6 @@ export async function createSlackQaTransportAdapter(
       nativeMessageIds.set(message.id, sent.ts);
       busMessageIds.set(sent.ts, message.id);
       activeThreadRoots.add(nativeThreadTs ?? sent.ts);
-      // Native Slack scenarios observe their own messages. Start the shared bus
-      // observer only when a generic transport flow actually needs it.
       startPolling();
       return message;
     },
@@ -342,10 +338,8 @@ export async function createSlackQaTransportAdapter(
       OPENCLAW_DEBUG_PROXY_SESSION_ID: captureSessionId,
     }),
     prepareFlow: async (input) => {
-      // The Gateway exposes its process environment on the runtime handle.
       const gateway = input.gateway as typeof input.gateway & { runtimeEnv: NodeJS.ProcessEnv };
       const captureEnv = gateway.runtimeEnv;
-      // Each read acquires admission for the current Gateway lifetime, including after restart.
       captureReader = {
         getSessionEvents: (sessionId, limit) =>
           createDebugProxyCaptureReaderAsync({ env: captureEnv }).getSessionEvents(
@@ -429,8 +423,6 @@ export async function createSlackQaTransportAdapter(
     ],
     async cleanup() {
       stopped = true;
-      // The observer owns its rejection handler, so cancellation must not hold the
-      // Gateway shutdown boundary open if the Slack SDK never settles its request.
       pollingAbort.abort();
     },
     async captureBeforeGatewayCleanup() {

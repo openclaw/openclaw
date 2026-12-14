@@ -156,7 +156,6 @@ describe("anonymous published session reader", () => {
           if (!result.ok) {
             throw new Error("Reply reset did not commit");
           }
-          // The next reply write must not restore a grant from its returned snapshot.
           await upsertSessionEntryCore(locator, result.sessionEntry);
         } else if (writer === "batched") {
           await applySessionEntryLifecycleMutation({
@@ -174,7 +173,6 @@ describe("anonymous published session reader", () => {
             buildNextEntry: ({ currentEntry }) =>
               writer === "unchanged" ? expectDefined(currentEntry, "unchanged session") : entry,
           });
-          // A caller merging the reset receipt into its snapshot must keep the clear.
           await upsertSessionEntryCore(locator, { ...previous, ...result.nextEntry });
         }
         await currentProjection().ensureMaterialized();
@@ -590,13 +588,11 @@ describe("anonymous published session reader", () => {
               { workerGuard: {} },
             );
             if (holdMembership) {
-              // Complete metadata receipts stay ready; explicit invalidation requires reconciliation.
               sessionChanges.emit({
                 agentId: locator.agentId,
                 sessionKey: locator.sessionKey,
                 factsInvalidated: "category",
               });
-              // Hold the real worker result before the projection accepts it.
               await withinTest(membershipRead.promise, signal);
               expect(currentProjection().sharingTargetState(rowQuery).status).toBe("pending");
             }

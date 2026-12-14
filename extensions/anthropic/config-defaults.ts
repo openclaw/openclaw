@@ -294,7 +294,6 @@ export function applyAnthropicConfigDefaults(params: {
   };
 }
 
-/** Subscription defaults avoid the API-key cadence; existing jobs remain operator-owned. */
 export function resolveAnthropicProactiveCadenceMs(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;

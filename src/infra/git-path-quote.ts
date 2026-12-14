@@ -10,7 +10,6 @@ const escapes = new Map([
   [92, 92],
 ]);
 
-/** Git quote.c unquote_c_style: octal escapes encode bytes, not Unicode code points. */
 export function unquoteGitPath(
   input: Buffer,
   start = 0,

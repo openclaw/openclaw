@@ -130,7 +130,6 @@ describe("plugin embedded-agent runtime admission", () => {
         return { payloads: [{ text: "deferred reply" }] };
       }),
     );
-    // The continuation inherits both owners before either is retired.
     const run = parent.run(() =>
       work.run(() =>
         withPluginRuntimePluginScope({ pluginId: "memory-plugin" }, async () => {
@@ -283,7 +282,6 @@ describe("plugin embedded-agent runtime admission", () => {
     expect(() => assertMemoryAudienceSession(childAudience, "agent:researcher:parent")).toThrow(
       "different session",
     );
-    // The run releases its delegated grant when it ends.
     expect(() => assertMemoryAudienceCurrent(childAudience)).toThrow("released by its owner");
     expect(() => assertMemoryAudienceCurrent(audience)).not.toThrow();
   });

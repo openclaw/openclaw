@@ -110,6 +110,38 @@ describe("dedicated worker websocket protocol", () => {
     expect(JSON.stringify(harness.responses)).not.toContain("private");
   });
 
+  it("answers steering receipts only for negotiated workers and never closes on a late one", async () => {
+    const receipt = { runEpoch: 1, runId: "run-1", steerIdentity: "input-1", state: "queued" };
+    const negotiated = attachHarness({
+      identity: {
+        ...ATTACHED_IDENTITY,
+        protocolFeatures: [...HANDSHAKE.protocolFeatures, "worker-turn-steer-receipt-v1"],
+      },
+    });
+    const receive = vi.fn(async () => ({ ok: false, reason: "gateway-unavailable" }));
+    Object.assign(negotiated.service, { receiveTurnSteerReceipt: receive });
+    await admit(negotiated);
+    const admitted = negotiated.responses.length;
+    negotiated.sendRequest("worker.turn.steer.receipt", receipt, "late");
+    negotiated.sendRequest("worker.turn.steer.receipt", { ...receipt, text: "private" }, "extra");
+    await waitForWorkerProtocol(() => expect(negotiated.responses).toHaveLength(admitted + 2));
+    expect(receive).toHaveBeenCalledOnce();
+    expect(negotiated.responses.slice(admitted)).toEqual([
+      expect.objectContaining({ id: "late", ok: false }),
+      expect.objectContaining({ id: "extra", ok: false }),
+    ]);
+    expect(negotiated.close).not.toHaveBeenCalled();
+
+    const older = attachHarness({ identity: ATTACHED_IDENTITY });
+    Object.assign(older.service, { receiveTurnSteerReceipt: receive });
+    await admit(older);
+    older.sendRequest("worker.turn.steer.receipt", receipt);
+    await waitForWorkerProtocol(() =>
+      expect(older.close).toHaveBeenCalledWith(1008, "method-not-allowed"),
+    );
+    expect(receive).toHaveBeenCalledOnce();
+  });
+
   it("rejects non-request observation spoofs and parses JSON null once", async () => {
     const harness = attachHarness({ identity: observationIdentity });
     await admit(harness);

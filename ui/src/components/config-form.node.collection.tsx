@@ -49,7 +49,6 @@ import { Icon } from "./solid/icon.tsx";
 
 const UNSET_ARRAY_SOURCE_IDENTITY = Symbol("unset-array-source");
 
-/** One rendered array owns row DOM identity, including unchanged cloned snapshots. */
 class ConfigFormArrayIdentity {
   private readonly identities = new WeakMap<unknown[], readonly symbol[]>();
   private previous: unknown[] = [];
@@ -61,7 +60,6 @@ class ConfigFormArrayIdentity {
       return existing;
     }
     const previousKeys = this.identities.get(this.previous) ?? [];
-    // Reserve unchanged positions so a new equal value cannot steal a survivor's key.
     const remaining = new Set(
       this.previous.flatMap((entry, index) =>
         configValuesEqual(entry, value[index]) ? [] : [index],
@@ -87,8 +85,6 @@ class ConfigFormArrayIdentity {
     keys: readonly symbol[],
     onPatch: (value: unknown[]) => boolean | void,
   ): boolean {
-    // Publish tokens before a synchronous render; rejected candidates must not
-    // replace the original array's ownership, even when its values are equal.
     const previous = this.previous;
     this.identities.set(value, keys);
     const accepted = onPatch(value) !== false;
@@ -107,13 +103,11 @@ type CollectionProps = {
 
 export function ConfigObject(props: CollectionProps): JSX.Element {
   const object = createMemo(() => resolveConfigObjectFields(props.params), { lazy: true });
-  // Search and an explicit reveal open groups; ordinary nested groups start closed.
   const initiallyOpen = createMemo(
     () =>
       hasSearchCriteria(props.params.searchCriteria) ||
       (props.params.path.length <= 2 && props.params.collapseObjects === false),
   );
-  // Keep editors after first opening so closing a disclosure preserves drafts and focus targets.
   const [hasOpened, setHasOpened] = createSignal(false);
   const meta = createMemo(
     () => {
@@ -143,7 +137,6 @@ export function ConfigObject(props: CollectionProps): JSX.Element {
   const labeled = () => props.params.path.length !== 1 && props.params.showLabel !== false;
   const onlyMap = () =>
     labeled() && objectPropertyKeys(props.params.schema).length === 0 ? object().additional : null;
-  // Top-level objects, label-less contexts and in-place objects emit sibling settings rows.
   return (
     <Show when={labeled() && !props.params.inlineObject} fallback={fields()}>
       <Show
@@ -356,7 +349,6 @@ function resolveArrayContent(
     patchArrayItem,
     commitDraft(draft: ConfigFormCollectionDraftCommit) {
       const nextValue = [...arrayValue, draft.value];
-      // ConfigCollectionDraft validated the item and complete append candidate synchronously.
       return patch(nextValue, [...rowIdentities, Symbol("array-row")]);
     },
     add(openDraft: () => void) {
@@ -435,7 +427,6 @@ function ConfigArrayRow(
       showLabel: false,
       contextLabel: props.content.label,
       ariaLabelledBy: bindingLabel() === undefined ? undefined : bindingLabelId,
-      // Edits materialize the complete effective array through its parent owner.
       onPatch: props.content.patchArrayItem,
     } satisfies ConfigNodeRenderParams;
   });
@@ -507,7 +498,6 @@ function ConfigArrayRow(
 export function ConfigArray(props: CollectionProps): JSX.Element {
   let draft!: ConfigCollectionDraftHandle;
   const openDraft = () => draft.openDraft();
-  // Only string segments identify a nested array; a moved parent row retains its editors.
   const rows = createMemo(() =>
     JSON.stringify(props.params.path.filter((segment) => typeof segment === "string")),
   );

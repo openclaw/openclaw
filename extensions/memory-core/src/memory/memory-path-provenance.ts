@@ -77,8 +77,5 @@ export async function resolveMemoryPathClassification(params: {
   if (recorded) {
     return { curatedRoot, originClass: recorded.originClass };
   }
-  // Workspace memory Markdown is owner-controlled. Flush-recorded provenance
-  // still downgrades machine-written untrusted material during ingestion; the
-  // index default must not fail closed the entire workspace.
   return { curatedRoot, originClass: isWorkspaceMemory ? "agent" : "untrusted" };
 }

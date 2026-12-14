@@ -58,8 +58,6 @@ vi.mock("../src/plugins/http-registry.js", async (importOriginal) => ({
   },
 }));
 
-// Keep the public plugin in Vitest's graph to intercept Gateway/store IO;
-// seed its actual runtime store below rather than using the bootstrap sidecar.
 const createEntryLoader: typeof createJiti = (...loaderArgs) =>
   new Proxy(createJiti(...loaderArgs), {
     apply(target, thisArg, args) {

@@ -111,14 +111,12 @@ it("enters each session closed on mobile while desktop keeps the saved open pane
   state.sessionKey = "agent:main:another-session";
   expect(read().region.mobileHost!.open).toBe(false);
   expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(false);
-  // An explicit open delivered before the new session renders still applies.
   const openWorkspace = read().primary.chat.onOpenWorkspace;
   state.sessionKey = "agent:main:third-session";
   openWorkspace?.();
   expect(read().region.mobileHost!.open).toBe(true);
   expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(true);
 
-  // Returning to a parked pane's session starts closed as well.
   pane.presented = false;
   pane.presented = true;
   expect(read().region.mobileHost!.open).toBe(false);

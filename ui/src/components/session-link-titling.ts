@@ -44,7 +44,6 @@ type RegisteredTitle = {
   lookup?: { scope: object; promise: Promise<void> };
 };
 
-/** A session URL the loaded roster cannot identify; the Gateway resolves it on demand. */
 type SessionReference = {
   agentId: string;
   namespace: "chat" | "dashboard";
@@ -124,7 +123,6 @@ export class SessionLinkTitler {
         this.context && { ...this.context.gateway.snapshot, client },
         method,
         "operator.read",
-        // Route resolution is an internal, deliberately unadvertised method.
         { requireAdvertisement: method !== "sessions.resolve" },
       )
     );
@@ -153,9 +151,7 @@ export class SessionLinkTitler {
   }
 
   refresh(): void {
-    // Share repeated references only within this synchronous roster projection.
     const targets = new Map<string, SessionTitleTarget | SessionReference | null>();
-    // A code link can acquire an anchor, changing its registration key below.
     const registrations = [...this.registered.values()];
     for (const entry of registrations) {
       void this.decorateEntry(entry.element, targets);
@@ -163,7 +159,6 @@ export class SessionLinkTitler {
   }
 
   disconnect(): void {
-    // Native bridge remounts retain producer-owned DOM and registrations.
     this.client = null;
     this.context = null;
   }
@@ -229,7 +224,7 @@ export class SessionLinkTitler {
             return this.decorateTarget(entry, resolved, scope, true);
           }
         },
-        () => undefined, // Unresolved URLs remain navigable.
+        () => undefined,
       );
     }
     if (target) {
@@ -257,12 +252,11 @@ export class SessionLinkTitler {
     return (cached?.promise ?? this.loadTitle(target)).then(
       (title) => {
         if (this.currentScope() === scope && this.registered.get(entry.element) === entry) {
-          // A roster refresh can supply a newer title while the preview is in flight.
           const current = this.cache.get(target.sessionKey) ?? this.cachedOrSeededEntry(target);
           this.stampAnchor(entry, target, current?.value ?? title);
         }
       },
-      () => undefined, // The raw key remains usable when the preview fails.
+      () => undefined,
     );
   }
 
@@ -301,7 +295,6 @@ export class SessionLinkTitler {
       }
     }
     try {
-      // The roster, registration or Gateway can change while this link is waiting.
       if (this.currentScope() === scope && this.registered.get(entry.element) === entry) {
         await this.decorateEntry(entry.element, undefined, true);
       }
@@ -336,7 +329,6 @@ export class SessionLinkTitler {
     if (!path) {
       return null;
     }
-    // Keep URL route intent (face, query, fragment) even when its identity is cached.
     const href = `${path.url.pathname}${path.url.search}${path.url.hash}`;
     if (anchor.getAttribute("href") !== href) {
       anchor.setAttribute("href", href);
@@ -380,7 +372,6 @@ export class SessionLinkTitler {
     return target;
   }
 
-  // Mirrors the chat route loader's lookups so a link resolves to the session it opens.
   private sessionReference(target: SessionPathTarget): SessionReference {
     const params: SessionsResolveParams =
       target.kind === "short"
@@ -441,7 +432,6 @@ export class SessionLinkTitler {
         reference.params,
       );
       if (!result.ok) {
-        // Missing and ambiguous references stay plain links.
         return null;
       }
       const target = {
@@ -589,6 +579,9 @@ export class SessionLinkTitler {
         anchor.setAttribute("href", href);
       }
     }
+    if (anchor.classList.contains("markdown-session-link--stored")) {
+      return;
+    }
     const previous = this.titledAnchors.get(anchor);
     const ownedTitle = previous?.title ?? entry.display?.title;
     if (
@@ -611,7 +604,6 @@ export class SessionLinkTitler {
       return;
     }
     this.titledAnchors.set(anchor, { scope: this.scope, key: target.sessionKey, title });
-    // The producer retains this label across later rendering updates.
     stampSessionTitleLabel(anchor, label, title);
     entry.display?.onTitle(title);
   }

@@ -319,7 +319,6 @@ describe("chat run publication", () => {
       tool(seq, "update");
       paint();
       expect(state.chatRunStartup).toMatchObject({ state: "activity", seq });
-      // Accepted facts advance synchronously; immutable projections belong to the existing flush.
       expect(entry?.output).toBe(`Progress ${seq}`);
       outputSnapshots.add(entry?.message);
     }
@@ -347,7 +346,6 @@ describe("chat run publication", () => {
     for (let seq = 6; seq <= 9; seq++) {
       tool(seq, "update");
       expect(state.chatRunStartup).toMatchObject({ state: "activity", seq });
-      // The accepted sequence advances now; output still belongs to its existing timer.
       expect(frames.size).toBe(0);
     }
     expect(text).not.toHaveBeenCalled();

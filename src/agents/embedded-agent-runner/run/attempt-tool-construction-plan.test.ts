@@ -1,4 +1,3 @@
-// Coverage for embedded attempt tool construction and runtime allowlists.
 import { describe, expect, it } from "vitest";
 import { attachToolAllowlistIntersection } from "../../tool-policy.js";
 import {
@@ -110,8 +109,6 @@ describe("applyEmbeddedAttemptToolsAllow", () => {
   });
 
   it("filters bundled runtime tools by explicit tool name and bundled plugin id", () => {
-    // Bundled MCP/LSP tools are plugin-owned tools, so allowlists can target
-    // either exact tool names or bundled plugin ids.
     const tools = namedTools(
       "strict__strict_probe",
       "loose__extra_probe",
@@ -187,6 +184,15 @@ describe("resolveEmbeddedAttemptToolConstructionPlan", () => {
       },
     );
   });
+
+  it.each(["skills_read", "skills_search"])(
+    "constructs the installed skill tool for %s",
+    (name) => {
+      expectConstructionPlan(resolveEmbeddedAttemptToolConstructionPlan({ toolsAllow: [name] }), {
+        coding: { includeOpenClawTools: true, includeBaseCodingTools: false },
+      });
+    },
+  );
 
   it("materializes OpenClaw tools when a plugin-only allowlist forces message", () => {
     expectConstructionPlan(

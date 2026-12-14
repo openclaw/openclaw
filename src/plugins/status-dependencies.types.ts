@@ -1,4 +1,3 @@
-/** Dependency name-to-version map from a plugin package manifest. */
 export type PluginDependencySpecMap = Record<string, string>;
 
 export type PluginDependencyEntry = {

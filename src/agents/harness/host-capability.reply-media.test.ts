@@ -180,7 +180,6 @@ it("classifies reply media under the run's sandbox key when a direct chat shares
       },
     },
   };
-  // The conversation key is the unsandboxed main session; the run's policy key is not.
   const caps = await mediaHost({
     config,
     sessionKey: "agent:main:main",

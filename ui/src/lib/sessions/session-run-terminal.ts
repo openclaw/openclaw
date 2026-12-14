@@ -13,7 +13,6 @@ export type SessionRunTerminal = {
   sessionKeys: readonly string[];
   agentId?: string;
   runId?: string | null;
-  /** Latest session status after this owned model run leaves the active registry. */
   status: SessionRunStatus;
   errorMessage?: string;
   suppressErrorNotice?: boolean;
@@ -31,7 +30,6 @@ export function createSessionRunTerminalReconciler(
   observation?: SessionRunTerminalObservation,
 ): (row: GatewaySessionRow) => GatewaySessionRow {
   const runId = terminal.runId?.trim() || null;
-  // Match the Gateway's compact session error projection, redacting before truncation.
   const errorMessage = truncateUtf16Safe(
     formatUiExternalText(terminal.errorMessage).replace(/\s+/g, " ").trim(),
     160,
@@ -55,7 +53,6 @@ export function createSessionRunTerminalReconciler(
     const wasActive = row.hasActiveRun === true || isSessionRunStateActive(row);
     const previousTerminalRunId = row.lastRunId?.trim();
     const isTerminal = terminal.status !== "queued" && terminal.status !== "running";
-    // An idle tuple may predate this run or belong to a newer completion.
     if (
       !wasActive &&
       isTerminal &&
@@ -66,7 +63,6 @@ export function createSessionRunTerminalReconciler(
       return existing;
     }
     if (wasActive) {
-      // Active identity belongs to the originating model run, not a newer overlap.
       if (!runId || !row.activeRunIds?.includes(runId)) {
         return existing;
       }
@@ -82,8 +78,6 @@ export function createSessionRunTerminalReconciler(
       observation?.observe(next, row);
       return next;
     }
-    // Exact active ownership can precede the persisted lifecycle update. Replace
-    // the older terminal tuple without guessing the current run's start time.
     const replacementRunId =
       wasActive && runId && previousTerminalRunId && previousTerminalRunId !== runId && isTerminal
         ? runId
