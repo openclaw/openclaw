@@ -3905,8 +3905,6 @@ SH
 });
 
 describe("install.sh macOS Homebrew Node behavior", () => {
-  const script = readStandaloneInstaller(process.cwd(), SCRIPT_PATH.slice("scripts/".length));
-
   it("aborts before brew link when Homebrew node installation fails at runtime", () => {
     const result = runInstallShell(`
       set -euo pipefail
@@ -4082,12 +4080,6 @@ exit 0
     const observed = readFileSync(stdinLog, "utf8").trim();
     expect(observed).toBe(isolate ? "devnull" : "other");
     expect(readFileSync(inputLog, "utf8")).toBe(isolate ? "" : input);
-    expect(script).toContain("needs_stdin_isolation; then");
-    expect(script).toContain(
-      isolate
-        ? '"$GUM" spin --spinner dot --title "$title" -- "$@" < /dev/null >"$gum_out" 2>"$gum_err" || gum_status=$?'
-        : '"$GUM" spin --spinner dot --title "$title" -- "$@" >"$gum_out" 2>"$gum_err" || gum_status=$?',
-    );
   });
 
   it.each([

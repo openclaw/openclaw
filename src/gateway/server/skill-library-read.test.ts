@@ -492,7 +492,6 @@ describe("Gateway pinned manual library read", () => {
                 compactionCleanup?.restoreSkillEnvironment();
                 await compactionCleanup?.disposeToolRuntimes();
               }
-              console.info("Prepared compaction normal-read R1 instruction proof", instructions);
               return;
             }
             await rpc(alice, "sessions.subscribe", {});
@@ -582,10 +581,6 @@ describe("Gateway pinned manual library read", () => {
             );
             expect(transcript).toContain("PINNED_RESOURCE_PROOF_COMPLETE");
             expect(transcript).toContain("R1 instructions");
-            console.info(
-              "Synthetic Gateway normal-read proof (mock provider; not production OAuth)",
-              Object.fromEntries(outputs),
-            );
           },
         );
       } finally {
