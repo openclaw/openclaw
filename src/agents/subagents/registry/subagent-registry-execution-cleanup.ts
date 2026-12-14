@@ -41,6 +41,7 @@ import {
   getSubagentRunsForRequesterSession,
   subagentRuns,
 } from "./subagent-registry-memory.js";
+import { buildSubagentSessionListReadIndex } from "./subagent-registry-read.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { hasRequesterTurn, isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
@@ -198,16 +199,22 @@ export function pendingDescendantReview(entry: SubagentRunRecord) {
   if (entry.wakeOnDescendantSettle) {
     return true;
   }
+  const childSessionKeys: string[] = [];
   for (const child of getSubagentRunsForRequesterSession(entry.childSessionKey)) {
-    if (isDeliveryTerminalForRequesterSettle(child)) {
-      continue;
-    }
     const parent = reviewRequester(child);
     if (parent ? isSameSubagentRunOwner(parent, entry) : hasRequesterTurn(child, entry.runId)) {
-      return true;
+      childSessionKeys.push(child.childSessionKey);
     }
   }
-  return false;
+  return (
+    childSessionKeys.length > 0 &&
+    buildSubagentSessionListReadIndex(Date.now(), [
+      entry.childSessionKey,
+    ]).countPendingDescendantRuns(entry.childSessionKey, {
+      childSessionKeys,
+      excludeSettledDelivery: true,
+    }) > 0
+  );
 }
 
 function taskForReview(sessionKey: string, runId: string) {

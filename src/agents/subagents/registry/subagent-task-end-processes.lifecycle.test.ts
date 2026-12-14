@@ -23,7 +23,10 @@ import {
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { createExecTool } from "../../bash-tools.exec-run.js";
 import { killAllControlledSubagentRuns } from "./subagent-control-kill.js";
-import { describeReadyEndedSubagentCommands } from "./subagent-registry-execution-cleanup.js";
+import {
+  describeReadyEndedSubagentCommands,
+  pendingDescendantReview,
+} from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
@@ -311,7 +314,13 @@ it("reports a normally exited review command as a result, not a stopped command"
     command.cancellationRequested = cancelled;
     addSession(command);
     markBackgrounded(command);
-    markExited(command, 0, null, cancelled ? "killed" : "completed");
+    markExited(
+      command,
+      0,
+      null,
+      cancelled ? "killed" : "completed",
+      cancelled ? "manual-cancel" : "exit",
+    );
   }
   seedSubagentRunForReadTest({
     runId,
@@ -324,9 +333,46 @@ it("reports a normally exited review command as a result, not a stopped command"
   });
   const report = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
   const [stopped, results] = report?.split("Commands that exited before the task ended") ?? [];
-  expect(stopped).toContain("same-millisecond (ran 0s, stopped)");
+  expect(stopped).toContain("same-millisecond (ran 0s, exited, code 0)");
   expect(stopped).toMatch(/cancelled-review-command \(ran [1-9][^,]*, stopped\)/);
   expect(results).toMatch(/^- review-command /m);
+});
+
+it("retains review while a settled child's descendant is still pending", () => {
+  const root = "agent:main:subagent:review-root";
+  const child = "agent:main:subagent:review-child";
+  const leaf = "agent:main:subagent:review-leaf";
+  const endedAt = Date.now();
+  seedSubagentRunForReadTest({
+    runId: "review-root",
+    childSessionKey: root,
+    endedAt,
+    outcome: { status: "ok" },
+  });
+  seedSubagentRunForReadTest({
+    runId: "review-child",
+    childSessionKey: child,
+    requesterSessionKey: root,
+    requesterTurnRunId: "review-root",
+    endedAt,
+    outcome: { status: "ok" },
+    delivery: { status: "delivered" },
+  });
+  const grandchild = {
+    runId: "review-leaf",
+    childSessionKey: leaf,
+    requesterSessionKey: child,
+    requesterTurnRunId: "review-child",
+  };
+  seedSubagentRunForReadTest(grandchild);
+  expect(pendingDescendantReview(subagentRuns.get("review-root")!)).toBe(true);
+  seedSubagentRunForReadTest({
+    ...grandchild,
+    endedAt,
+    outcome: { status: "ok" },
+    delivery: { status: "delivered" },
+  });
+  expect(pendingDescendantReview(subagentRuns.get("review-root")!)).toBe(false);
 });
 
 it("a later publication of an ended child's row leaves a replacement session's processes", async () => {

@@ -180,7 +180,9 @@ export function describeEndedTaskCommands(
           session.cleanupUncertain || session.finalizationFailed
             ? "stop not confirmed"
             : session.exited && !session.finalizing
-              ? "stopped"
+              ? isConfirmedRequestedStop(session)
+                ? "stopped"
+                : `exited, ${renderExecExitLabel(session)}`
               : "stopping"
         }`;
       },
