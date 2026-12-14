@@ -268,13 +268,16 @@ it("rebuilds a released replay without duplicating its pending history", async (
 
 it.each([true, false])("clears delivered room-event history (group DM=%s)", async (groupDm) => {
   const guildHistories = new Map();
-  const notify = () =>
+  const fresh = { sender: "Bob", body: "fresh correction", messageId: "fresh" };
+  const notify = () => {
+    guildHistories.get("c1").push(fresh);
     h.discordInboundEventDelivery.notify({
       sessionKey: route.sessionKey,
       inboundEventKind: "room_event",
       to: "channel:c1",
       accountId: "default",
     });
+  };
   if (groupDm) {
     dispatch.mockImplementationOnce(async () => {
       notify();
@@ -300,7 +303,7 @@ it.each([true, false])("clears delivered room-event history (group DM=%s)", asyn
     notify();
     end?.();
   }
-  expect(guildHistories.get("c1")).toEqual([]);
+  expect(guildHistories.get("c1")).toEqual([fresh]);
 });
 
 it("omits starter context for an existing thread session", async () => {

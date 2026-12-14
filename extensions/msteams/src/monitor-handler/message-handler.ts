@@ -463,6 +463,13 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     let combinedBody = body;
     const isRoomish = !isDirectMessage;
     const historyKey = isRoomish ? facts.historyKey : undefined;
+    const capturedHistory =
+      isRoomish && historyKey && historyLimit > 0
+        ? createChannelHistoryWindow({ historyMap: conversationHistories }).capture({
+            historyKey,
+            limit: historyLimit,
+          })
+        : [];
     if (isRoomish && historyKey) {
       combinedBody = channelHistory.buildPendingContext({
         historyKey,
@@ -660,6 +667,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
               isGroup: isRoomish,
               historyKey,
               historyMap: conversationHistories,
+              capturedEntries: capturedHistory,
               limit: historyLimit,
             },
             dispatcherOptions,

@@ -556,6 +556,12 @@ export function createMattermostPostHandler(
           ]
         : [],
     );
+    const selectedHistory = new Set(historyKey ? turnHistories.get(historyKey) : []);
+    const capturedHistory = historyKey
+      ? createChannelHistoryWindow({ historyMap: channelHistories })
+          .capture({ historyKey, limit: historyLimit })
+          .filter((recording) => selectedHistory.has(recording.entry))
+      : [];
     let combinedBody = body;
     if (historyKey) {
       const channelHistory = createChannelHistoryWindow({ historyMap: turnHistories });
@@ -646,6 +652,7 @@ export function createMattermostPostHandler(
       historyKey,
       historyLimit,
       channelHistories,
+      capturedHistory,
       pinnedMainDmOwner,
       botLoopProtection,
       turnAdoptionLifecycle,

@@ -1,11 +1,12 @@
 import {
   buildChannelInboundHistory,
   buildChannelPendingHistoryContext,
+  captureChannelHistoryEntries,
   clearChannelHistoryIfEnabled,
   recordChannelHistoryEntryIfEnabled,
   recordChannelHistoryEntryWithMedia,
 } from "../../auto-reply/reply/history.js";
-import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
+import type { HistoryEntry, HistoryEntryRecording } from "../../auto-reply/reply/history.types.js";
 
 type HistoryPart = { messageId?: string; body: string; editedAt?: number };
 type EditSource = { senderId: string; scope: string; parts: HistoryPart[] };
@@ -26,7 +27,15 @@ export type ChannelHistoryWindow<T extends HistoryEntry = HistoryEntry> = {
     historyKey: string;
     limit: number;
   }) => HistoryEntry[] | undefined;
-  clear: (params: { historyKey: string; limit: number }) => void;
+  clear: (params: {
+    historyKey: string;
+    limit: number;
+    capturedEntries?: readonly HistoryEntryRecording<T>[];
+  }) => void;
+};
+
+type ChannelHistoryCapture<T extends HistoryEntry> = {
+  capture: (params: { historyKey: string; limit: number }) => HistoryEntryRecording<T>[];
 };
 
 type EditableChannelHistoryWindow<T extends HistoryEntry> = ChannelHistoryWindow<T> & {
@@ -52,15 +61,15 @@ type EditableChannelHistoryWindow<T extends HistoryEntry> = ChannelHistoryWindow
 export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
   historyMap: Map<string, T[]>;
   editable: true;
-}): EditableChannelHistoryWindow<T>;
+}): EditableChannelHistoryWindow<T> & ChannelHistoryCapture<T>;
 export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
   historyMap: Map<string, T[]>;
   editable?: false;
-}): ChannelHistoryWindow<T>;
+}): ChannelHistoryWindow<T> & ChannelHistoryCapture<T>;
 export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
   historyMap: Map<string, T[]>;
   editable?: boolean;
-}): EditableChannelHistoryWindow<T> {
+}): EditableChannelHistoryWindow<T> & ChannelHistoryCapture<T> {
   const { historyMap } = params;
   const sources = new WeakMap<T, EditSource>();
   return {
@@ -109,6 +118,7 @@ export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry
       }),
     buildInboundHistory: (historyParams) =>
       buildChannelInboundHistory({ ...historyParams, historyMap }),
+    capture: (captureParams) => captureChannelHistoryEntries({ ...captureParams, historyMap }),
     clear: (clearParams) => clearChannelHistoryIfEnabled({ ...clearParams, historyMap }),
   };
 }

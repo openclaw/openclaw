@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
+import type { ChannelHistoryWindow } from "../../plugin-sdk/reply-history.js";
 import { createChannelHistoryWindow } from "./history-window.js";
 
 describe("createChannelHistoryWindow", () => {
@@ -32,11 +33,18 @@ describe("createChannelHistoryWindow", () => {
 
   it("records, formats, exposes, and clears a channel history window", async () => {
     const historyMap = new Map<string, HistoryEntry[]>();
-    const history = createChannelHistoryWindow({ historyMap, editable: true });
+    const created = createChannelHistoryWindow({ historyMap, editable: true });
+    const history: ChannelHistoryWindow = {
+      record: created.record,
+      recordWithMedia: created.recordWithMedia,
+      buildPendingContext: created.buildPendingContext,
+      buildInboundHistory: created.buildInboundHistory,
+      clear: created.clear,
+    };
 
     const source = { scope: "group", senderId: "alice" };
     const edit = { ...source, historyKey: "room-1", messageId: "m1", body: "corrected" };
-    history.recordEditable({
+    created.recordEditable({
       historyKey: "room-1",
       limit: 3,
       ...source,
@@ -51,11 +59,11 @@ describe("createChannelHistoryWindow", () => {
         messageId: "m1b",
       },
     });
-    history.edit(edit);
-    history.edit({ ...edit, historyKey: "room-2", body: "another room" });
-    history.edit({ ...edit, scope: "other", body: "another scope" });
-    history.edit({ ...edit, senderId: "bob", body: "another sender" });
-    history.edit({ ...edit, messageId: "unknown", body: "not pending" });
+    created.edit(edit);
+    created.edit({ ...edit, historyKey: "room-2", body: "another room" });
+    created.edit({ ...edit, scope: "other", body: "another scope" });
+    created.edit({ ...edit, senderId: "bob", body: "another sender" });
+    created.edit({ ...edit, messageId: "unknown", body: "not pending" });
     await history.recordWithMedia({
       historyKey: "room-1",
       limit: 3,
@@ -72,6 +80,7 @@ describe("createChannelHistoryWindow", () => {
       ],
     });
 
+    history.clear({ historyKey: "room-1", limit: Number.NaN });
     expect(
       history.buildPendingContext({
         historyKey: "room-1",
@@ -99,7 +108,32 @@ describe("createChannelHistoryWindow", () => {
     ]);
 
     history.clear({ historyKey: "room-1", limit: 3 });
-    history.edit(edit);
+    created.edit(edit);
     expect(history.buildInboundHistory({ historyKey: "room-1", limit: 3 })).toEqual([]);
+  });
+
+  it("preserves unseen rows across empty, evicted and overlapping captures", () => {
+    const historyMap = new Map<string, HistoryEntry[]>();
+    const history = createChannelHistoryWindow({ historyMap });
+    const options = { historyKey: "room", limit: 2 };
+    const record = (body: string) =>
+      history.record({ ...options, entry: { sender: "Alice", body } });
+    const read = () => history.buildInboundHistory(options)?.map((entry) => entry.body);
+    record("first");
+    history.clear({ ...options, capturedEntries: [] });
+    expect(read()).toEqual(["first"]);
+    const first = history.capture(options);
+    record("second");
+    const overlapping = history.capture(options);
+    record("fresh");
+    history.clear({ ...options, capturedEntries: first });
+    expect(read()).toEqual(["second", "fresh"]);
+    history.clear({ ...options, capturedEntries: overlapping });
+    expect(read()).toEqual(["fresh"]);
+    history.clear({ ...options, capturedEntries: first });
+    expect(read()).toEqual(["fresh"]);
+    historyMap.delete("room");
+    history.clear({ ...options, capturedEntries: overlapping });
+    expect(historyMap.has("room")).toBe(false);
   });
 });
