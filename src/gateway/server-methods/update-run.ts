@@ -12,6 +12,7 @@ import { devUpdateTargetFromGitTarget } from "../../infra/update-dev-target.js";
 import { resolveStartupInstallStatus } from "../../infra/update-install-status.js";
 import type { StartupInstallStatus } from "../../infra/update-install-status.types.js";
 import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
+import { UPDATE_RESTART_WAIT_STEP } from "../../infra/update-run-record.js";
 import {
   createUpdateRunAsync,
   recordUpdateRunPhaseAsync,
@@ -221,7 +222,9 @@ async function runUpdateInBackground(
   if (outcome.status === "pending" || (outcome.status === "current" && outcome.pluginsChanged)) {
     scheduleGatewayRestart(restart);
     if (outcome.status === "pending") {
-      await recordUpdateRunPhaseAsync(runId, "restarting");
+      await recordUpdateRunPhaseAsync(runId, "restarting", {
+        step: { step: UPDATE_RESTART_WAIT_STEP, status: "in_progress", startedAtMs: Date.now() },
+      });
     }
   }
 }

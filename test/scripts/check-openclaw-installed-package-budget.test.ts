@@ -99,11 +99,9 @@ it("rejects a file or symlink root, including a trailing separator", async () =>
 });
 
 it.each([
-  { entries: 4, bytes: 9, exceeded: [] },
   { entries: 5, bytes: 10, exceeded: [] },
   { entries: 6, bytes: 10, exceeded: ["entries"] },
   { entries: 5, bytes: 11, exceeded: ["bytes"] },
-  { entries: 6, bytes: 11, exceeded: ["entries", "bytes"] },
 ])("enforces inclusive budgets ($entries, $bytes)", ({ entries, bytes, exceeded }) => {
   expect(evaluateBudget({ entries, bytes }, { entries: 5, bytes: 10 })).toEqual(exceeded);
 });

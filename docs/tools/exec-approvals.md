@@ -788,6 +788,10 @@ When a prompt is required, the gateway broadcasts
 app resolve it via `exec.approval.resolve`, then the gateway forwards the
 approved request to the node host.
 
+To see which environment variables a command overrides, open **Request details**
+in the live Control UI approval prompt or expand the command on mobile.
+The details show variable names only. The approval remains bound to the exact values.
+
 An approval accepted before its prompt deadline remains valid during the
 Gateway's live handoff window. Crossing the prompt deadline during dispatch
 does not undo that decision. Closed runs, expired handoff windows, and reused
