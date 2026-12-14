@@ -3114,7 +3114,7 @@ protect_git_gateway_rollback() {
             esac
         fi
         if [[ "$slot" -ef "$checkout" || ( -n "$fallback" && "$fallback" -ef "$checkout" ) ]]; then
-            ui_error "The Gateway needs this checkout for rollback. Run openclaw update --sha <commit> --no-restart, start the Gateway, and rerun the installer after the update succeeds."
+            ui_error "The Gateway needs this checkout for rollback. Prepare the requested revision using the saved Gateway profile and state directory. Start the Gateway and retry once it is healthy."
             return 1
         fi
     done < <(
@@ -4024,11 +4024,12 @@ function runtime() {
   }
   if (method === "git" && state === "stopped" && service?.command && !root) return "missing-root";
   if (root === installRoot) return state;
-  if (method !== "git" || state !== "stopped" || !/\/git-install\/releases\/[^/]+\/(?:lib\/node_modules\/)?openclaw$/.test(root)) return "unknown";
+  if (method !== "git" || state === "running" || !/\/git-install\/releases\/[^/]+\/(?:lib\/node_modules\/)?openclaw$/.test(root)) return "unknown";
   const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
     ["--git-dir", dir + "/.git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
     {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
-  return commonDir(root) === commonDir(installRoot) ? "stopped " + root : "unknown";
+  if (commonDir(root) !== commonDir(installRoot)) return "unknown";
+  return state === "stopped" && service.command ? "stopped " + root : "unverified";
 }
 try { console.log(runtime()); } catch { console.log(process.argv[2] === "git" ? "unverified" : "unknown"); }
 ' "${2:-}" "${3:-}"
@@ -4086,7 +4087,6 @@ prepare_stopped_git_gateway() {
                 const [owner, revision, prefix, status, invocationCwd, checkout, before, helper] = process.argv.slice(1);
                 const read = file => fs.statSync(file, {throwIfNoEntry:false}) && JSON.parse(fs.readFileSync(file, "utf8"));
                 const command = read(status)?.service?.command;
-                if (!command) process.exit(0);
                 const previous = before && fs.statSync(before, {throwIfNoEntry:false})?.size && read(before)?.service;
                 if (previous?.targetRole === "diagnostic-only") process.exit(0);
                 const root = previous?.layout?.packageRootReal;
@@ -4201,7 +4201,11 @@ prepare_stopped_git_gateway() {
                 process.exitCode = 1;
             }
         ' "$owner" "$revision" "${owner%/releases/*}" "$current" "$invocation_dir" "$checkout" "${gateway_status_before:-}" "$entry")"; then
-            git_gateway_status_error "The installed updater could not confirm this Git revision." "$node" "$checkout" "update status" "$selection"
+            if [[ -n "$selection" ]]; then
+                git_gateway_status_error "The installed updater could not confirm this Git revision." "$node" "$checkout" "update status" "$selection"
+            else
+                ui_error "Could not verify the saved Gateway settings. Check its launch command, profile and state directory before retrying."
+            fi
             return 1
         fi
     fi

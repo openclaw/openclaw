@@ -3544,6 +3544,7 @@ CLI
       rc=$?; set -e
       test "$rc" != 0
       grep -Fq 'Could not match the saved Gateway' wrong-owner.log || { cat wrong-owner.log; exit 1; }
+      if grep -q "update status" wrong-owner.log; then echo "unsafe recovery for unverified owner"; fi
       cmp original-wrapper "$wrapper"
       mv correct-service-env.json service-env.json
       ln -sfn "$PWD/linked" "$GIT_DIR"
@@ -3574,6 +3575,7 @@ CLI
       rc=$?; set -e
       test "$rc" != 0
       grep -Fq 'needs this checkout for rollback' rollback.log
+      if grep -q "Run openclaw update" rollback.log; then echo "unsafe recovery for rollback"; fi
       test "$(git -C linked rev-parse HEAD)" = "$original_head"
       cp git-launcher.mjs "$prefix/openclaw-launcher.mjs"
       ln -sfn "$PWD/linked" "$GIT_DIR"
@@ -3608,6 +3610,12 @@ CLI
       cp service-env.json matching-profile.json
       node -e 'const env=require("./service-env.json"); delete env.OPENCLAW_PROFILE; require("fs").writeFileSync("service-env.json",JSON.stringify(env))'
       node -e 'const s=require("./status.json");s.service.runtime.status="unknown";require("fs").writeFileSync("unknown.json",JSON.stringify(s))'
+      mv status.json stopped.json
+      cp unknown.json status.json
+      if gateway_status_before="$PWD/stopped.json" prepare_stopped_git_gateway node "$PWD/linked" > recheck.log 2>&1; then
+        echo "accepted inconclusive rebuilt status"
+      fi
+      mv stopped.json status.json
       gateway_status_before="$PWD/unknown.json" EXPECT_PROFILE=1 prepare_stopped_git_gateway node "$PWD/linked"
       test -s prepared || { echo "skipped confirmed stopped Gateway"; exit 1; }
       test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
@@ -3718,6 +3726,7 @@ CLI
       test ! -e maintenance
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toMatch(/accepted inconclusive rebuilt status|unsafe recovery/);
     expect(result.stdout).not.toMatch(/accepted nested-only release|accepted missing entry/);
     expect(result.stdout).not.toContain("accepted incompatible pending trial");
     expect(result.stdout).toContain("[4/4] Verifying installation");
