@@ -185,8 +185,9 @@ describe("FaceTime runtime call sequencing", () => {
     }
   });
 
-  it("starts carrier cleanup when the provider failed but its teardown outlasts the pickup grace", async () => {
+  it("leaves carrier cleanup to call control when the provider fails just before the pickup grace and teardown stalls", async () => {
     let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+    const failProvider = Promise.withResolvers<void>();
     const teardown = Promise.withResolvers<void>();
     try {
       const providerError = new Error("provider connect failed");
@@ -194,9 +195,11 @@ describe("FaceTime runtime call sequencing", () => {
       const talk = createTalkDriver({
         providerConnected: async () => {
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-          await talk.suspendMedia();
-          await teardown.promise;
+          await failProvider.promise;
+          // Same order as the driver: start suspension, report, then await teardown.
+          void talk.suspendMedia();
           await reportFailure?.(providerError);
+          await teardown.promise;
           throw providerError;
         },
       });
@@ -220,7 +223,9 @@ describe("FaceTime runtime call sequencing", () => {
           setImmediate(resolve);
         });
       }
-      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.advanceTimersByTimeAsync(3_999);
+      failProvider.resolve();
+      await vi.advanceTimersByTimeAsync(1);
       vi.useRealTimers();
       await ringing;
 

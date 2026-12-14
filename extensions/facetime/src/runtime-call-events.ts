@@ -173,10 +173,6 @@ export function createFaceTimeCallEventHandler(params: {
       ) {
         throw new Error("FaceTime call closed before answer");
       }
-      if (!providerReady && call.talk?.mediaUnavailable()) {
-        await params.callControl.attemptCarrierHangup(call, "provider-failed-before-answer");
-        return;
-      }
       if (!providerReady) {
         params.logger.info(
           "[facetime] answering muted while the realtime provider is still connecting",

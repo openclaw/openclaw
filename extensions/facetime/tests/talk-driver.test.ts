@@ -144,19 +144,6 @@ describe("FaceTime talk driver lifecycle", () => {
     route.resolve();
   });
 
-  it("reports media as unavailable as soon as provider startup suspends it", async () => {
-    const connect = createDeferred<void>();
-    mocks.bridge.connect.mockReturnValueOnce(connect.promise);
-    const driver = await startFaceTimeTalkDriver(startParams());
-    const providerConnected = driver.providerConnected().catch((error: unknown) => error);
-    await vi.waitFor(() => expect(mocks.bridge.connect).toHaveBeenCalledOnce());
-    expect(driver.mediaUnavailable()).toBe(false);
-
-    connect.reject(new Error("provider connect failed"));
-    await vi.waitFor(() => expect(driver.mediaUnavailable()).toBe(true));
-    await expect(providerConnected).resolves.toBeInstanceOf(Error);
-  });
-
   it("reports a provider startup failure before media teardown settles", async () => {
     const connect = createDeferred<void>();
     const bridgeClose = createDeferred<void>();
@@ -170,7 +157,6 @@ describe("FaceTime talk driver lifecycle", () => {
     connect.reject(new Error("provider connect failed"));
     await vi.waitFor(() => expect(onFailure).toHaveBeenCalledOnce());
     expect(mocks.bridge.close).toHaveBeenCalledOnce();
-    expect(driver.mediaUnavailable()).toBe(true);
 
     bridgeClose.resolve();
     await expect(providerConnected).resolves.toBeInstanceOf(Error);
