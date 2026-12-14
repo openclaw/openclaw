@@ -504,6 +504,7 @@ async function assertLegacySystemdMutationScope(
     unitName,
     { timeoutMs: 5000 },
     unavailable,
+    4,
   );
   try {
     const loaded = await query(systemdUnitCallArgs(destination, unitName, "LoadUnit"), ["o"]);

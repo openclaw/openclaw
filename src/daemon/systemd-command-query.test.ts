@@ -226,8 +226,8 @@ describe("systemd command query legacy compatibility", () => {
   });
 
   it.each([
-    { first: 750, retry: 0, budgets: [750] },
-    { first: 0, retry: 750, budgets: [750, 750] },
+    { first: 1000, retry: 0, budgets: [1000] },
+    { first: 0, retry: 1000, budgets: [1000, 1000] },
   ])("shares the original call deadline: %j", async ({ first, retry, budgets }) => {
     let now = 1000;
     vi.spyOn(performance, "now").mockImplementation(() => now);

@@ -20,6 +20,7 @@ export async function createSystemdCommandQuery(
   unitName: string,
   opts: GatewayServiceReadOptions | undefined,
   unavailable: () => Error,
+  unboundCalls = 3,
 ) {
   return await withServiceInspectionBudget(async (budget) => {
     const manager = "org.freedesktop.systemd1";
@@ -74,7 +75,7 @@ export async function createSystemdCommandQuery(
       scope,
       deadline: deadlineAt,
       calls:
-        (managerUid !== undefined ? 6 : 4) +
+        (managerUid !== undefined ? 6 : unboundCalls) +
         (scope === "system" && opts?.inspectStateIdentity ? 2 : 0),
       boundCalls: managerUid !== undefined,
       noAutoStart: Boolean(opts?.requireLoaded),

@@ -112,7 +112,7 @@ esac
   }
   async function writeUnit(unitName: string, definition: string) {
     const unitPath = path.join(dir, ".config/systemd/user", unitName);
-    await fs.mkdir(path.dirname(unitPath), { recursive: true });
+    await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o700 });
     await fs.writeFile(unitPath, definition);
     return unitPath;
   }
