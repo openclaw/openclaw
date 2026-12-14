@@ -60,6 +60,7 @@ import { normalizeToolPolicyName } from "./tool-policy.js";
 import { readToolResultStatus, resolveToolResultFailureKind } from "./tool-result-error.js";
 import { getToolTerminalPresentation } from "./tool-terminal-presentation.js";
 import type { AnyAgentTool } from "./tools/common.js";
+import { readFileCheckEvidence } from "./unchecked-file-changes.js";
 import { canonicalizePath } from "./utils/paths.js";
 
 export const beforeToolCallLog = createSubsystemLogger("agents/tools");
@@ -550,12 +551,16 @@ export function observeToolOutcome(args: {
   resultContentSource?: ObservedToolResultContentSource;
   toolCallOrdinal?: number;
   terminalPresentation?: string;
+  completed?: { params: unknown; result: unknown };
 }): void {
   if (!args.ctx?.onToolOutcome) {
     return;
   }
   const observation: ToolOutcomeObservation = {
     toolName: args.toolName,
+    ...(args.completed
+      ? readFileCheckEvidence(args.toolName, args.completed.params, args.completed.result)
+      : {}),
     ...(args.resultContentSource === "network"
       ? { resultContentSource: args.resultContentSource }
       : {}),

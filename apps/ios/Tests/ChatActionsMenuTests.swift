@@ -2,7 +2,7 @@ import Testing
 @testable import OpenClaw
 
 struct ChatActionsMenuTests {
-    @Test func `a saved chat offers every section in order`() {
+    @Test func `a saved chat with an info page still ends with Archive`() {
         let sections = ChatActionsMenu.sections(
             isMainChat: false,
             isSaved: true,
@@ -11,7 +11,7 @@ struct ChatActionsMenuTests {
             canArchive: true)
         #expect(sections == [
             [.newChat],
-            [.pin, .moveToGroup],
+            [.pin, .moveToGroup, .hiddenPullRequests],
             [.archive],
         ])
     }
@@ -23,10 +23,15 @@ struct ChatActionsMenuTests {
             hasInfoPage: false,
             hasContextUsage: true,
             canArchive: true)
-        #expect(sections == [[.newChat], [.pin, .rename, .moveToGroup], [.contextUsage], [.archive]])
+        #expect(sections == [
+            [.newChat],
+            [.pin, .rename, .moveToGroup, .hiddenPullRequests],
+            [.contextUsage],
+            [.archive],
+        ])
     }
 
-    @Test func `the main chat has no New Chat, Archive or Delete`() {
+    @Test func `the main chat has no New Chat or Archive`() {
         let sections = ChatActionsMenu.sections(
             isMainChat: true,
             isSaved: true,
@@ -34,7 +39,7 @@ struct ChatActionsMenuTests {
             hasContextUsage: true,
             canArchive: false)
         #expect(sections == [
-            [.pin, .rename, .moveToGroup],
+            [.pin, .rename, .moveToGroup, .hiddenPullRequests],
         ])
     }
 
