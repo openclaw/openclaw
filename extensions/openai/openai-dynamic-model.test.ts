@@ -284,19 +284,34 @@ describe("OpenAI dynamic model capabilities", () => {
     const providerUrl = relay
       ? "https://chatgpt.com/backend-api/codex"
       : "https://relay.example/backend-api";
-    const finalModel = provider.normalizeResolvedModel?.({
-      provider: "openai",
-      modelId: id,
-      config: {
-        models: {
-          providers: { openai: { api: route.api, baseUrl: providerUrl, models: [row] } },
-        },
-      },
-      model: row,
-    });
-    for (const result of [model, finalModel ?? row]) {
+    const normalize = (api: "openai-responses" | typeof route.api) => {
+      const inherited = { ...row, api };
+      return (
+        provider.normalizeResolvedModel?.({
+          provider: "openai",
+          modelId: id,
+          config: {
+            models: {
+              providers: {
+                openai: {
+                  api,
+                  baseUrl: providerUrl,
+                  models: [{ ...row, api: undefined }],
+                },
+              },
+            },
+          },
+          model: inherited,
+        }) ?? inherited
+      );
+    };
+    for (const [result, expectedApi] of [
+      [model, route.api],
+      [normalize(route.api), route.api],
+      [normalize("openai-responses"), relay ? "openai-responses" : route.api],
+    ] as const) {
       expect(result).toMatchObject({
-        api: route.api,
+        api: expectedApi,
         baseUrl: relay ? route.baseUrl : "https://chatgpt.com/backend-api/codex",
         maxTokens: 512,
       });

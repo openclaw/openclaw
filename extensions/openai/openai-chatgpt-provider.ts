@@ -549,7 +549,7 @@ export function buildOpenAICodexProviderHooks(): Required<
       if (!isOpenAIProvider(ctx.provider)) {
         return undefined;
       }
-      let model = normalizeCodexTransport(normalizeConfiguredChatGPTRow(ctx.model));
+      let model = normalizeConfiguredChatGPTRow(normalizeCodexTransport(ctx.model));
       if (
         !(Array.isArray(model.input) && model.input.includes("image")) &&
         [ctx.modelId, model.name].some(
