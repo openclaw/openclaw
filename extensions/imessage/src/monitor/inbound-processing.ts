@@ -27,7 +27,10 @@ import { hasControlCommand } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import type { ConfiguredBindingRouteResult } from "openclaw/plugin-sdk/conversation-runtime";
-import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
+import {
+  buildInboundHistoryFromEntries,
+  createChannelHistoryWindow,
+} from "openclaw/plugin-sdk/reply-history";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -44,8 +47,10 @@ import {
   parseIMessageAllowTarget,
   type IMessageService,
 } from "../targets.js";
+import { iMessageHistoryParts } from "./coalesce.js";
 import type { IMessageDmHistoryContext } from "./dm-history.js";
 import type { SentMessageCache } from "./echo-cache.js";
+import type { IMessageHistoryEntry } from "./group-history.js";
 import { resolveIMessageInboundMentionPolicy } from "./mention-policy.js";
 import {
   type IMessageReactionContext,
@@ -301,7 +306,7 @@ export async function resolveIMessageInboundDecision(params: {
   dmPolicy: string;
   readStoreAllowFrom: () => Promise<string[]>;
   historyLimit: number;
-  groupHistories: Map<string, HistoryEntry[]>;
+  groupHistories: Map<string, IMessageHistoryEntry[]>;
   echoCache?: IMessageEchoCache;
   selfChatCache?: SelfChatCache;
   reactionNotifications?: IMessageReactionNotificationMode;
@@ -697,6 +702,7 @@ export async function resolveIMessageInboundDecision(params: {
   });
   const effectiveWasMentioned = mentionDecision.effectiveWasMentioned;
   if (isGroup && requireMention && canDetectMention && mentionDecision.shouldSkip) {
+    const placeholder = formatMediaPlaceholderText(mediaFacts);
     logVerbose(`imessage: skipping group message (no mention)`);
     createChannelHistoryWindow({ historyMap: params.groupHistories }).record({
       historyKey: historyKey ?? "",
@@ -704,7 +710,9 @@ export async function resolveIMessageInboundDecision(params: {
       entry: historyKey
         ? {
             sender: senderNormalized,
-            body: [bodyText, formatMediaPlaceholderText(mediaFacts)].filter(Boolean).join("\n"),
+            body: [bodyText, placeholder].filter(Boolean).join("\n"),
+            placeholder,
+            parts: iMessageHistoryParts(params.message),
             timestamp: createdAt,
             messageId: params.message.id ? String(params.message.id) : undefined,
           }
@@ -755,7 +763,7 @@ export async function buildIMessageInboundContext(params: {
     facts?: readonly ChannelInboundMediaInput[];
   };
   historyLimit: number;
-  groupHistories: Map<string, HistoryEntry[]>;
+  groupHistories: Map<string, IMessageHistoryEntry[]>;
   dmHistory?: IMessageDmHistoryContext;
   buildContext: (
     params: BuildChannelInboundEventContextParams,
@@ -858,15 +866,15 @@ export async function buildIMessageInboundContext(params: {
       : decision.chatGuid
         ? `chat_guid:${decision.chatGuid}`
         : imessageTo;
-  const inboundHistory =
-    !decision.isGroup && params.dmHistory?.inboundHistory
-      ? params.dmHistory.inboundHistory
-      : decision.isGroup && decision.historyKey && params.historyLimit > 0
-        ? createChannelHistoryWindow({ historyMap: params.groupHistories }).buildInboundHistory({
-            historyKey: decision.historyKey,
-            limit: params.historyLimit,
-          })
-        : undefined;
+  const historyRows =
+    decision.isGroup && decision.historyKey && params.historyLimit > 0
+      ? (params.groupHistories.get(decision.historyKey)?.slice(-params.historyLimit) ?? [])
+      : undefined;
+  const inboundHistory = historyRows
+    ? buildInboundHistoryFromEntries({ entries: historyRows, limit: params.historyLimit })
+    : decision.isGroup
+      ? undefined
+      : params.dmHistory?.inboundHistory;
 
   const media = await toInboundMediaFactsWithMetadata(
     params.media?.facts?.map((entry) => ({ ...entry, url: entry.url ?? entry.path })),
@@ -949,5 +957,13 @@ export async function buildIMessageInboundContext(params: {
     },
   });
 
-  return { ctxPayload, fromLabel, chatTarget, imessageTo, inboundHistory, capturedHistory };
+  return {
+    ctxPayload,
+    fromLabel,
+    chatTarget,
+    imessageTo,
+    inboundHistory,
+    historyRows,
+    capturedHistory,
+  };
 }
