@@ -232,7 +232,9 @@ function storedPlanMatches(existing: MatrixDeliveryPlan, plan: MatrixDeliveryPla
     JSON.stringify(value, (_key, nested: unknown) =>
       nested && typeof nested === "object" && !Array.isArray(nested)
         ? Object.fromEntries(
-            Object.entries(nested).toSorted(([left], [right]) => left.localeCompare(right)),
+            Object.entries(nested).toSorted(([left], [right]) =>
+              left < right ? -1 : left > right ? 1 : 0,
+            ),
           )
         : nested,
     );
@@ -492,7 +494,7 @@ export async function reconcileMatrixUnknownSend(
           return {
             status: "unresolved",
             retryable: false,
-            error: `Matrix attachment was not delivered (file not found); accepted text events: ${receipt.platformMessageIds.join(", ")}`,
+            error: `Matrix attachment was not delivered (file not found); accepted events: ${receipt.platformMessageIds.join(", ")}`,
           };
         }
         return {
