@@ -1,4 +1,3 @@
-// WebSocket auth messages format client-specific handshake failures without exposing secret material.
 import {
   ConnectErrorDetailCodes,
   resolveAuthConnectErrorDetailCode,
@@ -16,7 +15,6 @@ export type AuthProvidedKind = "token" | "bootstrap-token" | "device-token" | "p
 const SETUP_CODE_REJECTED_MESSAGE =
   "unauthorized: setup code invalid, expired, revoked, or already used (create a new code; review `openclaw devices list`)";
 
-/** Device-less peers get a check name; only the operator log names a configured header. */
 export function trustedProxyRejectionReasons(
   reason: string | undefined,
   requiredHeaders?: readonly string[],
@@ -48,7 +46,6 @@ export function trustedProxyRejectionReasons(
   }
 }
 
-/** Formats a client-specific auth failure message without exposing secret values. */
 export function formatGatewayAuthFailureMessage(params: {
   authMode: ResolvedGatewayAuth["mode"];
   authProvided: AuthProvidedKind;
@@ -65,9 +62,7 @@ export function formatGatewayAuthFailureMessage(params: {
   }
   const uiHint = "open the OpenClaw URL and paste the token in OpenClaw settings";
   const missingUiTokenHint =
-    "paste in OpenClaw settings or openclaw doctor --generate-gateway-token; restart";
-  // Local CLI clients share this gateway's config and have no gateway.remote
-  // block; pointing them at gateway.remote.* would be a dead end.
+    "run openclaw dashboard on the Gateway host for a one-time sign-in link";
   const tokenHint = isCli
     ? isLocalClient
       ? "use this gateway's gateway.auth.token or pair the device"
@@ -114,6 +109,10 @@ export function formatGatewayAuthFailureMessage(params: {
       return "unauthorized: this device no longer has access to this claw (ask the owner to invite you again)";
     case PROXY_ATTRIBUTION_REQUIRED_REASON:
       return "unauthorized: proxy client attribution is required (configure gateway.trustedProxies narrowly and make the proxy overwrite or safely rebuild forwarded client headers)";
+    case "issuer-generation-stale":
+      return "The Gateway secret changed. Pair this browser again.";
+    case "legacy-browser-token":
+      return "This browser’s pairing is out of date. Pair this browser again.";
     case "device_token_mismatch":
       return "unauthorized: device token mismatch (rotate/reissue device token)";
     case "scope_mismatch":

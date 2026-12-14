@@ -1,5 +1,6 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import type {
+  SessionTranscriptContextVersion,
   TranscriptAppendRefusal,
   TranscriptEventAppendResult,
   TranscriptMessageWriteSnapshot,
@@ -14,6 +15,22 @@ export function isTranscriptMessageAppendCurrentTail(
     snapshot.visibleTail.generation !== null &&
     snapshot.visibleTail.generation === snapshot.after.generation &&
     snapshot.visibleTail.entryId === snapshot.result.messageId
+  );
+}
+
+export function transcriptVersionCoversCommittedAppend(
+  version: SessionTranscriptContextVersion,
+  committed: SessionTranscriptContextVersion,
+): boolean {
+  return (
+    committed.generation !== null &&
+    version.generation === committed.generation &&
+    committed.rawSeq !== null &&
+    version.rawSeq !== null &&
+    version.rawSeq >= committed.rawSeq &&
+    committed.updatedAt !== null &&
+    version.updatedAt !== null &&
+    version.updatedAt >= committed.updatedAt
   );
 }
 

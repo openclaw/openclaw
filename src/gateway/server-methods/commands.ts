@@ -18,11 +18,6 @@ import { defineValidatedGatewayMethod } from "./validation.js";
 
 class ProjectCommandScopeChangedError extends Error {}
 
-/**
- * A New session draft may preview its selected project's skills only while this
- * client could create that session; otherwise the agent-only catalog stays in effect.
- * The returned check repeats admission after discovery, right before disclosure.
- */
 async function prepareProjectSkillScope(
   params: Pick<
     GatewayRequestHandlerOptions,

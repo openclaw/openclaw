@@ -190,7 +190,6 @@ it("shares utility routing across the terminal recap queue and its authority che
       expect(completion).toBeDefined();
       completion?.release();
     }
-    // Same-object publication must renew the prepared routes.
     cfg.agents!.defaults!.utilityModel = { fallbacks: ["fixture/replacement"] };
     setRuntimeConfigSnapshot(cfg);
     catalogReads.mockClear();

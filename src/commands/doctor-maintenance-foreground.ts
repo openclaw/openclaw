@@ -11,19 +11,9 @@ import { sleep } from "../utils/sleep.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
 import { isDoctorUpdateRepairMode, resolveDoctorRepairMode } from "./doctor-repair-mode.js";
 
-// Twice the slowest measured update Doctor (258 s: 60 agents, 1 CPU, 10 MB/s disk), rounded up.
 const DOCTOR_WORK_RESERVE_FLOOR_MS = 10 * 60_000;
 export const DOCTOR_MAINTENANCE_WAIT_PROGRESS_INTERVAL_MS = 30_000;
 
-/**
- * The time, on this process's `performance.now()` clock, when update Doctor stops
- * waiting for other OpenClaw processes. Published drivers bound activation Doctor
- * only by an operator `--timeout`, counted from its spawn and not passed on, so
- * Doctor stays within the default step allowance from its own start. It keeps
- * twice this update's rehearsal Doctor time, and at least the floor, for its own
- * work. Every wait in one Doctor process ends at this deadline, so earlier waits
- * shorten later ones.
- */
 export async function resolveDoctorMaintenanceWaitDeadlineMs(
   env: NodeJS.ProcessEnv,
 ): Promise<number> {
@@ -40,7 +30,6 @@ export async function resolveDoctorMaintenanceWaitDeadlineMs(
     if (hasCommandProcessCleanupError(error)) {
       throw error;
     }
-    // An unreadable ledger is a missing measurement; the floor still applies.
   }
   return DEFAULT_UPDATE_STEP_TIMEOUT_MS - Math.max(DOCTOR_WORK_RESERVE_FLOOR_MS, 2 * rehearsalMs);
 }
@@ -54,11 +43,6 @@ function describeHolder(error: GatewayStateOwnerContentionError) {
   return `the OpenClaw ${holder?.role ? `${holder.role} ` : ""}process ${holder?.pid ?? "(unknown PID)"}`;
 }
 
-/**
- * Another process with a recorded non-Gateway role finishes on its own. This
- * process's own owner cannot release while Doctor waits on it, and an unknown or
- * Gateway holder keeps the existing serving-owner decisions.
- */
 function isTransientHolder(error: unknown): error is GatewayStateOwnerContentionError {
   const holder = error instanceof GatewayStateOwnerContentionError ? error.holder : undefined;
   return (
@@ -92,8 +76,6 @@ export async function acquireDoctorGatewayMaintenanceOwner(
         }
       : undefined;
   const startedAt = performance.now();
-  // Installation replacement is an unsupervised restart: detection, drain,
-  // then server close and process exit each retain their owner's allowance.
   const gatewayDeadlineMs = Math.min(
     params.deadlineMs ?? Infinity,
     startedAt +
@@ -101,8 +83,6 @@ export async function acquireDoctorGatewayMaintenanceOwner(
       resolveGatewayRestartDeferralTimeoutMs() +
       GATEWAY_SERVICE_STOP_TIMEOUT_MS,
   );
-  // A transient holder is not bounded by any service stop: nothing Doctor stopped
-  // waits on it, and waiting holds no lock. Resolved on the first such holder.
   let transientDeadlineMs: number | undefined;
   let waiting: "gateway" | "transient" | undefined;
   let lastContention: GatewayStateOwnerContentionError | undefined;
@@ -166,9 +146,6 @@ export async function acquireDoctorGatewayMaintenanceOwner(
           waiting = "transient";
           return pollUntil(transientDeadlineMs, now);
         }
-        // A delegated updater may reach Doctor before its replaced foreground
-        // Gateway observes the new installation and finishes releasing state.
-        // A deadline-only check cannot authorize waiting for a delegated Gateway exit.
         if (!params.assertCurrent || now >= gatewayDeadlineMs) {
           return false;
         }
@@ -176,11 +153,8 @@ export async function acquireDoctorGatewayMaintenanceOwner(
           waiting = "gateway";
           params.runtime.log("Waiting for the previous foreground Gateway to release state.");
         }
-        // The physical lock decides ownership. A replacement owner may make us
-        // wait until the same bounded deadline, but cannot grant unsafe access.
         return pollUntil(gatewayDeadlineMs, now);
       },
-      // Each holder kind ends at its own deadline above.
       deadlineMs: Infinity,
       pollIntervalMs: 100,
       sleep: (ms) => sleep(ms, params.signal),
@@ -192,9 +166,7 @@ export async function acquireDoctorGatewayMaintenanceOwner(
     }
     return owner;
   } catch (error) {
-    // Only the contention that ended the wait gains its wait detail.
     if (error === lastContention && error instanceof GatewayStateOwnerContentionError) {
-      // Keep the contention class: admission still classifies it as deferred.
       throw new GatewayStateOwnerContentionError(
         error.databasePath,
         error,

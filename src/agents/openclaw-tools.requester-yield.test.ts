@@ -125,13 +125,11 @@ it.each([
 it.each(["registry child", "runtime claim"] as const)(
   "yields for a subagent's own %s without publishing a message-wait pause notice",
   async (source) => {
-    // The subagent is itself a running announced child of agent:main:main.
     const runner = await seedNativeChild({
       runId: "run-runner",
       childSessionKey: "agent:main:subagent:runner",
     });
     if (source === "registry child") {
-      // ...and this turn of the subagent spawned a leaf whose completion resumes it.
       await seedRequiredChild(runner.childSessionKey, {
         runId: "run-leaf",
         childSessionKey: "agent:main:subagent:leaf",
@@ -155,8 +153,6 @@ it.each(["registry child", "runtime claim"] as const)(
       },
       { waitFor: "message", acknowledgment: "Handoff: leaf pending" },
     );
-    // An ordinary child wait: no message wait is recorded for the runtime, and the
-    // runner's requester is not told it is paused awaiting a sessions_send.
     expect(onYield).toHaveBeenCalledWith("Turn yielded.", "Handoff: leaf pending", undefined);
     const after = getSubagentRunByRunId(runner.runId);
     expect(after?.requesterSettleWake?.pauseNotice).toBeUndefined();
@@ -445,8 +441,6 @@ describe("requester yield ownership", () => {
         expect((await yielding).details).toMatchObject({ status: "yielded" });
         expect(onYield).toHaveBeenCalledWith("Turn yielded.", undefined, !quiet);
       }
-      // A known commit stays published even when a newer task invalidates the caller.
-      // No-write quiet claims and refused pre-commit grants never create a notice.
       expect(Boolean(getSubagentRunByRunId(child.runId)?.requesterSettleWake?.pauseNotice)).toBe(
         !quiet && (!sameTask || phase === "after commit"),
       );
@@ -490,7 +484,6 @@ describe("requester yield ownership", () => {
       expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", undefined, undefined);
       expect(getSubagentRunByRunId("run-child")).toEqual(before);
 
-      // The run still reports its yield; settlement must end it as an ordinary turn.
       const result = {
         acceptedSessionSpawns: [
           {
@@ -621,7 +614,7 @@ describe("requester yield ownership", () => {
     ["agent:main:subagent:watcher", undefined, undefined],
     ["agent:main:main", "agent:main:subagent:watcher", "worker-process-scope"],
   ])(
-    "keeps a subagent active until its background exec result is collected (%s/%s/%s)",
+    "returns a subagent's exited background exec result instead of refusing the yield (%s/%s/%s)",
     async (controllerKey, runKey, scopeKey) => {
       const sessionKey = runKey ?? controllerKey;
       await seedNativeChild({
@@ -640,30 +633,23 @@ describe("requester yield ownership", () => {
         onYield,
       });
       const yieldTool = requireTool(tools, "sessions_yield");
-      const processTool = requireTool(tools, "process");
-      const expectStillActive = async () => {
-        for (const waitFor of [undefined, "message"] as const) {
-          await expectYield(
-            yieldTool,
-            {
-              status: "error",
-              error: expect.stringContaining("Use process to poll and collect"),
-            },
-            { waitFor },
-          );
-        }
-        expect(onYield).not.toHaveBeenCalled();
-      };
-
-      await expectStillActive();
+      for (const waitFor of [undefined, "message"] as const) {
+        await expectYield(
+          yieldTool,
+          { status: "error", error: expect.stringContaining("Use process to poll and collect") },
+          { waitFor },
+        );
+      }
       markExited(process, 2, null, "failed");
       delete process.sessionKey;
-      await expectStillActive();
-      const result = await processTool.execute("poll-watcher", {
-        action: "poll",
-        sessionId: process.id,
-      });
-      await expectStillActive();
+      const exited = {
+        status: "exec_exited",
+        results: [{ sessionId: process.id, status: "failed", exitCode: 2 }],
+      };
+      await expectYield(yieldTool, exited, { waitFor: "message" });
+      const result = await yieldTool.execute("yield-exited", {});
+      expect(result.details).toMatchObject(exited);
+      expect(onYield).not.toHaveBeenCalled();
       acknowledgeInternalToolResult(result);
       await expectYield(yieldTool, "nothing_pending");
       expect(onYield).not.toHaveBeenCalled();
@@ -700,7 +686,6 @@ describe("requester yield ownership", () => {
     async ({ deadlineAtMs, expected }) => {
       const sessionKey = "agent:main:subagent:watcher";
       await seedNativeChild({ runId: "run-watcher", childSessionKey: sessionKey });
-      // No run owns the command: an earlier run on this chat may have started it.
       const process = Object.assign(backgroundProcess(sessionKey), {
         agentId: "main",
         notifyOnExit: true,
@@ -712,14 +697,92 @@ describe("requester yield ownership", () => {
       const onYield = vi.fn();
 
       await expectYield(watcherTool({ onYield }), expected);
-      // Only an accepted yield arms the exit to resume this run.
       expect(onYield).toHaveBeenCalledTimes(expected === "yielded" ? 1 : 0);
       expect(process.resumesYieldedRun).toBe(expected === "yielded" ? true : undefined);
       if (expected === "yielded") {
-        // The runner counts the armed exit wake as this turn's continuation source.
         expect(onYield).toHaveBeenCalledWith("Turn yielded.", undefined, undefined, {
           execWakeArmed: true,
         });
+      }
+    },
+  );
+
+  async function armEarlierPartitionWake(runId: string, paused: boolean) {
+    await mutateSubagentRuns([runId], (rows) => {
+      const next = structuredClone(rows.get(runId)!);
+      next.requesterSettleWake = {
+        status: "pending",
+        attemptCount: 0,
+        batchRunIds: [runId],
+        requesterYieldBatch: true,
+        rearmGeneration: 1,
+      };
+      if (paused) {
+        next.execution = { status: "terminal", endedAt: Date.now() };
+        next.pauseReason = "sessions_yield";
+        next.waitForMessage = true;
+      }
+      return { value: undefined, postimages: new Map([[runId, next]]) };
+    });
+  }
+
+  it.each([
+    { leaf: "armed", exec: false, silent: false, expected: "yielded" },
+    { leaf: "armed", exec: true, silent: false, expected: "yielded" },
+    { leaf: "armed", exec: false, silent: true, expected: "already_pending" },
+    { leaf: "paused", exec: false, silent: false, expected: "already_pending" },
+    { leaf: "unarmed", exec: false, silent: false, expected: "already_pending" },
+    { leaf: "none", exec: false, silent: false, expected: "nothing_pending" },
+  ] as const)(
+    "re-pauses a task turn only for a wake-armed earlier-partition child ($leaf, exec=$exec, silent=$silent)",
+    async ({ leaf, exec, silent, expected }) => {
+      const runner = await seedNativeChild({
+        runId: "run-runner",
+        childSessionKey: "agent:main:subagent:runner",
+        requesterStorePath: "store-main",
+        expectsCompletionMessage: !silent,
+      });
+      if (leaf !== "none") {
+        await seedRequiredChild(runner.childSessionKey, {
+          runId: "run-leaf",
+          childSessionKey: "agent:main:subagent:leaf",
+          requesterTurnRunId: undefined,
+          requesterStorePath: "store-main",
+        });
+        if (leaf !== "unarmed") {
+          await armEarlierPartitionWake("run-leaf", leaf === "paused");
+        }
+      }
+      if (exec) {
+        Object.assign(backgroundProcess(runner.childSessionKey), {
+          agentId: "main",
+          notifyOnExit: true,
+          notifyOnExitEmptySuccess: true,
+          notifySessionTarget: {} as NonNullable<ProcessSession["notifySessionTarget"]>,
+          exitWakeAfterYield: true as const,
+          processActivity: {
+            deadlineAtMs: Date.now() + 60_000,
+            resultSettled: false,
+            lastOutputAtMs: Date.now(),
+          },
+        });
+      }
+      const onYield = vi.fn();
+      const tool = createYieldToolForTurn({
+        requesterSessionKey: runner.childSessionKey,
+        requesterTurnRunId: runner.runId,
+        onYield,
+      });
+      await expectYield(tool, expected);
+      if (expected === "yielded") {
+        expect(onYield).toHaveBeenCalledWith(
+          "Turn yielded.",
+          undefined,
+          undefined,
+          ...(exec ? [{ execWakeArmed: true }] : []),
+        );
+      } else {
+        expect(onYield).not.toHaveBeenCalled();
       }
     },
   );
@@ -737,7 +800,6 @@ describe("requester yield ownership", () => {
 
     await expectYield(tool, "yielded");
     expect(onYield).toHaveBeenCalledOnce();
-    // An unarmed background exec is not an exit wake for this yield.
     expect(onYield).toHaveBeenCalledWith("Turn yielded.", undefined, undefined);
   });
 
@@ -821,7 +883,6 @@ describe("requester yield ownership", () => {
       requesterTurnRunId: "run-turn-1",
       execution: { status: "running", startedAt: 2_000 },
     });
-    // Turn 1 spawns the visible child and yields for it.
     const turn1Yield = vi.fn();
     const turn1 = createYieldToolForTurn({
       requesterSessionKey,
@@ -849,7 +910,6 @@ describe("requester yield ownership", () => {
     expect(settled?.requesterTurnRunId).toBeUndefined();
     expect(settled?.requesterSettleWake).toMatchObject({ requesterYieldBatch: true });
 
-    // Turn 2 (a new human message) owns no claim, but the child still runs.
     const turn2Yield = vi.fn();
     const turn2 = createYieldToolForTurn({
       requesterSessionKey,
@@ -872,7 +932,6 @@ describe("requester yield ownership", () => {
       });
     }
     expect(turn2Yield).not.toHaveBeenCalled();
-    // Reporting must not disturb the armed wake or claim the child for turn 2.
     expect(getSubagentRunByRunId(child.runId)).toEqual(settled);
 
     const acknowledgment =
@@ -907,7 +966,6 @@ describe("requester yield ownership", () => {
     expect(projectWaitAfterEnd(true)).toBe("children");
     turn2Yield.mockClear();
 
-    // The completion owner stays dispatching until its requester continuation returns.
     assert(settled?.requesterSettleWake);
     await mutateSubagentRuns([child.runId], (rows) => {
       const current = rows.get(child.runId);

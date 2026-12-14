@@ -1,4 +1,3 @@
-// Control UI E2E tests cover Agents channel runtime-status precedence.
 import path from "node:path";
 import type { Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";

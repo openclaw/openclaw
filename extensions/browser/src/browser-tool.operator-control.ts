@@ -6,12 +6,6 @@ import {
   readBrowserOperatorControl,
 } from "./browser/operator-control.js";
 
-/**
- * How the browser tool reports operator take-over (see browser/operator-control.ts): a take-over
- * is a pause, not a failure, so the agent's turn continues with a normal result.
- */
-
-/** Answer a refused action with the take-over result; rethrow anything else. */
 export function userHasControlResult(error: unknown): AgentToolResult<unknown> {
   if (!String(error).includes(BROWSER_OPERATOR_CONTROL_MESSAGE)) {
     throw error;
@@ -23,14 +17,12 @@ export function userHasControlResult(error: unknown): AgentToolResult<unknown> {
   });
 }
 
-/** Tell the agent while the user has taken over this browser, without blocking anything. */
 export async function withOperatorControlNote(
   result: AgentToolResult<unknown>,
   profile: string,
 ): Promise<AgentToolResult<unknown>> {
   const { getBrowserControlState } = await import("./browser-control-state.js");
   const state = getBrowserControlState();
-  // Resolve against the running config so the note keys on the same browser as the routes.
   const resolved = state ? resolveProfile(state.resolved, profile) : null;
   if (!state || !resolved || !readBrowserOperatorControl(state, resolved, undefined).controlled) {
     return result;

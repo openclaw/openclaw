@@ -31,7 +31,6 @@ import { prepareProjectedSessionSharing } from "./session-sharing-read.js";
 import type { PreparedSessionMutationFacts } from "./session-sharing-target.types.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
-/** Prepare identity and session facts; the send continuation reads current owners. */
 export async function prepareIosApprovalPushAuthority(record: ExecApprovalRecord<unknown>) {
   const [devicePeer, lookupPrincipal] = await Promise.all([
     prepareDeviceTokenBindingLookup(),
@@ -91,7 +90,6 @@ export async function prepareIosApprovalPushAuthority(record: ExecApprovalRecord
                 }
                 const profileId =
                   principal?.kind === "member" ? profiles[principal.accountId]?.id : undefined;
-                // Profile changes during preparation defer this push rather than reuse stale links.
                 if (principal?.kind === "member" && readUserProfileVersion() !== profileVersion) {
                   return false;
                 }
@@ -160,7 +158,6 @@ export async function prepareIosApprovalPushAuthority(record: ExecApprovalRecord
                 return isApprovalRecordVisibleToClient({
                   record,
                   client,
-                  // Unbound devices retain their independently approved local visibility.
                   ...(principal
                     ? {
                         cfg,

@@ -16,8 +16,6 @@ type PreviewCache = {
   recoveryScope: string;
   entries: Map<string, Entry>;
 };
-// Browser cards and hovercards share one bounded projection of the Gateway's
-// anonymous metadata cache. Settled metadata survives a reconnect, never an identity change.
 const previews = new WeakMap<GatewayBrowserClient, PreviewCache>();
 
 export function clearLinkPreviews(client: GatewayBrowserClient): void {
@@ -118,7 +116,6 @@ export function loadLinkPreview(
           return preview;
         },
         () => {
-          // Transport failures are not missing metadata; reconnect/reentry may retry.
           if (owner.entries.get(key) === entry) {
             if (cached?.preview) {
               owner.entries.set(key, cached);

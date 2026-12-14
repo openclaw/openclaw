@@ -50,7 +50,6 @@ const binding = (record: ManagedWorktreeRecord) =>
     )
     .digest("hex");
 
-/** A native Git receipt pins the immutable snapshot and the newly allocated inode before checkout. */
 export async function readExactRestoreReceipt(
   record: ManagedWorktreeRecord,
   options: GitOptions,
@@ -95,7 +94,6 @@ async function clearExactRestoreReceipt(
   );
 }
 
-/** A live exact restore may have lost acknowledgement before deleting its receipt. */
 export async function clearCompletedExactRestoreReceipt(
   live: ManagedWorktreeRecord,
   options: GitOptions,
@@ -125,8 +123,6 @@ async function createReceipt(
 ): Promise<Receipt> {
   options?.beforeRun?.();
   await fs.mkdir(path.dirname(record.path), { recursive: true });
-  // Native Git permits an empty pre-existing destination. This also recovers a
-  // crash between directory allocation and receipt publication without adopting data.
   await fs.mkdir(record.path).catch((error: unknown) => {
     if (!hasErrnoCode(error, "EEXIST")) {
       throw error;
@@ -246,7 +242,6 @@ async function restoreProvisionedAtomically(params: {
   }
 }
 
-/** Resume only the receipt-owned incarnation; keep it and the snapshot on any interrupted attempt. */
 export async function restoreExactSnapshotFallback<T>(params: {
   record: ManagedWorktreeRecord;
   snapshot: string;

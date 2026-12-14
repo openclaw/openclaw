@@ -5,7 +5,6 @@ import { statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-// Discovers and runs bundled plugin package asset hooks.
 import { collectSourceCheckoutPluginBuildEntries } from "./lib/bundled-plugin-build-entries.mjs";
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
 import { runPluginAssetCommand } from "./lib/plugin-asset-command.mts";
@@ -89,9 +88,6 @@ function resolveAssetCommand(packageJson: Record<string, unknown>, phase: AssetP
   return typeof command === "string" && command.trim() ? command.trim() : null;
 }
 
-/**
- * Reads bundled plugin asset hooks for development builds and release packaging.
- */
 export async function readBundledPluginAssetHooks(options: AssetOptions = {}) {
   const repoRoot = options.rootDir ?? rootDir;
   const phase = options.phase;
@@ -106,9 +102,6 @@ export async function readBundledPluginAssetHooks(options: AssetOptions = {}) {
   const generatedSources = new Set(
     options.deferIsolated ? listGeneratedExtensionAssetSources({ rootDir: repoRoot }) : [],
   );
-  // Their package builders generate and validate assets after compiling the
-  // isolated graph. Browser declarations fingerprint dependencies outside that
-  // graph; keep those hooks early, along with untracked source packages.
   const deferredPluginIds = new Set(
     options.deferIsolated
       ? collectSourceCheckoutPluginBuildEntries({ cwd: repoRoot })
@@ -168,11 +161,6 @@ export async function readBundledPluginAssetHooks(options: AssetOptions = {}) {
   return hooks.toSorted((left, right) => left.pluginDir.localeCompare(right.pluginDir));
 }
 
-/**
- * Runs bundled plugin asset hook commands for the selected phase/plugins.
- * Release packagers print machine-readable results on stdout, so hook progress
- * goes to stderr.
- */
 export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
   const phase = options.phase;
   const hooks = await readBundledPluginAssetHooks(options);
@@ -185,8 +173,6 @@ export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
     assertRealOutputRoot(path.join(options.rootDir ?? rootDir, "dist"));
   }
 
-  // Build hooks write only their own package's assets; each is a short compiler
-  // process, so run a few at once. Copy hooks stage into dist/ and stay serial.
   const queue = [...hooks];
   let failure = 0;
   const worker = async () => {
@@ -204,7 +190,6 @@ export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
       failure ||= status;
     }
   };
-  // Join every running hook before reporting, so no child outlives the step.
   const settled = await Promise.allSettled(
     Array.from({ length: phase === "build" ? 4 : 1 }, worker),
   );
@@ -217,12 +202,6 @@ export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
   }
 }
 
-/**
- * Lists declared generated source-tree outputs that differ from the committed
- * bytes. Committed buildOutputs must match a fresh hook run; PR node-test
- * selection skips extension suites for packages-only diffs, so this check is
- * the guard that keeps upstream changes from landing stale committed bundles.
- */
 export function listStaleGeneratedPluginAssets(options: Pick<AssetOptions, "rootDir"> = {}) {
   const repoRoot = options.rootDir ?? rootDir;
   const sources = listGeneratedExtensionAssetSources({ rootDir: repoRoot });
@@ -251,9 +230,6 @@ export function listStaleGeneratedPluginAssets(options: Pick<AssetOptions, "root
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/**
- * Parses `--phase`, repeated `--plugin`, and `--check` flags for asset hook scripts.
- */
 export function parseBundledPluginAssetArgs(argv: string[]) {
   const args = [...argv];
   const plugins: string[] = [];
@@ -296,8 +272,6 @@ export function parseBundledPluginAssetArgs(argv: string[]) {
   if (!isAssetPhase(phase)) {
     throw new Error(`Expected --phase ${[...VALID_PHASES].join("|")}`);
   }
-  // The stale-asset scan covers every declared buildOutput, so a filtered run
-  // would fail on drift it never rebuilt; keep check runs whole-repo.
   if (check && phase !== "build") {
     throw new Error("--check requires --phase build");
   }

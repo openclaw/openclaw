@@ -17,6 +17,7 @@ import {
   storeFixture,
   toolContext,
   useTestTempDirs,
+  withUserMessage,
 } from "./test-support.js";
 import { digest } from "./vault.js";
 
@@ -39,17 +40,21 @@ async function fixture() {
       { requestId: randomUUID(), title, type: "project", body: "Project page.\n", ...extra },
       owner,
     );
-  const remember = (items: any, extra = {}) =>
-    service.remember(
+  const remember = (items: any, extra: Partial<RememberInput> = {}) => {
+    const excerpt =
+      extra.excerpt ??
+      "User: we picked option B because it ships sooner.\nUser: I prefer short replies.";
+    return service.remember(
       {
         requestId: randomUUID(),
         attribution: "user in test session, 2026-10-19",
-        excerpt: "User: we picked option B because it ships sooner.\nUser: I prefer short replies.",
+        excerpt,
         items,
         ...extra,
       },
-      owner,
+      withUserMessage(owner, excerpt),
     );
+  };
   const record = (id: string) =>
     service.record_detail({ id, includeMetadata: true, includeEvidence: true }, owner);
   const withdraw = (saved: SavedRevision, reason: string) =>
@@ -127,7 +132,6 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     covered: [],
     previousCursors: [{ sessionKey: input.sessionKey, through: input.through }],
   });
-  // A fresh interpretation of the same window can find nothing new. Recovery returns only the original publication.
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const reopened = createKnowledgeService(f.api);
   const again = await reopened.finish_conversation({ ...input, lessons: [] }, f.owner);
@@ -306,6 +310,8 @@ it("remember rejects agent inference and oversized excerpts and replays a host f
   await expect(readOnly.remember(input, f.owner)).rejects.toThrow(
     "Knowledge writes are disabled. This call used request ID",
   );
+  flush.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+    excerpt === input.excerpt ? excerpt : undefined;
   const saved = await f.service.remember(input, flush),
     retried = await f.service.remember(input, flush);
   expect(saved.items[0]!.status).toBe("inserted");
@@ -372,13 +378,18 @@ it("requires explicit receipt recovery when a legacy batch omitted an assertion"
     ],
     deriveMemoryFlushRequestId(flushId, "Ships Friday.\nShips Friday."),
   );
-  // The original writer collapsed equal text/kind/subjects before attach + batch.
   const receipt = await retainedRememberBatch(f, input);
   const changedDates = [input.items[0]!, { ...input.items[1]!, occurred_at: "2026-11-03" }];
   await expect(f.retry({ ...input, requestId: undefined }, flushId)).rejects.toThrow(
     receipt.requestId,
   );
-  const fresh = await f.retry({ ...input, requestId: randomUUID(), items: changedDates });
+  f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+    excerpt === input.excerpt ? excerpt : undefined;
+  const fresh = await f.retry({
+    ...input,
+    requestId: randomUUID(),
+    items: changedDates,
+  });
   expect(fresh.items.map((item) => item.status)).toEqual(["duplicate", "inserted"]);
   expect((await f.record(fresh.items[1]!.id)).record?.metadata?.occurred_at).toBe("2026-11-03");
   await f.withdraw(receipt, "Original withdrawn.");
@@ -418,7 +429,7 @@ it("does not substitute a replacement for an unrecorded external duplicate in a 
 const rememberIntent = (input: RememberInput) =>
   digest(canonical({ operation: "remember", input }));
 
-function archiveUpload(input: RememberInput & { requestId: string }) {
+function archiveUpload(input: ReturnType<typeof archiveRequest>) {
   return {
     requestId: input.requestId,
     filename: "excerpt.txt",
@@ -455,6 +466,8 @@ it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush",
       "interrupted",
     );
     const before = duplicate ? f.files() : undefined;
+    f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+      [input.excerpt, "Other bytes."].includes(excerpt) ? excerpt : undefined;
     const retry = (changes = {}) => f.retry({ ...input, ...changes });
     await expect(retry({ attribution: "Another speaker" })).rejects.toThrow(/different metadata/);
     await expect(retry({ excerpt: "Other bytes." })).rejects.toThrow(/differs/);
@@ -475,7 +488,7 @@ it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush",
 
 async function retainedRememberBatch(
   f: Awaited<ReturnType<typeof fixture>>,
-  input: RememberInput & { requestId: string },
+  input: ReturnType<typeof archiveRequest>,
   intent?: string,
   subjectId?: string,
   storage = new KnowledgeStorage(f.config),
@@ -656,6 +669,8 @@ it("returns the winning duplicate when another writer accepts a planned insert",
   let originalFiles: string[] = [];
   writer.run = async (access, operation) => {
     const planned = await scan(access, operation);
+    f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+      excerpt === text ? excerpt : undefined;
     await f.service.remember({ ...input, requestId: randomUUID() }, f.owner);
     winner = await f.retry(input);
     originalFiles = f.files();

@@ -49,7 +49,6 @@ type LegacySourcePreparation = (
 ) => Promise<void>;
 
 const directories = new Map<string, DirectoryState>();
-// Directories discovered after startup share the current Gateway's host binding.
 let gatewayFileChangePublisher: DirectoryState["publishChange"] | undefined;
 export const authProfileFileChanges: {
   onChange?: (change: FileChange) => void | Promise<void>;
@@ -188,8 +187,6 @@ function captureFileChangePublisher(): DirectoryState["publishChange"] {
   const broker = getSpawnBroker();
   const runWithReaders = captureSqliteReadOnlyWorkerScope();
   const signal = readOnlyWorkerScope.getStore()?.controller.signal;
-  // Restore only host readers at publication, after physical file facts settle.
-  // A scan spanning a restart uses the current publisher, never old request authority.
   return async (change) => {
     if (signal?.aborted) {
       return;
@@ -200,7 +197,6 @@ function captureFileChangePublisher(): DirectoryState["publishChange"] {
   };
 }
 
-/** Retained observers must use the current Gateway's host bindings after a restart. */
 export function bindAuthProfileFileObservationReaders(): void {
   const publishChange = captureFileChangePublisher();
   gatewayFileChangePublisher = publishChange;
@@ -241,7 +237,6 @@ function directoryState(directory: string): DirectoryState {
   return state;
 }
 
-/** File facts belong to the auth owner; observation re-admits changed paths off-thread. */
 export function readAuthProfileDatabaseIdentity(
   databasePath: string,
 ): DatabasePathIdentity | undefined {
@@ -253,7 +248,6 @@ export function readAuthProfileDatabaseIdentity(
   return state.identities.get(databasePath);
 }
 
-/** Cold runtime preparation joins the existing file-fact owner without blocking the host. */
 export async function readAuthProfileDatabaseIdentityAsync(databasePath: string) {
   const directory = path.dirname(databasePath);
   const state = directoryState(directory);
@@ -287,7 +281,6 @@ export async function captureAuthProfileFileIdentityAsync(databasePath: string) 
   };
 }
 
-/** A first owner write makes an admitted absence available to subsequent readers immediately. */
 export function noteAuthProfileFileWrite(
   databasePath: string,
   published?: AuthProfileStoreOwner["databaseIdentity"],
@@ -337,7 +330,6 @@ export function authProfileSourceExists(sourcePath: string): boolean {
   return state.presence.get(sourcePath)!;
 }
 
-/** Seed cold runtime source facts through the existing observation owner. */
 export async function prepareAuthProfileLegacySources(
   sourcePaths: Iterable<string>,
 ): Promise<void> {
@@ -359,7 +351,6 @@ export async function prepareAuthProfileLegacySources(
   }
 }
 
-/** Only a live read/effect scope may discover migration metadata for its captured candidates. */
 export function observeAuthProfileLegacySources(
   sourcePaths: Iterable<string>,
   prepare: LegacySourcePreparation,
@@ -379,14 +370,12 @@ export function observeAuthProfileLegacySources(
   };
 }
 
-/** Cold credential admission revalidates migration inputs before publishing a new owner. */
 export function admitAuthProfileLegacySources(sourcePaths: Iterable<string>): void {
   for (const sourcePath of new Set(sourcePaths)) {
     directoryState(path.dirname(sourcePath)).presence.set(sourcePath, fs.existsSync(sourcePath));
   }
 }
 
-/** Explicit refresh joins observation without retiring unchanged file authority. */
 export async function refreshAuthProfileFileState(): Promise<void> {
   await Promise.all(
     [...directories].map(([directory, state]) => refreshDirectory(directory, state)),

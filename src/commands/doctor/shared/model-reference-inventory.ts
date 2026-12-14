@@ -30,7 +30,6 @@ export type DoctorModelReferenceInventory = {
   warnings: string[];
 };
 
-/** Reads selectors, not transcripts. Incomplete store scans are reported rather than treated as clean. */
 export async function inspectDoctorModelReferences(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

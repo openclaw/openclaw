@@ -1,5 +1,3 @@
-// Control UI startup English. Lazy fragments retain empty namespace anchors here
-// so host-side composition preserves grouped translation-memory source order.
 import type { TranslationMap } from "../lib/types.ts";
 import * as agentEn from "./en-agents.ts";
 
@@ -182,12 +180,6 @@ type EnglishCatalog = TranslationMap & {
       | "recoveryUnknown"
       | "recoveryBackup"
       | "discardUnconfirmed"
-      | "writeGatewayChanged"
-      | "writeUnconfirmed"
-      | "reloadBlocked"
-      | "rawDraftBlocksApply"
-      | "rawDraftBlocksFormEdit"
-      | "rawDraftUnverified"
       | "fileOpenedOnGateway",
       string
     >;
@@ -211,7 +203,6 @@ type EnglishCatalog = TranslationMap & {
         >
       >;
   };
-  // Lazy en-devices.ts assigns into this namespace.
   devices: TranslationMap & { pairing: TranslationMap };
   desktop: TranslationMap &
     Record<"title" | "openWindow" | "unavailable" | "toggle" | "reconnect" | "connecting", string>;
@@ -266,6 +257,7 @@ type EnglishCatalog = TranslationMap & {
       | "movePermissionDenied"
       | "createPermissionDenied"
       | "actionRequiresOwnership"
+      | "archivedSessionNameInUse"
       | "draftCleanupFailed"
       | "createdBy"
       | "ownedBy"
@@ -290,14 +282,9 @@ type EnglishCatalog = TranslationMap & {
       | "all"
       | "snoozed"
       | "statusLive"
-      | "statusIdle"
-      | "statusUnknown"
       | "statusQueued"
       | "statusRunning"
-      | "statusDone"
       | "statusFailed"
-      | "statusInterrupted"
-      | "statusKilled"
       | "statusTimeout"
       | "waitingForAnswer"
       | "waitingForApproval"
@@ -309,7 +296,6 @@ type EnglishCatalog = TranslationMap & {
       | "runErrorUnknown"
       | "attentionRequired"
       | "openSession"
-      | "provider"
       | "lastActive"
       | "activeRun"
       | "subagentsWorking"
@@ -426,7 +412,6 @@ const startupEnglish = {
     remove: "Remove",
     dismiss: "Dismiss",
     dismissAndDontShowAgain: "Dismiss and don't show again",
-    unselect: "Unselect",
     enabled: "Enabled",
     disabled: "Disabled",
     failed: "Failed",
@@ -515,7 +500,7 @@ const startupEnglish = {
     runtime: {},
     composerTitle: "Task progress",
 
-    clearFailed: "Could not clear saved progress card.",
+    clearFailed: "Couldn’t confirm that saved progress was cleared.",
     refresh: {},
 
     activity: {},
@@ -615,15 +600,14 @@ const startupEnglish = {
     failureReasons: {
       dirty: "Commit or stash changes, then retry.",
       noUpstream: "Set an upstream branch, then retry.",
-      notGitInstall:
-        "Not a git checkout. Run `openclaw update` from the CLI for a global reinstall.",
-      notOpenclawRoot:
-        "Run the update from an OpenClaw checkout or use the CLI global reinstall path.",
+      notGitInstall: "Use the original install method to update OpenClaw.",
+      notOpenclawRoot: "Ask the maintainer to locate OpenClaw on the Gateway host.",
       depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
       buildFailed: "Couldn’t build the update. Fix the build error and retry.",
       buildDirty:
         "The selected revision's build changed checkout files. Retry with a revision that includes its generated artifacts.",
-      uiBuildFailed: "Couldn’t rebuild the web app. Fix the build error and retry.",
+      uiBuildFailed:
+        "OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
       globalInstallFailed:
         "The global package install did not verify on disk. Retry or reinstall from the CLI.",
       restartDisabled:
@@ -631,23 +615,23 @@ const startupEnglish = {
       restartUnavailable:
         "This global install cannot be safely replaced while restarts are disabled and no supervisor is present.",
       externalSupervisorUpdateRequired:
-        "This Gateway is managed by an external supervisor. Use your server or deployment's update workflow to update OpenClaw and restart the Gateway. The OpenClaw app and `openclaw update` cannot update this installation. No package changes or Gateway restart were attempted.",
+        "Ask whoever manages this deployment to update OpenClaw. The Gateway skipped this attempt because it was externally managed.",
       restartUnhealthy:
-        "The replacement process never became healthy. The previous process stayed up so you can recover.",
+        "OpenClaw couldn’t verify that the expected Gateway was running and healthy. To check its current status, run `openclaw gateway status --deep` on the computer running OpenClaw.",
       restartRevisionMismatch:
-        "The restarted Gateway is running a different revision. Check the service install root and retry.",
+        "The Gateway is running a different Git commit. Check the service install root and retry.",
       restartRevisionUnavailable:
-        "The restarted Gateway could not report its revision. Check the service install root and logs before retrying.",
+        "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
       alreadyCurrent: "This checkout is already at its tracked upstream revision.",
       managedServiceHandoffAlreadyRunning:
         "Another managed update is already running. Wait for it to complete, then refresh update status.",
       managedServiceHandoffUnavailable:
-        "Stop the foreground Gateway, run `openclaw update`, then launch it again. For automatic updates, install a managed Gateway service.",
-      doctorFailed: "Doctor repair failed. Run `openclaw doctor --non-interactive` and retry.",
+        "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
+      doctorFailed: "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
       managedServiceHandoffFailed:
-        "The update helper stopped before finishing. Run `openclaw update` in the terminal to see why.",
+        "Update outcome unconfirmed. Ask whoever manages this Gateway to check its update status before retrying.",
       managedServiceHandoffSpawnFailed:
-        "The Gateway could not start the update helper. Run `openclaw update` in the terminal instead.",
+        "The update command didn’t start. Ask whoever manages this Gateway to check this installation’s update logs.",
       managedServiceHandoffParentTimeout:
         "The Gateway stayed up too long for the update helper. Start the update again, or run `openclaw update`.",
       default: "See the Gateway logs for the exact failure and retry once the cause is fixed.",
@@ -656,7 +640,6 @@ const startupEnglish = {
   },
   devices: {
     readOnly: {},
-    // The trigger and load failure stay eager; dialog copy follows its lazy renderer.
     pairing: {
       button: "Connect a device",
       adminRequired: "You need admin access to create setup codes.",
@@ -665,7 +648,6 @@ const startupEnglish = {
     },
     binding: {},
     inventory: {},
-    // Lazy: en-devices.ts registers this subtree when the Devices page renders chips.
     capabilities: {},
     execApprovals: {},
   },
@@ -674,7 +656,7 @@ const startupEnglish = {
   agentScope: agentEn.agentScope,
   newSession: {
     title: "New session",
-    placementReloadBlocked: "Recovery needs a reload. Unsaved starts will be lost.",
+    placementReloadBlocked: "Page not reloaded. Reloading would discard an unsaved session start.",
     discardUnsavedAndReload: "Discard unsaved starts and reload",
   },
   dashboardsPage: {},
@@ -696,6 +678,7 @@ const startupEnglish = {
     movePermissionDenied: "You don’t have permission to move this session.",
     createPermissionDenied: "You don’t have permission to create a session.",
     actionRequiresOwnership: "Only the session creator or an admin can make this change.",
+    archivedSessionNameInUse: "An archived session uses this name. Look in Sessions → Archived.",
     draftCleanupFailed: "Session deleted; browser draft remains. Clear site data.",
     createdBy: "Created by {name}",
     ownedBy: "Owned by {name}",
@@ -720,14 +703,9 @@ const startupEnglish = {
     all: "All",
     snoozed: "Snoozed",
     statusLive: "Live",
-    statusIdle: "Idle",
-    statusUnknown: "Unknown",
     statusQueued: "Queued",
     statusRunning: "Running",
-    statusDone: "Done",
     statusFailed: "Failed",
-    statusInterrupted: "Interrupted",
-    statusKilled: "Killed",
     statusTimeout: "Timed out",
     waitingForAnswer: "Waiting for your answer",
     waitingForApproval: "Waiting for approval",
@@ -739,7 +717,6 @@ const startupEnglish = {
     runErrorUnknown: "Unknown error",
     attentionRequired: "Session needs attention",
     openSession: "Open session",
-    provider: "Provider",
     lastActive: "Last active {time}",
     activeRun: "Active run",
     waitingForBackgroundProcess: "Waiting for a background command",
@@ -764,7 +741,7 @@ const startupEnglish = {
     placementWorkspaceConflicts: "{placement} · {count} workspace conflicts",
     cloudWorkerDiskWarning: "Cloud session disk space is low",
     cloudWorkerDiskCritical: "Cloud session disk space is critically low",
-    cloudWorkerDescendantConflict: "Cloud worker child: 1 workspace conflict",
+    cloudWorkerDescendantConflict: "1 workspace conflict in a nested session",
     cloudWorkerDescendantConflicts: "Cloud worker children: {count} workspace conflicts",
     sessionColor: "Session color: {color}",
     colors: {
@@ -784,7 +761,7 @@ const startupEnglish = {
     restoreSession: "Restore session",
     deleteSessionStale: {},
     deleteSessionIdentityMissing:
-      'Cannot queue deletion of "{session}" without its session identity. Refresh after reconnecting and try again.',
+      "OpenClaw couldn’t identify “{session}”, so it didn’t queue the deletion. Refresh after reconnecting and try again.",
     deleteSessionsStale: {},
     groupMenu: "Group options for {group}",
     groupOptions: "Group options",
@@ -835,9 +812,6 @@ const startupEnglish = {
     defaultValue: "Default: {value}",
     sections: {},
   },
-  // Historical namespace from the pre-restructure "quick settings" page; its
-  // keys now serve Models, Privacy & Security, Appearance, and Profile.
-  // Renaming would force retranslation of every key, so the name stays.
   quickSettings: {
     appearance: {
       lobsterVisits: "Lobster visits",
@@ -861,22 +835,12 @@ const startupEnglish = {
     connection: {},
     fileOpenedOnGateway: "Configuration file opened on Gateway host.",
     recoveryNotRestored:
-      "Settings could not be restored. Your draft is kept. Check {path} before saving again.",
+      "Settings weren’t restored. Any unsaved edits are still here. Ask the person who manages this Gateway to check {path} on the Gateway host.",
     recoveryUnknown:
-      "Settings restoration could not be confirmed. Your draft is kept. Check {path} before saving again.",
+      "OpenClaw can’t confirm whether settings were restored. Any unsaved edits are still here. Ask the person who manages this Gateway to check {path} on the Gateway host.",
     recoveryBackup: "Inspect the recovery backup at {path}.",
     discardUnconfirmed:
       "The last save could not be confirmed. Your draft is kept. Reload configuration before discarding this setting.",
-    writeGatewayChanged:
-      "This unsettled change belongs to a different Gateway. Reconnect to that Gateway to retry, or discard the draft.",
-    writeUnconfirmed:
-      "The last configuration change could not be confirmed. Your draft is kept. Retry before changing other settings.",
-    reloadBlocked: "Finish saving or discard pending config changes before reloading.",
-    rawDraftBlocksApply: "Save or discard edits in the Raw editor before applying changes.",
-    rawDraftBlocksFormEdit:
-      "Unsaved raw config edits could not be parsed; resolve them in the Raw editor before changing settings.",
-    rawDraftUnverified:
-      "Cannot verify the raw draft against the saved configuration; reload and retry.",
   },
   execApproval: {
     scope: {
@@ -1112,7 +1076,7 @@ const startupEnglish = {
     title: "Assistant sidebar",
     home: "Home",
     toggle: "Talk to your Home agent",
-    openHome: "Open Home full page",
+    openSessionChat: "Open {title} chat",
     close: "Close assistant sidebar",
     resize: "Resize assistant sidebar",
     dockBottom: "Dock assistant sidebar at bottom",
@@ -1270,8 +1234,6 @@ const startupEnglish = {
     modelAccounts: {},
   },
   skillWorkshop: {},
-  // Chat swarm summaries render before the lazy Activity catalog loads.
-  // Keep their shared label in startup English; Activity replaces the full namespace on entry.
   activity: {
     status: {
       done: "Done",
@@ -1300,7 +1262,7 @@ const startupEnglish = {
     browserSignIn: {
       title: "Sign in to continue loading content",
       description:
-        "Your website sign-in has expired. Images and files cannot load until you sign in again. Your conversation and draft will stay open.",
+        "The website blocked access. Sign in again so images and files can load. Your chat and draft stay open.",
       action: "Sign in",
       dismiss: "Not now",
       returnHint: {},
@@ -1363,9 +1325,9 @@ const startupEnglish = {
       },
     },
     queued: "{count} queued",
-    offlineChangesDiscarded: "Offline changes discarded: {count}",
+    offlineChangesDiscarded: "OpenClaw discarded unsent changes ({count}).",
     offlineChangesReloadBlocked:
-      "Offline changes are waiting to reconnect. Reloading would discard them.",
+      "Reload blocked to keep your unsent changes. Wait for them to be sent, then reload.",
     sessionMoveRefreshFailed:
       "Couldn’t refresh sessions after the move. The move was saved. Try again. {error}",
     sessionMoveUncertain:
@@ -1375,7 +1337,6 @@ const startupEnglish = {
     sessionOperationCompletedPreviousConnectionWithRefreshError:
       "Couldn’t refresh sessions. The operation completed on the previous connection. Try again. {error}",
     scopeUpgrade: {},
-    // Settings → Gateway copy lives in the lazy en-settings catalog; the anchor keeps its merge target.
     access: {},
     switchGateway: {},
     help: {
@@ -1388,7 +1349,6 @@ const startupEnglish = {
       copyCommandAria: "Copy command: {command}",
     },
   },
-  // The Notifications loader renders before its diagnostics catalog loads.
   attention: {
     issues: "Notifications",
   },
@@ -1399,7 +1359,6 @@ const startupEnglish = {
     placeholder: "Search or start a task…",
     modeLabel: "Command palette mode",
     modes: { search: "Search", compose: "Compose" },
-    // Footer key hint: "Tab compose" switches to the other mode.
     modeSwitch: { search: "search", compose: "compose" },
     searchPlaceholder: "Search…",
     composePlaceholder: "Ask me anything, or hand me something to do",
@@ -1415,7 +1374,6 @@ const startupEnglish = {
     },
     loading: {},
     metrics: {},
-    // Settings search uses these headings before the Usage route loads.
     heatmap: {
       title: "Token activity",
       subtitle: "Daily token intensity in this range, up to one year.",
@@ -1439,7 +1397,6 @@ const startupEnglish = {
       title: "Usage overview",
     },
     sessions: {},
-    // Sidebar collapse stays eager; Usage registers the remaining detail copy.
     details: {
       noUsageData: {},
       duration: {},
@@ -1475,7 +1432,6 @@ const startupEnglish = {
       loadedIntervalMessages: {},
     },
   },
-  // Login copy lives in the lazy en-login catalog; the anchor keeps its merge target.
   login: {},
   chat: {
     sessionAutomation: {},
@@ -1497,9 +1453,9 @@ const startupEnglish = {
       automationPaused: "Paused",
     },
     agentDatabaseWarming: "This agent is still starting. Retry in a moment.",
-    historyRequestTimedOut: "Couldn’t load the conversation in time. Try again.",
+    historyRequestTimedOut: "The request didn’t finish in time. Try again.",
     historySessionChanged:
-      "This session changed before OpenClaw could finish checking for updates. Try again.",
+      "The session changed while OpenClaw was connecting to live updates. Try again.",
     clawhub: {},
     modelAccounts: {
       section: "Account",
@@ -1511,7 +1467,7 @@ const startupEnglish = {
     errorDetails: "Error details",
     errorSummary: "Couldn’t complete this action. Try again.",
     errorReplyTitle: "Couldn’t finish this reply",
-    historyUnavailableTitle: "Couldn’t load this conversation",
+    historyUnavailableTitle: "Couldn’t load the full chat",
     historyUnavailableBody: "Try again to load its messages.",
     recovery: {
       retrying: "Retrying",
@@ -1526,10 +1482,8 @@ const startupEnglish = {
       startNewSession: "Start a new session",
       harnessUpdatePrompt:
         "My last message in another session failed with this error:\n\n{summary}\n\nDo the update it asks for on this machine, confirm the installed version, and tell me if I still need to restart the OpenClaw Gateway.",
-      continuePrompt:
-        "Continue from where you stopped. Check which actions already completed before retrying anything.",
     },
-    errorStartSummary: "Couldn’t start this session. Try again.",
+    errorStartSummary: "Session setup needs attention.",
     checkStatus: "Check status",
     details: "Details",
     usageLimit: {},
@@ -1594,12 +1548,12 @@ const startupEnglish = {
     subagentsPanel: {},
     parentSession: "the parent session",
     openParentSession: "Open parent session",
-    parentSessionUnavailable: "Parent session information is unavailable.",
+    parentSessionUnavailable: "OpenClaw doesn’t have a link to the parent session.",
     sessionRoute: {},
     commandResults: {
       emptyExport: "No messages to export yet.",
       exportPathUnsupported:
-        "The web app exports Markdown through your browser. Run /export without a file path.",
+        "The Control UI downloads Markdown through your browser. Run /export without a file path.",
       help: {},
       compaction: {},
       model: {},
@@ -1739,6 +1693,8 @@ const startupEnglish = {
       threads: "Sessions",
       pinned: "Pinned",
       otherSessions: "Other",
+      multiAgent: "Multi-agent",
+      agentSessions: "Sessions for {agent}",
       groups: "Groups",
       coding: "Coding",
       catalogViewOptions: "View options",
@@ -1765,8 +1721,10 @@ const startupEnglish = {
       sessionMenuMany: "Actions for {count} sessions",
       catalogDiscoveryHelp:
         "{error}. Configure automatic session discovery in Settings > Appearance > Session sources.",
-      catalogPaginationFailed: "Session catalog returned a repeated page cursor",
-      catalogPageMissingHost: "Session catalog page did not include the requested host",
+      catalogPaginationFailed:
+        "OpenClaw couldn’t continue loading sessions because the source repeated its position in the list",
+      catalogPageMissingHost:
+        "Couldn’t load more sessions. The session source didn’t include the requested computer",
     },
     welcome: { suggestions: { whatCanYouDo: "What can you do?" } },
     runControls: {
@@ -1832,7 +1790,7 @@ const startupEnglish = {
       savingDefault: "Saving default…",
       defaultSaved: "Dashboard default saved for future opens.",
       defaultSaveFailed: "Couldn’t save the dashboard default. Check the connection and try again.",
-      defaultSaveError: "Couldn’t save the dashboard default. Try again.",
+      defaultSaveError: "OpenClaw couldn’t confirm the dashboard default was saved.",
       swap: "Swap {main} and {side}",
       panelPosition: "Panel position",
       dockLeft: "Move side panel left",
@@ -1844,39 +1802,25 @@ const startupEnglish = {
       conversation: "Chat",
       showChat: "Show this conversation",
       hideChat: "Hide this conversation",
-      conversationEmpty: "The conversation for this task.",
       minimize: "Minimize side panel",
       minimizeTooltip: "Minimize",
       resize: "Resize side panel",
       review: "Review",
-      reviewEmpty: "Open a change, file, image, or tool result to review it here.",
       terminal: "Terminal",
       terminalEmpty: "Open a shell for this session's workspace.",
       browser: "Browser",
       browserEmpty: "A shared browser for you and the agent.",
-      browserUnavailableReason: {
-        permission: "You need admin access to use Browser.",
-        disconnected: "Disconnected.",
-        unavailable: "Browser unavailable.",
-      },
+      browserUnavailableReason: {},
       files: "Files",
-      filesEmpty: "Browse files, artifacts, and changes from this session.",
       companion: "Side chat",
-      companionEmpty: "Ask a focused question about this session.",
       processes: "Processes",
-      processesEmpty: "Inspect background commands and their output for this conversation.",
       subagents: "Subagents",
-      subagentsEmpty: "Follow delegated work from this conversation.",
       desktop: "Desktop",
-      desktopEmpty: "Connect to an available remote desktop.",
       portal: "Portal",
-      portalEmpty: "Preview a web application running for this task.",
       discussion: "Discussion",
-      discussionEmpty: "Open the shared discussion for this session.",
       dashboard: "Dashboard",
       dashboardOptions: "Dashboard options",
       dashboardSize: "Size",
-      dashboardEmpty: "This task does not have a dashboard yet.",
     },
     thread: {},
     pendingInputs: {
@@ -1923,7 +1867,6 @@ const startupEnglish = {
   },
 
   languages: {},
-  // Navigation and in-chat secret requests render before the Secrets page loads.
   secretsStore: {
     allowedHosts: "Allowed hosts",
     allowedHostsPlaceholder: "api.example.com",

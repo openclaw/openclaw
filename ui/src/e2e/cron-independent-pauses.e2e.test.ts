@@ -116,7 +116,9 @@ suite.define(() => {
             await select(b.id);
             expect(await toggle.isEnabled()).toBe(true);
             await toggle.tap();
-            const failure = page.getByText(/Morning brief: .*Pause was not saved/);
+            const failure = page
+              .locator(".app-toast--error")
+              .filter({ hasText: /Morning brief: .*Pause was not saved/ });
             if (failureFirst) {
               await gateway.waitForRequest("cron.update", { match: { id: b.id } });
               held.resolve();
@@ -139,9 +141,7 @@ suite.define(() => {
             expect(a.enabled).toBe(true);
             held.resolve();
             if (outcome !== "success") {
-              await expect
-                .poll(() => page.locator(".cron-page").textContent())
-                .toContain("Morning brief: ");
+              await failure.waitFor();
             } else {
               await gateway.waitForRequest("cron.status", { after: statusReads });
             }

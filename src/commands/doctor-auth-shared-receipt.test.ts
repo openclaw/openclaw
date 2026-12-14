@@ -65,7 +65,6 @@ it.each([
     db.prepare("SELECT status FROM migration_sources WHERE source_path = ?").get(source),
   ).toEqual({ status: "imported" });
 
-  // Model a lost destination after the import commit but before terminal completion.
   deletePersistedAuthProfileStoreRaw(location === "legacy-main" ? state.agentDir() : undefined);
   expect(loadPersistedSharedAuthProfileStore(state.env)?.profiles ?? {}).toEqual({});
   const repaired = await migrate();

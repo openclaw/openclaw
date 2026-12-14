@@ -95,7 +95,6 @@ export function installMSTeamsTestRuntime({
   });
   const run = vi.fn(async (params: Parameters<Channel["inbound"]["run"]>[0]) => {
     const input = await params.adapter.ingest(params.raw);
-    // This fixture serves the already-admitted message adapter, not the generic ingress pipeline.
     if (!input || params.adapter.classify || params.adapter.preflight) {
       throw new Error("expected the MSTeams message adapter without ingress hooks");
     }

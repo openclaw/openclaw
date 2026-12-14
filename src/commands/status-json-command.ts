@@ -23,7 +23,6 @@ type StatusJsonCommandOptions = {
   all?: boolean;
 };
 
-/** Prevents --agent from implying that the aggregate status report itself is agent-scoped. */
 export function assertStatusUsageAgentScope(opts: StatusJsonCommandOptions): void {
   if (opts.agent !== undefined && opts.usage !== true) {
     throwExpectedCliError("--agent is only valid with --usage");
@@ -130,7 +129,6 @@ export async function runStatusJsonCommand(params: {
     memory: scan.memory,
     memoryPlugin: scan.memoryPlugin,
     databaseEngines: {
-      // All selectable engine/search features are supported; deployment qualification is separate.
       experimental: false,
       families: databaseFamilies,
       ...databaseEngines,
@@ -157,7 +155,6 @@ export async function runStatusJsonCommand(params: {
     ...(projectedSecurityAudit ? { securityAudit: projectedSecurityAudit } : {}),
     ...(pluginCompatibility
       ? {
-          // Keep warnings grouped with a count so consumers can test compatibility status cheaply.
           pluginCompatibility: {
             count: pluginCompatibility.length,
             warnings: pluginCompatibility,
@@ -166,7 +163,6 @@ export async function runStatusJsonCommand(params: {
       : {}),
     ...(health || usage || lastHeartbeat
       ? {
-          // Deep/usage fields stay absent in fast mode instead of appearing as null placeholders.
           health,
           usage,
           lastHeartbeat,

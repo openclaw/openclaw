@@ -40,7 +40,6 @@ export function resolveTelegramGroupRequireMention(
     const groupDefault = groups?.["*"];
     const entries = [groupDefault, groupConfig];
     if (topicId) {
-      // Broad to narrow; wildcard-group topics outrank exact-group scalar policy.
       entries.push(
         groupDefault?.topics?.["*"],
         groupDefault?.topics?.[topicId],

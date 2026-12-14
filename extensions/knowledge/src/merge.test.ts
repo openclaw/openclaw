@@ -11,7 +11,6 @@ import { storeFixture, toolContext, useTestTempDirs, defaultOrder } from "./test
 
 const tempDirs = useTestTempDirs();
 
-// One private vault with two person pages that turn out to be one person.
 async function fixture() {
   const { api, root } = await storeFixture(tempDirs.make("knowledge-merge-"), {
     policy: { writesEnabled: true, operatorRead: true },
@@ -100,7 +99,6 @@ it("a merge publishes both pages once and reports what changed", async () => {
   const f = await merged(),
     r = f.receipt;
   expect(Check(contract.operations.merge.output, r)).toBeTruthy();
-  // redirectedRecords counts the owned claim that named the absorbed page.
   expect(r).toMatchObject({
     state: "published",
     operation: "merge",
@@ -118,7 +116,6 @@ it("a merge publishes both pages once and reports what changed", async () => {
     },
     mergedFrom: [{ id: f.absorbed.id }],
   });
-  // Exact reads of the old page say where it went, and its body stays readable.
   expect(await f.record(f.absorbed.id)).toMatchObject({
     record: {
       lifecycle: "merged",
@@ -292,7 +289,6 @@ it("diagnostics report merge candidates; invalid merge metadata fails closed", a
     ["identity-key", [a.id, c.id].toSorted(defaultOrder)],
     ["title", [a.id, b.id].toSorted(defaultOrder)],
   ]);
-  // Hand-edited merge metadata that points nowhere: the page is invalid and its dependents stay hidden.
   const owned = await f.claim({ owner: b.id });
   const file = path.join(f.root, "private", (await f.record(b.id)).record!.path);
   await writeFile(

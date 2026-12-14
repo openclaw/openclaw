@@ -220,7 +220,6 @@ function captureOutput() {
 async function run(args: string[] | string, hostOptions?: Parameters<typeof registerMemoryCli>[1]) {
   const program = new Command().name("test");
   registerMemoryCli(program, hostOptions);
-  // Arrays preserve whitespace-bearing values; strings are unquoted fixture argv.
   const argv = typeof args === "string" ? args.split(" ") : args;
   await program.parseAsync(["memory", ...argv], { from: "user" });
 }
@@ -276,7 +275,6 @@ it("resets and rebuilds the real index without changing canonical session bytes 
   await run("index --agent main");
   const db = new DatabaseSync(resolveOpenClawAgentSqlitePath({ agentId: "main" }));
   try {
-    // A valid older same-version store must not undergo unrelated repairs during reset.
     db.exec("ALTER TABLE session_pending_inputs DROP COLUMN consumed_event_id");
     const pendingInputSchema = () =>
       db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'session_pending_inputs'").get();
@@ -618,7 +616,6 @@ async function historicalFixture(command: "rem-harness" | "rem-backfill") {
     close: mockWorkspace(workspaceDir),
     async [Symbol.asyncDispose]() {
       captureScratch.mockRestore();
-      // Release stores before removing failed scratch input.
       closeOpenClawAgentDatabasesForTest();
       if (scratchDir) {
         await actualRm(scratchDir, { recursive: true, force: true });

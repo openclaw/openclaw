@@ -1,4 +1,3 @@
-// Control UI tests cover schema-backed form constraints, draft recovery, and accessible names.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -288,7 +287,6 @@ suite.define(() => {
       await expect
         .poll(() => status.textContent())
         .toContain("Couldn’t apply settings. Review your changes.");
-      // The reason is in view; clicking it blurs the edited field without resubmitting it.
       await status
         .getByText(
           `invalid config: models.providers.${providerId}.models.#4.name: Invalid model name`,

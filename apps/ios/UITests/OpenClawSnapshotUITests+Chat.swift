@@ -422,7 +422,7 @@ extension OpenClawSnapshotUITests {
         ])
         let app = try XCTUnwrap(self.app)
         try self.startNewChatFromSidebar()
-        let model = self.inlineModelChip(in: app)
+        let model = app.buttons["chat-composer-inline-model"]
         self.waitForValue("GPT-5.6", of: model)
         let gauge = app.buttons["chat-composer-inline-effort"]
         let mic = app.buttons["chat-dictation-control"]
@@ -467,6 +467,9 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(send.frame, fixedFrames[3])
         send.tap()
         XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
         self.waitForValue("Atlas Extended Context Research Preview", of: model)
         checkRow(gaugeExpected: true)
         // The far edge of the advertised 44 pt hit target must open Speed, not dictation.
@@ -941,6 +944,22 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "system-notices-recollapsed")
     }
 
+    func testRejectedSendKeepsKeyboardAndDraft() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-empty-chat-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        input.typeText("/")
+        let send = app.buttons["chat-send-message"]
+        self.waitForEnabled(send)
+        send.tap()
+        self.waitForValue("/", of: input)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        input.typeText("more")
+        XCTAssertEqual(input.value as? String, "/more")
+    }
+
     func testKeyboardOpenPreservesTranscriptAndFollowsLiveEdgeAfterSend() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone keyboard proof only")
         self.launchApp(
@@ -1019,9 +1038,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.isEnabled)
         send.tap()
 
-        // The transcript remains rendered while typing,
-        // then the sent turn follows the live edge without a manual redraw or scroll.
-        XCTAssertTrue(keyboard.exists)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
         let sentPrompt = app.staticTexts.matching(
             NSPredicate(format: "label == %@", prompt))
             .firstMatch
@@ -1031,9 +1048,8 @@ extension OpenClawSnapshotUITests {
             .firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["chat-working-status"].waitForNonExistence(timeout: 1))
-        let visibleArea = visibleAreaAboveKeyboard()
-        XCTAssertTrue(reply.frame.intersects(visibleArea))
-        XCTAssertLessThanOrEqual(reply.frame.maxY, keyboard.frame.minY + 1)
+        XCTAssertTrue(reply.frame.intersects(transcript.frame))
+        XCTAssertLessThanOrEqual(reply.frame.maxY, input.frame.minY + 1)
         self.assertElementHasRenderedContent(reply, named: "reply after send")
         XCTAssertFalse(app.buttons["Jump to latest reply"].exists)
         self.attachScreenshot(named: "keyboard-transcript-visible-after-send")
@@ -1408,6 +1424,28 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "existing-session-latest-output")
     }
 
+    func testChatKeepsFirstScrollWhileModelCatalogLoads() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone reader positioning proof only")
+        let app = self.configuredApp(
+            for: Self.chatScreenshotTarget,
+            appearance: "dark",
+            screenshotMode: true,
+            additionalArguments: ["--openclaw-chat-switch-fixture", "--openclaw-slow-model-catalog-fixture"])
+        self.app = app
+        app.launch()
+        let latest = app.staticTexts["OPENCLAW_SWITCH_A_LATEST"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 8))
+        XCTAssertTrue(latest.isHittable)
+        let transcript = app.collectionViews.firstMatch
+        transcript.swipeDown()
+        let jump = app.buttons["Jump to latest reply"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 10))
+        XCTAssertFalse(latest.exists && latest.isHittable)
+        self.attachScreenshot(named: "chat-first-scroll")
+        jump.tap()
+        self.assertLatestReplyVisible(latest, in: transcript)
+    }
+
     func testSwitchingChatsOpensAtLatestMessage() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone reader positioning proof only")
         self.launchApp(
@@ -1564,6 +1602,63 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat-message-reactions-", "😂"))
             .firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testUserBubbleKeepsPositionWhenFirstReactionReturns() throws {
+        func assertUnchanged(_ actual: CGRect, _ expected: CGRect, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(actual.minX, expected.minX, accuracy: 0.01, file: file, line: line)
+            XCTAssertEqual(actual.minY, expected.minY, accuracy: 0.01, file: file, line: line)
+            XCTAssertEqual(actual.width, expected.width, accuracy: 0.01, file: file, line: line)
+            XCTAssertEqual(actual.height, expected.height, accuracy: 0.01, file: file, line: line)
+        }
+
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-reaction-tool-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let message = app.staticTexts["Great"]
+        let neighbor = app.staticTexts["React to my message with an emoji"]
+        let pill = app.buttons["chat-message-reactions-thanks"]
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        XCTAssertTrue(neighbor.exists)
+        XCTAssertFalse(pill.exists)
+        let messageFrame = message.frame
+        let neighborFrame = neighbor.frame
+        self.attachScreenshot(named: "user-reaction-empty")
+
+        message.press(forDuration: 0.8)
+        let add = app.buttons["chat-add-reaction"]
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap()
+        let choice = app.buttons["chat-reaction-choice-😂"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 3))
+        choice.tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        XCTAssertTrue(pill.isHittable)
+        assertUnchanged(message.frame, messageFrame)
+        assertUnchanged(neighbor.frame, neighborFrame)
+        let firstPillFrame = pill.frame
+        self.attachScreenshot(named: "user-reaction-first")
+        assertUnchanged(pill.frame, firstPillFrame)
+
+        pill.tap()
+        let selected = app.buttons["chat-reaction-😂"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 3))
+        XCTAssertTrue(selected.isSelected)
+        selected.tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+        assertUnchanged(message.frame, messageFrame)
+        assertUnchanged(neighbor.frame, neighborFrame)
+
+        message.press(forDuration: 0.8)
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap()
+        XCTAssertTrue(choice.waitForExistence(timeout: 3))
+        choice.tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        XCTAssertTrue(pill.isHittable)
+        assertUnchanged(pill.frame, firstPillFrame)
+        assertUnchanged(message.frame, messageFrame)
+        assertUnchanged(neighbor.frame, neighborFrame)
+        self.attachScreenshot(named: "user-reaction-reinserted")
     }
 
     func testFirstAndLastReactionUpdateOnlyTheSelectedReplyPill() throws {

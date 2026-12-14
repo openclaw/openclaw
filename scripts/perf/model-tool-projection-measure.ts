@@ -1,14 +1,3 @@
-/**
- * Owner microbench for model speed presentation and the tools.effective cache key.
- * node --import ./scripts/tsx.mjs scripts/perf/model-tool-projection-measure.ts \
- *   --owner models --source .local/base-model-presentation.ts --iterations 5000
- * Repeat --owner tools with a captured tools-effective.ts; omit --source for candidate.
- * Alternate base/candidate order. Node 26.12+ exact main-isolate allocation counters;
- * no inspector instrumentation. 500 models / 40 providers; 12 live tool policy layers.
- * Imports use production policy/capability helpers. The tools workload extracts its
- * private key function verbatim (no production test export); model caller identity is
- * fixed to a real external client. This is not a Gateway or end-to-end RPC benchmark.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -100,7 +89,6 @@ if (values.owner === "models") {
   const payload = { models, decisionModels: models.slice(0, 40) };
   const client = { connect: { caps: [] } };
   run = () => owner.projectModelFastModeCatalog(payload, client);
-  // Independent byte oracle: only speed values change, object/property order stays intact.
   expected = JSON.stringify(payload).replaceAll(
     '"effectiveFastMode":"ultrafast"',
     '"effectiveFastMode":true',

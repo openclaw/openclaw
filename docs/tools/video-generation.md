@@ -444,9 +444,9 @@ OpenClaw does not append auto-detected providers.
     Wan 2.6 reference-to-video images require remote `http(s)` URLs.
   </Accordion>
   <Accordion title="Runway">
-    Supports local files via data URIs. Video-to-video requires
-    `runway/aleph2`. Text-only runs expose `16:9` and `9:16` aspect
-    ratios.
+    Sends small files inline and uses [temporary uploads](/providers/runway#supported-modes-and-models)
+    for larger files. Video-to-video requires `runway/aleph2`. Text-only runs
+    support `16:9` and `9:16` aspect ratios.
   </Accordion>
   <Accordion title="Together">
     Single first-frame image only with `Wan-AI/wan2.7-i2v`. Wan 2.7 requests

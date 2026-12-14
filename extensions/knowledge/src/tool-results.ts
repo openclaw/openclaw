@@ -8,7 +8,6 @@ import { hashPrefix } from "./hash-fence.js";
 import type { SourceCheckOutput, VerifyOutput } from "./ingestion-contract.js";
 import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
 import type { Receipt } from "./mutation-contract.js";
-import { keywordCandidates, keywordTokens, type KeywordPage } from "./recall-keyword.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
 import { splitsPair } from "./text-window.js";
@@ -40,34 +39,20 @@ import {
   type Ref,
 } from "./tool-rows.js";
 
-// Agent tools return what an agent needs and nothing more; their inputs select
-// data, never response shape. Complete receipts stay behind targeted tools
-// (knowledge_mutation, knowledge_history). Control UI, operator and command
-// callers receive complete outputs, through *_detail operations where an
-// agent tool has none.
-
-/** Default page size for agent search/lookup calls that omit limit. */
 const AGENT_HIT_LIMIT = 10;
-/** Default whole-response bound for an agent knowledge_record read. */
 const AGENT_RECORD_MAX_CHARS = 12000;
-// Full snippets open 100 characters before the match; keep a little lead-in.
 const MATCH_OFFSET = 100,
   LEAD_IN = 40;
-// A bounded record read always advances through a long body by at least this much.
 const MIN_BODY_PROGRESS = 256;
 
 const nextOffset = (value: number | null) => (value === null ? {} : { nextOffset: value });
-// Snapshots exist to compare pages; a single page has nothing to compare, while a
-// later page, including the last, still carries the snapshot to compare.
 const paging = (next: number | null, offset: number, snapshot?: string | null) => ({
   ...(next === null ? {} : { nextOffset: next }),
   ...(snapshot && (next !== null || offset > 0) ? { snapshot } : {}),
 });
 const coverage = (c: { complete: boolean; message: string }) =>
   c.complete ? {} : { coverage: { complete: false as const, message: c.message } };
-// knowledge_record
 type InspectedEvidence = NonNullable<RecordOutput["evidence"]>[number];
-// Keep the writable citation intact alongside the read-only preview.
 const leanEvidence = ({
   excerpt,
   verified,
@@ -105,8 +90,6 @@ function leanRecord(
   }
   const m = r.metadata ?? {};
   const claim = r.kind === "claim";
-  // Linked pages the read summarized come first; further entity IDs follow without
-  // titles. Authored IDs of merged pages count as the pages they resolve to.
   const current = (id: string) => output.redirects?.find((x) => x.from === id)?.to ?? id;
   const summarized = new Set((r.about ?? []).map((a) => a.id));
   const about = [
@@ -116,7 +99,6 @@ function leanRecord(
       .map((id) => ({ id })),
   ].slice(0, 100);
   const fields = m.fields && Object.keys(m.fields).length ? m.fields : undefined;
-  // Only an occurrence date: when Knowledge recorded a claim is not when it happened.
   const date = claim ? (m.occurred_at ?? r.occurredAt) : undefined;
   const confidence = m.attribution_confidence;
   const lean: LeanRecordOutput = {
@@ -203,12 +185,6 @@ function leanRecord(
   return boundLeanRecord(lean, output, input.maxChars ?? AGENT_RECORD_MAX_CHARS);
 }
 
-// maxChars bounds the complete serialized response, including the continuation
-// fields a cut adds. The text window (page body or claim text) is what shrinks;
-// requested evidence keeps its own limits. Identity and metadata are never cut, so
-// a record whose metadata alone exceeds maxChars returns it whole with a short
-// text window and a continuation.
-// A cut claim shows its text as stored, so offsets continue over the stored text.
 function boundLeanRecord(
   lean: LeanRecordOutput,
   output: RecordOutput,
@@ -238,7 +214,6 @@ function boundLeanRecord(
     }
     record[key] = value.slice(0, keep);
   }
-  // A response whose identity and fields alone exceed the bound still advances.
   if (keep === 0 && value.length) {
     keep = Math.min(value.length, MIN_BODY_PROGRESS);
     if (splitsPair(value, keep)) {
@@ -250,7 +225,6 @@ function boundLeanRecord(
     lean.nextOffset = offset + keep;
     return lean;
   }
-  // Nothing was cut: keep only the continuation the read already had.
   record[key] = before.presented;
   if (before.nextOffset === undefined) {
     delete lean.nextOffset;
@@ -262,17 +236,13 @@ function boundLeanRecord(
   return lean;
 }
 
-// Comments are stripped only from complete claim text; a window shows the text as
-// stored, so offsets continue over it exactly.
 const claimText = (output: RecordOutput, text: string, requestedOffset?: number) =>
   requestedOffset === undefined && output.content.offset === 0 && output.content.nextOffset === null
     ? stripComments(text)
     : text;
 
-// knowledge_grep / knowledge_lookup
 function snippet(hit: FullHit) {
   const value = hit.snippet.text;
-  // A snippet that does not start at the field start has the match at MATCH_OFFSET.
   const from = hit.snippet.start > 0 ? Math.max(0, MATCH_OFFSET - LEAD_IN) : 0;
   let to = Math.min(value.length, from + COMPACT_SNIPPET_CHARS);
   if (splitsPair(value, to)) {
@@ -285,7 +255,6 @@ function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
   const r = hit.record;
   return {
     id: r.id,
-    // A claim's title repeats its text; the snippet shows the text.
     ...(r.kind === "claim" && withSnippet ? {} : { title: r.title }),
     ...(r.kind === "page" ? {} : { kind: r.kind }),
     type: r.type,
@@ -298,7 +267,6 @@ function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
 }
 
 const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
-  // Tells the agent a default search fell back to any-word matching.
   ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
   hits: o.hits.map((h) => leanHit(h, true)),
   resultCount: o.resultCount,
@@ -320,7 +288,6 @@ const leanLookup = (o: LookupOutput): Static<typeof LeanLookupOutput> => ({
   ...(o.redirectedFrom ? { redirectedFrom: o.redirectedFrom } : {}),
 });
 
-// knowledge_timeline
 type Item = ChronicleOutput["items"][number];
 const temporalRow = (r: Item["record"]): PageRowValue =>
   pageRow({ ...r, valid: true, hash: r.hash });
@@ -331,7 +298,6 @@ function leanItem(item: Item): Static<typeof LeanChronicleItem> {
   return {
     date: item.date.slice(0, 10),
     id: r.id,
-    // A claim's title repeats its text, which the summary carries.
     ...(r.kind === "claim" ? {} : { title: r.title }),
     type: r.type,
     revision: r.revision,
@@ -355,12 +321,10 @@ const leanChronicle = (o: ChronicleOutput): Static<typeof LeanChronicleOutput> =
 const leanLastSeen = (o: Static<typeof LastSeenOutput>): Static<typeof LeanLastSeenOutput> => ({
   entity: o.entity,
   last: o.last ? leanItem(o.last) : null,
-  // The message explains an empty answer; a found item speaks for itself.
   ...(o.last ? {} : { message: o.message }),
   ...(o.sources ? { sources: o.sources.map(temporalRow) } : {}),
 });
 
-// knowledge_records
 type RecordsFull = {
   records: Parameters<typeof summaryRow>[0][];
   endpoints?: Parameters<typeof pageRow>[0][];
@@ -376,7 +340,6 @@ const leanRecords = (o: RecordsFull): Static<typeof LeanRecordsOutput> => ({
   ...(o.facets && Object.keys(o.facets.kinds).length ? { facets: o.facets } : {}),
 });
 
-// knowledge_ontology
 const nonEmpty = <K extends string, T>(key: K, value: T[] | undefined) =>
   // SAFETY: the computed key is exactly K, present only with a non-empty array.
   (value?.length ? { [key]: value } : {}) as Partial<Record<K, T[]>>;
@@ -392,7 +355,6 @@ function leanOntology(o: OntologyOutput): Static<typeof LeanOntologyOutput> {
             name: d.name,
             kind: d.kind,
             description: d.description,
-            // Type aliases matter when authoring against one definition, not in the catalog.
             ...(definitions ? nonEmpty("aliases", d.aliases) : {}),
             ...(d.directory ? { directory: d.directory } : {}),
             ...nonEmpty("fields", d.fields),
@@ -416,7 +378,6 @@ function leanOntology(o: OntologyOutput): Static<typeof LeanOntologyOutput> {
   };
 }
 
-// knowledge_status
 type StatusFull = Static<typeof contract.operations.status.direct.output>;
 const leanStatus = (o: StatusFull): Static<typeof LeanStatusOutput> => ({
   vault: o.vault,
@@ -430,7 +391,6 @@ const leanStatus = (o: StatusFull): Static<typeof LeanStatusOutput> => ({
   ...(o.message ? { message: o.message } : {}),
 });
 
-// knowledge_verify
 const leanVerify = (
   o: VerifyOutput,
   input: { offset?: number },
@@ -444,20 +404,12 @@ const leanVerify = (
   ...(o.index === "ready" ? {} : { index: "unavailable" as const }),
 });
 
-// knowledge_evidence_read
-// Verification is always true on success (failures throw); the request names the record and file.
 const leanEvidenceRead = (o: EvidenceReadOutput): Static<typeof LeanEvidenceReadOutput> => ({
   text: o.text,
   range: o.range,
   ...(o.nextCursor === null ? {} : { nextCursor: o.nextCursor }),
 });
 
-// Write receipts
-
-/**
- * The new revision and hash of what changed, the state only when not published,
- * and the ontology fingerprint the next write needs.
- */
 function leanReceipt(r: Receipt, keepRequestId = false): LeanReceipt {
   const items = r.items;
   return {
@@ -475,7 +427,6 @@ function leanReceipt(r: Receipt, keepRequestId = false): LeanReceipt {
     ...(r.merge ? { merge: r.merge } : {}),
     ...(r.budget ? { budget: r.budget } : {}),
     ...(r.ontologyFingerprint ? { ontologyFingerprint: r.ontologyFingerprint } : {}),
-    // A recorded local Git checkpoint is the normal case; anything else needs attention.
     ...(r.git && r.git.state !== "committed" ? { git: r.git } : {}),
   };
 }
@@ -502,7 +453,6 @@ function leanRemember(o: RememberOutput): Static<typeof LeanRememberOutput> {
   };
 }
 
-// A changed source is reconciled against the prior batch's requestId, so it stays.
 const leanSourceCheck = (
   o: Static<typeof SourceCheckOutput>,
 ): Static<typeof LeanSourceCheckOutput> => ({
@@ -522,7 +472,6 @@ const isRow = (row: Connection): row is Exclude<Connection, { record: unknown }>
 
 type Handler<I, O> = (input: I, context: FeatureInvocationContext) => O | Promise<O>;
 
-/** Project one handler's output for agent tool calls; other callers get it complete. */
 function project<I, O, L>(
   handler: Handler<I, O>,
   lean: (output: O, input: I) => L,
@@ -533,7 +482,6 @@ function project<I, O, L>(
   };
 }
 
-/** Agent search and lookup default to a short page. */
 function agentLimit<I extends { limit?: number }, O>(handler: Handler<I, O>): Handler<I, O> {
   return (input, context) =>
     handler(
@@ -544,10 +492,6 @@ function agentLimit<I extends { limit?: number }, O>(handler: Handler<I, O>): Ha
     );
 }
 
-/**
- * Wrap the service handlers for agent tools and add the agent-only reads, which
- * call their *_detail operation with the data the agent asked for.
- */
 export function leanToolResults(
   h: FeatureHandlers<FullOutputContract>,
 ): FeatureHandlers<typeof contract> {
@@ -555,71 +499,14 @@ export function leanToolResults(
     project(handler, (o: Receipt) => leanReceipt(o));
   return {
     ...h,
-    record: async (input, context) =>
-      leanRecord(
-        await h.record_detail(
-          // The agent input is a subset of the complete read's input.
-          input,
-          context,
-        ),
-        input,
-      ),
-    // Storage builds compact rows itself, inside its byte budget.
+    record: async (input, context) => leanRecord(await h.record_detail(input, context), input),
     connections: async (input, context) => {
       const { endpoints: _endpoints, ...output } = await h.connections_detail(input, context);
       return { ...output, connections: output.connections.filter(isRow) };
     },
     records: async (input, context) =>
       leanRecords(await h.records_detail({ ...input, includeCards: true }, context)),
-    grep: agentLimit(async (input, context) => {
-      const vault = await h.grep(input, context);
-      if (context.source !== "tool") {
-        return vault;
-      }
-      const result = leanSearch(vault);
-      const read = context.tool.toolBindings?.knowledge_read_supplied_files;
-      if (
-        typeof read !== "function" ||
-        vault.total !== 0 ||
-        vault.index.state !== "ready" ||
-        result.coverage ||
-        Object.keys(input).some((key) => key !== "query" && key !== "limit")
-      ) {
-        return result;
-      }
-      const terms = keywordTokens(input.query, true);
-      if (!terms.length) {
-        return result;
-      }
-      type Source = { path: string; attachment?: number };
-      const lines: KeywordPage<{ id: string; label: string; file: Source; line: number }>[] = [];
-      const complete: unknown = await read(
-        ({ path, attachment }: Source, text: string) => {
-          const file = attachment === undefined ? { path } : { path, attachment };
-          for (const [i, body] of text.split(/\r?\n/u).entries()) {
-            if (body.trim()) {
-              lines.push({ entry: { id: path, label: "", file, line: i + 1 }, body });
-            }
-          }
-        },
-        context.toolCallId,
-        context.signal,
-      );
-      if (complete === false) {
-        result.fileSearchIncomplete = true;
-      }
-      const matches = keywordCandidates(terms, lines, Math.min(input.limit ?? 3, 3), {
-        excerpts: 1,
-        excerptChars: 300,
-        pageChars: 300,
-      });
-      if (matches.length) {
-        result.fileMatches = matches.map(({ file, line, text }) =>
-          Object.assign({ line, text }, file),
-        );
-      }
-      return result;
-    }),
+    grep: agentLimit(project(h.grep, leanSearch)),
     lookup: agentLimit(project(h.lookup, leanLookup)),
     timeline: project(h.timeline, leanChronicle),
     chronicle_day: project(h.chronicle_day, leanChronicle),

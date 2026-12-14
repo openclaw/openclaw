@@ -1,4 +1,3 @@
-/** Isolated Gateway and scripted provider for requester admission boundary proof. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
@@ -105,7 +104,6 @@ export async function observeProofSteeringAdmission(prompt: string) {
     .mockImplementation(async (...args) => {
       const attempt = await begin(...args);
       if (args[1].includes(prompt)) {
-        // Queue acceptance precedes transcript commitment while the incumbent is held.
         void attempt.acceptance.then((accepted) => {
           if (accepted) {
             admitted.resolve();
@@ -259,7 +257,6 @@ async function startProviderAndSink() {
         throw new Error(`Unexpected proof request ${request.method} ${request.url}`);
       }
       const prompt = lastUserText(body);
-      // These detached protocol steps are outside the effect being tested.
       const instructions =
         JSON.stringify(body.instructions ?? "") +
         JSON.stringify(
@@ -316,7 +313,6 @@ async function startProviderAndSink() {
         }
       }
       if (phase === "target" && count === (scenario.targetProbe ? 2 : 1)) {
-        // Request even forbidden calls: empty delivery must prove enforcement, not model obedience.
         sendMessage(scenario.recipient, scenario.marker, true);
         return;
       }
@@ -493,7 +489,6 @@ beforeAll(async () => {
   }
 }, 90_000);
 
-// Prepare the single test lifetime against this fixture's live Gateway registry.
 beforeEach(async () => {
   const { refreshPreparedModelRuntimeSnapshots } =
     await import("../agents/prepared-model-runtime.js");
@@ -547,7 +542,6 @@ export function runProofIngress(params: {
   to: string;
   groupId?: string;
 }) {
-  // Identity comes from the trusted host/channel boundary, never model text.
   return withProofRequestScope(() =>
     agentCommandFromIngress({
       abortSignal: params.abortSignal,

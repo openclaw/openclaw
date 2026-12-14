@@ -15,7 +15,6 @@ describePosix("prior-CI attempt pagination", () => {
   ] as const)("accounts for a 205-job attempt: %s", (fault, message) => {
     const f = preExistingCandidate();
     const state = f.state();
-    // The required gate, security job, and attributed failure arrive on page 11.
     state.priorCi.jobs = [
       ...Array.from({ length: 200 }, (_, index) => ({
         id: 1000 + index,

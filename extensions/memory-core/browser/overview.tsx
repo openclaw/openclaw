@@ -21,7 +21,7 @@ type MemoryOverviewProps = {
   status: MemoryOverviewStatus;
   pending?: "refresh" | "probe";
   onRefresh: () => void;
-  onProbeEmbeddings: () => void;
+  onProbeEmbeddings: (beforeResult: (payload: DoctorMemoryStatusPayload | null) => void) => void;
   onNavigate: (tab: "settings") => void;
 };
 
@@ -49,7 +49,7 @@ export function createMemoryOverview(
       : t("memoryPage.overview.hero.hybridSearch");
   }
 
-  function Hero(props: MemoryOverviewProps) {
+  function Hero(props: MemoryOverviewProps & { actionRef: (button: HTMLButtonElement) => void }) {
     const engineLabel = () =>
       props.engineSelection.label ?? props.engineSelection.id ?? t("common.unknown");
     const off = createMemo(() => props.engineSelection.kind === "off" || props.engineDisabled);
@@ -119,7 +119,7 @@ export function createMemoryOverview(
         </div>
         <div class="memory-overview__status-copy">
           <h2>{headline()}</h2>
-          {/* An embedding failure reads once, on its own row below. */}
+          {}
           <p class={{ "memory-overview__status-error": props.status.kind === "error" }}>
             {description()}
           </p>
@@ -132,8 +132,10 @@ export function createMemoryOverview(
           ) : (
             <button
               type="button"
+              ref={props.actionRef}
               class={retrying() ? "btn btn--sm" : "btn btn--icon btn--ghost refresh-button"}
               aria-busy={props.pending === "refresh" ? "true" : undefined}
+              aria-disabled={props.pending ? "true" : undefined}
               aria-label={retrying() ? undefined : t("memoryPage.overview.hero.refresh")}
               onClick={() => props.onRefresh()}
             >
@@ -183,7 +185,6 @@ export function createMemoryOverview(
   }
 
   function Schedule(props: { dreaming: DreamingStatus }) {
-    // One sweep runs the phases in this order.
     const phases = createMemo(() =>
       (
         [
@@ -202,7 +203,6 @@ export function createMemoryOverview(
         ),
       })),
     );
-    // A single sweep gives all three the same cadence, so it reads once, above them.
     const sharedDetails = createMemo(() => {
       const [first, ...rest] = phases();
       return first && rest.every((entry) => entry.details === first.details) ? first.details : null;
@@ -307,9 +307,14 @@ export function createMemoryOverview(
     );
   }
 
+  function showsEngineHealth(payload: DoctorMemoryStatusPayload) {
+    return !payload.health && payload.searchRuntimeRegistered !== false;
+  }
+
   function EngineHealth(props: {
     payload: DoctorMemoryStatusPayload;
     overview: MemoryOverviewProps;
+    focusRefresh: () => void;
   }) {
     const notChecked = createMemo(() => props.payload.embedding.checked === false);
     const embeddingKind = () =>
@@ -350,8 +355,20 @@ export function createMemoryOverview(
                   <button
                     type="button"
                     class="btn btn--sm"
-                    disabled={props.overview.pending === "probe"}
-                    onClick={() => props.overview.onProbeEmbeddings()}
+                    aria-disabled={props.overview.pending === "probe" ? "true" : undefined}
+                    onClick={({ currentTarget }) => {
+                      const focusRefresh = props.focusRefresh;
+                      props.overview.onProbeEmbeddings((payload) => {
+                        if (
+                          currentTarget.ownerDocument.activeElement === currentTarget &&
+                          (!payload ||
+                            !showsEngineHealth(payload) ||
+                            payload.embedding.checked !== false)
+                        ) {
+                          focusRefresh();
+                        }
+                      });
+                    }}
                   >
                     {props.overview.pending === "probe"
                       ? t("memoryPage.overview.health.testing")
@@ -408,29 +425,30 @@ export function createMemoryOverview(
     );
   }
 
-  function HealthRows(props: MemoryOverviewProps) {
+  function HealthRows(props: MemoryOverviewProps & { focusRefresh: () => void }) {
     const payload = createMemo(() => {
       const status = props.status;
-      return status.kind === "ready" &&
-        !status.payload.health &&
-        status.payload.searchRuntimeRegistered !== false
-        ? status.payload
-        : null;
+      return status.kind === "ready" && showsEngineHealth(status.payload) ? status.payload : null;
     });
     return (
       <Show when={payload()}>
-        {(current) => <EngineHealth payload={current()} overview={props} />}
+        {(current) => (
+          <EngineHealth payload={current()} overview={props} focusRefresh={props.focusRefresh} />
+        )}
       </Show>
     );
   }
 
   function MemoryOverview(props: MemoryOverviewProps) {
     const running = () => props.engineSelection.kind !== "off" && !props.engineDisabled;
+    let refreshButton: HTMLButtonElement | undefined;
     return (
       <div class="settings-page memory-overview">
         <div class="settings-group">
-          <Hero {...props} />
-          {running() ? <HealthRows {...props} /> : undefined}
+          <Hero {...props} actionRef={(button) => (refreshButton = button)} />
+          {running() ? (
+            <HealthRows {...props} focusRefresh={() => refreshButton?.focus()} />
+          ) : undefined}
         </div>
         {running() ? <DreamingSections {...props} /> : undefined}
       </div>

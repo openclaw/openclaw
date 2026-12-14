@@ -30,7 +30,6 @@ export type ChatSendDiagnostics = ReturnType<typeof startChatSendDiagnostics>;
 
 const requestDiagnostics = new WeakMap<object, ChatSendDiagnostics>();
 
-/** Internal request attachment; handler spans do not expand the public plugin options. */
 export function bindChatSendDiagnostics(
   request: object,
   diagnostics: ChatSendDiagnostics | undefined,
@@ -44,7 +43,6 @@ export function readChatSendDiagnostics(request: object): ChatSendDiagnostics | 
   return requestDiagnostics.get(request);
 }
 
-/** Request-owned totals; nested and parallel phases can overlap. */
 export function startChatSendDiagnostics(log: { info(message: string): void }) {
   const emit = createQueuedDiagnosticPhaseEmitter();
   const timing = createPhaseTimings<ChatSendPhase>();
@@ -111,9 +109,7 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
         }
         log.info(message);
       }
-    } catch {
-      // Diagnostic failures must not change acknowledgement or dispatch outcomes.
-    }
+    } catch {}
     totals.clear();
     dependencyRetireVerifyAttempts = 0;
     admissionState = undefined;
@@ -192,7 +188,6 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
         dependencyRetireVerifyAttempts++;
       }
       if (spanName === "reply.run_prepared_reply") {
-        // Steering can await a whole prepared reply without the startup callback.
         dispatchScope?.mark("run");
         const detail = scope(phase);
         return () => {
