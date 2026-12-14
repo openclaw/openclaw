@@ -225,6 +225,7 @@ struct TalkMicrophoneMuteTests {
         #expect(!manager.isListening)
     }
 
+    #if targetEnvironment(simulator)
     @Test func `realtime Talk reflects iOS microphone mute changes`() async {
         let manager = TalkModeManager(allowSimulatorCapture: true)
         let session = TalkRealtimeWebRTCSession(
@@ -256,6 +257,7 @@ struct TalkMicrophoneMuteTests {
         manager.stop()
         #expect(manager.isMicrophoneMuted)
     }
+    #endif
 }
 
 private actor NativeMuteRequests {
