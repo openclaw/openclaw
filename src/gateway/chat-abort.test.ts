@@ -311,6 +311,35 @@ describe("registerChatAbortController", () => {
     registration.cleanup();
   });
 
+  it("retains a stopped queued source and reports a failed cancellation write", async () => {
+    rpcSourceTesting.clear();
+    const runId = "queued-stop-save";
+    const registration = registerChatAbortController({
+      target: captureSessionTarget({ storeScope: "/synthetic/stop", sessionKey: "main" }),
+      runId,
+      sessionId: "sess-1",
+      sessionKey: "main",
+      kind: "chat-send",
+      timeoutMs: 60_000,
+    });
+    const entry = expectDefined(registration.entry, "queued chat source");
+    const write = createDeferred();
+    entry.adapter.cancelQueuedInput = () => write.promise;
+    const failure = new Error("queued cancellation refused");
+    try {
+      registration.controller.abort(createAgentRunDirectAbortError("user-stop"));
+      expect(entry.input.abortSignal.aborted).toBe(true);
+      registration.cleanup();
+      expect(rpcSourceTesting.get(runId)).toBe(entry);
+      write.reject(failure);
+      await expect(entry.adapter.cancellationAcknowledgment?.()).rejects.toBe(failure);
+      await expect(entry.input.settlement.promise).rejects.toBe(failure);
+      expect(rpcSourceTesting.has(runId)).toBe(false);
+    } finally {
+      write.resolve();
+    }
+  });
+
   it("retains completed registrations until terminal persistence succeeds", async () => {
     rpcSourceTesting.clear();
     const onRemoved = vi.fn();

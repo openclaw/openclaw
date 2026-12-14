@@ -47,7 +47,6 @@ import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
   isRpcSourceExecuting,
-  isRpcSourceWaitingForTurn,
   isRpcSourceRegistered,
   listRpcSourceEntries,
   registerRpcSource,
@@ -243,6 +242,20 @@ export function registerChatAbortController(params: {
     adapter.abortStopReason ??= resolveChatAbortStopReason(input.abortSignal);
     adapter.abortDiagnosticReason ??= resolveChatAbortDiagnosticReason(input.abortSignal, adapter);
     if (
+      adapter.cancelQueuedInput &&
+      !input.claim &&
+      !input.injection &&
+      !input.withdrawalHolds &&
+      (input.phase === "preparing" || input.phase === "waiting") &&
+      (adapter.abortDiagnosticReason === "user-stop" ||
+        adapter.abortDiagnosticReason === "rpc" ||
+        adapter.abortDiagnosticReason === "stop")
+    ) {
+      const cancellation = adapter.cancelQueuedInput(input.abortSignal);
+      adapter.queuedInputCancellation = cancellation;
+      trackSessionControllerSourceWork(input, cancellation);
+    }
+    if (
       !isIncognitoDiagnosticSession({
         sessionId: params.sessionId,
         sessionKey: params.sessionKey ?? undefined,
@@ -382,23 +395,6 @@ export function captureChatRunAbortPresentation(ops: ChatAbortOps, runId: string
   return { message, liveTextGroup };
 }
 
-export function captureQueuedChatInputStop(entry: RpcSourceRef, stopReason: string | undefined) {
-  const cancel = entry.adapter.cancelQueuedInput;
-  if (
-    !cancel ||
-    (stopReason !== "rpc" && stopReason !== "stop") ||
-    !isRpcSourceWaitingForTurn(entry)
-  ) {
-    return undefined;
-  }
-  return () => {
-    const cancellation = cancel(entry.input.abortSignal);
-    entry.adapter.queuedInputCancellation = cancellation;
-    trackSessionControllerSourceWork(entry.input, cancellation);
-    return cancellation;
-  };
-}
-
 export function abortChatRunById(
   ops: ChatAbortOps,
   params: {
@@ -424,7 +420,6 @@ export function abortChatRunById(
   const identity = getRpcSourceIdentity(active);
   const { sessionKey } = identity;
   const executionStarted = isRpcSourceExecuting(active);
-  const cancelQueuedInput = captureQueuedChatInputStop(active, stopReason);
   const terminal = params.preserveTerminal
     ? undefined
     : reserveAgentTerminalEvent({
@@ -510,7 +505,6 @@ export function abortChatRunById(
   if (active.adapter.agentRunDelegatedAuthority) {
     releaseAgentRunDelegatedAuthority(active.adapter.agentRunDelegatedAuthority);
   }
-  void cancelQueuedInput?.();
   markChatAbortTerminalOutcome(active);
   params.onAbortCommitted?.();
   const replacement = getRpcSourceForGateway(runId, getGatewayContextResolver(active.input));
