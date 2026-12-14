@@ -172,6 +172,11 @@ it.each([
     browser: { browserUrl: url, inCall: false },
   });
   expect(recovered.browser?.manualAction?.reason).toBe(expectedReason);
+  if (expectedReason === "meet-product-page-redirect") {
+    expect(recovered.browser?.manualAction?.message).toMatch(
+      /same Chrome tab, finish joining there, then check OpenClaw status/,
+    );
+  }
 });
 
 it("wraps malformed browser status JSON through tab recovery", async () => {
