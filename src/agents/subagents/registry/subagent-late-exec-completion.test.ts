@@ -36,6 +36,7 @@ import {
   bindLateExecCompletion,
   deliverLateExecCompletion,
 } from "./subagent-late-exec-completion.js";
+import { SESSION_DELIVERY_DEADLINE_MS } from "./subagent-registry-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "./subagent-registry-persistence.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
@@ -53,6 +54,7 @@ describe("late command completion", () => {
   async function setup(consumed = true) {
     const person = ensureGatewayOwnerProfile("Synthetic late-result requester");
     const context = createContext();
+    context.resolveGatewayContext = () => context;
     const requester = await createOperatorRecoveryFixture({
       stateDir: fixture.stateDir,
       profileId: person.id,
@@ -310,44 +312,62 @@ describe("late command completion", () => {
     expect(f.persisted().delivery).toEqual(failure.delivery);
   });
 
-  it("retains a linked terminal success when a later continuation fails before failure consumption", async () => {
-    const f = await setup(false);
-    await f.bind("C1");
-    await f.childState("C1", "done");
-    const answer = vi
-      .spyOn(output, "readSubagentRunFinalAnswerEvidence")
-      .mockImplementation(async (run) =>
-        run.runId === "C1"
-          ? { text: "Retained successful C1 result", completedAt: Date.now(), turnTainted: true }
-          : { text: "Failed C2 progress" },
-      );
-    const dispatch = vi
-      .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
-      .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
-    await f.bind("C2", "C1");
-    await f.childState("C2", "failed");
-    await f.deliver();
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(f.persisted().lateExecCompletion).toMatchObject({ runId: "C1", turnTainted: true });
-    await closeOpenClawStateDatabaseAsync();
-    subagentRuns.clear();
-    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-    const deliveredFailure = {
-      status: "delivered" as const,
-      requesterDelivery: { state: "consumed" as const, runId: "failure-review", at: Date.now() },
-    };
-    await addSubagentRunForTests({ ...f.current(), delivery: deliveredFailure });
-    await f.deliver();
-    expect(dispatch).toHaveBeenCalledOnce();
-    expect(dispatch.mock.calls[0]?.[1]).toMatchObject({
-      message: expect.stringContaining("Retained successful C1 result"),
-      idempotencyKey: expect.stringContaining(":C1"),
-    });
-    expect(JSON.stringify(dispatch.mock.calls)).not.toContain("Failed C2 progress");
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ runId: "C1" }));
-    expect(f.persisted().execution).toEqual(f.original.execution);
-    expect(f.persisted().delivery).toEqual(deliveredFailure);
-  });
+  it.each([false, true])(
+    "retains a linked terminal success until failure consumption or its existing deadline (expired=%s)",
+    async (expired) => {
+      const f = await setup(false);
+      await f.bind("C1");
+      await f.childState("C1", "done");
+      const answer = vi
+        .spyOn(output, "readSubagentRunFinalAnswerEvidence")
+        .mockImplementation(async (run) =>
+          run.runId === "C1"
+            ? { text: "Retained successful C1 result", completedAt: Date.now(), turnTainted: true }
+            : { text: "Failed C2 progress" },
+        );
+      const dispatch = vi
+        .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
+        .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+      await f.bind("C2", "C1");
+      await f.childState("C2", "failed");
+      await f.deliver();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(f.persisted().lateExecCompletion).toMatchObject({ runId: "C1", turnTainted: true });
+      if (expired) {
+        const clock = vi
+          .spyOn(Date, "now")
+          .mockReturnValue(f.original.execution.endedAt! + SESSION_DELIVERY_DEADLINE_MS);
+        try {
+          await f.deliver();
+          expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
+          expect(dispatch).not.toHaveBeenCalled();
+          expect(f.persisted().execution).toEqual(f.original.execution);
+          expect(f.persisted().delivery).toEqual(f.original.delivery);
+        } finally {
+          clock.mockRestore();
+        }
+        return;
+      }
+      await closeOpenClawStateDatabaseAsync();
+      subagentRuns.clear();
+      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      const deliveredFailure = {
+        status: "delivered" as const,
+        requesterDelivery: { state: "consumed" as const, runId: "failure-review", at: Date.now() },
+      };
+      await addSubagentRunForTests({ ...f.current(), delivery: deliveredFailure });
+      await f.deliver();
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(dispatch.mock.calls[0]?.[1]).toMatchObject({
+        message: expect.stringContaining("Retained successful C1 result"),
+        idempotencyKey: expect.stringContaining(":C1"),
+      });
+      expect(JSON.stringify(dispatch.mock.calls)).not.toContain("Failed C2 progress");
+      expect(answer).toHaveBeenCalledWith(expect.objectContaining({ runId: "C1" }));
+      expect(f.persisted().execution).toEqual(f.original.execution);
+      expect(f.persisted().delivery).toEqual(deliveredFailure);
+    },
+  );
 
   it("does not borrow an unrelated latest answer or continue a superseded assignment", async () => {
     const f = await setup();

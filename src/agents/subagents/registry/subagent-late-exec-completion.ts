@@ -194,7 +194,7 @@ export async function deliverLateExecCompletion(
       !permitsLateExecCompletion(current) ||
       !current.completionRequesterSessionId ||
       !current.requesterOperatorSource ||
-      (!correction.pendingMessage &&
+      ((current.delivery?.requesterDelivery?.state !== "consumed" || !correction.pendingMessage) &&
         Date.now() >= (current.execution.endedAt ?? Date.now()) + SESSION_DELIVERY_DEADLINE_MS)
     ) {
       await settle();
