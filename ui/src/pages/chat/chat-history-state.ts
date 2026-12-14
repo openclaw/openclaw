@@ -305,7 +305,10 @@ export function ownsChatInputHistory(state: ChatState): boolean {
   if (accepted.client === state.client) {
     return true;
   }
-  const scope = state.chatInputRecall?.pending && readOfflineStorageScope(state);
+  if (!state.chatInputRecall?.pending || state.client?.offlineRecoveryRetired) {
+    return false;
+  }
+  const scope = state.hello?.auth?.recoveryScope ?? readOfflineStorageScope(state);
   return Boolean(scope && scope === readOfflineStorageScope(accepted));
 }
 

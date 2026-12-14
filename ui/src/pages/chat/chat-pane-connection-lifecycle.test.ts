@@ -417,11 +417,17 @@ describe("chat pane connection lifecycle", () => {
         expect(await press("ArrowUp")).toBe(false);
       }
       const client = action === "failed" ? connected.client : createTestGatewayClient(request);
-      if (action === "other owner") {
-        Object.defineProperty(client, "recoveryScope", { value: "another-owner" });
+      const hello = sessionMutationGatewayHello();
+      const recoveryScope = action === "other owner" ? "another-owner" : "test-recovery-scope";
+      if (client !== connected.client) {
+        Object.defineProperty(client, "recoveryScopeReady", { value: false });
       }
       const startup = vi.spyOn(pane, "deferSessionHydrationUntilTranscript");
-      pane.applyGatewaySnapshot({ ...connected, client });
+      pane.applyGatewaySnapshot({
+        ...connected,
+        client,
+        hello: { ...hello, auth: { ...hello.auth, recoveryScope } },
+      });
       expect(await startup.mock.calls[0]![1]).toBe(true);
       if (action === "edited" || action === "other error" || action === "other owner") {
         expect(state.chatMessage).toBe(action === "edited" ? "New text" : "Unsent");
