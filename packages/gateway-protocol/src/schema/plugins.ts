@@ -73,7 +73,6 @@ export {
   ControlUiLinkReaderDescriptorSchema,
 } from "./control-ui-link-reader.js";
 
-
 export const PluginControlUiDescriptorSchema = closedObject({
   id: NonEmptyString,
   pluginId: NonEmptyString,

@@ -7,7 +7,6 @@ import {
   toolPolicyRestrictsTools,
 } from "../tool-policy.js";
 
-
 export type PluginHarnessToolPolicy = { mode?: "exact"; allow?: string[]; deny?: string[] };
 
 export function resolveHarnessSafeDenies(
