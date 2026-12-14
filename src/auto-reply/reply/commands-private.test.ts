@@ -34,12 +34,14 @@ const channel = "telegram";
 const dmKey = "agent:main:telegram:direct:user-1";
 const isolatedDms = { session: { dmScope: "per-channel-peer" } } as OpenClawConfig;
 const records: SessionBindingRecord[] = [];
+let bindFailure: string | undefined;
 const lifecycle = new Map<string, { idleTimeoutMs?: number; maxAgeMs?: number }>();
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
 beforeEach(() => {
   previousRegistry = captureActivePluginRegistrySnapshot();
   records.length = 0;
+  bindFailure = undefined;
   lifecycle.clear();
   testing.resetSessionBindingAdaptersForTests();
   setActivePluginRegistry(
@@ -110,6 +112,9 @@ beforeEach(() => {
     touchAsync: async () => {},
     bind: async (input) => {
       input.assertCurrent?.();
+      if (bindFailure) {
+        throw new Error(bindFailure);
+      }
       const existing = records.findIndex(
         (r) => r.conversation.conversationId === input.conversation.conversationId,
       );
@@ -152,8 +157,10 @@ function params(body: string, cfg: OpenClawConfig, ctx: Partial<MsgContext> = {}
     From: "user-1",
     To: "user-1",
     SessionKey: dmKey,
+    commandText: body,
+    rawText: body,
     ...ctx,
-  });
+  } as Partial<MsgContext>);
   value.sessionKey = ctx.SessionKey ?? dmKey;
   return value;
 }
@@ -252,6 +259,30 @@ it("does not roll the session over for /private from a sender with only reset pe
   expect(
     resetCommand("/private on", isolatedDms, false, undefined, {}, false).matchedResetTriggerLower,
   ).toBeUndefined();
+});
+
+it("tells the sender how to check the result when a private switch fails partway", async () => {
+  await withOpenClawTestState({ label: "private-command-failure" }, async (state) => {
+    const cfg = {
+      ...isolatedDms,
+      agents: { defaults: { workspace: state.workspaceDir } },
+    } as OpenClawConfig;
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    bindFailure = "binding store unavailable";
+    const result = await handlePrivateCommand(params("/private on", cfg), true);
+    expect(result?.reply?.text).toBe(
+      "Could not complete /private on: binding store unavailable. Send /private status to check whether this session is private before you continue.",
+    );
+  });
+});
+
+it("refuses a /private switch with more text after the mode, as the reset does", async () => {
+  const body = "/private on\nplease keep this separate";
+  expect(resetCommand(body, isolatedDms).matchedResetTriggerLower).toBeUndefined();
+  const result = await handlePrivateCommand(params(body, isolatedDms), true);
+  expect(result?.reply?.text).toBe("To switch, send /private on as the whole message.");
+  expect(records).toHaveLength(0);
 });
 
 it("does not roll the session over where the DM cannot be bound to a private session", async () => {

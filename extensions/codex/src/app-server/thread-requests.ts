@@ -41,7 +41,6 @@ import {
 } from "./protocol.js";
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
-import { buildCodexRunFeatureOverrides } from "./thread-feature-overrides.js";
 import { fingerprintJsonObject } from "./thread-fingerprints.js";
 import {
   CODEX_NATIVE_PERSONALITY_NONE,
@@ -68,6 +67,11 @@ const CODEX_CODE_MODE_THREAD_CONFIG: JsonObject = {
 
 export const CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG: JsonObject = {
   "features.code_mode": { enabled: false },
+};
+
+const CODEX_PRIVATE_SESSION_THREAD_CONFIG: JsonObject = {
+  "features.memories": false,
+  "memories.generate_memories": false,
 };
 
 const CODEX_NO_PROJECT_DOCS_CONFIG: JsonObject = {
@@ -495,7 +499,9 @@ export function buildCodexRuntimeThreadConfigForRun(
             "skills.bundled.enabled": false,
           }
         : undefined,
-      buildCodexRunFeatureOverrides(params),
+      params.privateSession || params.memoryAudience?.privateSession
+        ? CODEX_PRIVATE_SESSION_THREAD_CONFIG
+        : undefined,
       buildCodexSafeDenyThreadConfigPatch(params.pluginHarnessToolPolicySafeDeniedTools),
       messageOnlySourceReply ||
         params.pluginHarnessToolPolicyRestricted === true ||

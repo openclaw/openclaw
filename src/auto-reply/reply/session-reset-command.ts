@@ -41,6 +41,39 @@ export function resolvePrivateSessionConversation(cfg: OpenClawConfig, ctx: MsgC
     : null;
 }
 
+export function resolvePrivateSessionToggle(
+  params: SessionResetCommandContext & { commandText: string; rawText: string },
+): (typeof PRIVATE_SESSION_TRIGGERS)[number] | undefined {
+  const body = normalizeLowercaseStringOrEmpty(
+    normalizeCommandBody(resolveCommandTextForSession(params), {
+      botUsername: params.ctx.BotUsername,
+    }),
+  );
+  const toggle = PRIVATE_SESSION_TRIGGERS.find((trigger) => trigger === body);
+  if (
+    !toggle ||
+    params.isGroup ||
+    !resolvePrivateSessionConversation(params.cfg, params.ctx) ||
+    !shouldHandleTextCommands({
+      cfg: params.cfg,
+      surface: normalizeLowercaseStringOrEmpty(params.ctx.Surface ?? params.ctx.Provider),
+      commandSource: params.ctx.CommandSource,
+    }) ||
+    isSharedMainDmSession({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      sessionKey: params.ctx.SessionKey,
+    }) ||
+    normalizeLowercaseStringOrEmpty(
+      resolveAnchoredResetPayload({ ...params, source: params.rawText, trigger: "/private" })
+        ?.payload,
+    ) !== toggle.slice("/private ".length)
+  ) {
+    return undefined;
+  }
+  return toggle;
+}
+
 type ResolvedSessionResetCommand = {
   matchedResetTriggerLower?: string;
   payload?: string;
@@ -252,32 +285,13 @@ export function resolveSessionResetCommand(
   }
 
   const normalizedResetBodyLower = normalizeLowercaseStringOrEmpty(normalizedResetBody);
-  const privateToggle = PRIVATE_SESSION_TRIGGERS.find(
-    (trigger) => trigger === normalizedResetBodyLower,
-  );
-  if (privateToggle) {
-    if (
-      params.isGroup ||
-      params.commandsAuthorized !== true ||
-      !resolvePrivateSessionConversation(params.cfg, params.ctx) ||
-      !shouldHandleTextCommands({
-        cfg: params.cfg,
-        surface: normalizeLowercaseStringOrEmpty(params.ctx.Surface ?? params.ctx.Provider),
-        commandSource: params.ctx.CommandSource,
-      }) ||
-      isSharedMainDmSession({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        sessionKey: params.ctx.SessionKey,
-      }) ||
-      normalizeLowercaseStringOrEmpty(
-        resolveAnchoredResetPayload({ ...params, source: params.rawText, trigger: "/private" })
-          ?.payload,
-      ) !== privateToggle.slice("/private ".length)
-    ) {
-      return result;
-    }
-    return { ...result, matchedResetTriggerLower: privateToggle, payload: "" };
+  if (PRIVATE_SESSION_TRIGGERS.some((trigger) => trigger === normalizedResetBodyLower)) {
+    const privateToggle = params.commandsAuthorized
+      ? resolvePrivateSessionToggle(params)
+      : undefined;
+    return privateToggle
+      ? { ...result, matchedResetTriggerLower: privateToggle, payload: "" }
+      : result;
   }
   for (const trigger of params.resetTriggers) {
     const triggerLower = normalizeLowercaseStringOrEmpty(trigger);

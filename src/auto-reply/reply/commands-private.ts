@@ -10,7 +10,10 @@ import { getSessionBindingService } from "../../infra/outbound/session-binding-s
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
 import { emitResetCommandHooks } from "./commands-reset-hooks.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
-import { resolvePrivateSessionConversation } from "./session-reset-command.js";
+import {
+  resolvePrivateSessionConversation,
+  resolvePrivateSessionToggle,
+} from "./session-reset-command.js";
 
 const PRIVATE_ON_REPLY =
   "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/session#private-dm-sessions";
@@ -62,6 +65,18 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
     const bindings = getSessionBindingService();
     if (mode === "off" && params.sessionEntry?.privateSession !== true) {
       return commandReply(NOT_PRIVATE_REPLY);
+    }
+    if (
+      resolvePrivateSessionToggle({
+        ctx: params.ctx,
+        cfg: params.cfg,
+        agentId: params.agentId,
+        isGroup: params.isGroup,
+        commandText: params.ctx.commandText ?? "",
+        rawText: params.ctx.rawText ?? "",
+      }) !== `/private ${mode}`
+    ) {
+      return commandReply(`To switch, send /private ${mode} as the whole message.`);
     }
     try {
       if (mode === "off") {
@@ -121,7 +136,9 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
       }
       return commandReply(PRIVATE_ON_REPLY);
     } catch (error) {
-      return commandReply(`Could not complete /private ${mode}: ${formatErrorMessage(error)}.`);
+      return commandReply(
+        `Could not complete /private ${mode}: ${formatErrorMessage(error)}. Send /private status to check whether this session is private before you continue.`,
+      );
     }
   },
 );

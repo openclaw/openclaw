@@ -153,27 +153,31 @@ describe("/private", () => {
   });
 
   it.each([
-    ["a sender with only reset permission", { ownerAllowFrom: ["999"] }, {}],
-    ["a DM whose channel account cannot bind", {}, { AccountId: "work" }],
-  ])("leaves the DM session intact for /private on from %s", async (_, commands, overrides) => {
-    await withTempHome(async (home) => {
-      const cfg = fullRuntimeCfg(home);
-      cfg.commands = { ...cfg.commands, ...commands };
-      const storePath = requireSessionStorePath(cfg);
-      const dmKey = "agent:main:telegram:direct:111";
-      await replaceSessionEntry(
-        { storePath, sessionKey: dmKey },
-        { sessionId: "dm", lifecycleRevision: "before", updatedAt: Date.now() },
-      );
+    ["a sender with only reset permission", { ownerAllowFrom: ["999"] }, {}, "/private on"],
+    ["a DM whose channel account cannot bind", {}, { AccountId: "work" }, "/private on"],
+    ["a message with more text after the mode", {}, {}, "/private on\nplease keep this separate"],
+  ])(
+    "leaves the DM session intact for /private on from %s",
+    async (_, commands, overrides, body) => {
+      await withTempHome(async (home) => {
+        const cfg = fullRuntimeCfg(home);
+        cfg.commands = { ...cfg.commands, ...commands };
+        const storePath = requireSessionStorePath(cfg);
+        const dmKey = "agent:main:telegram:direct:111";
+        await replaceSessionEntry(
+          { storePath, sessionKey: dmKey },
+          { sessionId: "dm", lifecycleRevision: "before", updatedAt: Date.now() },
+        );
 
-      await sendDirect(cfg, "/private on", dmKey, overrides);
+        await sendDirect(cfg, body, dmKey, overrides);
 
-      const entry = loadSessionEntry({ storePath, sessionKey: dmKey });
-      expect(entry?.sessionId).toBe("dm");
-      expect(entry?.lifecycleRevision).toBe("before");
-      expect(records).toHaveLength(0);
-    });
-  });
+        const entry = loadSessionEntry({ storePath, sessionKey: dmKey });
+        expect(entry?.sessionId).toBe("dm");
+        expect(entry?.lifecycleRevision).toBe("before");
+        expect(records).toHaveLength(0);
+      });
+    },
+  );
 
   it("keeps the private flag when /new rolls a private session over", async () => {
     await withTempHome(async (home) => {
