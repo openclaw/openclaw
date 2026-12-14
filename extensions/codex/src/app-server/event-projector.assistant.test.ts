@@ -255,6 +255,36 @@ describe("CodexAppServerEventProjector assistant projection", () => {
     },
   );
 
+  it("keeps a partial answer identified only in the snapshot after a live Stop hook", async () => {
+    const projector = await createProjector();
+    const partial = fixture.message("partial", "First result.");
+    const draft = finalItem("draft", "Rejected draft.");
+    const hook = {
+      type: "hookPrompt",
+      id: "hook",
+      fragments: [{ text: "Revise the answer.", hookRunId: "stop" }],
+    };
+    const revision = finalItem("revision", "Corrected result.");
+    await fixture.complete(projector, partial);
+    await streamFinalAnswer(projector, draft.id, draft.text);
+    await fixture.complete(projector, hook);
+    await streamFinalAnswer(projector, revision.id, revision.text);
+    await fixture.finish(projector, [
+      { ...partial, phase: "partial_answer" },
+      draft,
+      hook,
+      revision,
+    ]);
+
+    expect(fixture.result(projector).preparedTerminalReply).toEqual(
+      terminalReply(`${partial.text}\n\n${revision.text}`),
+    );
+    expect(projector.buildSteeringTranscriptPrefix().map((message) => message.content)).toEqual([
+      fixture.text(partial.text),
+      fixture.text(revision.text),
+    ]);
+  });
+
   it("keeps both finals when no hook prompt separates them", async () => {
     const projector = await createProjector();
     await streamFinalAnswer(projector, "first", "First answer.");

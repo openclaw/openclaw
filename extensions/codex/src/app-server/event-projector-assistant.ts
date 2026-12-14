@@ -556,6 +556,9 @@ export class CodexAssistantProjection {
     const phase = readString(item, "phase");
     if (phase) {
       this.assistantPhaseByItem.set(item.id, phase);
+      if (phase === "partial_answer") {
+        this.rejectedDraftIds.delete(item.id);
+      }
     }
     const delivery = readString(item, "delivery");
     if (delivery) {
