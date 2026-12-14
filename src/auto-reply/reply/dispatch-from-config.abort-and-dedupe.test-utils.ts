@@ -49,6 +49,7 @@ import {
 } from "./dispatch-from-config.test-support.js";
 import { withDispatchProcessedOutcomeSink } from "./dispatch-processed-outcome.js";
 import type { InternalGetReplyFromConfig } from "./get-reply.types.js";
+import { readReplySourceInput } from "./reply-source-binding.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 const FAST_ABORT_SESSION_MODEL = Object.freeze({
@@ -1185,31 +1186,39 @@ describe("dispatchReplyFromConfig", () => {
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
 
-  it("retries a source-canceled reply once when dispatch returned without delivery", async () => {
-    setNoAbort();
-    const ctx = buildTestCtx({
-      SessionKey: "agent:main:whatsapp:direct:1",
-      MessageSid: "source-retry",
-      InboundEventKind: "user_request",
-      BodyForAgent: "retry me",
-    });
-    const source = new AbortController();
-    await expect(
-      dispatchReplyFromConfig({
-        ctx,
-        cfg: emptyConfig,
-        dispatcher: createDispatcher(),
-        replyOptions: { abortSignal: source.signal },
-        replyResolver: async () => {
-          source.abort();
-          return undefined;
-        },
-      }),
-    ).resolves.toMatchObject({ queuedFinal: false });
-    const replyResolver = vi.fn(async () => ({ text: "retried" }));
-    await dispatchTwiceWithFreshDispatchers({ ctx, cfg: emptyConfig, replyResolver });
-    expect(replyResolver).toHaveBeenCalledOnce();
-  });
+  it.each(["none", "observed", "operation"])(
+    "retries a source-canceled request only without prior delivery (%s)",
+    async (delivery) => {
+      setNoAbort();
+      const ctx = buildTestCtx({
+        SessionKey: "agent:main:whatsapp:direct:1",
+        MessageSid: `source-retry-${delivery}`,
+        InboundEventKind: "user_request",
+        BodyForAgent: "retry me",
+      });
+      const source = new AbortController();
+      await expect(
+        dispatchReplyFromConfig({
+          ctx,
+          cfg: emptyConfig,
+          dispatcher: createDispatcher(),
+          replyOptions: { abortSignal: source.signal },
+          replyResolver: async (_ctx, options) => {
+            if (delivery === "observed") {
+              await options?.onObservedReplyDelivery?.();
+            } else if (delivery === "operation") {
+              readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
+            }
+            source.abort();
+            return undefined;
+          },
+        }),
+      ).resolves.toMatchObject({ queuedFinal: false });
+      const replyResolver = vi.fn(async () => ({ text: "retried" }));
+      await dispatchTwiceWithFreshDispatchers({ ctx, cfg: emptyConfig, replyResolver });
+      expect(replyResolver).toHaveBeenCalledTimes(delivery === "none" ? 1 : 0);
+    },
+  );
 
   it("releases inbound dedupe when durable ingress aborts before adoption", async () => {
     setNoAbort();

@@ -437,6 +437,8 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
         !explicitCommandTurnCtx &&
         readReplySourceInput(params.replyOptions)?.sourceAdapter?.signal?.aborted &&
         !queuedFinal &&
+        !operation?.sourceReplyDelivered &&
+        !state.getObservedReplyDelivery() &&
         state.turnLedger.canAttemptFallback();
     if (canRetry && !state.inboundDedupeReplayUnsafe) {
       releaseInboundDedupeIfClaimed();
