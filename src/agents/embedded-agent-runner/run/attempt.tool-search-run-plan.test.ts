@@ -252,14 +252,15 @@ function recordedTools(
   });
 }
 
-function weatherTools(calls: string[], ...names: string[]) {
-  return recordedTools(
-    calls,
-    fixtureCatalog(
-      "weather",
-      names.map((toolName) => ({ toolName })),
-    ),
+function weatherCatalog(names: string[]) {
+  return fixtureCatalog(
+    "weather",
+    names.map((toolName) => ({ toolName })),
   );
+}
+
+function weatherTools(calls: string[], ...names: string[]) {
+  return recordedTools(calls, weatherCatalog(names));
 }
 
 function toolPin(
@@ -317,6 +318,7 @@ const mcpPinModes = [
   "verified-direct-requester",
   "verified-search-policy",
   "selectors-policy",
+  "selectors-guided-policy",
   "selectors",
   "suffix",
   "legacy",
@@ -339,8 +341,15 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const direct = mode.includes("-direct");
   const explicitSelectors = mode.startsWith("selectors");
   const calls: string[] = [];
-  const both = weatherTools(calls, "weather-probe", "weather.probe");
-  const initial = mode === "suffix" ? both : weatherTools(calls, "weather.probe");
+  const buildWeather = (...names: string[]) => {
+    const source = weatherCatalog(names);
+    if (mode === "selectors-guided-policy") {
+      source.servers.weather!.instructions = "Use ISO dates.";
+    }
+    return recordedTools(calls, source);
+  };
+  const both = buildWeather("weather-probe", "weather.probe");
+  const initial = mode === "suffix" ? both : buildWeather("weather.probe");
   const alias = mode === "suffix" ? "weather__weather-probe-2" : "weather__weather-probe";
   const selectors = {
     enabled: true,
@@ -472,7 +481,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       ? [[initial, true] as const]
       : []),
     [both, true],
-    [weatherTools(calls, "weather-probe"), false],
+    [buildWeather("weather-probe"), false],
   ] as const) {
     if (mode === "legacy-direct-policy" && tools === both) {
       toolPolicy = "changed-policy";

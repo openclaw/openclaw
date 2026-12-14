@@ -262,14 +262,20 @@ const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
 export function selectDirectMcpToolNames(
   tools: readonly AnyAgentTool[],
   pinnedToolNames: ReadonlySet<string> | undefined,
+  selection?: ToolSearchSelection,
 ): Set<string> {
+  const explicitPlacement = pinnedToolNames && (selection?.include || selection?.exclude);
   const nameCounts = new Map<string, number>();
   for (const tool of tools) {
     nameCounts.set(tool.name, (nameCounts.get(tool.name) ?? 0) + 1);
   }
   const mcpTools = tools.filter((tool) => {
     const { source, mcp } = classifyAgentToolSource(tool);
-    return source === "mcp" && !mcp?.instructions && nameCounts.get(tool.name) === 1;
+    return (
+      source === "mcp" &&
+      (explicitPlacement || !mcp?.instructions) &&
+      nameCounts.get(tool.name) === 1
+    );
   });
   if (pinnedToolNames) {
     return new Set(
@@ -679,7 +685,7 @@ export function applyToolCatalogCompaction(
   }
 
   const pinnedMcpToolNames = catalogRef.sessionPinnedToolNames
-    ? selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames)
+    ? selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames, params.selection)
     : new Set<string>();
   const visible: AnyAgentTool[] = [];
   const directTools: AnyAgentTool[] = [];

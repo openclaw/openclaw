@@ -475,7 +475,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         const next = restored.names ?? previous ?? firstMcp;
         catalogRef.sessionPinnedToolNames = next;
         if (!catalogChanged) {
-          const pinnedMcp = firstMcp ?? (next && selectDirectMcpToolNames(tools, next));
+          const pinnedMcp =
+            firstMcp ?? (next && selectDirectMcpToolNames(tools, next, toolSearchConfig));
           catalogChanged = entries.some((entry) =>
             entry.source === "mcp"
               ? Boolean(entry.directVisible) !== (pinnedMcp?.has(entry.name) === true)
