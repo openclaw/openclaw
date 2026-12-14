@@ -412,8 +412,6 @@ describe("CLI question creator binding", () => {
           },
           config,
           executionSelection,
-          selectedRoute: { provider: "claude-cli", model: "claude-sonnet-4-6" },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
         },
       });
       expect(sameOwnerJoin.kind).toBe("prepared");
@@ -455,8 +453,6 @@ describe("CLI question creator binding", () => {
           },
           config,
           executionSelection,
-          selectedRoute: { provider: "claude-cli", model: "claude-sonnet-4-6" },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
         },
       });
       expect(otherSenderJoin).toEqual({ kind: "unsupported" });
@@ -495,8 +491,6 @@ describe("CLI question creator binding", () => {
           },
           config,
           executionSelection,
-          selectedRoute: { provider: "claude-cli", model: "claude-sonnet-4-6" },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
         },
       });
       expect(otherTopicJoin).toMatchObject({
@@ -661,8 +655,6 @@ describe("CLI question creator binding", () => {
                 },
                 config,
                 executionSelection: observedJoin.executionSelection,
-                selectedRoute: { provider: "anthropic", model: "claude-sonnet-4-6" },
-                fallbackAvailability: { kind: "none_configured", source: "inherited" },
               },
             });
             expect(joined.kind).toBe("prepared");
