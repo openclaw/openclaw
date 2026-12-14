@@ -65,6 +65,7 @@ export function groupText(payload: WebInboundCallbackMessage["payload"], body = 
 }
 
 export type WhatsAppGroupHistoryEntry = WhatsAppGroupText & {
+  historyReceivedAt?: number;
   sender: string;
   batchedMessages?: WhatsAppGroupText[];
   senderJid?: string;

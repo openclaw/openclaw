@@ -85,7 +85,7 @@ beforeEach(async () => {
   fixture.root = directories.make("openclaw-replaced-install-");
   fixture.buildId = "build-before";
   trial.ready.mockReset().mockResolvedValue(undefined);
-  trial.residentReady.mockReset().mockResolvedValue(undefined);
+  trial.residentReady.mockReset().mockResolvedValue(null);
   trial.plugins.mockReset();
   await fs.mkdir(path.join(fixture.root, "dist"));
   vi.resetModules();

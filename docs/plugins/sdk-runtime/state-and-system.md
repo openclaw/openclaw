@@ -312,6 +312,8 @@ keep the existing synchronous fallback.
 
     Release preserves the metadata. Completion clears it. Opted-in queues also clear it in the terminal failure write, including when recovering a malformed claim. Other openers retain diagnostic metadata on failure. Check for the optional method when using a custom queue.
 
+    During a release trial identified by the resident launcher, `createChannelIngressMonitor` keeps accepting durable events on queues that provide `updateMetadata`. It waits for the launcher to confirm the release before claiming and delivering them. Direct dispatch and queues without this method continue as usual.
+
     Sources with revocable per-event authority require `queue.enqueueAuthorized(id, payload, { assertCurrent, receivedAt?, laneKey?, metadata? })`. Its synchronous assertion is composed with the queue owner at transaction and final commit admission; the callback never crosses into stored JSON. The method is optional only for existing external queue implementations. A source requiring it must refuse when it is absent, not fall back to unguarded `enqueue`. Revoking one source does not retire the shared account queue.
 
     Host ingress queues provide `listUnsettled({ orderBy })`, returning `{ pending, claims }` from one snapshot in the shared-state broker, ordered with queue mutations. The shared drain uses this coherent view so a claim released during inspection cannot let a later event overtake its lane head. The method remains optional for existing external queue implementations until a separately announced compatibility window ends; only those implementations retain the separate `listPending`/`listClaims` path. A failed snapshot read never falls back to separate reads.

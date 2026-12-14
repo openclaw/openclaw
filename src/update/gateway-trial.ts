@@ -241,9 +241,11 @@ export async function observeLegacyTrialReadiness(
   return receipt && (() => recoverLegacyTrialRun(receipt));
 }
 
-export async function announceReady(buildId: string | null): Promise<void> {
+export async function announceReady(buildId: string | null): Promise<Trial | null> {
   if (process.env.OPENCLAW_LAUNCHER_IPC !== "1" || !process.send || !process.connected) {
-    return await settleRunFromTrial(await readTrial());
+    const trial = await readTrial();
+    await settleRunFromTrial(trial);
+    return trial;
   }
   const { promise, resolve, reject } = Promise.withResolvers<Trial | null>();
   const onMessage = (message: unknown) => {
@@ -276,7 +278,9 @@ export async function announceReady(buildId: string | null): Promise<void> {
         log.warn(`Could not record committed startup convergence: ${String(error)}`);
       }
     }
-    await settleRunFromTrial(confirmed ?? (await readTrial()));
+    const trial = confirmed ?? (await readTrial());
+    await settleRunFromTrial(trial);
+    return trial;
   } finally {
     process.off("message", onMessage);
     process.off("disconnect", onDisconnect);

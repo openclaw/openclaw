@@ -55,6 +55,7 @@ export const GATEWAY_WORK_ADMISSION_STATE = resolveGlobalSingleton(
     activeRootWork: Set<GatewayRootWorkAdmission>;
     rootWorkReleaseListeners: Set<() => void>;
     suspendOpenWaiters: Set<() => void>;
+    trialCommitListeners?: Set<() => void>;
     suspendListeners: Set<(phase: GatewaySuspendAdmissionPhase) => void>;
   } => ({
     restartDrainReason: undefined,

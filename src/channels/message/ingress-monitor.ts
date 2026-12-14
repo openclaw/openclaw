@@ -5,6 +5,7 @@ import {
   getGatewaySuspendAdmissionPhase,
   isGatewayRestartDraining,
   onGatewaySuspendAdmissionChange,
+  onPendingGatewayTrialCommit,
   tryBeginGatewayIndependentRootWorkAdmission as tryBeginRootWork,
   waitForGatewayRestartFenceSettlement,
 } from "../../process/gateway-work-admission.js";
@@ -72,6 +73,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
   let restartFenceWake: Promise<void> | undefined;
   let releaseRestartFenceWake = () => {};
   let suspensionDrainPending = false;
+  let unsubscribeTrial: (() => void) | undefined;
   let unsubscribeSuspension: (() => void) | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let admissionTail: Promise<void> = Promise.resolve();
@@ -81,7 +83,13 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let recoveryRequested = true;
 
+  const clearTrialSubscription = () => {
+    unsubscribeTrial?.();
+    unsubscribeTrial = undefined;
+  };
+
   const clearSuspensionSubscription = (): void => {
+    clearTrialSubscription();
     suspensionDrainPending = false;
     unsubscribeSuspension?.();
     unsubscribeSuspension = undefined;
@@ -450,7 +458,13 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
   );
 
   const requestDrain = (): void => {
-    if (!running || isAborted() || isPluginQuiesced() || getGatewayRestartDrainSignal().aborted) {
+    if (
+      !running ||
+      unsubscribeTrial ||
+      isAborted() ||
+      isPluginQuiesced() ||
+      getGatewayRestartDrainSignal().aborted
+    ) {
       requested = false;
       releaseRestartFenceWake();
       publishActivity();
@@ -502,6 +516,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
 
   const pause = async (): Promise<void> => {
     running = false;
+    clearTrialSubscription();
     requested = false;
     releaseRestartFenceWake();
     clearTimers();
@@ -522,6 +537,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
 
   const shouldStopDispatch = () =>
     !running ||
+    Boolean(unsubscribeTrial) ||
     isPluginQuiesced() ||
     isAborted() ||
     isGatewayRestartDraining() ||
@@ -657,6 +673,12 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
         return;
       }
       ensureQueueAvailable();
+      if (getQueue().updateMetadata) {
+        unsubscribeTrial = onPendingGatewayTrialCommit(() => {
+          unsubscribeTrial = undefined;
+          requestDrain();
+        });
+      }
       monitorOwner.start(requestDrain);
       params.abortSignal?.addEventListener("abort", stopOnAbort, { once: true });
       running = true;

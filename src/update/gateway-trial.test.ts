@@ -10,6 +10,11 @@ import {
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import {
+  createMonitor,
+  type StoredEvent,
+} from "../channels/message/ingress-monitor.test-harness.js";
+import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
@@ -19,7 +24,10 @@ import {
   logGatewayReady,
 } from "../gateway/server-startup-readiness.js";
 import { createPreparedReadinessFixture } from "../gateway/server/readiness.test-support.js";
-import { registerGatewayInstallationReplacementHandler } from "../gateway/stale-install.js";
+import {
+  captureGatewayInstallationTrial,
+  registerGatewayInstallationReplacementHandler,
+} from "../gateway/stale-install.js";
 import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
@@ -661,10 +669,10 @@ it("keeps the launcher's restart window when an earlier trial settles hours late
   });
 });
 
-it.each(["acknowledgement", "disconnect"] as const)(
-  "sends core readiness before startup finish, then settles after delayed launcher %s",
+it.each(["acknowledgement", "disconnect", "rollback", "superseded"] as const)(
+  "sends core readiness before startup finish and guards temporary metadata during launcher %s",
   async (event) => {
-    await useState("openclaw-trial-ipc-");
+    const stateDir = await useState("openclaw-trial-ipc-");
     vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
     openOpenClawStateDatabase({ env: process.env });
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
@@ -679,6 +687,19 @@ it.each(["acknowledgement", "disconnect"] as const)(
     const send = Object.getOwnPropertyDescriptor(process, "send");
     const sent = Promise.withResolvers<void>();
     const dispose = registerGatewayInstallationReplacementHandler(() => {});
+    const readiness = createPreparedReadinessFixture();
+    if (process.channel) {
+      vi.spyOn(process.channel, "unref").mockImplementation(() => {});
+    }
+    await captureGatewayInstallationTrial(readiness);
+    const queue = createChannelIngressQueue<StoredEvent>({
+      channelId: "test",
+      stateDir,
+      clearMetadataOnTerminalFailure: true,
+    });
+    const deliver = vi.fn(async () => ({ kind: "completed" as const }));
+    const monitor = createMonitor(queue, deliver, { admissionMode: "while-running" });
+    const question = { id: "question", lane: "one", text: "When?" };
     const fallbackReads: Array<Promise<Trial | null>> = [];
     const readCurrentTrial = trialStore.readTrial;
     vi.spyOn(trialStore, "readTrial").mockImplementation((...args) => {
@@ -697,9 +718,19 @@ it.each(["acknowledgement", "disconnect"] as const)(
       }),
     });
     try {
+      monitor.start();
+      await monitor.waitForIdle();
+      await monitor.admit(question);
+      await monitor.waitForIdle();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(await queue.listClaims()).toEqual([]);
+      const [pending] = await queue.listPending();
+      expect(pending?.payload.rawEvent).toBe(JSON.stringify(question));
+      expect(pending?.metadata).toBeUndefined();
+
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const ready = createGatewayReadyAnnouncer({
-        getReadiness: createPreparedReadinessFixture(),
+        getReadiness: readiness,
         log: { info: vi.fn() },
         startupTrace: { mark: vi.fn(), detail: vi.fn(), measure: async (_name, fn) => fn() },
         isChatSendAvailable: () => true,
@@ -713,11 +744,39 @@ it.each(["acknowledgement", "disconnect"] as const)(
       await vi.advanceTimersByTimeAsync(3_000);
       vi.useRealTimers();
       await Promise.all(fallbackReads);
+      expect(deliver).not.toHaveBeenCalled();
       const committed: Trial = {
         ...trial,
         phase: "committed",
         outcome: { status: "succeeded", downtimeMs: 26_000, at: Date.now() },
       };
+      if (event === "rollback" || event === "superseded") {
+        await writeTrial(
+          event === "rollback"
+            ? { ...trial, phase: "rolled-back", outcome: { status: "rolled-back", at: Date.now() } }
+            : { ...committed, runId: "another-run" },
+        );
+        process.emit("disconnect");
+        await ready;
+        await monitor.waitForIdle();
+        await monitor.stop();
+        expect(deliver).not.toHaveBeenCalled();
+        expect(await queue.listPending()).toMatchObject([{ id: question.id }]);
+        const reopened = createChannelIngressQueue<StoredEvent>({ channelId: "test", stateDir });
+        const reader = createMonitor(reopened, deliver);
+        try {
+          reader.start();
+          await reader.waitForIdle();
+          expect(deliver).toHaveBeenCalledExactlyOnceWith(
+            question,
+            expect.anything(),
+            expect.anything(),
+          );
+        } finally {
+          await reader.stop();
+        }
+        return;
+      }
       await writeTrial(committed);
       if (event === "acknowledgement") {
         process.emit("message", { type: "openclaw.trial", trial: committed });
@@ -726,6 +785,13 @@ it.each(["acknowledgement", "disconnect"] as const)(
       }
       await ready;
       await Promise.all(backgroundWork);
+      await monitor.waitForIdle();
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
+        question,
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(await queue.listPending()).toEqual([]);
       const restartedAtMs = committed.outcome!.at - 26_000;
       expect(await getUpdateRunAsync(run.runId)).toMatchObject({
         phase: "finished",
@@ -742,6 +808,7 @@ it.each(["acknowledgement", "disconnect"] as const)(
       });
       expect(await readTrial()).toMatchObject({ reported: true });
     } finally {
+      await monitor.stop();
       dispose();
       vi.useRealTimers();
       for (const [key, descriptor] of [

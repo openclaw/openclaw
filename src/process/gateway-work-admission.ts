@@ -641,7 +641,34 @@ export function tryBeginGatewaySuspendAdmission(
   };
 }
 
+export function beginGatewayInstallationTrial() {
+  const listeners = new Set<() => void>();
+  GATEWAY_WORK_ADMISSION_STATE.trialCommitListeners = listeners;
+  const dispose = () => {
+    if (GATEWAY_WORK_ADMISSION_STATE.trialCommitListeners === listeners) {
+      GATEWAY_WORK_ADMISSION_STATE.trialCommitListeners = undefined;
+    }
+    listeners.clear();
+  };
+  return {
+    dispose,
+    commit() {
+      if (GATEWAY_WORK_ADMISSION_STATE.trialCommitListeners === listeners) {
+        const waiting = [...listeners];
+        dispose();
+        notifyListeners(waiting, undefined);
+      }
+    },
+  };
+}
+
+export function onPendingGatewayTrialCommit(listener: () => void) {
+  const listeners = GATEWAY_WORK_ADMISSION_STATE.trialCommitListeners;
+  return listeners && registerListener(listeners, listener);
+}
+
 export function resetGatewayWorkAdmission(): void {
+  GATEWAY_WORK_ADMISSION_STATE.trialCommitListeners = undefined;
   GATEWAY_WORK_ADMISSION_STATE.restartDrainController.abort(
     new GatewayDrainingError("gateway runtime reset"),
   );

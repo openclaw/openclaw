@@ -136,8 +136,60 @@ describe("WhatsApp durable receive", () => {
     }).waitForIdle();
     const [claim] = await queue.listClaims();
     expect(Buffer.byteLength(JSON.stringify(claim?.metadata))).toBeLessThanOrEqual(64 * 1024);
-    expect(claim?.metadata?.admittedGroupHistory).toEqual([recent]);
+    expect(claim?.metadata?.admittedGroupHistory).toEqual([{ sender: "B", body: "Thursday" }]);
   });
+
+  it.each(["live", "replayed"])(
+    "keeps the original deadline when transferring a %s note to a newer question",
+    async (source) => {
+      const day = 86_400_000;
+      const now = Date.now();
+      const original = [{ sender: "A", body: "Thursday" }];
+      const fresh = { sender: "B", body: "North" };
+      await queue.enqueue(eventId("first"), payload("first"), {
+        laneKey: JID,
+        receivedAt: now - 6 * day,
+        metadata: source === "replayed" ? { admittedGroupHistory: original } : undefined,
+      });
+      await enqueue("second", now);
+      let carried = original;
+      const writer = monitor(async (msg, lifecycle) => {
+        if (transportId(msg) === "first") {
+          if (source === "live") {
+            await lifecycle.saveGroupHistory?.(original);
+          } else {
+            carried = lifecycle.admittedGroupHistory ?? [];
+          }
+          return { kind: "completed" };
+        }
+        const [note] = carried;
+        if (!note) {
+          throw new Error("Expected a note from the first question");
+        }
+        await lifecycle.saveGroupHistory?.([{ ...note, body: "Friday" }, fresh]);
+        return { kind: "deferred" };
+      });
+      await writer.waitForIdle();
+      const [recipient] = await queue.listClaims();
+      expect(recipient?.id).toBe(eventId("second"));
+      expect(recipient?.metadata?.admittedGroupHistory?.map((row) => row.body)).toEqual([
+        "Friday",
+        "North",
+      ]);
+      await writer.stop();
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(now + day);
+      const seen: string[][] = [];
+      await monitor(async (_msg, lifecycle) => {
+        seen.push(lifecycle.admittedGroupHistory?.map((entry) => entry.body) ?? []);
+        return { kind: "deferred" };
+      }).waitForIdle();
+      expect(seen).toEqual([["North"]]);
+      expect((await queue.listClaims())[0]?.metadata?.admittedGroupHistory).toEqual([
+        { sender: "B", body: "North" },
+      ]);
+    },
+  );
 
   it("expires history on reclaim without losing a matched edit or dropping the question", async () => {
     const rows = [{ sender: "A", body: "Thursday" }];

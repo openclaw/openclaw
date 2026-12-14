@@ -27,11 +27,13 @@ import { listActiveDiagnosticPhases } from "../logging/diagnostic-phase.js";
 import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
+  beginGatewayInstallationTrial,
   getGatewaySuspendAdmissionPhase,
   onGatewaySuspendAdmissionChange,
 } from "../process/gateway-work-admission.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { LegacyTrial } from "../update/legacy-trial-record.js";
+import type { Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import type { PreparedReadinessChecker } from "./health/types.js";
 import { isGatewayTransportError } from "./transport-error.js";
@@ -79,6 +81,7 @@ type InstallationObserver = {
   replacement?: GatewayInstallationReplacement;
   check?: Promise<boolean>;
   readiness?: PreparedReadinessChecker;
+  pendingTrial?: { trial: Trial; admission: ReturnType<typeof beginGatewayInstallationTrial> };
   legacyTrial?: LegacyTrial;
   legacyTrialChecked?: boolean;
   legacyTrialCheck?: Promise<void>;
@@ -103,6 +106,7 @@ export function registerGatewayInstallationReplacementHandler(
     running: { version: VERSION, buildId: resolveRuntimeServiceBuildId() },
     onReplacement,
   };
+  installationState.observer?.pendingTrial?.admission.dispose();
   installationState.observer = observer;
   let releaseLease = () => {};
   try {
@@ -116,6 +120,7 @@ export function registerGatewayInstallationReplacementHandler(
     }
   });
   return () => {
+    observer.pendingTrial?.admission.dispose();
     releaseSuspension();
     try {
       releaseLease();
@@ -204,6 +209,19 @@ export async function captureGatewayInstallationTrial(
   }
   observer.readiness = readiness;
   try {
+    if (process.env.OPENCLAW_LAUNCHER_IPC === "1" && !observer.pendingTrial) {
+      const { readTrial } = await import("../update/store.js");
+      const trial = await readTrial();
+      if (
+        installationState.observer === observer &&
+        trial?.v === 2 &&
+        trial.phase === "trial" &&
+        trial.version === observer.running.version &&
+        (!trial.buildId || trial.buildId === observer.running.buildId)
+      ) {
+        observer.pendingTrial = { trial, admission: beginGatewayInstallationTrial() };
+      }
+    }
     const { captureLegacyTrial } = await import("../update/legacy-trial.js");
     observer.legacyTrial = await captureLegacyTrial(observer.root, observer.running.buildId);
   } catch (error) {
@@ -260,7 +278,24 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
       }
       const { announceReady, observeLegacyTrialReadiness, schedulePluginMaintenance } =
         await import("../update/gateway-trial.js");
-      await announceReady(observer.running.buildId).finally(schedulePluginMaintenance);
+      const settled = await announceReady(observer.running.buildId).finally(
+        schedulePluginMaintenance,
+      );
+      if (observer.pendingTrial) {
+        const { trial, admission } = observer.pendingTrial;
+        if (
+          settled?.phase !== "committed" ||
+          settled.outcome?.status !== "succeeded" ||
+          settled.runId !== trial.runId ||
+          settled.target !== trial.target ||
+          settled.version !== trial.version ||
+          settled.buildId !== trial.buildId
+        ) {
+          return;
+        }
+        admission.commit();
+        observer.pendingTrial = undefined;
+      }
       observer.recoverTrialHistory = await observeLegacyTrialReadiness(
         observer.running.buildId,
         observer.root,
