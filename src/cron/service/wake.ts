@@ -83,7 +83,8 @@ export function resolveDeferredReceiver(
     }
     runAt = Math.max(next, future);
   }
-  const notBeforeRunAtMs = runningAtMs === undefined ? runAt : Math.max(next, runningAtMs + 1);
+  const notBeforeRunAtMs =
+    job.pacing && runningAtMs !== undefined ? Math.max(next, runningAtMs + 1) : runAt;
   const activeHours = job.activeHours;
   if (activeHours && hookAction === "wake" && preserveEveryAnchor) {
     const pending = Math.max(nowMs, runAt);

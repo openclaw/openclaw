@@ -763,7 +763,7 @@ export function createGatewayCronTargetResolver(
     await restoreAndEnqueueNotices(job, {
       id: uuidv7(),
       pacedNoticeIds:
-        job.state.runningAtMs !== undefined && notBeforeRunAtMs === job.state.runningAtMs + 1
+        job.state.runningAtMs !== undefined && (job.state.nextRunAtMs ?? 0) <= job.state.runningAtMs
           ? activeCronJobNoticeIds(job.id)
           : undefined,
       notice: {

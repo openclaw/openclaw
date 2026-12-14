@@ -472,6 +472,7 @@ it.each(["force", "duplicate", "no follow-up", "paced follow-up"] as const)(
         text: "Bring the umbrella",
       });
     const deliveries: string[][] = [];
+    let pendingCutoff: unknown;
     let admission: Awaited<ReturnType<typeof send>> | undefined;
     const cron: CronService = new CronService(
       cronTestDeps({
@@ -479,13 +480,17 @@ it.each(["force", "duplicate", "no follow-up", "paced follow-up"] as const)(
         ...adapter,
         resolveSessionEventTarget: adapter.resolveCronTarget,
         nowMs: () => now,
-        runSessionEvent: async ({ sessionPreparation }) => {
+        runSessionEvent: async ({ job, sessionPreparation }) => {
           const notices = sessionPreparation!.notices;
           deliveries.push(notices.events.map((event) => event.text));
           notices.start();
           if (now === slot) {
             now += 60_000;
             admission = await send();
+            pendingCutoff = (await noticeStore(job.id).entries())[0]?.value.notBeforeRunAtMs;
+            if (scenario === "force") {
+              now += 3_600_000;
+            }
           }
           return {
             status: "ok",
@@ -541,6 +546,7 @@ it.each(["force", "duplicate", "no follow-up", "paced follow-up"] as const)(
         expect(await send()).toEqual({ ok: true, eventOutcome: "queued" });
       } else {
         expect(admission).toEqual({ ok: true, eventOutcome: "queued" });
+        expect(pendingCutoff).toBe(slot + 3_600_000);
       }
       now += 60_000;
       if (scenario === "force") {
@@ -549,7 +555,7 @@ it.each(["force", "duplicate", "no follow-up", "paced follow-up"] as const)(
       } else {
         expect(await send()).toEqual({ ok: true, eventOutcome: "coalesced" });
       }
-      now = slot + (paced ? 300_000 : 3_600_000);
+      now = slot + (paced ? 300_000 : scenario === "force" ? 7_200_000 : 3_600_000);
       expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(now);
       await cron.run(job.id, "due");
       expect(deliveries.at(-1)).toEqual(["Bring the umbrella"]);
