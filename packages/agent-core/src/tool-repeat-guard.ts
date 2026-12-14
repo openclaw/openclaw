@@ -86,23 +86,23 @@ export function observeToolRepeat(
     return undefined;
   }
   // An unknown tool has no argument contract, so churned arguments still repeat the name.
-  const exactKey = tool
+  const key = tool
     ? `${toolCall.name}\0${stableStringify(toolCall.arguments ?? {})}`
     : `${toolCall.name}\0unknown`;
   const projected =
     tool && allowArgumentProjection
       ? getInternalToolRepeatArguments(tool)?.(toolCall.arguments)
       : undefined;
-  const key =
+  const comparisonKey =
     projected !== undefined && projected !== toolCall.arguments
       ? `${toolCall.name}\0projected:${stableStringify(projected)}`
-      : exactKey;
+      : key;
   // Exact repeats count across eligibility changes. Only consecutive eligible calls
   // count toward a projected stop: never seed a new projection with the exact streak.
-  state.exactCount = state.exactKey === exactKey ? state.exactCount + 1 : 1;
-  state.exactKey = exactKey;
-  state.count = state.key === key ? state.count + 1 : 1;
-  state.key = key;
+  state.exactCount = state.exactKey === key ? state.exactCount + 1 : 1;
+  state.exactKey = key;
+  state.count = state.key === comparisonKey ? state.count + 1 : 1;
+  state.key = comparisonKey;
   const count = Math.max(state.count, state.exactCount);
   const kind =
     count >= TOOL_REPEAT_STOP_AT ? "stop" : count === TOOL_REPEAT_NOTE_AT ? "note" : undefined;

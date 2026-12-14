@@ -1,7 +1,6 @@
 // Agent Core tests cover the arguments-only tool repeat guard.
-import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
-import { captureAgent, makeCall, makeTool } from "./agent-loop.test-support.js";
+import { captureAgent, makeCall, makeLabeledTool, makeTool } from "./agent-loop.test-support.js";
 import {
   internalToolRepeatArguments,
   setInternalToolRepeatPolicy,
@@ -312,8 +311,7 @@ describe("agent loop repeat guard", () => {
     const executed: string[] = [];
     let observed = 0;
     const tool = {
-      ...makeTool("check", executed),
-      parameters: Type.Object({ title: Type.String() }),
+      ...makeLabeledTool("check", executed),
       [internalToolRepeatArguments]: (args: Record<string, unknown>) =>
         ++observed <= TOOL_REPEAT_STOP_AT ? {} : args,
     };
@@ -336,8 +334,7 @@ describe("agent loop repeat guard", () => {
     const executed: string[] = [];
     let observed = 0;
     const tool = {
-      ...makeTool("check", executed),
-      parameters: Type.Object({ title: Type.String() }),
+      ...makeLabeledTool("check", executed),
       [internalToolRepeatArguments]: (args: Record<string, unknown>) => {
         observed++;
         return observed === 1 || observed > TOOL_REPEAT_STOP_AT ? {} : args;

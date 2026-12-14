@@ -76,7 +76,6 @@ export function createLazyExecTool(
     {
       name: "exec",
       label: "exec",
-      ...shellExecRepeatIdentity(parameters),
       interruptible: (args) => canInterruptExec(args, defaults),
       displaySummary: presentation?.displaySummary ?? EXEC_TOOL_DISPLAY_SUMMARY,
       getExecutionTimeoutMs: createExecToolExecutionTimeoutResolver(defaults),
@@ -90,6 +89,7 @@ export function createLazyExecTool(
           })
         );
       },
+      ...shellExecRepeatIdentity(parameters),
       get parameters() {
         return parameters();
       },
