@@ -94,24 +94,6 @@ export class OperationError extends Error {
         .map(([, tag]) => tag),
     };
     if (operation === "native-test") {
-      const interactionFailures: [string, string][] = [
-        ["multiple matching elements", "multiple-matches"],
-        ["no matches found", "no-matches"],
-        ["failed to scroll", "scroll-failed"],
-        ["no hittable point", "no-hittable-point"],
-        ["not hittable", "not-hittable"],
-        ["not enabled", "not-enabled"],
-        ["failed to get matching snapshot", "snapshot-failed"],
-      ];
-      this.diagnostic.context.push(
-        ...interactionFailures
-          .filter(([match]) => output.toLowerCase().includes(match))
-          .map(([, tag]) => `xctest-interaction:${tag}`),
-      );
-      const setupFacts = output.match(
-        /IOS_SETUP_CONNECT count=\d+(?: enabled=(?:true|false) hittable=(?:true|false))?/u,
-      );
-      if (setupFacts) this.diagnostic.context.push(setupFacts[0]);
       const chatFailure = output.match(IOS_RELEASE_CHAT_FAILURE);
       if (chatFailure) {
         this.diagnostic.context.push(

@@ -422,14 +422,8 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.menuItems["Paste"].waitForExistence(timeout: 3))
         app.menuItems["Paste"].tap()
         app.buttons["Apply"].tap()
-        let connect = app.buttons["Connect"]
+        let connect = app.buttons["Onboarding.SetupLink.Connect"]
         XCTAssertTrue(connect.waitForExistence(timeout: 5))
-        let connectCount = app.buttons.matching(identifier: "Connect").count
-        if connectCount == 1 {
-            print("IOS_SETUP_CONNECT count=\(connectCount) enabled=\(connect.isEnabled) hittable=\(connect.isHittable)")
-        } else {
-            print("IOS_SETUP_CONNECT count=\(connectCount)")
-        }
         connect.tap()
         return app
     }
