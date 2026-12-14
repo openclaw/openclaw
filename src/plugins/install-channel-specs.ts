@@ -1,6 +1,7 @@
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import {
   isExactSemverVersion,
+  isPrereleaseSemverVersion,
   parseRegistryNpmSpec,
   resolveOpenClawReleaseCohortVersion,
   type NpmSpecResolution,
@@ -220,6 +221,23 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
   if (!selected.version || !selected.metadata) {
     return { installSpec: `${target.name}@latest`, recordSpec: params.spec };
   }
+  const compatible =
+    selector === "beta"
+      ? null
+      : await resolveNewestCompatibleBetaChannelVersion({
+          packageName: target.name,
+          selected: selected.metadata,
+          coreVersion: params.coreVersion,
+          timeoutMs: params.timeoutMs,
+        });
+  if (compatible?.version) {
+    return {
+      installSpec: `${target.name}@${compatible.version}`,
+      recordSpec: params.spec,
+      npmResolution: compatible,
+      channelTag: isPrereleaseSemverVersion(compatible.version) ? "beta" : "latest",
+    };
+  }
   return {
     installSpec: `${target.name}@${selected.version}`,
     recordSpec: params.spec,
@@ -227,6 +245,52 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
     channelTag: selected.tag,
     ...(selected === latest && beta.version ? { channelReason: "tag-behind-latest" } : {}),
   };
+}
+
+async function resolveNewestCompatibleBetaChannelVersion(params: {
+  packageName: string;
+  selected: NpmSpecResolution;
+  coreVersion?: string;
+  timeoutMs?: number;
+}): Promise<NpmSpecResolution | null> {
+  const hostVersion = params.coreVersion?.trim();
+  if (!hostVersion || !params.selected.version) {
+    return null;
+  }
+  const [
+    {
+      canResolveAroundCompatibilityError,
+      findNewestCompatibleNpmResolution,
+      resolvePrereleaseChannel,
+    },
+    { validateOpenClawPackageInstallCompatibility },
+  ] = await Promise.all([import("./install-npm-metadata.js"), import("./package-compat.js")]);
+  const validate = (resolution: NpmSpecResolution) =>
+    validateOpenClawPackageInstallCompatibility({
+      currentHostVersion: hostVersion,
+      pluginId: params.packageName,
+      packageMetadata: resolution.packageOpenClaw,
+    });
+  const selectedError = validate(params.selected);
+  if (!selectedError || !canResolveAroundCompatibilityError(selectedError)) {
+    return null;
+  }
+  return await findNewestCompatibleNpmResolution({
+    packageName: params.packageName,
+    belowVersion: params.selected.version,
+    isCandidate: (version) =>
+      !isPrereleaseSemverVersion(version) || resolvePrereleaseChannel(version) === "beta",
+    isCompatible: (resolution) => !validate(resolution),
+    timeoutMs: params.timeoutMs,
+    onInspectFailure: (spec, error, category) => {
+      if (category === "metadata-env") {
+        throw new NpmChannelResolutionError(`Could not resolve ${spec}: ${error}`);
+      }
+    },
+    onListFailure: () => {
+      throw new NpmChannelResolutionError(`Could not list ${params.packageName} versions.`);
+    },
+  });
 }
 
 export async function resolveClawHubInstallSpecsForUpdateChannel(params: {

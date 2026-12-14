@@ -11,7 +11,11 @@ import {
 import { createSqliteDatabaseAdmissionRelay } from "../../infra/sqlite-worker-operation-admission.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { appendTranscriptMessage, waitForSessionTranscriptProjection } from "./session-accessor.js";
+import {
+  appendTranscriptEvent,
+  appendTranscriptMessage,
+  waitForSessionTranscriptProjection,
+} from "./session-accessor.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
 import {
   readSessionTranscriptContextMessages,
@@ -344,25 +348,36 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       });
     }
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
-      JSON.stringify(
-        runWithSessionTranscriptReadFence(request.admission, () => {
-          if (request.seed) {
-            return readSessionTranscriptContextSeed(scope, request.seed);
-          }
-          return request.mode === "messages"
-            ? readMessages(scope)
-            : readSessionTranscriptModelContext(scope, request.through, request.limits);
-        }),
-      );
+      runWithSessionTranscriptReadFence(request.admission, () => {
+        if (request.seed) {
+          return readSessionTranscriptContextSeed(scope, request.seed);
+        }
+        return request.mode === "messages"
+          ? readMessages(scope)
+          : readSessionTranscriptModelContext(scope, request.through, request.limits);
+      });
     const expected = requests.map(read);
+    if (kind === "anchor") {
+      const request = requests[0]!;
+      requests.push(request, { ...request, through: undefined });
+    }
     const actual = await readWorker({ scope, requests }, async (index) => {
       if (kind === "prefix-rewrite" && index === 0) {
         rewritePrefix = true;
         await seed();
         expected[1] = read(requests[1]!);
       }
+      if (kind === "anchor" && index === 1) {
+        await appendTranscriptMessage(scope, {
+          eventId: "after-anchor",
+          message: { role: "user", content: "Next turn", timestamp: 101 },
+        });
+        expected.push(...requests.slice(index + 1).map(read));
+      }
     });
-    expect(actual.map((result) => result.json)).toEqual(expected);
+    expect(actual.map((result) => result.json)).toEqual(
+      expected.map((context) => JSON.stringify(context)),
+    );
     if (kind === "placed") {
       expect(actual[2]!.navigationRows).toBeLessThan(20);
     }
@@ -376,6 +391,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (
       [
         "compaction",
+        "anchor",
         "branch",
         "prior-reset",
         "pending",
@@ -388,6 +404,12 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
+    }
+    if (kind === "anchor") {
+      const appended = expect.objectContaining({ id: "after-anchor" });
+      expect(expected[2]).toMatchObject({ events: expect.not.arrayContaining([appended]) });
+      expect(expected[3]).toMatchObject({ events: expect.arrayContaining([appended]) });
+      expect(actual[3]!.navigationRows).toBeLessThan(20);
     }
   }),
 );
@@ -515,7 +537,7 @@ it("skips compacted history for messages and admitted-key seed reads while prese
             type: "message",
             message: {
               role: "user",
-              content: "Current turn",
+              content: `Current turn for ${target.sessionId}`,
               idempotencyKey: "admitted-current",
               timestamp: 80,
             },
@@ -542,7 +564,20 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     const expected = JSON.stringify(readMessages(scope));
     const expectedSeed = JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest));
     const expectedFull = JSON.stringify(readSessionTranscriptModelContext(scope));
-    const [unbounded, cold, otherCold, messages, seed, otherWarm, updated] = await readWorker(
+    let expectedUpdated: string | undefined;
+    const [
+      unbounded,
+      cold,
+      otherCold,
+      messages,
+      seed,
+      otherWarm,
+      updated,
+      repeated,
+      compacted,
+      warm,
+      unchanged,
+    ] = await readWorker(
       {
         scope,
         requests: [
@@ -553,6 +588,10 @@ it("skips compacted history for messages and admitted-key seed reads while prese
           { mode: "seed", seed: seedRequest },
           { mode: "messages", scope: other },
           { mode: "messages" },
+          { mode: "messages" },
+          { mode: "messages" },
+          { mode: "messages" },
+          { mode: "messages", scope: other },
         ],
       },
       async (index) => {
@@ -560,6 +599,19 @@ it("skips compacted history for messages and admitted-key seed reads while prese
           await appendTranscriptMessage(scope, {
             eventId: "follow-up",
             message: { role: "user", content: "Follow-up", timestamp: 82 },
+          });
+          await waitForSessionTranscriptProjection(scope);
+          expectedUpdated = JSON.stringify(readMessages(scope));
+        }
+        if (index === 7) {
+          await appendTranscriptEvent(scope, {
+            type: "compaction",
+            id: "second-compaction",
+            parentId: "follow-up",
+            timestamp,
+            summary: "Updated summary",
+            firstKeptEntryId: "user-admitted",
+            tokensBefore: 1100,
           });
           await waitForSessionTranscriptProjection(scope);
         }
@@ -571,8 +623,18 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(seed!.json).toBe(expectedSeed);
     expect(otherCold!.json).toBe(JSON.stringify(readMessages(other)));
     expect(otherWarm!.json).toBe(otherCold!.json);
-    expect(updated!.json).toBe(JSON.stringify(readMessages(scope)));
-    expect(updated!.json).not.toBe(expected);
+    expect(otherCold!.json).toContain("Current turn for other");
+    expect(messages!.json).toContain(`Current turn for ${scope.sessionId}`);
+    expect(updated!.json).toBe(expectedUpdated);
+    expect(updated!.json).toContain("Follow-up");
+    expect(repeated!.json).toBe(expectedUpdated);
+    expect(repeated!.rows).toBeLessThan(30);
+    expect(compacted!.json).toBe(JSON.stringify(readMessages(scope)));
+    expect(compacted!.json).toContain("Updated summary");
+    expect(compacted!.rows).toBeGreaterThan(80);
+    expect(warm!.json).toBe(compacted!.json);
+    expect(warm!.rows).toBeLessThan(30);
+    expect(unchanged!.json).toBe(otherCold!.json);
     expect(cold!.rows).toBeGreaterThan(80);
     expect(otherCold!.rows).toBeGreaterThan(80);
     expect(otherWarm!.rows).toBeLessThan(30);

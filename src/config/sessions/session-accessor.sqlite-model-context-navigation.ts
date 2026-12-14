@@ -101,11 +101,15 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
-  kind: "model" | "messages",
+  options: { kind: "model" | "messages"; throughEntryId?: string },
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-      if (projection.hasUnindexedPrefix) {
+      if (
+        projection.hasUnindexedPrefix ||
+        (options.throughEntryId !== undefined &&
+          projection.state.leafEventId !== options.throughEntryId)
+      ) {
         return undefined;
       }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context");
@@ -154,7 +158,7 @@ export function readCompactedModelContextNavigation(
         ),
       );
       const token =
-        kind === "messages" &&
+        options.kind === "messages" &&
         projection.version.generation !== null &&
         !hasUncommittedSqliteWrites(database.db)
           ? readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)])
@@ -315,7 +319,7 @@ export function readCompactedModelContextNavigation(
         rows,
         entries,
         observedSeqs:
-          kind === "messages"
+          options.kind === "messages"
             ? []
             : readCompactedModelContextPageSequences(
                 database,
