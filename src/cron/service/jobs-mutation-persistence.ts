@@ -76,7 +76,8 @@ function sameWatcherSource(
     return false;
   }
   const sameGrant = isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
-  if (intervalEdit && sameGrant) {
+  const bothDirect = before.directGatewayCapture === true && after.directGatewayCapture === true;
+  if (sameGrant && (intervalEdit || bothDirect)) {
     return true;
   }
   return (

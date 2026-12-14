@@ -589,6 +589,13 @@ describe("cron trigger evaluation", () => {
     snapshot: operatorRecoverySnapshotFixture("owner", "device"),
   } as const;
 
+  const grantedSource = {
+    ...gatewaySource,
+    snapshot: operatorRecoverySnapshotFixture("owner", "device", {
+      grant: { pluginId: "fixture", grantId: "unchanged" },
+    }),
+  };
+
   type PendingWatcher = Awaited<ReturnType<typeof pendingWatcher>>;
   async function saveWatcherSource(
     { h, jobId }: PendingWatcher,
@@ -616,12 +623,7 @@ describe("cron trigger evaluation", () => {
   }
 
   it.each(["direct", "legacy grant", "inherited"])("interval renewal with %s", async (source) => {
-    const operatorSource = {
-      ...gatewaySource,
-      snapshot: operatorRecoverySnapshotFixture("owner", "device", {
-        grant: source === "direct" ? null : { pluginId: "fixture", grantId: "unchanged" },
-      }),
-    };
+    const operatorSource = source === "direct" ? gatewaySource : grantedSource;
     const pending = await pendingWatcher(
       { schedule: { kind: "every", everyMs: 30_000 } },
       {
@@ -668,6 +670,19 @@ describe("cron trigger evaluation", () => {
 
   const editedCron = { kind: "cron", expr: "*/2 * * * * *", tz: "UTC", staggerMs: 0 } as const;
   const originalCron = { ...editedCron, expr: "* * * * * *" };
+
+  it("disarms a cron edit under an unchanged direct grant", async () => {
+    const pending = await pendingWatcher(
+      { schedule: originalCron },
+      { operatorSource: grantedSource, directGatewayCapture: true },
+    );
+    await saveWatcherSource(pending, editedCron, {
+      operatorSource: { ...grantedSource, sourceRunId: "renew" },
+      directGatewayCapture: true,
+    });
+    expect((await expectWatcherCompletion(pending, false)).schedule).toEqual(editedCron);
+  });
+
   const messageEdit = { payload: { kind: "agentTurn", message: "replacement" } } as const;
   function queueCompletion(pending: PendingWatcher) {
     return async () => {
@@ -859,7 +874,9 @@ describe("cron trigger evaluation", () => {
 
   it.each(["ok", "unknown", "error", "inherited"] as const)("delivery on %s", async (status) => {
     const reset = Date.now() + 3_600_000;
-    const operatorSource = gatewaySource;
+    const directGatewayCapture =
+      status === "ok" || status === "unknown" ? undefined : status === "error";
+    const operatorSource = directGatewayCapture ? grantedSource : gatewaySource;
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob: async ({ job }) => {
@@ -887,7 +904,7 @@ describe("cron trigger evaluation", () => {
         trigger: { script: "fire", once: true },
         delivery: { mode: "announce", channel: "matrix", to: "old-room" },
       }),
-      { operatorSource, directGatewayCapture: status === "inherited" ? false : undefined },
+      { operatorSource, directGatewayCapture },
     );
     await runWhenDue(h.cron, job.id);
     const saved = h.cron.getJob(job.id)!;
