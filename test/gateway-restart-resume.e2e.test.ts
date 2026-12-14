@@ -540,7 +540,8 @@ it
           if (!tools.length) {
             text("Synthetic settle restart chat");
           } else if (input.includes(SETTLE_RESTART_ROOT)) {
-            if (hasNewResumeInput(body) || (restarting && input.includes("SECOND_HELPER_DONE"))) {
+            expect(hasNewResumeInput(body)).toBe(false);
+            if (restarting && input.includes("SECOND_HELPER_DONE")) {
               resumed++;
               text(SETTLE_RESTART_REPLY);
             } else if (input.includes(SETTLE_RESTART_RESULT) && !restarting) {
@@ -578,7 +579,9 @@ it
     );
     let instance: Awaited<ReturnType<typeof createOpenClawTestInstance>> | undefined;
     let client: Awaited<ReturnType<typeof connectProxiedRestartOperator>> | undefined;
-    onTestFailed(() => process.stderr.write(instance?.logs() ?? ""));
+    onTestFailed(() => {
+      process.stderr.write(instance?.logs() ?? "");
+    });
     await runQaGatewayFixture(
       async () => {
         const gateway = (instance = await createOpenClawTestInstance({
@@ -663,6 +666,9 @@ it
           await gateway.crashGateway();
         } else {
           await gateway.stopGateway();
+          expect(
+            readRestartSession(gateway.state.agentDir(), sessionKey)?.resumeAfterRestart,
+          ).toBeUndefined();
         }
         await client.close();
         client = undefined;
@@ -673,16 +679,17 @@ it
         }
         const verify = async () => {
           await gateway.startGateway();
-          client = await connectProxiedRestartOperator(gateway, {
+          const observer = await connectProxiedRestartOperator(gateway, {
             user: admin,
             origin,
             scopes: ["operator.admin"],
             signal,
           });
+          client = observer;
           await within(
             vi.waitFor(
               async () => {
-                const history = await client!.call<{
+                const history = await observer.call<{
                   messages: unknown[];
                   sessionInfo: { hasActiveRun: boolean };
                 }>("chat.history", { sessionKey });
@@ -712,11 +719,12 @@ it
             ),
           );
           expect(resumed).toBe(endedAccess ? 0 : 1);
+          return observer;
         };
-        await verify();
+        const observer = await verify();
         if (endedAccess) {
           await gateway.stopGateway();
-          await client?.close();
+          await observer.close();
           client = undefined;
           await verify();
         }

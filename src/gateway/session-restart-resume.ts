@@ -133,6 +133,7 @@ async function persistRunningSessions(
         session: SessionIdentity;
         sessionKey: string;
         sessionId: string;
+        marked?: true;
         notice?: RestartResumeNotice;
       };
       const replacement = {
@@ -215,7 +216,7 @@ async function persistRunningSessions(
               selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
                 ? getAgentRunContext(session.sourceRunId)?.onRestartResumeSaved
                 : undefined;
-            preserve.push({ ...savedSession, notice });
+            preserve.push({ ...savedSession, marked: true, notice });
           }
           const queued = preserve.length
             ? await captureSessionQueuedInputsForRestart(first, preserve)
@@ -236,8 +237,8 @@ async function persistRunningSessions(
         },
       );
       saved.queued?.preserve();
-      for (const { session, notice } of saved.sessions) {
-        if (session.needsResume) {
+      for (const { session, marked, notice } of saved.sessions) {
+        if (marked) {
           summary.record(session.agentId, session.sessionKey, "marked");
         }
         if (notice) {
