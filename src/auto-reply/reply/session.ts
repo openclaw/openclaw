@@ -534,7 +534,9 @@ async function initSessionStateAttemptLocked(
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
   let deliveryContext = deliveryContextFromSession(baseEntry);
   const baseDeliveryOrigin = sessionDeliveryOrigin(baseEntry);
-  if (!isSystemEvent) {
+  const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
+  const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
+  if (!keepDeliveryRoute) {
     const { channel, to } = resolveSessionDeliveryRoute({
       originatingChannelRaw,
       originatingToRaw: ctx.OriginatingTo,
@@ -564,7 +566,7 @@ async function initSessionStateAttemptLocked(
     isSystemEvent && !isThread
       ? withoutThreadDelivery(baseEntry)
       : normalizeSessionDeliveryState({
-          route: isSystemEvent ? sessionDeliveryRoute(baseEntry) : undefined,
+          route: keepDeliveryRoute ? sessionDeliveryRoute(baseEntry) : undefined,
           context: deliveryContext,
           origin: baseDeliveryOrigin,
         });
@@ -617,6 +619,7 @@ async function initSessionStateAttemptLocked(
     existing: sessionEntry,
     groupResolution,
     skipSystemEventOrigin: isSystemEvent,
+    keepDeliveryRoute: pinnedMainDmRoute,
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };

@@ -79,12 +79,13 @@ When `session.dmScope` is `main`, direct messages may share one main session.
 To prevent the session's `lastRoute` from being overwritten by non-owner DMs,
 OpenClaw infers a pinned owner from `allowFrom` when all of these are true:
 
-- `allowFrom` has exactly one non-wildcard entry.
+- `allowFrom` has exactly one non-wildcard entry. Senders approved through
+  pairing are not counted.
 - The entry can be normalized to a concrete sender ID for that channel.
 - The inbound DM sender does not match that pinned owner.
 
-In that mismatch case, OpenClaw still records inbound session metadata, but it
-skips updating the main session `lastRoute`.
+In that mismatch case, OpenClaw still replies to the sender, but the main
+session keeps its `lastRoute`, so main-session reminders still reach the owner.
 
 ## Guarded inbound recording
 
