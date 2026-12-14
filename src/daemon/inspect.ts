@@ -562,7 +562,9 @@ async function scanGatewayServices(
       if (
         requireComplete &&
         task.actions.length > 1 &&
-        (hasGatewayAction || (hasLauncherAction && (knownTask || launcherReference)))
+        (hasGatewayAction ||
+          (includeNode && actionMarkers.includes("openclaw")) ||
+          (hasLauncherAction && (knownTask || launcherReference)))
       ) {
         errors.push({
           source: name,

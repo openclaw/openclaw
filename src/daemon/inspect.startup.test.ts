@@ -720,8 +720,15 @@ describe("inventory projections", () => {
     await expect(blocked()).resolves.toBe(true);
   });
 
-  it("limits incomplete node-host checks to npm retirement", async () => {
-    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([task("OpenClaw Node", [])]);
+  it.each([
+    task("OpenClaw Node", []),
+    task("Custom Service", [
+      action("C:/tools/prepare.cmd", ""),
+      action("C:/Node/node.exe", '"C:/npm/node_modules/openclaw/openclaw.mjs" node run'),
+    ]),
+  ])("limits incomplete node-host checks to npm retirement for $taskPath", async (entry) => {
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([entry]);
+    vi.mocked(taskLayout.readScheduledTaskCommand).mockRejectedValue(new Error("multiple actions"));
     await expect(hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway")).resolves.toBe(
       true,
     );
