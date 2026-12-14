@@ -1512,10 +1512,12 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     return await this.runWithOperationSnapshot(input.handle, async ({ record }) => {
       const agy = record?.agentCapabilities?._meta?.antigravity;
       const stored = record?.acpx?.session_options?.system_prompt;
-      return isRecord(agy) && isRecord(agy.systemPrompt) && agy.systemPrompt.append === true
-        ? typeof stored === "string"
-          ? stored
-          : stored?.append
+      return isRecord(agy) &&
+        isRecord(agy.systemPrompt) &&
+        agy.systemPrompt.append === true &&
+        isRecord(stored) &&
+        typeof stored.append === "string"
+        ? stored.append
         : undefined;
     });
   }
