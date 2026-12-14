@@ -79,20 +79,22 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
   const disabling =
-    params.jobMutation.kind === "update"
-      ? params.jobMutation.patch.enabled === false
-      : isJobEnabled(previousJob) && !isJobEnabled(nextJob);
-  const discardInTransaction = disabling || ownerChanged;
-  const keepOverflowFor =
+    (params.jobMutation.kind === "update" && params.jobMutation.patch.enabled === false) ||
+    (isJobEnabled(previousJob) && !isJobEnabled(nextJob));
+  const enabling = !isJobEnabled(previousJob) && isJobEnabled(nextJob);
+  const discardInTransaction =
+    disabling ||
+    ownerChanged ||
+    (enabling && (!isRecurringTimeSchedule(nextJob.schedule) || nextJob.trigger?.once === true));
+  const recoverBeforeCommit =
     !discardInTransaction &&
     !isJobEnabled(previousJob) &&
-    (!isJobEnabled(nextJob) ||
-      (isRecurringTimeSchedule(nextJob.schedule) && !nextJob.trigger?.once))
-      ? previousJob
-      : undefined;
-  if (!discardInTransaction && !isJobEnabled(previousJob) && isJobEnabled(nextJob)) {
-    const recovered = await state.deps.discardDeferredSessionEvents?.(nextJob.id, keepOverflowFor);
-    if (recovered?.size && nextJob.state.nextRunAtMs !== undefined) {
+    (enabling ||
+      previousJob.state.lastRunAtMs !== nextJob.state.lastRunAtMs ||
+      previousJob.state.lastError !== nextJob.state.lastError);
+  if (recoverBeforeCommit) {
+    const recovered = await state.deps.discardDeferredSessionEvents?.(nextJob.id, previousJob);
+    if (enabling && recovered?.size && nextJob.state.nextRunAtMs !== undefined) {
       await state.deps.rescheduleDeferredSessionEvents?.(
         nextJob.id,
         recovered,
@@ -124,13 +126,10 @@ export async function persistUpdatedJob(params: {
     receiptMutation: {
       jobId: nextJob.id,
       discardDeferredNotices: discardInTransaction
-        ? {
-            pluginId: CRON_DEFERRED_NOTICE_OWNER,
-            namespace: prepareKeyedStoreOptions(CRON_DEFERRED_NOTICE_OWNER, {
-              namespace: cronDeferredNoticeKey(state.deps.storeKey, nextJob.id),
-              retention: "retained",
-            }).namespace,
-          }
+        ? prepareKeyedStoreOptions(CRON_DEFERRED_NOTICE_OWNER, {
+            namespace: cronDeferredNoticeKey(state.deps.storeKey, nextJob.id),
+            retention: "retained",
+          })
         : undefined,
       triggerStateChanged,
       scheduleChanged: scheduleChanged || ownerChanged,
@@ -191,11 +190,11 @@ export async function persistUpdatedJob(params: {
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
-  if (discardInTransaction || !isJobEnabled(committedJob)) {
+  if (discardInTransaction || (!recoverBeforeCommit && !isJobEnabled(committedJob))) {
     await discardCommittedJobNotices(
       state,
       committedJob.id,
-      discardInTransaction ? "already-cleared" : keepOverflowFor,
+      discardInTransaction ? "already-cleared" : previousJob,
     );
   } else if (
     isJobEnabled(previousJob) &&

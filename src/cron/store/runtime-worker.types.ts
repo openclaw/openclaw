@@ -6,6 +6,7 @@ import type {
   OperatorApprovalRecord,
 } from "../../gateway/operator-approval-store.types.js";
 import type { ExecApprovalsFile } from "../../infra/exec-approvals-core.js";
+import type { PluginStateNamespaceReplacement } from "../../plugin-state/plugin-state-store.retention.js";
 import type { AgentDeletionRecoveryHoldPredicate } from "../../state/agent-deletion-journal-recovery.kernel.js";
 import type { CronJobConfigRevisionResult } from "../config-revision.js";
 import type { CronRunLogEntry } from "../run-log-types.js";
@@ -112,7 +113,7 @@ export type CronRuntimeMutationInputs = {
     preconditionJob?: CronJob;
     receiptMutation?: {
       jobId: string;
-      discardDeferredNotices?: { pluginId: "core:cron-deferred-notices"; namespace: string };
+      discardDeferredNotices?: Omit<PluginStateNamespaceReplacement, "entries">;
       triggerStateChanged: boolean;
       scheduleChanged: boolean;
     };

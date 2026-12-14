@@ -232,11 +232,13 @@ it.each([
   "disable",
   "failed clear",
   "failed recovery",
+  "rejected enable",
   "force delete",
   "empty scratch",
   "continuation",
   "interrupted",
   "interrupted force",
+  "interrupted edit",
 ])("handles overdue overflow after a one-shot is corrected (%s)", async (mode) => {
   const adapter = gateway();
   const start = Date.parse("2030-01-02T09:00:00Z");
@@ -300,21 +302,37 @@ it.each([
       await cron.update(job.id, { enabled: false });
       expect(await noticeStore(job.id).count()).toBe(0);
       expect(clear).not.toHaveBeenCalled();
+    } else if (mode === "rejected enable") {
+      const worker = await import("../cron/service/runtime-mutation.js");
+      using _ = vi
+        .spyOn(worker, "runCronRuntimeMutation")
+        .mockRejectedValueOnce(new Error("edit rejected"));
+      const at = new Date(now + 60_000).toISOString();
+      await expect(
+        cron.update(job.id, { schedule: { kind: "at", at }, enabled: true }),
+      ).rejects.toThrow("edit rejected");
+      expect(cron.getJob(job.id)?.enabled).toBe(false);
     } else if (mode.startsWith("interrupted")) {
       now += 60_000;
       await cron.update(job.id, {
         state: { lastRunAtMs: now, lastError: STARTUP_INTERRUPTED_ERROR },
       });
-      if (mode === "interrupted force") {
+      if (mode !== "interrupted") {
         now += 60_000;
         const operations = await import("../plugin-state/plugin-state-operation.js");
         using _ = vi
           .spyOn(operations, "deletePluginStateKeys")
           .mockRejectedValueOnce(new Error("busy"));
-        await expect(cron.run(job.id, "force")).rejects.toThrow("busy");
+        const attempt = () =>
+          mode === "interrupted force"
+            ? cron.run(job.id, "force")
+            : cron.update(job.id, { state: { lastError: "updated" } });
+        await expect(attempt()).rejects.toThrow("busy");
         expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
-        await cron.run(job.id, "force");
-        expect(turns.pop()).toEqual([]);
+        await attempt();
+        if (mode === "interrupted force") {
+          expect(turns.pop()).toEqual([]);
+        }
       }
     } else if (mode === "disable") {
       await cron.update(job.id, { enabled: false });

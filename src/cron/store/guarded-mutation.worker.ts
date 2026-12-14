@@ -10,7 +10,7 @@ import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import { withPluginStateWorkerReceipt } from "../../plugin-state/plugin-state-publication.js";
-import { clearPluginStateNamespace } from "../../plugin-state/plugin-state-store.mutations.js";
+import { replacePluginStateNamespace } from "../../plugin-state/plugin-state-store.replacement.worker.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
@@ -322,7 +322,7 @@ export function mutateCronJobsInWorker(
             withPluginStateWorkerReceipt(
               db,
               undefined,
-              () => clearPluginStateNamespace(db, discard),
+              () => replacePluginStateNamespace(database, { ...discard, entries: [] }),
               () => approvalFacts ?? {},
             );
           } else if (approvalFacts) {
