@@ -231,7 +231,54 @@ describe("WhatsApp durable receive", () => {
   });
   it.each([
     {
+      scenario: "uncheckpointed first with debounce disabled",
+      batches: [["A1", "A2"], ["legacy-2"]],
+      tied: true,
+      checkpoint: true,
+      uncheckpointed: ["legacy-2"],
+      live: ["A1\nA2", "legacy-2"],
+      replay: ["A1\nA2", "legacy-2"],
+    },
+    {
+      scenario: "uncheckpointed first with debounce enabled",
+      batches: [["A1", "A2"], ["legacy-2"]],
+      tied: true,
+      checkpoint: true,
+      uncheckpointed: ["legacy-2"],
+      debounceOnRestart: true,
+      live: ["A1\nA2", "legacy-2"],
+      replay: ["A1\nA2", "legacy-2"],
+    },
+    {
+      scenario: "older complete batch before a newer missing member",
+      batches: [
+        ["A1", "A2"],
+        ["B1", "B2-2"],
+      ],
+      tied: true,
+      checkpoint: true,
+      beforeReceipt: "B2-2",
+      live: ["A1\nA2", "B1\nB2-2"],
+      replay: ["A1\nA2", "B1\nB2-2"],
+    },
+    {
+      scenario: "mentioned correction behind an ordinary receipt",
+      batches: [
+        ["A1", "B"],
+        ["C2", "A2"],
+      ],
+      tied: true,
+      checkpoint: true,
+      uncheckpointed: ["C2", "A2"],
+      debounceOnRestart: true,
+      mentionedEdit: "A2",
+      sameSender: true,
+      live: ["A1\nB", "C2", "A2"],
+      replay: ["A1\nB", "C2", "A2"],
+    },
+    {
       scenario: "mixed replay with debounce disabled",
+      holdBeforeOwner: true,
       batches: [["A1", "A2"], ["B"], ["C2"]],
       tied: true,
       checkpoint: true,
@@ -241,6 +288,7 @@ describe("WhatsApp durable receive", () => {
     },
     {
       scenario: "mixed replay with debounce enabled",
+      holdBeforeOwner: true,
       batches: [["A1", "A2"], ["B"], ["C2"]],
       tied: true,
       checkpoint: true,
@@ -297,8 +345,10 @@ describe("WhatsApp durable receive", () => {
     const recoveredTurns: unknown[] = [];
     const savedTurns: unknown[] = [];
     let beforeOwner: string[] | undefined;
+    let beforeLaterReceipt: string[] | undefined;
+    const laterReceipt = Promise.withResolvers<void>();
+    const admitLaterReceipt = Promise.withResolvers<void>();
     const beforeOwnerDecision = Promise.withResolvers<void>();
-    const replayed = Promise.withResolvers<void>();
     const ad = {
       label: "WhatsApp external ad reply",
       type: "external_ad_reply",
@@ -327,11 +377,8 @@ describe("WhatsApp durable receive", () => {
         const lifecycle = resolveWhatsAppIngressLifecycle(msg)!;
         if (recovering) {
           recoveredTurns.push([msg.event.id, lifecycle.groupHistory?.read("group")]);
-          if (recoveredIds.at(-1) === "C2") {
+          if (recoveredIds.at(-1) === "A2") {
             beforeOwnerDecision.resolve();
-          }
-          if (bodies.length === replay.length) {
-            replayed.resolve();
           }
         }
         if (msg.event.id === "first" || msg.event.id === "next") {
@@ -339,9 +386,11 @@ describe("WhatsApp durable receive", () => {
             msg.event.id === "first" ? [ad] : [],
           );
         }
-        if (!recovering && !msg.event.isEdit) {
+        if (!recovering && (!msg.event.isEdit || msg.wasMentioned)) {
           const snapshot =
-            checkpoint && !scenario.uncheckpointed?.includes(msg.event.id ?? "")
+            checkpoint &&
+            !msg.event.isEdit &&
+            !scenario.uncheckpointed?.includes(msg.event.id ?? "")
               ? {
                   entries: [
                     {
@@ -365,30 +414,45 @@ describe("WhatsApp durable receive", () => {
       if (recovering) {
         recoveredIds.push(id);
       }
+      if (recovering && scenario.holdBeforeOwner && id === "A2") {
+        await vi.advanceTimersByTimeAsync(10);
+        await beforeOwnerDecision.promise;
+        await vi.advanceTimersByTimeAsync(0);
+        beforeOwner = [...bodies];
+      }
+      if (recovering && id === scenario.beforeReceipt) {
+        laterReceipt.resolve();
+        await admitLaterReceipt.promise;
+      }
       const target =
-        id === "revision" ? "part" : id === "Friday" || id === "Saturday" ? "note" : undefined;
+        id === "revision"
+          ? "part"
+          : id === "Friday" || id === "Saturday" || id === scenario.mentionedEdit
+            ? "note"
+            : undefined;
       await debouncer.enqueue({
         ...createTestWebInboundMessage({
           event: { id: target ?? id, isEdit: Boolean(target), timestamp: timestamps.get(id) ?? 1 },
           payload: { body: id, channelStructuredContext: id === "revision" ? [ad] : undefined },
           platform: {
             sender: {
-              jid: scenario.uncheckpointed?.includes(id)
-                ? `${id}@s.whatsapp.net`
-                : "111@s.whatsapp.net",
+              jid:
+                !scenario.sameSender && scenario.uncheckpointed?.includes(id)
+                  ? `${id}@s.whatsapp.net`
+                  : "111@s.whatsapp.net",
             },
           },
-          wasMentioned: !target,
+          wasMentioned: !target || id === scenario.mentionedEdit,
           admission: { conversation: { kind: "group", id: JID } },
         }),
         receiveOrder: inbound.receiveOrder,
         turnAdoptionLifecycle:
-          recovering && scenario.uncheckpointed && id === "A1"
+          recovering && scenario.holdBeforeOwner && id === "A1"
             ? {
                 ...lifecycle,
                 readLaneBacklog: async () => {
                   const backlog = await lifecycle.readLaneBacklog!();
-                  if (recoveredIds.at(-1) === "C2") {
+                  if (recoveredIds.at(-1) === "A2") {
                     beforeOwnerDecision.resolve();
                   }
                   return backlog;
@@ -396,12 +460,6 @@ describe("WhatsApp durable receive", () => {
               }
             : lifecycle,
       });
-      if (recovering && scenario.uncheckpointed && id === "C2") {
-        await vi.advanceTimersByTimeAsync(10);
-        await beforeOwnerDecision.promise;
-        await vi.advanceTimersByTimeAsync(0);
-        beforeOwner = [...bodies];
-      }
       return { kind: "deferred" };
     };
     let active = monitor(dispatch);
@@ -442,26 +500,34 @@ describe("WhatsApp durable receive", () => {
       }
     }
     recovering = true;
-    if (scenario.uncheckpointed) {
+    if (scenario.holdBeforeOwner) {
       vi.useFakeTimers();
     }
     try {
       active = monitor(dispatch);
+      if (scenario.beforeReceipt) {
+        await laterReceipt.promise;
+        beforeLaterReceipt = [...bodies];
+        admitLaterReceipt.resolve();
+      }
       await active.waitForIdle();
-      if (scenario.uncheckpointed) {
+      if (scenario.holdBeforeOwner) {
         expect(beforeOwner).toEqual([]);
-        expect(bodies).toEqual(replay);
-        await replayed.promise;
+        expect(bodies[0]).toBe("A1\nA2");
       }
       await debouncer.drain();
     } finally {
+      admitLaterReceipt.resolve();
       vi.useRealTimers();
     }
     expect(onError).not.toHaveBeenCalled();
-    if (tied) {
-      expect(recoveredIds).toEqual(["A1", "C2", "A2", "B"]);
-    }
     expect(bodies).toEqual(replay);
+    if (scenario.beforeReceipt) {
+      expect(beforeLaterReceipt).toEqual(["A1\nA2"]);
+    }
+    if (tied) {
+      expect(recoveredIds).toEqual(batches.flat());
+    }
     if (scenario.uncheckpointed) {
       expect(recoveredTurns).toEqual(savedTurns);
     }

@@ -111,6 +111,19 @@ function resolveWhatsAppIngressNonRetryableFailure(error: unknown) {
     : null;
 }
 
+function orderWhatsAppIngressRecords<
+  T extends { id: string; receivedAt: number; payload: WhatsAppDurableInboundPayload },
+>(records: readonly T[]): T[] {
+  const order = (record: T) =>
+    typeof record.payload?.receiveOrder === "number" ? record.payload.receiveOrder : 0;
+  return records.toSorted(
+    (left, right) =>
+      left.receivedAt - right.receivedAt ||
+      order(left) - order(right) ||
+      left.id.localeCompare(right.id),
+  );
+}
+
 export function createWhatsAppIngressMonitor(params: {
   queue: WhatsAppDurableInboundQueue;
   dispatch: (
@@ -123,13 +136,25 @@ export function createWhatsAppIngressMonitor(params: {
   pollIntervalMs: number;
 }) {
   const refreshClaim = params.queue.refreshClaim?.bind(params.queue);
+  const queue: WhatsAppDurableInboundQueue = Object.create(params.queue);
+  queue.listPending = async (options) =>
+    orderWhatsAppIngressRecords(await params.queue.listPending(options));
+  if (params.queue.listUnsettled) {
+    queue.listUnsettled = async (options) => {
+      const rows = await params.queue.listUnsettled!(options);
+      return {
+        pending: orderWhatsAppIngressRecords(rows.pending),
+        claims: orderWhatsAppIngressRecords(rows.claims),
+      };
+    };
+  }
   return createChannelIngressMonitor<
     WhatsAppIngressAdmission,
     WhatsAppDurableInboundPayload,
     WhatsAppDurableInboundPayload,
     WhatsAppIngressMetadata
   >({
-    queue: params.queue,
+    queue,
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
     payload: {
       version: WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION,
