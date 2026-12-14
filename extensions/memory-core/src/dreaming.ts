@@ -201,7 +201,7 @@ async function runShortTermDreamingPromotion(params: {
           workspaceDir,
           workspaceFileMode,
           candidates,
-          readSource: sourceFiles.readCached,
+          readSource: sourceFiles.readRecallSource,
           limit: params.config.limit,
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,

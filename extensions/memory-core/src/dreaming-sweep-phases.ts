@@ -53,7 +53,6 @@ export function createDreamingSourceFiles({
   logger,
 }: Pick<DreamingSweepParams, "workspaceDir" | "logger">) {
   const errors = new Map<string, string>();
-  const files = new Map<string, string | undefined>();
   const malformed = new Set<string>();
   let quarantine: Set<string> | undefined;
   function skip(file: string, message: string) {
@@ -61,28 +60,22 @@ export function createDreamingSourceFiles({
       errors.set(file, message);
       logger.warn(`memory-core: dreaming skipped a memory file: ${message}`);
     }
-    files.set(file, undefined);
   }
-  async function readText(file: string, cached = false): Promise<string | undefined> {
+  async function readText(file: string, fromRecall = false): Promise<string | undefined> {
     if (errors.has(file)) {
       return undefined;
     }
-    if (files.has(file)) {
-      return files.get(file);
-    }
     try {
-      if (cached && !(await shortTermRecallSourceIsFile(workspaceDir, file))) {
+      if (fromRecall && !(await shortTermRecallSourceIsFile(workspaceDir, file))) {
         return undefined;
       }
-      const text = await readWorkspaceText(workspaceDir, file);
-      files.set(file, text);
-      return text;
+      return await readWorkspaceText(workspaceDir, file);
     } catch (err) {
       const code = extractErrorCode(err);
       if (code === "ERR_INVALID_UTF8") {
         malformed.add(file);
         skip(file, formatErrorMessage(err));
-      } else if (cached && code && code !== "ENOENT" && Object.hasOwn(constants.errno, code)) {
+      } else if (fromRecall && code && code !== "ENOENT" && Object.hasOwn(constants.errno, code)) {
         skip(
           file,
           `Cannot read cached note ${file} (${code}). Check file access and retry Dreaming.`,
@@ -93,7 +86,7 @@ export function createDreamingSourceFiles({
       return undefined;
     }
   }
-  async function readCached(file: string) {
+  async function readRecallSource(file: string) {
     if (!quarantine) {
       const records = await listMemoryArtifactProvenance({ workspaceDir });
       quarantine = new Set(
@@ -113,14 +106,27 @@ export function createDreamingSourceFiles({
     }
     return readText(file, true);
   }
+  function createSelectionReader() {
+    const reads = new Map<string, Promise<string | undefined>>();
+    return (file: string) => {
+      const existing = reads.get(file);
+      if (existing) {
+        return existing;
+      }
+      const read = readRecallSource(file);
+      reads.set(file, read);
+      return read;
+    };
+  }
   async function select(entries: ShortTermRecallEntry[]) {
+    const readSource = createSelectionReader();
     const selected: DreamingRecallEntry[] = [];
     for (const entry of entries) {
       for (const [index, file] of resolveShortTermSourcePathCandidates(
         workspaceDir,
         entry.path,
       ).entries()) {
-        const text = await readCached(file);
+        const text = await readSource(file);
         if (text === undefined) {
           continue;
         }
@@ -150,6 +156,7 @@ export function createDreamingSourceFiles({
     return selected;
   }
   async function selectForPromotion(entries: PromotionCandidate[], limit: number) {
+    const readSource = createSelectionReader();
     const selected: PromotionCandidate[] = [];
     for (const entry of entries) {
       if (selected.length >= limit) {
@@ -162,7 +169,7 @@ export function createDreamingSourceFiles({
         let invalid = false;
         let unavailable = false;
         const match = await rehydratePromotionCandidate(workspaceDir, entry, async (file) => {
-          const text = await readCached(file);
+          const text = await readSource(file);
           invalid ||= malformed.has(file);
           unavailable ||= errors.has(file) && !malformed.has(file);
           return text;
@@ -178,14 +185,13 @@ export function createDreamingSourceFiles({
   return {
     errors,
     readText,
-    readCached,
+    readRecallSource,
     select,
     selectForPromotion,
     skipInvalid(file: string, message: string) {
       malformed.add(file);
       skip(file, message);
     },
-    invalidate: (file: string) => files.delete(file),
     async reportFailure(
       phase: MemoryDreamingPhaseName,
       error: string,
@@ -257,9 +263,6 @@ export async function runDreamingSweepPhases(
           warn: (message) => params.logger.warn(message),
         });
         published = Boolean(report.inlinePath || report.reportPath);
-        if (report.inlinePath) {
-          sourceFiles.invalidate(report.inlinePath);
-        }
         operation = "recording phase signals";
         if (prepared.consideredKeys?.length) {
           await recordRemConsideredPhaseSignals({ ...publication, keys: prepared.consideredKeys });

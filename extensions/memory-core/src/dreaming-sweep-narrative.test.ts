@@ -28,7 +28,7 @@ import { registerShortTermPromotionDreaming } from "./dreaming.js";
 import { recordMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
 import * as memoryWorkspaceFiles from "./memory-workspace-files.js";
-import { recordShortTermRecalls } from "./short-term-promotion.js";
+import { readShortTermRecallEntries, recordShortTermRecalls } from "./short-term-promotion.js";
 import {
   configureMemoryCoreDreamingStateForTests,
   createMemoryCoreTestHarness,
@@ -462,6 +462,28 @@ describe("dreaming sweep diary publication", () => {
     const report = await sweep.readReport("light");
     expect(report).toContain(`memory/${source}:1-1`);
     expect(report).not.toContain(`memory/${source}:2-2`);
+  });
+
+  it("ingests a daily note edit made between Light and REM", async () => {
+    const sweep = await createSweep();
+    const note = path.join(sweep.workspaceDir, "memory", `${DAY}.md`);
+    const added = "Renew the archive storage contract next Tuesday.";
+    const read = memoryWorkspaceFiles.readWorkspaceText;
+    vi.spyOn(memoryWorkspaceFiles, "readWorkspaceText").mockImplementationOnce(
+      async (workspace, file) => {
+        const text = await read(workspace, file);
+        expect(file).toBe(note);
+        await fs.appendFile(note, `- ${added}\n`);
+        return text;
+      },
+    );
+    expectHandled(await sweep.run());
+    expectHandled(await sweep.run());
+    const entries = await readShortTermRecallEntries({
+      workspaceDir: sweep.workspaceDir,
+      nowMs: NOW_MS,
+    });
+    expect(entries.map((entry) => entry.snippet)).toContain(added);
   });
 
   it("keeps distinct saved paths when their citations resolve to the same note", async () => {
