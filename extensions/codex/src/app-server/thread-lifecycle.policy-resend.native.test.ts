@@ -106,8 +106,6 @@ async function createPolicyResendHarness(context: TestContext) {
     createCodexTestBindingStateStore(storedBindings),
   );
   let run = 0;
-  // Each run uses a fresh app-server client, so every run after the first is a cold resume
-  // of the same persistent thread, as after the 30-minute idle release or a restart.
   async function runCold(trigger: NativeTriggers, options: { compactFirst?: boolean } = {}) {
     run += 1;
     const client = await createIsolatedCodexAppServerClient({
@@ -175,8 +173,6 @@ it(
   { timeout: 60_000 },
   async (context) => {
     const { runCold } = await createPolicyResendHarness(context);
-    // A recurring scheduled job in a person's chat session, then the person's own chat turns,
-    // whose policy differs and must still be handed off, then the job again.
     const triggers = ["cron", "cron", "cron", "cron", "user", "user", "cron"] as const;
     const policyCopies: number[] = [];
     const inputChars: number[] = [];
@@ -188,7 +184,6 @@ it(
     console.info(
       `[policy-resend] triggers=${JSON.stringify(triggers)} thread_policy copies=${JSON.stringify(policyCopies)} inputChars=${JSON.stringify(inputChars)}`,
     );
-    // Unchanged policy adds nothing; each change (cron to chat and back) adds one handoff.
     expect(policyCopies).toEqual([0, 0, 0, 0, 1, 1, 2]);
   },
 );
@@ -199,7 +194,6 @@ it(
   async (context) => {
     const { captures, runCold } = await createPolicyResendHarness(context);
     const first = await runCold("cron");
-    // The started thread's own developer message is the policy the binding records.
     const policy = developerTexts(first).toSorted((a, b) => b.length - a.length)[0];
     expect(policy?.length).toBeGreaterThan(1_000);
     const marker = policy!.slice(policy!.length / 2, policy!.length / 2 + 200);
@@ -238,7 +232,6 @@ it(
   async (context) => {
     const { runCold, storedBindings } = await createPolicyResendHarness(context);
     await runCold("cron");
-    // Rewrite the stored record as an older build left it: no policy fingerprint.
     expect(storedBindings.size).toBe(1);
     const [key, current] = [...storedBindings][0]!;
     expect(JSON.stringify(current)).toContain("threadPolicyFingerprint");

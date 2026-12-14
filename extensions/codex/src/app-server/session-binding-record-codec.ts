@@ -159,7 +159,6 @@ const threadBindingSchema = z
     ringZeroClientInstanceId: optionalStringSchema,
     nativeToolPolicyRestricted: z.literal(true).optional().catch(undefined),
     restrictedThreadConfigFingerprint: optionalNonBlankStringSchema,
-    // Generic policy this thread already holds; legacy bindings get one handoff on resume.
     threadPolicyFingerprint: optionalNonBlankStringSchema,
     nativeHookRelayGeneration: optionalNonBlankStringSchema,
     appServerRuntimeFingerprint: optionalStringSchema,

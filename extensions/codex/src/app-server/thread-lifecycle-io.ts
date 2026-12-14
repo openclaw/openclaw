@@ -284,7 +284,6 @@ export async function resumeExistingCodexThread(
       developerInstructions: resumeParams.developerInstructions,
       managedCollaboration,
     });
-    // Native history keeps the policy it already holds; only a change needs a handoff.
     if (resumeBinding.threadPolicyFingerprint !== threadPolicyFingerprint) {
       await refreshCodexThreadPolicy({
         client: params.client,
@@ -627,7 +626,6 @@ export async function startFreshCodexThread(
         }
       : {}),
     restrictedThreadConfigFingerprint,
-    // Started threads hold this policy as their initial developer message.
     threadPolicyFingerprint: fingerprintCodexThreadPolicy({
       developerInstructions: startParams.developerInstructions,
       managedCollaboration: params.params.trigger !== "cron",
