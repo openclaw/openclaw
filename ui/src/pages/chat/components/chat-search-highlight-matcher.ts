@@ -29,6 +29,13 @@ const IMAGE_SELECTOR = "img.markdown-inline-image, .markdown-inline-image-button
 const IMAGE_BARRIER = "￼";
 const MATH_SCROLL_REGION =
   ".markdown-math-inline-group, openclaw-markdown-math[data-display='true']";
+const SQUARE_ROOT_ROW = ".mord.sqrt > .vlist-t:first-child > .vlist-r";
+
+function isSquareRoot(node: HTMLElement): boolean {
+  return (
+    node.matches(".mord.sqrt") && node.firstElementChild?.classList.contains("vlist-t") === true
+  );
+}
 
 function readableNode(node: Node): number {
   if (getRenderedMarkdownMathSource(node.parentNode)) {
@@ -79,6 +86,9 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
       target = node;
       text = math.source;
       hasMath = true;
+    } else if (node instanceof HTMLElement && isSquareRoot(node)) {
+      target = node;
+      text = "√";
     } else {
       append(
         node instanceof Element && node.localName === "br"
@@ -325,15 +335,24 @@ function matchesFor(
       return entry;
     }
     const glyphs = readBlock(node, (child) => {
-      if (child.nodeName === "math") {
+      if (
+        child.nodeName === "math" ||
+        (child instanceof Element && child.matches(`${SQUARE_ROOT_ROW} > .vlist-s`))
+      ) {
         return NodeFilter.FILTER_REJECT;
+      }
+      if (
+        child.parentElement?.classList.contains("vlist") &&
+        child.parentElement.matches(`${SQUARE_ROOT_ROW} > .vlist`)
+      ) {
+        return NodeFilter.FILTER_SKIP;
       }
       if (
         child instanceof Text ||
         child.parentElement?.classList.contains("vlist") ||
         (child instanceof HTMLElement &&
-          child.classList.contains("mspace") &&
-          Number.parseFloat(child.style.marginRight) > 0)
+          (isSquareRoot(child) ||
+            (child.classList.contains("mspace") && Number.parseFloat(child.style.marginRight) > 0)))
       ) {
         for (
           let parent = child instanceof HTMLElement ? child : child.parentElement;

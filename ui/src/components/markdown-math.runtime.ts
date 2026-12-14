@@ -192,11 +192,20 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
     if (separator) {
       return `${separator}${text}${separator}`;
     }
-    return node.localName === "mo" &&
-      node.getAttribute("fence") !== "true" &&
-      !/^[\p{Ps}\p{Pe}|‖]+$/u.test(text)
-      ? ` ${text} `
-      : text;
+    if (
+      node.localName !== "mo" ||
+      node.getAttribute("fence") === "true" ||
+      /^[\p{Ps}\p{Pe}|‖]+$/u.test(text)
+    ) {
+      return text;
+    }
+    const previous = node.previousElementSibling;
+    const unaryMinus =
+      text === "−" &&
+      (!previous ||
+        (previous.localName === "mo" &&
+          /^[\p{Ps}=+−±∓×÷⋅<>≤≥≠]$/u.test(previous.textContent ?? "")));
+    return unaryMinus ? text : ` ${text} `;
   };
   return read(mathml);
 }

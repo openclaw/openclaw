@@ -263,19 +263,47 @@ describe("Control UI lazy LaTeX rendering", () => {
   });
 
   it("keeps radicals and function arguments distinct in Find", async () => {
-    const content = String.raw`\(3\sqrt{2}+\sqrt{2}3+\sin{30}\)`;
+    const label = "Long reference label ".repeat(12);
+    const content = String.raw`\(\text{${label}}3\sqrt{2}+\sqrt{2}3+\sin{30}\)`;
     const host = mount(content);
+    host.className = "chat-text";
+    host.style.width = "180px";
     await typeset(host);
+    await document.fonts.ready;
     const message = { role: "assistant", content };
     for (const digits of ["32", "23"]) {
       const search = compileTranscriptSearch(digits);
       expect(search.matches!(message)).toBe(false);
       expect(search.highlightMatcher!.firstMatch(host)).toBeNull();
     }
-    expect(compileTranscriptSearch("3√2").matches!(message)).toBe(true);
+    const radical = compileTranscriptSearch("3√2");
+    expect(radical.matches!(message)).toBe(true);
+    const { range, clip } = radical.highlightMatcher!.firstMatch(host)!;
+    const viewport = host.querySelector(".markdown-math-inline-group")!;
+    expect(clip).toBe(viewport);
+    expect(range.getBoundingClientRect().left).toBeGreaterThan(
+      viewport.getBoundingClientRect().right,
+    );
+    revealInlineInScrollRegion(viewport, range);
+    expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
+      viewport.getBoundingClientRect().right + 1,
+    );
     const search = compileTranscriptSearch("sin 30");
     expect(search.matches!(message)).toBe(true);
     expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe("sin30");
+  });
+
+  it("finds a displayed unary minus without joining binary subtraction", async () => {
+    await loadMarkdownMath();
+    const search = compileTranscriptSearch("−1");
+    for (const source of ["-1", "(-1)", "x=-1"]) {
+      const content = String.raw`\(${source}\)`;
+      expect(search.matches!({ role: "assistant", content })).toBe(true);
+      const host = mount(content);
+      await typeset(host);
+      expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe("−1");
+    }
+    expect(search.matches!({ role: "assistant", content: String.raw`\(x-1\)` })).toBe(false);
   });
 
   it("finds and highlights a visible phrase across equation markup", async () => {
