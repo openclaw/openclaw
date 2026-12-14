@@ -64,7 +64,11 @@ import {
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { normalizeAssistantReplayContent } from "./embedded-agent-runner/replay-history-sanitization.js";
 import { resolveFastModeState } from "./fast-mode.js";
-import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
+import {
+  admittedReplyRoutes,
+  handoffMaxBytes,
+  replaysWholeHistory,
+} from "./harness/context-handoff.js";
 import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -413,6 +417,7 @@ async function readPlan(
       route: `${route.provider}/${route.model}`,
       maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
       maxSerializedBytes: maxActiveTranscriptBytes,
+      admittedRoutes: admittedReplyRoutes(messages),
       now: Date.now(),
       cacheLifetimeMs: (history) =>
         resolveReplayCacheLifetimeMs({

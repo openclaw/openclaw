@@ -5,6 +5,7 @@ import { boundContextEngineAssembly } from "../../context-engine/bounded-context
 import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
+  admittedReplyRoutes,
   handoffMaxBytes,
   handoffMessageBytes,
   mayUseSwitchView,
@@ -787,6 +788,26 @@ it("shares the whole-or-bounded decision with maintenance", () => {
   expect(decide(backOnA, A)).toBe(true);
   expect(decide(backOnA, B)).toBe(false);
   expect(decide(history, A)).toBe(true);
+});
+
+it("keeps a warm return whose reply replay dropped whole for maintenance", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  const back = Object.assign(userTurn("back on A"), { idempotencyKey: "back:user" });
+  const recorded = [...history, ...exchange(B, 40), back, reply(A, "NO_REPLY")];
+  // Replay drops the silent reply; the transcript still records A answered the return warm.
+  const replayed = recorded.slice(0, -1);
+  const decide = (admittedRoutes?: ReturnType<typeof admittedReplyRoutes>) =>
+    replaysWholeHistory({
+      messages: replayed,
+      route: A,
+      maxBytes: 20_000,
+      admittedRoutes,
+      now: clock + 10 * 60_000,
+      cacheLifetimeMs: lifetime,
+    });
+  expect(decide(admittedReplyRoutes(recorded))).toBe(true);
+  // Without that record nothing says A answered, and its cache has since expired.
+  expect(decide()).toBe(false);
 });
 
 it("bounds a warm return to the first model that outgrows the transcript limit", () => {

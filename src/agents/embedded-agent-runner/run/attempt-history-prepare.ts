@@ -25,6 +25,7 @@ import {
   emitBoundedContextNotice,
   handoffMaxBytes,
   mayUseSwitchView,
+  admittedReplyRoutes,
   selectSwitchView,
 } from "../../harness/context-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
@@ -407,6 +408,7 @@ export async function prepareEmbeddedAttemptHistory(
           resolveMaxActiveTranscriptBytes(attempt.config),
         ),
         maxSerializedBytes: resolveMaxActiveTranscriptBytes(attempt.config),
+        admittedRoutes: admittedReplyRoutes(replaySource),
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
           // source's policy builds (deferred ones included), as its source's turns rendered it.

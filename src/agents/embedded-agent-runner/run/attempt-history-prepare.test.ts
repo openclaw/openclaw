@@ -45,6 +45,7 @@ import { createToolResultPromptProjectionState } from "../session-prompt-state.j
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
+import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 
 // mock-isolation: Count repeated history hashing while preserving native digests.
 vi.mock("node:crypto", { spy: true });
@@ -876,6 +877,15 @@ it.each([
         tools: [],
         messages: convertToLlm(messages),
       });
+    // Each reply records the size of the request it answered.
+    const measuredReply = (turn: number) => {
+      const reply = answer(current, `reply ${turn} ${"r".repeat(2_000)}`);
+      reply.usage = {
+        ...reply.usage,
+        contextUsage: { state: "available", promptTokens: 1_000 + turn, totalTokens: 1_000 + turn },
+      };
+      return reply;
+    };
     const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", 1)];
     // Sixteen earlier turns get a bounded view at once; three are replayed whole until this
     // model's own turns reach the limit.
@@ -894,12 +904,21 @@ it.each([
         const previous = sent;
         sent = await prepareSanitizedTurn(engine, transcript, undefined, limit);
         bounded.push(JSON.stringify(sent[0]).includes("[OpenClaw context handoff]"));
-        if (turn > 0 && JSON.stringify(sent[0]) !== JSON.stringify(previous[0])) {
+        const repacked = turn > 0 && JSON.stringify(sent[0]) !== JSON.stringify(previous[0]);
+        if (repacked) {
           repacks++;
         }
         // The first overflow moves the boundary once and is declared; append-only turns pass.
         expect(() => observe(sent)).not.toThrow();
-        transcript.push(answer(current, `reply ${turn} ${"r".repeat(2_000)}`));
+        // Pressure reads only a measurement of this prefix: none right after a repack or the
+        // first bounded request, the previous reply's while the prefix holds.
+        const anchor = resolvePersistedRequestAnchor(sent, current);
+        if (bounded.at(-1) && turn > 0 && bounded.at(-2) && !repacked) {
+          expect(anchor?.contextTokens).toBe(1_000 + turn - 1);
+        } else if (bounded.at(-1)) {
+          expect(anchor).toBeUndefined();
+        }
+        transcript.push(measuredReply(turn));
       }
       expect(repacks).toBeGreaterThan(0);
       // The first request is bounded only when the earlier history outgrew the cap; either way
@@ -911,6 +930,63 @@ it.each([
         index === 1 ? Object.assign({ ...message }, { content: "edited" }) : message,
       );
       expect(() => observe(rewritten)).toThrow(/historyRewrite/);
+    } finally {
+      vi.unstubAllEnvs();
+      clearPromptCacheObservations("parent-session");
+    }
+  },
+);
+
+it.each([
+  { engine: "legacy", silent: 1 },
+  { engine: "none", silent: 1 },
+  { engine: "legacy", silent: 3 },
+  { engine: "none", silent: 3 },
+] as const)(
+  "keeps a switched model's prefix after its silent replies ($engine engine, $silent silent)",
+  async ({ engine, silent }) => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
+    clearPromptCacheObservations("parent-session");
+    const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const answer = (writer: typeof other, text: string) =>
+      Object.assign(createAssistantOutput(writer), { content: [{ type: "text", text }] });
+    const ask = (key: string, content: string, timestamp: number) => ({
+      role: "user" as const,
+      content,
+      idempotencyKey: `${key}:user`,
+      timestamp,
+    });
+    const observe = (messages: AgentMessage[]) =>
+      beginPromptCacheObservation({
+        sessionId: "parent-session",
+        sessionKey: "agent:main:main",
+        provider: "test-provider",
+        modelId: "test-model",
+        streamStrategy: "test",
+        systemPrompt: "System prompt",
+        tools: [],
+        messages: convertToLlm(messages),
+      });
+    const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", 1)];
+    for (let turn = 0; turn < 40; turn++) {
+      transcript.push(
+        ask(`q-${turn}`, `question ${turn}`, 2 + turn),
+        answer(other, `answer ${turn} ${"a".repeat(2_000)}`),
+      );
+    }
+    const prefixes: string[] = [];
+    try {
+      for (let turn = 0; turn < silent + 2; turn++) {
+        transcript.push(ask(`next-${turn}`, `Next ${turn}`, 100 + turn));
+        const sent = await prepareSanitizedTurn(engine, transcript);
+        prefixes.push(JSON.stringify(sent[0]));
+        expect(() => observe(sent)).not.toThrow();
+        expect(JSON.stringify(sent)).not.toContain("NO_REPLY");
+        transcript.push(answer(current, turn < silent ? "NO_REPLY" : `reply ${turn}`));
+      }
+      expect(prefixes[0]).toContain("[OpenClaw context handoff]");
+      expect(new Set(prefixes).size).toBe(1);
     } finally {
       vi.unstubAllEnvs();
       clearPromptCacheObservations("parent-session");
