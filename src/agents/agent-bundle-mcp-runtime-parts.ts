@@ -93,6 +93,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
     ]),
   );
   let invalidated = false;
+  const removedConnectServerNames = new Set<string>();
   let pendingDisposal = Promise.resolve();
   let cleanupFailure: PromiseRejectedResult | undefined;
   const disposeParts = (parts: SessionMcpRuntime[]) => {
@@ -136,7 +137,9 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
         (async (...args) => {
           if (!connectFingerprints.has(serverName)) {
             throw new Error(
-              `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid after a configuration change; request a fresh sign-in action on the next message`,
+              removedConnectServerNames.has(serverName)
+                ? `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid; this server was removed from the configuration`
+                : `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid after a configuration change; request a fresh sign-in action on the next message`,
             );
           }
           return await execute(...args);
@@ -216,6 +219,11 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
         ) {
           invalidated = true;
           connectFingerprints.delete(name);
+          if (Object.hasOwn(nextConfig.loaded.mcpServers, name)) {
+            removedConnectServerNames.delete(name);
+          } else {
+            removedConnectServerNames.add(name);
+          }
         }
       }
       const retired: SessionMcpRuntime[] = [];

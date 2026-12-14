@@ -375,9 +375,11 @@ it.each(["removal", "public origin change", "plugin replacement with explicit sh
       manifestRegistry,
       reloadPlugins,
     });
-    await expect(connect!("after", {})).rejects.toThrow(
-      'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid after a configuration change; request a fresh sign-in action on the next message',
-    );
+    const expectedRefusal =
+      change === "removal"
+        ? 'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid; this server was removed from the configuration'
+        : 'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid after a configuration change; request a fresh sign-in action on the next message';
+    await expect(connect!("after", {})).rejects.toThrow(expectedRefusal);
     expect(startAuthorization).toHaveBeenCalledOnce();
   },
 );
