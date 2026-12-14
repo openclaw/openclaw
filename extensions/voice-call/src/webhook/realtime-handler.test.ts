@@ -442,21 +442,18 @@ describe("RealtimeCallHandler path routing", () => {
         direction: "inbound",
       });
       const server = await startStreamSessionServer(handler, session.streamUrl);
-      const serverSocketClosed = createDeferred<void>();
-      const handleUpgrade = WebSocketServer.prototype.handleUpgrade;
-      const upgradeSpy = vi
-        .spyOn(WebSocketServer.prototype, "handleUpgrade")
-        .mockImplementation(function (this: WebSocketServer, request, socket, head, accept) {
-          handleUpgrade.call(this, request, socket, head, (serverSocket, upgradeRequest) => {
-            accept(serverSocket, upgradeRequest);
-            serverSocket.once("close", () => serverSocketClosed.resolve());
-          });
-        });
+      const upgradeSpy = vi.spyOn(WebSocketServer.prototype, "handleUpgrade");
       onTestFinished(() => upgradeSpy.mockRestore());
 
       const ws = await connectWs(server.url);
+      const upgraded = upgradeSpy.mock.contexts[0];
+      if (!(upgraded instanceof WebSocketServer)) {
+        throw new Error("expected the stream upgrade to run on a WebSocketServer");
+      }
+      const [serverSocket] = upgraded.clients;
+      const serverSocketClosed = once(expectDefined(serverSocket, "server socket"), "close");
       ws.close();
-      await serverSocketClosed.promise;
+      await serverSocketClosed;
 
       if (ends) {
         expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "error" });
