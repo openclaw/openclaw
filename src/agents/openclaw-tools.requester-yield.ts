@@ -1,5 +1,11 @@
 import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
-import { isCronRunSessionKey, isCronSessionKey } from "../sessions/session-key-utils.js";
+import { claimSteeredUserInputAcknowledgmentGate } from "../sessions/reply-operation-steered-input.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import {
+  isCronRunSessionKey,
+  isCronSessionKey,
+  isSubagentSessionKey,
+} from "../sessions/session-key-utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { listFinishedSessions, listRunningSessions } from "./bash-process-registry.js";
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
@@ -22,6 +28,25 @@ export function isSchedulerOwnedRequesterYield(params: {
     isCronSessionKey(params.requesterSessionKey) ||
     params.scheduledToolTargets?.placement !== undefined
   );
+}
+
+export function createRequesterAcknowledgmentGate(params: {
+  requesterSessionKey?: string;
+  requesterTurnRunId?: string;
+  swarmCollector?: boolean;
+  scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
+}): (() => ReturnType<typeof claimSteeredUserInputAcknowledgmentGate>) | undefined {
+  const runId = params.requesterTurnRunId;
+  if (
+    !runId ||
+    params.swarmCollector === true ||
+    isSubagentSessionKey(params.requesterSessionKey) ||
+    isSchedulerOwnedRequesterYield(params)
+  ) {
+    return undefined;
+  }
+  return () =>
+    claimSteeredUserInputAcknowledgmentGate(findSessionControllerOperationByRunId(runId));
 }
 
 type YieldCompletionClaim = (

@@ -16,6 +16,15 @@ Doctor's interactive, health, or plugin-install flow. Repairs use the normal bac
 and write flow. Inputs retained for a deferred plugin migration remain untouched
 until their owner can migrate them.
 
+Routine imports use normal startup database admission. A current agent database
+with a usable clean-close seal can import legacy sessions during startup. If
+verification is still needed, the Gateway logs the pending import and can serve
+while the background integrity check runs. The import leaves its source files
+in place until verification and settlement. An empty session index with no
+transcripts requires no import. An unreadable legacy agent directory produces
+a warning and keeps its contents for repair. Required schema migrations and
+explicit Doctor maintenance keep their integrity checks.
+
 Startup preserves an unconfigured implicit primary for a config stamped
 `2026.11.6` or earlier. For an unstamped config, it requires the existing shared
 database's primary `schema_meta.app_version` to name such a release, read before

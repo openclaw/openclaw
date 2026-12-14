@@ -473,23 +473,30 @@ export class ManagedWorktreeService {
       createdAt,
       lastActiveAt: createdAt,
     };
+    return () =>
+      this.createRepositoryWorktree(params, repository, destination, pending, publication);
+  }
+
+  private async reserveRepositorySlot(
+    params: WorktreeAllocationGuard,
+    pending: ManagedWorktreeRecord,
+    publication: WorktreeCreationPublication,
+  ): Promise<void> {
     await this.capacity.withAllocation(
-      { ...params, env: this.env, id: `branches:${repository.repoRoot}` },
+      { ...params, env: this.env, id: `branches:${pending.repoRoot}` },
       async (admission) => {
         const currentSlots = await readPendingWorktrees(this.env);
         const currentRecords = await readRegistryWorktrees(this.env, { liveOnly: true });
         const currentCollision =
           currentRecords.find(
             (record) =>
-              (params.ownerId && worktreeOwnerMatches(record, params)) ||
-              (record.repoFingerprint === repository.fingerprint &&
-                record.name === destination.name),
+              (pending.ownerId && worktreeOwnerMatches(record, pending)) ||
+              (record.repoFingerprint === pending.repoFingerprint && record.name === pending.name),
           ) ??
           currentSlots.find(
             ({ record, state }) =>
-              (state === "pending" && params.ownerId && worktreeOwnerMatches(record, params)) ||
-              (record.repoFingerprint === repository.fingerprint &&
-                record.name === destination.name),
+              (state === "pending" && pending.ownerId && worktreeOwnerMatches(record, pending)) ||
+              (record.repoFingerprint === pending.repoFingerprint && record.name === pending.name),
           )?.record;
         if (currentCollision) {
           throw new WorktreePendingContentionError(currentCollision.id);
@@ -499,11 +506,9 @@ export class ManagedWorktreeService {
         await reservePendingWorktree(this.env, pending, admission.workerAuthority);
       },
     );
-    return () =>
-      this.createReservedRepository(params, repository, destination, pending, publication);
   }
 
-  private async createReservedRepository(
+  private async createRepositoryWorktree(
     params: RepositoryCreationParams,
     repository: ResolvedRepository,
     destination: Awaited<ReturnType<typeof prepareWorktreeDestination>>,
@@ -519,6 +524,7 @@ export class ManagedWorktreeService {
           repository,
           destination,
           publication.id,
+          () => this.reserveRepositorySlot(current, pending, publication),
           () => this.getConfig?.().worktreeAcceleration !== false,
         );
         prepared = true;

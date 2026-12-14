@@ -43,7 +43,6 @@ afterAll(async () => {
 
 function joinedProgressTest(body: (context: TestContext) => Promise<void>) {
   return (context: TestContext) => {
-    // Timeout aborts the wait; the finish hook also owns the asynchronous finally.
     const run = Promise.resolve().then(() => {
       context.signal.throwIfAborted();
       return body(context);
@@ -56,7 +55,6 @@ function joinedProgressTest(body: (context: TestContext) => Promise<void>) {
 
 function cleanupAfterProgressBody(cleanup: () => void) {
   afterEach(async (context) => {
-    // Vitest runs afterEach before onTestFinished; retained writers must join first.
     await Promise.allSettled([progressBodies.get(context)]);
     cleanup();
   });
@@ -72,9 +70,6 @@ posixDescribe.each([false, true])(
       files.linkModules();
       const configPath = files.path("vitest.config.mjs");
       const transformGate = files.path("first-transform");
-      // Vitest can batch a case result until later task activity. A file boundary
-      // explicitly flushes updates, so waiting for its case line cannot deadlock
-      // against the next case's release barrier.
       for (let index = 0; index < 5; index++) {
         files.write(
           `progress-${index}.test.ts`,
@@ -185,8 +180,6 @@ export default {
       let workerPid: number | undefined;
       try {
         if (workers) {
-          // Every transform is held before its post hook. The first receipt
-          // after release therefore belongs to new work, with no older batch pending.
           await waitAtGate(
             receipts.waitFor(transformGate, "ready"),
             watched.completion,
@@ -215,7 +208,6 @@ export default {
           clock.tick(600);
           expect(onNoOutputTimeout, output).not.toHaveBeenCalled();
           receipts.release(readyPath, "continue");
-          // Release receipts never enter the watched pipes.
           await waitAtGate(
             caseCompletions[index]!.promise,
             watched.completion,
@@ -235,8 +227,6 @@ export default {
           receipts.release(files.path("ready-4"), "continue");
         }
         const result = await withinTest(watched.completion, signal);
-        // Vitest's logger handles SIGTERM and exits with 128 + 15, rather than
-        // leaving Node to report a signal-only exit (as a bare silent child does).
         expect(result, output).toEqual({ code: stall ? 143 : 0, signal: null, groupJoined: true });
         expect(casePassed(4)).toBe(!stall);
         expect(isProcessAlive(watched.child.pid!)).toBe(false);
@@ -284,8 +274,6 @@ posixSerialDescribe("compiled subprocess preparation progress", { concurrent: fa
         OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS: "120000",
         OPENCLAW_VITEST_NO_OUTPUT_HEARTBEAT_MS: "30000",
       });
-      // A single verified input renews the watchdog. The only output remains
-      // behind the gate, so no sibling read can renew the clock after it advances.
       const compiler = path.join(directory, "compiler.mjs");
       fs.writeFileSync(
         compiler,
@@ -398,15 +386,12 @@ process.send({event:"ready"});
         handle.child.send("request");
         await waitForBorrower(compilerStarted.promise, "compiler admission");
         clock.tick(100_000);
-        // No watched pipe output exists: only accepted owner work can keep
-        // this real borrower alive past its original 120-second deadline.
         expect(output.text).toBe("");
         expect(onNoOutputTimeout).not.toHaveBeenCalled();
         expect(isProcessAlive(handle.child.pid!)).toBe(true);
         await duplicate();
         releaseCompiler.resolve();
         await waitForBorrower(verificationStarted.promise, "artifact verification");
-        // Inputs have verified, but the output handoff has not finished.
         clock.tick(30_000);
         expect(onNoOutputTimeout).not.toHaveBeenCalled();
         if (verification === "tampered") {
@@ -430,8 +415,6 @@ process.send({event:"ready"});
             ok: false,
             error: expect.stringContaining("Compiled subprocess artifact changed"),
           });
-          // The earlier verified input owns this deadline. A renewal from the
-          // rejected output would incorrectly leave another 30 seconds here.
           expect(onNoOutputTimeout).not.toHaveBeenCalled();
           clock.tick(90_000);
         }
