@@ -325,8 +325,6 @@ exit 1
       if (!includeVersion) {
         delete recorded.targetVersion;
       }
-      // Reproduce the shipped wire ordering, not the current writer's digest.
-      // Empty retired retry metadata is part of the recorded wire shape, not a grant.
       const digestPayload = {
         ...(coveragePolicy ? { targetVersion: recorded.targetVersion, coveragePolicy } : {}),
         knownFlakyJobs: [],
@@ -1141,8 +1139,6 @@ describe("release child attempt composition", () => {
   });
 
   describe("GitHub ghost rerun jobs", () => {
-    // Shapes observed on FRV reruns: queued copies have no runner beside the completed
-    // job. GitHub may either omit their steps or mirror the completed job's steps.
     const ghost = {
       completed_at: null,
       conclusion: null,
@@ -1350,12 +1346,6 @@ describe("release decision policy", () => {
   };
   const ciGate = { name: "openclaw/ci-gate", conclusion: "success", status: "completed" };
 
-  // In-process readChild calls compose child provenance expectations from the ambient
-  // process.env.GITHUB_REPOSITORY, while every GitHub run fixture in this suite describes
-  // the canonical openclaw/openclaw repository. Fork checkouts run these tests with their
-  // own GITHUB_REPOSITORY and would fail provenance validation, so pin the ambient
-  // repository to the fixture identity for this suite and restore it afterwards. The
-  // collector subprocess tests already pin the same identity via collectorEnv().
   let ambientRepository: string | undefined;
   beforeEach(() => {
     ambientRepository = process.env.GITHUB_REPOSITORY;
@@ -2615,8 +2605,6 @@ describe("collector subprocess", () => {
   }
 
   async function fixtureReadyBeforeSettlement(readyPath: string, operation: Promise<unknown>) {
-    // The readiness receipt and collector exit are unordered; the fixture writes this
-    // record before replying, so an exit that wins the race still sees readiness.
     await Promise.race([
       receipts.waitFor(readyPath, "ready"),
       operation.then(() => {
@@ -2628,8 +2616,6 @@ describe("collector subprocess", () => {
   }
 
   async function stopCollector(childProcess: ReturnType<typeof spawn>, closed: Promise<unknown>) {
-    // Plan cancellation kills its validator, which can leave fake-gh behind. The
-    // test's private process group owns that fixture even after the collector exits.
     try {
       if (process.platform !== "win32" && childProcess.pid) {
         process.kill(-childProcess.pid, "SIGKILL");
@@ -3256,8 +3242,6 @@ printf '%s\\n' '{"id":101,"event":"workflow_dispatch","path":".github/workflows/
         },
       );
 
-      // Earlier producers required this gate for regular releases too. A collector
-      // retry must preserve that recorded policy, including a failed gate.
       sealed.gates.push({
         name: "Verify Docker runtime image assets",
         required: true,

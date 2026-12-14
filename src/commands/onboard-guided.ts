@@ -474,8 +474,8 @@ async function runGuidedOnboardingFlow(
   } else {
     const { canOfferGatewayServiceForOnboarding } =
       await import("../wizard/setup.gateway-service-offer.js");
+    // Every fresh guided setup asks before installing a persistent service.
     const keepGatewayRunning =
-      quickstart &&
       !skippedInference &&
       (await canOfferGatewayServiceForOnboarding()) &&
       (await prompter.confirm({
@@ -514,9 +514,7 @@ async function runGuidedOnboardingFlow(
               ? { finalizeConfig: enableDefaultOnboardingInternalHooks }
               : {}),
             surface: "cli",
-            ...((quickstart && !keepGatewayRunning) || skippedInference
-              ? { installDaemon: false }
-              : {}),
+            installDaemon: keepGatewayRunning,
             runtime,
           },
           localSetup?.status === "pending"
@@ -648,7 +646,9 @@ async function runGuidedOnboardingFlow(
           existingConfig.agents?.defaults?.workspace?.trim() || onboardHelpers.DEFAULT_WORKSPACE,
         )
       : appliedWorkspace;
-  if (quickstart && !gatewayRunsWithoutTerminal) {
+  // Without a service, fresh setup hosts the Gateway here unless --skip-ui or --tui chose the UI.
+  const chosenUi = opts.skipUi === true || opts.tui === true;
+  if (!gatewayRunsWithoutTerminal && (quickstart || (!alreadyConfigured && !chosenUi))) {
     await prompter.outro(t("wizard.guided.setupDone"));
     return {
       next: "foreground-gateway",
@@ -681,7 +681,7 @@ async function runGuidedOnboardingFlow(
   return {
     workspace: hatchWorkspace,
     next: "hatch",
-    local: alreadyConfigured,
+    local: alreadyConfigured || !gatewayRunsWithoutTerminal,
     ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
   };
 }

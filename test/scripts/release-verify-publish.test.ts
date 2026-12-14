@@ -26,7 +26,6 @@ const verifierArgv = resolveRuntimeWorkerArgv(
 it.each([
   "none",
   "no-publish",
-  // Detailed fault matrices belong to plugin-npm-publication-readback.test.ts.
   "missing-tarball",
   "missing-planned-job",
   "deferred-auth",
