@@ -9,7 +9,6 @@ function afterPartialLine(text: string) {
   return newline < 0 ? "" : text.slice(newline + 1);
 }
 
-/** Read only at failure, before the node fixture removes its logs. */
 export async function readSkillLibraryNodeDiagnostics(
   node: { logFile: string; logs: () => string },
   stage: string,
@@ -30,7 +29,6 @@ export async function readSkillLibraryNodeDiagnostics(
       await handle.close();
     }
   } catch {
-    // A missing log must not replace the original assertion or expose error paths.
     fileLog = "[node log unavailable]";
   }
   const stdio = node.logs();

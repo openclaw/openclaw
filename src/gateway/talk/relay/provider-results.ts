@@ -70,8 +70,6 @@ export function trackToolResultCompletion(
     return;
   }
   const tracked = completion.finally(() => {
-    // An older completion can settle after a newer replacement is stored.
-    // Delete only the entry this completion still owns.
     if (pending.get(callId) === tracked) {
       pending.delete(callId);
     }
@@ -113,9 +111,6 @@ export function submitFinalProviderToolResult(params: {
       if (!params.session.toolCalls.hasCancelled(params.callId)) {
         return false;
       }
-      // The browser already considers this final submitted while it waits behind
-      // the provider's working-result acknowledgement. Finish the cancelled call
-      // here so the provider is not left waiting for a terminal result.
       const cancellationEpoch = params.session.toolResultEpoch;
       await params.session.bridge.submitToolResult(
         providerCallId,

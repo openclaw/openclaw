@@ -50,8 +50,6 @@ it.for(["message", "interrupted", "shared-message"] as const)(
           abortedLastRun: false,
         };
         replaceSessionEntrySync(target, session);
-        // Literal stable writer shapes, not current fixture factories or serialization.
-        // v2026.11.2 (b556fdf457b0) has neither resumeAfterRestart nor requesterRunId.
         database.db
           .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
           .run(JSON.stringify(session), target.sessionKey);

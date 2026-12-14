@@ -22,14 +22,12 @@ function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Presence namespaces come from recorded identity, never display metadata or raw-id shape. */
 export function presenceUserKey(
   user: Pick<NonNullable<PresenceEntry["user"]>, "id" | "identity">,
 ): string {
   return user.identity ? `profile:${user.identity.id}` : `raw:${user.id}`;
 }
 
-/** Online people use the identity namespace established by authentication. */
 export function groupPresenceUsers(entries: readonly PresenceEntry[]): {
   users: readonly (NonNullable<PresenceEntry["user"]> & {
     watchedSessions: readonly string[];

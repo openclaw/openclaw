@@ -9,7 +9,6 @@ import type { ChannelThreadingToolContext } from "./plugins/types.public.js";
  */
 export type InferredRoutingChatType = { chatType?: ChatType; confirmed: boolean };
 
-/** Host-only turn correlation carried beside the plugin-facing threading contract. */
 export type InternalChannelThreadingToolContext = ChannelThreadingToolContext & {
   currentSourceTurnId?: string;
   inferredRoutingChatType?: InferredRoutingChatType;

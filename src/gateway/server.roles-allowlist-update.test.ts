@@ -526,7 +526,6 @@ describe("gateway node command allowlist", () => {
         originalConfig.path,
         JSON.stringify({ gateway: { nodes: { commands: { deny: ["canvas.snapshot"] } } } }),
       );
-      // The shared minimal Gateway skips file watching; drive its real commit hook.
       await reconcileRuntimePolicy((await readConfigFileSnapshot()).config, "committed");
       await approvePendingNodePairing(nodeId, fixture.commands);
       await expectConnectedCommands(fixture.displayName, []);

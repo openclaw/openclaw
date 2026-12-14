@@ -2,7 +2,6 @@ import { createEffect, createMemo, createStore } from "solid-js";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { NewSessionComposerTextarea } from "./composer-textarea.ts";
 
-/** Animation belongs to the mounted input; menu and draft updates do not restart it. */
 export function createComposerPlaceholder(
   options: () => {
     nativeTerminal?: boolean;
@@ -24,7 +23,6 @@ export function createComposerPlaceholder(
     (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
   const [frame, setFrame] = createStore({ target: "", text: "" });
   let entered = false;
-  // Restart the browser animation only when its text changes; typing cancels pending frames.
   createEffect(
     () => [target(), hasMessage()] as const,
     ([text, hasText]) => {

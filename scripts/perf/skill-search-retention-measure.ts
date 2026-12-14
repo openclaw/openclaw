@@ -1,8 +1,3 @@
-/**
- * Native-GC owner probe for retained skill catalogs. Complements, rather than
- * replaces, the dist-Gateway campaign. Run with --expose-gc --import scripts/tsx.mjs.
- * Compare pinned --root trees with identical options; snapshots remain local.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";

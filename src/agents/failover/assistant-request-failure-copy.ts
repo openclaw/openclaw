@@ -119,7 +119,6 @@ const ASSISTANT_REQUEST_FAILURE_COPY = {
   unknown: "",
 } satisfies Record<FailoverReason, string>;
 
-/** A shared room has no private recovery action, even when the Gateway owner starts the turn. */
 export function renderSharedProviderFailureCopy(params: {
   reason: FailoverReason | "missing_auth" | "expired_key" | "login_refresh" | undefined;
   owner: boolean;
@@ -213,14 +212,12 @@ export function renderSharedProviderFailureCopy(params: {
   return `⚠️ ${cause}${status}${action ? ` ${action}` : ""}`;
 }
 
-/** Plain storage copy for length-limited surfaces such as session rows. */
 export function renderStorageFailureSummary(
   storageFailure: GatewayStorageFailure | undefined,
 ): string | undefined {
   return storageFailure ? STORAGE_FAILURE_COPY[storageFailure] : undefined;
 }
 
-/** Render classified facts without exposing raw provider response text. */
 export function renderAssistantRequestFailureCopy(
   facts: AssistantRequestFailureCopyFacts,
 ): string | undefined {
@@ -258,26 +255,21 @@ export function renderAssistantRequestFailureCopy(
   return `⚠️ OpenClaw couldn't finish this reply. ${ERROR_DETAILS_HINT}`;
 }
 
-/** Render already-classified coordination facts without loading provider runtime. */
 export function renderRuntimeCoordinationFailureCopy(code: string | undefined): string | undefined {
   const copy = code ? RUNTIME_COORDINATION_FAILURE_CODE_COPY[code] : undefined;
   return copy ? `⚠️ ${copy}` : undefined;
 }
 
 type FailureCopyOptions = {
-  /** Include a diagnostic excerpt when no specialized format guidance matches. */
   includeRawFormatDetails?: boolean;
 };
 
-/** Preserve the rejection diagnostic without publishing the surrounding response body. */
 export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
   const trimmed = raw.trim();
   const normalized =
     extractErrorHttpStatus(trimmed)?.rest ?? trimmed.replace(ERROR_PREFIX_RE, "").trim();
   let candidate = extractErrorHttpStatus(normalized)?.rest ?? normalized;
-  // Some proxies serialize the upstream error inside their own error.message.
   for (let depth = 0; depth < 4; depth++) {
-    // HTTP reason phrases can precede a body, including inside a proxy's message.
     candidate = (extractErrorHttpStatus(candidate)?.rest ?? candidate).replace(
       /^(?:bad request|unprocessable (?:entity|content))\s*:?\s*(?=[{[<])/iu,
       "",
@@ -311,7 +303,6 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
         JSON.parse(candidate);
         return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
       } catch {
-        // Preserve field-path diagnostics, not truncated or suffixed JSON arrays.
         if (!/^\[[a-z_$][\w$.-]*\](?:\s|:|$)/iu.test(candidate)) {
           return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
         }
@@ -320,7 +311,6 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     if (options?.includeRawFormatDetails === false) {
       return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
     }
-    // Redact before truncation so a clipped credential cannot escape matching.
     const detail = redactSensitiveText(candidate, { mode: "tools" })
       .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
       .trim();
@@ -333,7 +323,6 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
   return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
 }
 
-/** Share bounded request-limit facts between live failures and persisted chat history. */
 export function renderAssistantFormatFailureCopy(
   message: {
     errorMessage?: unknown;
@@ -387,7 +376,6 @@ export function renderAssistantFormatFailureCopy(
   return undefined;
 }
 
-/** Render loading facts without trusting provider diagnostics or recovery instructions. */
 export function renderModelLoadFailureCopy(
   message: {
     model?: unknown;
@@ -425,7 +413,13 @@ export function renderModelLoadFailureCopy(
   return `Could not load model "${label}" with ${contextLength} context tokens. Wait for loading to finish on the model server, then retry, or lower the model's configured context size.`;
 }
 
-/** Classify saved error facts without loading providers or publishing their raw diagnostics. */
+export function renderSandboxMountTimeoutCopy(message: string): string | undefined {
+  if (message.split(" | ", 1)[0] !== "Sandbox container mount inspection timed out.") {
+    return undefined;
+  }
+  return "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.";
+}
+
 export function renderRecordedAssistantFailureCopy(
   message: {
     model?: unknown;
@@ -462,7 +456,6 @@ export function renderRecordedAssistantFailureCopy(
   if (approvalMessage) {
     return `⚠️ ${approvalMessage}`;
   }
-  // Terminal lifecycle errors can already contain our safe copy without the original failure facts.
   for (const copy of [
     MODEL_REQUEST_POLICY_DENIED_TEXT,
     API_KEY_EXPIRED_USER_TEXT,
@@ -472,6 +465,10 @@ export function renderRecordedAssistantFailureCopy(
     if (copy && (raw === copy || raw === `⚠️ ${copy}`)) {
       return `⚠️ ${copy}`;
     }
+  }
+  const sandboxMountTimeoutCopy = renderSandboxMountTimeoutCopy(raw);
+  if (sandboxMountTimeoutCopy) {
+    return sandboxMountTimeoutCopy;
   }
   if (raw === "Worker inference result exceeds the transcript message limit.") {
     return "The worker could not save the model response because it exceeded the message size limit. Retry with a smaller response or continue on the Gateway. Earlier actions may have completed; verify their results before continuing.";
@@ -516,7 +513,6 @@ export function renderRecordedAssistantFailureCopy(
     storageFailure,
     code,
     status,
-    // The legacy timeout retry bucket also includes explicit server failures.
     reason:
       classification?.reason === "timeout" && isServerErrorMessage(raw)
         ? "server_error"

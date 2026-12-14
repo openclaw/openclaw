@@ -1,14 +1,3 @@
-/**
- * Cron binding owner benchmark: 1,000 jobs, 200 session-scoped scans, with the
- * matching jobs rechecked before publication. Two routing contexts interleave;
- * each tenth scan edits/rebinds one job. This measures owner work, not RPC latency.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-session-bindings-measure.ts \
- *   --owner /path/to/built-owner.mjs --mode timing --output .local/bindings.json
- * Run five counterbalanced base/candidate pairs, separately for timing and
- * allocation. Allocation sampling includes collected objects. Accept unchanged
- * match counts and lower CPU/allocation; report cold preparation and retention.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";

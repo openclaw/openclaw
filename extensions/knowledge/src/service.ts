@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -51,7 +52,6 @@ import type { StoreState } from "./stores-contract.js";
 import { Stores } from "./stores.js";
 
 type Handlers = FeatureHandlers<FullOutputContract>;
-// StorageClient.call with its per-operation input tuple erased, for calls made with a generic Op.
 type StorageCall<Op extends keyof StorageOperations> = (
   op: Op,
   access: VaultAccess,
@@ -95,7 +95,6 @@ export function createKnowledgeService(
   api: OpenClawPluginApi,
   events?: FeatureEventEmitter<typeof contract>,
 ): Handlers {
-  // Metadata-only registration has no runtime entry and never starts storage.
   if (api.runtimeSource) {
     locatePluginFiles(api.runtimeSource);
   }
@@ -105,18 +104,12 @@ export function createKnowledgeService(
   const stores = new Stores(api, policy, () => {
     try {
       events?.emit("changed", {});
-    } catch {
-      /* Reload/reconnect snapshots recover missed hints. */
-    }
+    } catch {}
   });
   if (typeof api.registerMemoryCapability === "function") {
     api.registerMemoryCapability({
       providerRuntime: createKnowledgeMemoryRuntime(stores),
       recallToolNames: ["knowledge_grep", "knowledge_lookup", "knowledge_record"],
-      // Every agent has an effective store, so every agent gets the guidance.
-      // A read-only owner grant keeps save guidance out of that conversation's
-      // prompt; its write tools still refuse. The session key only selects
-      // guidance here, never access.
       promptBuilder: (params) =>
         buildKnowledgeMemoryPrompt({
           ...params,
@@ -126,13 +119,10 @@ export function createKnowledgeService(
               ? params.availableTools
               : new Set([...params.availableTools].filter((t) => !WRITE_TOOLS.has(t))),
         }),
-      // The selected provider owns persistence through the host-completed resolver;
-      // write-disabled installs suppress Memory Core's append-only file plan with an explicit null.
       providerFlushPlanResolver: () =>
         policy.writesEnabled ? buildKnowledgeMemoryFlushPlan() : null,
     });
   }
-  // Write-disabled installs contribute no /learn guidance; Skill Workshop still can.
   if (policy.writesEnabled && typeof api.registerLearnContribution === "function") {
     api.registerLearnContribution(knowledgeLearnContribution);
   }
@@ -146,8 +136,6 @@ export function createKnowledgeService(
     info: (m) => api.logger?.info?.(m),
     warn: (m) => api.logger?.warn?.(m),
   });
-  // The host service scheduler owns maintenance timing for this service
-  // lifetime; stop() retires its jobs. No cron job or conversation hook.
   api.registerService?.({
     apiVersion: 2,
     id: "knowledge:live-state",
@@ -166,19 +154,12 @@ export function createKnowledgeService(
         }
       }
     },
-    // Initialization and passes write through the registry, which closes only
-    // after both have settled; the stores are fenced immediately.
     stop() {
       return stores.stop(maintenance.stop());
     },
   });
-  // Instance disposal runs after the host drains admitted calls. Knowledge ends
-  // for good and resolves only once its workers have exited and maintenance has
-  // stopped, so a replacement generation never opens a store this one holds.
   api.lifecycle?.onDispose?.(() => stores.dispose(maintenance.stop()));
 
-  /** Handlers bound to one operator viewing selection. Tools always resolve
-   * their store from the host audience; `agent` only applies to operators. */
   const storeHandlers = (agent?: string): StoreHandlers => {
     const withStore = async <T>(
       context: FeatureInvocationContext,
@@ -210,6 +191,7 @@ export function createKnowledgeService(
       }
       const access = {
         ...opened.access,
+        signal: context.source === "tool" ? context.signal : undefined,
         ...(context.source === "tool" &&
         context.tool.sessionKey &&
         context.tool.sessionId &&
@@ -235,10 +217,12 @@ export function createKnowledgeService(
       withStore(
         context,
         mode,
-        (runtime, access) => runtime.enqueue(access.assertCurrent, () => work(runtime, access)),
+        (runtime, access) =>
+          runtime.enqueue(access.assertCurrent, () => work(runtime, access), {
+            signal: access.signal,
+          }),
         options,
       );
-    // A plain storage call: one worker operation in the resolved store.
     const call =
       <Op extends keyof StorageOperations, I = unknown>(
         op: Op,
@@ -254,7 +238,6 @@ export function createKnowledgeService(
             (runtime.client.call as StorageCall<Op>)(op, access, input),
           whenEmpty && { whenEmpty: () => whenEmpty(input) },
         );
-    // Agent-only changes reject (never throw synchronously) for other callers.
     const agentChange =
       <Op extends keyof StorageOperations>(op: Op) =>
       (input: unknown, context: FeatureInvocationContext) =>
@@ -300,8 +283,6 @@ export function createKnowledgeService(
         }),
       attachment: call("attachment"),
       evidence_read: call("evidenceRead"),
-      // Inside a host pre-compaction flush, a missing requestId is derived from
-      // the flush and title so the flush's retries replay instead of duplicating.
       save_page: (input, context) => {
         const flushId = context.source === "tool" ? context.tool.memoryFlush?.flushId : undefined;
         if (input.requestId === undefined && !flushId) {
@@ -393,6 +374,11 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const tool = context.tool;
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
+        const sourceRoot =
+          tool.sandbox?.workspaceDir ??
+          (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
         const selection = tool.toolBindings?.knowledge_scribe;
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
@@ -457,6 +443,25 @@ export function createKnowledgeService(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
                 }
+                if (finishing.operation === "complete") {
+                  const read: unknown =
+                    typeof observe === "function" &&
+                    (await observe({
+                      completed: [],
+                      requireRead: finishing.file,
+                      completion: finishing,
+                      sourceRoot,
+                    }));
+                  if (read !== true) {
+                    return {
+                      completed: [],
+                      nextAction:
+                        typeof read === "string"
+                          ? read
+                          : "The source read could not be confirmed. Leave this file pending and report the incomplete import.",
+                    };
+                  }
+                }
                 let counts;
                 if (learning) {
                   const requestId = publicationRequestId(
@@ -515,15 +520,14 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            result,
+            { ...result, sourceRoot },
             input.operation === "complete" ? input.file : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );
-          if (typeof nextAction === "string") {
+          if (typeof nextAction === "string" && !("nextAction" in result)) {
             return { ...result, nextAction };
           }
         }
@@ -554,9 +558,6 @@ export function createKnowledgeService(
             "Automatic recall approval is available only through an agent tool call; browser and operator actions are not allowed.",
           );
         }
-        // The owner's own conversations approve recall, and so do conversations
-        // the owner let save to private knowledge; a read-only grant refuses
-        // below like any other save. Grants load with the registry.
         await stores.ensure();
         if (
           context.tool.memoryAudience?.kind !== "owner-private" &&
@@ -610,7 +611,6 @@ export function createKnowledgeService(
             recordResponseBytes: RECORD_RESPONSE_MAX_BYTES,
           },
         };
-        // Whether this caller may write here: the plugin gate plus its own grant.
         const canWrite =
           policy.writesEnabled &&
           ((context.source === "tool" && toolGrant(context, stores.grantFor) !== "read") ||
@@ -636,9 +636,6 @@ export function createKnowledgeService(
           agent: agentId,
           store,
           scope,
-          // A never-written store is created by the caller's first Knowledge tool
-          // call, so it reports the access that call will have. Any other
-          // non-ready store cannot take writes.
           writesEnabled: store === "unprovisioned" && canWrite,
           live: "stopped" as const,
           records: 0,
@@ -655,11 +652,12 @@ export function createKnowledgeService(
         const { runtime, access } = opened;
         let catalog;
         try {
-          catalog = await runtime.enqueue(access.assertCurrent, () =>
-            runtime.client.call("catalog", access),
+          catalog = await runtime.enqueue(
+            access.assertCurrent,
+            () => runtime.client.call("catalog", access),
+            { background: true },
           );
         } catch (e) {
-          // A provisioned store that fails its identity checks is reported, never replaced.
           // SAFETY: the store runtime and storage client reject only with Error objects.
           if (!(e as Error).message.includes("identity or storage is unavailable")) {
             throw e;
@@ -733,9 +731,6 @@ export function createKnowledgeService(
   };
 
   const defaults = storeHandlers();
-  // Operator-only proxy: run one ordinary operation against a selected agent's
-  // effective store. Validates the inner input and output with the operation's
-  // own schemas, and never serves agent tools.
   const proxy =
     (kind: "query" | "action") =>
     async (
@@ -769,7 +764,6 @@ export function createKnowledgeService(
       }
       return output;
     };
-  // Operator inspection of the plugin-wide maintenance schedule and last pass.
   const maintenance_status = async (_: unknown, context: FeatureInvocationContext) => {
     if (
       context.source !== "session-action" ||

@@ -1,8 +1,3 @@
-/**
- * Sandbox input path normalization and boundary checks.
- *
- * Handles host paths, file URLs, temporary media paths, and workspace root assertions.
- */
 import os from "node:os";
 import path from "node:path";
 import { URL } from "node:url";
@@ -29,11 +24,8 @@ const DATA_URL_RE = /^data:/i;
 const SANDBOX_CONTAINER_WORKDIR = "/workspace";
 const MANAGED_MEDIA_SUBDIRS = new Set(["outbound"]);
 
-/** Consume one file-reference prefix while preserving remaining literal @ bytes. */
 export function normalizeFileReferencePrefix(filePath: string): string {
   const referenced = filePath.startsWith("@") ? filePath.slice(1) : filePath;
-  // Paths cross multiple tool/guard/bridge resolvers. Escape the remaining
-  // prefix so later resolution cannot reinterpret the selected filename.
   return referenced.startsWith("@") ? `./${referenced}` : referenced;
 }
 
@@ -48,14 +40,12 @@ export function normalizeSandboxInputPath(filePath: string): string {
   return normalized;
 }
 
-/** True when the path is absolute for the current platform or a Windows drive path (e.g. C:\\...), even if path.isAbsolute is false under POSIX rules. */
 function hostPathLooksAbsolute(expanded: string): boolean {
   return path.isAbsolute(expanded) || isWindowsDrivePath(expanded);
 }
 
 export function resolveSandboxInputPath(filePath: string, cwd: string): string {
   const expanded = normalizeSandboxInputPath(filePath);
-  // Drive-letter paths first: on Unix path.isAbsolute is false for C:/...; on Windows we still normalize.
   if (isWindowsDrivePath(expanded)) {
     return path.win32.normalize(expanded);
   }
@@ -88,23 +78,15 @@ export function resolveSandboxPath(params: { filePath: string; cwd: string; root
 
 const HOST_ROOT_ESCAPE = Symbol.for("openclaw.hostRootEscape");
 
-/**
- * Tag a rejection as coming from the host workspace root. Sandbox filesystem bridges
- * enforce their own mount boundary and leave their rejections untagged, so callers can
- * tell the two apart without reading the message text.
- */
 export function markHostRootEscape<E>(error: E): E {
   try {
     if (error instanceof Error && Object.isExtensible(error)) {
       Object.defineProperty(error, HOST_ROOT_ESCAPE, { value: true });
     }
-  } catch {
-    // Diagnostic annotation must never replace the original rejection.
-  }
+  } catch {}
   return error;
 }
 
-/** True when a rejection came from the host workspace root rather than a container mount. */
 export function isHostRootEscapeError(error: unknown): error is Error {
   try {
     return error instanceof Error && Reflect.get(error, HOST_ROOT_ESCAPE) === true;
@@ -114,16 +96,12 @@ export function isHostRootEscapeError(error: unknown): error is Error {
 }
 
 function rethrowHostPathAliasError(error: unknown): never {
-  // Only the direct host validator calls this. fs-safe reports escape kinds as
-  // messages; bridge errors never enter this classifier. Other alias and I/O
-  // failures must keep their own explanation.
   if (isPathBoundaryEscapeError(error, "sandbox root")) {
     throw markHostRootEscape(error);
   }
   throw error;
 }
 
-/** Classify fs-safe's untyped escape errors only at a known validator boundary. */
 export function isPathBoundaryEscapeError(
   error: unknown,
   boundary: "sandbox root" | "workspace root",
@@ -138,14 +116,10 @@ export function isPathBoundaryEscapeError(
 
 async function resolveRawPathViaExistingAncestor(rawPath: string): Promise<string> {
   try {
-    // Kernel traversal checks search permissions even inside symlink targets;
-    // native realpath alone can erase a denied directory followed by '..'.
     if (await canAccess(rawPath)) {
       return (await resolveAbsolutePathForRead(rawPath, { symlinks: "follow" })).canonicalPath;
     }
-  } catch {
-    // The prefix resolver owns missing paths and the original error contract.
-  }
+  } catch {}
   const { existingPath, unresolvedSegments } = await resolvePathPrefix(rawPath);
   return path.resolve(existingPath, ...unresolvedSegments);
 }
@@ -173,8 +147,6 @@ export async function assertSandboxPath(params: {
       cwd === root ? rootPromise : resolveRawPathViaExistingAncestor(cwd),
     ]);
     resolutionCwd = path.resolve(root, path.relative(rootCanonical, canonicalCwd));
-    // Only caller-owned prefixes may change spelling. Canonicalizing the input
-    // itself would admit unrelated external links pointing into the workspace.
     const prefixes: [string, string][] = [
       [cwd, resolutionCwd],
       [root, root],
@@ -182,8 +154,6 @@ export async function assertSandboxPath(params: {
     ];
     if (path.isAbsolute(expanded) && isPathInside(rootCanonical, canonicalCwd)) {
       const rootAlias = path.resolve(cwd, path.relative(canonicalCwd, rootCanonical));
-      // Cwd may itself link deeper into the root; its ancestors are trusted only
-      // after proving the candidate has the recorded root's canonical identity.
       if (
         !prefixes.some(([prefix]) => prefix === rootAlias) &&
         (await resolveRawPathViaExistingAncestor(rootAlias)) === rootCanonical
@@ -198,7 +168,6 @@ export async function assertSandboxPath(params: {
       }
       const prefixWithSeparator = prefix.endsWith(path.sep) ? prefix : `${prefix}${path.sep}`;
       if (expanded.startsWith(prefixWithSeparator)) {
-        // Preserve raw '..' and trailing separators for the path guards below.
         const separator = replacement.endsWith(path.sep) ? "" : path.sep;
         filePath = `${replacement}${separator}${expanded.slice(prefixWithSeparator.length)}`;
         break;
@@ -211,7 +180,6 @@ export async function assertSandboxPath(params: {
     allowFinalSymlinkForUnlink: params.allowFinalSymlinkForUnlink,
     allowFinalHardlinkForUnlink: params.allowFinalHardlinkForUnlink,
   };
-  // Callers retain the lexical result; both it and POSIX symlink/.. traversal must be safe.
   const paths = new Set([resolved.resolved]);
   if (process.platform !== "win32") {
     paths.add(path.isAbsolute(rawPath) ? rawPath : `${resolutionCwd}${path.sep}${rawPath}`);
@@ -220,7 +188,6 @@ export async function assertSandboxPath(params: {
   for (const absolutePath of paths) {
     const boundary = { absolutePath, rootPath: root, boundaryLabel: "sandbox root", policy };
     if (params.directoryOnly) {
-      // The traversal already observes the type. Only file callers need a hardlink check.
       const { kind } = await resolveRootPath(boundary).catch(rethrowHostPathAliasError);
       if (kind !== "directory" && kind !== "missing") {
         throw new Error(`Sandbox path is not a directory: ${params.filePath}`);
@@ -269,7 +236,6 @@ export async function resolveAllowedManagedMediaPath(
   if (!hostPathLooksAbsolute(expanded)) {
     return undefined;
   }
-  // Same owner spelling as the tmp root above, so an aliased config dir still matches.
   const lexical = path.resolve(expanded);
   const resolved = isPathInside(managedMediaRoot, lexical)
     ? lexical
@@ -364,8 +330,6 @@ function mapContainerWorkspaceFileUrl(params: {
   if (hasEncodedFileUrlSeparator(parsed.pathname)) {
     return undefined;
   }
-  // Backend workdirs are container paths; parse the URL directly so Windows hosts
-  // can still map Linux-style file URLs to their actual sandbox workspace.
   let normalizedPathname: string;
   try {
     normalizedPathname = decodeURIComponent(parsed.pathname).replace(/\\/g, "/");
@@ -406,9 +370,6 @@ async function resolveAllowedTmpMediaPath(params: {
   }
   const openClawTmpDir = path.resolve(resolvePreferredOpenClawTmpDir());
   const requested = resolveSandboxInputPath(params.candidate, params.sandboxRoot);
-  // Re-spell through the containment owner so /private/tmp and /tmp (or any aliased prefix)
-  // compare as one location; a lexically inside path keeps its spelling so the alias-escape
-  // walk below reports links that leave the root.
   const lexical = path.resolve(requested);
   const resolved = isPathInside(openClawTmpDir, lexical)
     ? lexical

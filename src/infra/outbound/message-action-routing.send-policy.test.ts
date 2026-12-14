@@ -1,5 +1,3 @@
-// Covers core message-action send fallback, TTS application, and durable send
-// policy after plugin preparation is absent.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import type {

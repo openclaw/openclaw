@@ -69,7 +69,6 @@ export function createLineNodeWebhookHandler(params: {
       const rawBody = await readRequestBodyWithLimit(req, {
         maxBytes: LINE_WEBHOOK_PREAUTH_MAX_BODY_BYTES,
         timeoutMs: LINE_WEBHOOK_PREAUTH_BODY_TIMEOUT_MS,
-        // Defer destruction so the caller can answer 413/408 before the connection closes.
         destroyOnLimit: false,
       });
 
@@ -96,7 +95,6 @@ export function createLineNodeWebhookHandler(params: {
       }
 
       if (body.events && body.events.length > 0) {
-        // Only the admission owner can distinguish queued events from ignored standby deliveries.
         if ((await match.target.bot.handleWebhook(body)) === "durable") {
           res.setHeader("x-openclaw-delivery-accepted", "durable");
         }
@@ -107,7 +105,6 @@ export function createLineNodeWebhookHandler(params: {
         isRequestBodyLimitError(err, "PAYLOAD_TOO_LARGE") ||
         isRequestBodyLimitError(err, "REQUEST_BODY_TIMEOUT")
       ) {
-        // The reader defers destruction; answer through the connection owner.
         await sendHttpRequestRejection(
           req,
           res,

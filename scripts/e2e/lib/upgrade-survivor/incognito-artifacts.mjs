@@ -6,7 +6,6 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { readDatabase } from "./observations.mjs";
 
-// Inspect synthetic cell artifacts independently of candidate backup/export filters.
 export function assertNoIncognitoArtifacts(roots, marker) {
   assert(marker.length > 0);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "incognito-artifact-inspection-"));

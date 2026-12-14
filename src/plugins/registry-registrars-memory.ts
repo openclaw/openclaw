@@ -5,7 +5,6 @@ import type { PluginRecord } from "./registry-types.js";
 import { hasKind } from "./slots.js";
 import type { OpenClawPluginApi } from "./types.js";
 
-/** Memory slot registrars: the owner, the dreaming sidecar, and passive backends. */
 export function createMemoryRegistrars(state: PluginRegistryState) {
   const { registry, reportRegistrationError, reportRegistrationWarning } = state;
 
@@ -17,7 +16,6 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
       throw new Error("only memory plugins can register a memory capability");
     }
     if (record.memoryBackend === true) {
-      // A backend serves only the slot owner's provider runtime; it never joins slot resolution.
       if (capability.providerRuntime) {
         registry.memoryBackends.push({
           pluginId: record.id,
@@ -27,7 +25,6 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
         return;
       }
       if (capability.runtime) {
-        // File-shaped runtimes reach the owner through the same adapter the slot uses for them.
         registry.memoryBackends.push({
           pluginId: record.id,
           pluginName: record.name,
@@ -50,8 +47,6 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
       );
       return;
     }
-    // Dreaming keeps an unselected sidecar active for consolidation. Strip its
-    // slot-owner fields so resolution cannot lend its runtime or recall grant.
     const memorySlotSelected = record.memorySlotSelected === true;
     const dropsSlotOwnerFacts =
       !memorySlotSelected &&

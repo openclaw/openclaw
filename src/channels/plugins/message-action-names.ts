@@ -22,8 +22,6 @@ const CONVERSATION_READ = {
   readPolicy: { kind: "conversation-read", targetlessCache: "deny" },
   targetMode: "to",
 } as const;
-// Retrieval, read authority, and delivery classification are independent facts.
-// Conversation-read authority also covers existing-message mutations below.
 const RETRIEVAL = {
   ...CONVERSATION_READ,
   targetMode: "none",
@@ -55,10 +53,6 @@ const PROVIDER_WRITE = {
   crossContext: "guard",
 } as const;
 
-/**
- * Deliberately closed, core-owned vocabulary so every transport can render every action.
- * Plugins add names through a core PR; runtime registration is intentionally unsupported.
- */
 const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "send", ...CONTENT_SEND },
   { name: "broadcast", ...NO_CONVERSATION_READ },
@@ -147,7 +141,6 @@ export function resolveChannelMessageActionFacts(
   return typeof action === "string" ? CHANNEL_MESSAGE_ACTION_FACTS.get(action) : undefined;
 }
 
-/** Return true when a message action sends or uploads user-visible content. */
 export function isMessageToolSendActionName(action: unknown): boolean {
   const normalized = normalizeOptionalString(action) ?? "";
   return resolveChannelMessageActionFacts(normalized)?.sendsContent === true;

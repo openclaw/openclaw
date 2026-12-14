@@ -79,7 +79,6 @@ export async function handleCodexAccountUsage({
         preparedAuth: { kind: "profile", profileId, store },
         authRequirement: "subscription",
         assertCurrent: assertPrepared,
-        // Account rows must never log into the operator's native Codex home or daemon.
         startOptions: {
           ...start,
           transport: "stdio",
