@@ -1,12 +1,8 @@
 import { resolveOpenAICompletionsCompat } from "@openclaw/ai/internal/openai-completions-compat";
 import { extractToolSchemaModelCompat } from "@openclaw/ai/internal/tool-schema";
-import {
-  modelTransportRoutesPhysicallyMatch,
-  normalizeModelTransportBaseUrl,
-} from "../agents/model-compat-catalog.js";
+import { normalizeModelTransportBaseUrl } from "../agents/model-compat-catalog.js";
 import { resolveProviderRequestCapabilities } from "../agents/provider-attribution.js";
 import { getModelProviderRequestRouteFacts } from "../agents/provider-request-config.js";
-import type { ModelProviderConfig } from "../config/types.models.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import type { Model } from "../llm/types.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "./plugin-metadata-snapshot.types.js";
@@ -52,20 +48,6 @@ export function resolveToolCallArgumentsEncoding(
 
 function isOpenAiCompletionsModel(model: Model): model is Model<"openai-completions"> {
   return model.api === "openai-completions";
-}
-
-export function servingContextDiscoveryModels(provider: ModelProviderConfig) {
-  if (provider.auth !== "none" || !provider.baseUrl) {
-    return [];
-  }
-  return (provider.models ?? []).filter((model) => {
-    const api = model.api ?? provider.api;
-    return (
-      model.contextWindow === undefined &&
-      api === "openai-completions" &&
-      modelTransportRoutesPhysicallyMatch({ api, baseUrl: provider.baseUrl }, model)
-    );
-  });
 }
 
 export function normalizeModelCompat(

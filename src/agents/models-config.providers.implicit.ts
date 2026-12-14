@@ -6,7 +6,7 @@ import { raceWithTimeout } from "@openclaw/retry";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
-  isLiveCatalogRefresh,
+  getProviderCatalogRefresh,
   resolveProviderCatalogDiscoveryTimeoutMs,
   withProviderCatalogExpiry,
   withProviderCatalogDiscoveryBudget,
@@ -297,6 +297,7 @@ async function resolvePluginImplicitProviders(
             custom && outcomes[0]?.status === "ready"
               ? [provider.id]
               : Object.keys(acceptedProviders ?? {}),
+          custom ? provider.id : undefined,
         );
         return { provider, normalizedResult, includeProvider, outcomes };
       }),
@@ -540,11 +541,13 @@ export async function resolveImplicitProviders(
   params: ImplicitProviderParams,
 ): Promise<NonNullable<OpenClawConfig["models"]>["providers"]> {
   const env = params.env ?? process.env;
+  const refresh = params.providerDiscoveryEntriesOnly ? undefined : getProviderCatalogRefresh();
+  const providerDiscoveryProviderIds = refresh?.providerIds ?? params.providerDiscoveryProviderIds;
   const customTargets = new Map<string, CustomCatalogTarget>();
   const discoveryScope = resolveImplicitProviderDiscoveryScope({
     ...params,
-    customTargets:
-      !params.providerDiscoveryEntriesOnly && isLiveCatalogRefresh() ? customTargets : undefined,
+    providerDiscoveryProviderIds,
+    customTargets: refresh ? customTargets : undefined,
   });
   const discoveryPluginIds = discoveryScope ? [...discoveryScope.keys()] : undefined;
   const discoveryAuthConfig = params.discoveryAuthConfig ?? params.config;
@@ -648,7 +651,7 @@ export async function resolveImplicitProviders(
     (discoveryProviders.length > 0
       ? await ensureAuthProfileStoreAsync(params.agentDir, {
           allowKeychainPrompt: false,
-          externalCliProviderIds: params.providerDiscoveryProviderIds,
+          externalCliProviderIds: providerDiscoveryProviderIds,
         })
       : { version: 1, profiles: {} });
   const authInputs = [

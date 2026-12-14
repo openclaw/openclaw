@@ -95,18 +95,11 @@ export function effectiveModelServingContextWindow(
 }
 
 export function applyModelServingContextLimit(
-  model: Model & { contextWindowSource?: "synthetic" },
+  model: Model,
   limits: ProviderServingContextLimits,
 ): Model & ModelWithServingContextLimit {
   const servingContextLimit = limits
     .get(model.provider)
     ?.find((limit) => limit.id === model.id && modelTransportRoutesPhysicallyMatch(limit, model));
-  if (!servingContextLimit) {
-    return model;
-  }
-  if (model.contextWindowSource === "synthetic") {
-    const { contextWindowSource: _, ...row } = model;
-    return { ...row, contextWindow: servingContextLimit.tokens, servingContextLimit };
-  }
-  return { ...model, servingContextLimit };
+  return servingContextLimit ? { ...model, servingContextLimit } : model;
 }

@@ -16,7 +16,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasConfiguredSecretInput } from "../config/types.secrets.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PreparedProviderStaticCatalog } from "../plugins/provider-discovery.js";
-import { servingContextDiscoveryModels } from "../plugins/provider-model-compat.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { resolveProviderRefOwnership } from "../plugins/providers.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
@@ -47,6 +46,7 @@ import {
 } from "./model-selection-config.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
 import { normalizeProviderMapKeys } from "./models-config.merge.js";
+import { servingContextDiscoveryModels } from "./models-config.providers.discovery-scope.js";
 import type {
   PreparedConfiguredRuntimeModel,
   PreparedRuntimeCapabilityModel,
@@ -87,6 +87,19 @@ export function collectPreparedModelRuntimeConfiguredRefs(
   return refs;
 }
 
+export function customContextProviderIds(
+  config: OpenClawConfig,
+  metadataSnapshot?: Pick<PluginMetadataSnapshot, "manifestRegistry">,
+): string[] {
+  const declared = normalizeProviderMapKeys(config.models?.providers);
+  return Object.entries(declared).flatMap(([provider, entry]) =>
+    servingContextDiscoveryModels(entry).length > 0 &&
+    resolveProviderRefOwnership({ provider, config, metadataSnapshot }).status === "unowned"
+      ? [provider]
+      : [],
+  );
+}
+
 export function collectPreparedModelRuntimeProviderIds(
   config: OpenClawConfig,
   credentials: Readonly<AuthStorageData>,
@@ -105,17 +118,13 @@ export function collectPreparedModelRuntimeProviderIds(
     for (const providerId of Object.keys(credentials)) {
       addProviderId(providerId);
     }
-    const providers = config.models?.providers;
-    const declared = normalizeProviderMapKeys(providers);
-    for (const [providerId, providerConfig] of Object.entries(providers ?? {})) {
-      if (
-        hasConfiguredSecretInput(providerConfig.apiKey) ||
-        (declared[normalizeProviderId(providerId)] === providerConfig &&
-          servingContextDiscoveryModels(providerConfig).length > 0 &&
-          resolveProviderRefOwnership({ provider: providerId, config }).status === "unowned")
-      ) {
+    for (const [providerId, providerConfig] of Object.entries(config.models?.providers ?? {})) {
+      if (hasConfiguredSecretInput(providerConfig.apiKey)) {
         addProviderId(providerId);
       }
+    }
+    for (const id of customContextProviderIds(config)) {
+      providerIds.add(id);
     }
   }
   for (const ref of configuredModelRefs) {

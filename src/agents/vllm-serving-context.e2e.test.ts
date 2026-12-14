@@ -14,6 +14,7 @@ import { prepareFullCatalogFacts } from "./prepared-model-runtime.full-catalog.j
 import { closePreparedModelRuntimeSnapshots } from "./prepared-model-runtime.lifecycle.js";
 import { discardPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
 import { prepareAgentCatalogSource } from "./prepared-model-runtime.scoped-catalog.js";
+import { ModelRegistry } from "./sessions/model-registry.js";
 
 type ModelCase = [
   id: string,
@@ -121,9 +122,14 @@ it("keeps observed serving limits through authored overrides and catalog refresh
         false,
         { refresh, providerDiscoveryTimeoutMs: 60_000 },
       );
-      return prepareFullCatalogFacts(current, prepared.pluginGeneration, "live", source, {
-        includeNative: false,
-      });
+      const full = await prepareFullCatalogFacts(
+        current,
+        prepared.pluginGeneration,
+        "live",
+        source,
+        { includeNative: false },
+      );
+      return { ...full, modelsJsonContents: source.modelsJsonContents };
     };
     type Catalog = Awaited<ReturnType<typeof acquire>>;
     const budget = (catalog: Catalog, id: string, cfg = config, provider = "vllm") => {
@@ -232,6 +238,20 @@ it("keeps observed serving limits through authored overrides and catalog refresh
     for (const [id, expected] of cases) {
       expect(budget(live, id, customConfig, "custom").contextTokenBudget, id).toBe(expected);
     }
+    const reload = (url: string, overrides: Partial<ModelDefinitionConfig> = {}) => {
+      const models = [model("upper", { api: vllm.api, contextWindow: undefined, ...overrides })];
+      const provider = { ...custom, baseUrl: url, models };
+      return ModelRegistry.fromCapturedSources(facts.templateAuthStorage, "models.json", {
+        config: { models: { providers: { custom: provider } } },
+        modelsJsonContents: live.modelsJsonContents,
+        pluginCatalogs: [],
+        pluginMetadataSnapshot: prepared.pluginGeneration.pluginMetadataSnapshot,
+      }).find("custom", "upper")?.contextWindow;
+    };
+    expect(reload(baseUrl)).toBe(524_288);
+    expect(reload(baseUrl, { contextWindow: 1_048_576 })).toBe(1_048_576);
+    expect(reload(baseUrl + "/other")).toBe(128_000);
+    expect(reload(baseUrl, { api: "openai-responses" })).toBe(128_000);
   } finally {
     try {
       await cleanupPrepared?.();

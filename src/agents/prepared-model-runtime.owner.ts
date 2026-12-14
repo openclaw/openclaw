@@ -47,7 +47,6 @@ import type {
   PreparedModelRuntimeInput,
   PreparedModelRuntimeOwner,
   PreparedModelRuntimePluginGeneration,
-  PreparedModelRuntimePublicationOptions,
   PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.types.js";
 
@@ -483,7 +482,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     agentBuildCompletions: Map<string, Promise<void>>;
     buildTimeoutMs: number | undefined;
     includeCredentialProviders?: boolean;
-    catalogRefresh?: PreparedModelRuntimePublicationOptions["catalogRefresh"];
+    providerDiscoveryTimeoutMs?: number;
     isPublicationCurrent?: () => boolean;
     isOwnerRegistered?: (key: string, owner: PreparedModelRuntimeOwner) => boolean;
     isBuildCurrent?: () => boolean;
@@ -595,7 +594,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
             }
           : undefined,
         params.acquisitionSignal,
-        params.catalogRefresh,
+        params.providerDiscoveryTimeoutMs,
       );
       for (const candidate of currentGroup) {
         if (params.registerEntriesAfterBuildStart === true) {
@@ -670,7 +669,7 @@ export async function publishModelRuntimeSnapshot(
   catalogMode: PreparedModelRuntimeCatalogMode = existing?.catalogMode ?? "live",
   reusablePluginGeneration?: PreparedModelRuntimePluginGeneration,
   pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"],
-  catalogRefresh?: PreparedModelRuntimePublicationOptions["catalogRefresh"],
+  providerDiscoveryTimeoutMs?: number,
 ): Promise<PreparedModelRuntimeSnapshot> {
   const key = ownerKey(input);
   const owner = prepareModelRuntimeOwner(input, provenance, catalogMode, existing);
@@ -687,7 +686,7 @@ export async function publishModelRuntimeSnapshot(
       registerEntriesAfterBuildStart: true,
       selectPluginGeneration: () => reusablePluginGeneration,
       pluginMetadataSnapshot,
-      catalogRefresh,
+      providerDiscoveryTimeoutMs,
     },
     {
       published: (isGenerationCurrent) => {

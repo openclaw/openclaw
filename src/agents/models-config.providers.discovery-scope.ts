@@ -3,12 +3,26 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import { servingContextDiscoveryModels } from "../plugins/provider-model-compat.js";
 import { resolveOwningPluginIdsForProviderRef } from "../plugins/providers.js";
+import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { normalizeProviderMapKeys } from "./models-config.merge.js";
 
 export type ProviderDiscoveryScope = ReadonlyMap<string, readonly string[]>;
 export type CustomCatalogTarget = { provider: ModelProviderConfig; modelIds: ReadonlySet<string> };
+
+export function servingContextDiscoveryModels(provider: ModelProviderConfig) {
+  if (provider.auth !== "none" || !provider.baseUrl) {
+    return [];
+  }
+  return (provider.models ?? []).filter((model) => {
+    const api = model.api ?? provider.api;
+    return (
+      model.contextWindow === undefined &&
+      api === "openai-completions" &&
+      modelTransportRoutesPhysicallyMatch({ api, baseUrl: provider.baseUrl }, model)
+    );
+  });
+}
 
 export function resolveImplicitProviderDiscoveryScope(params: {
   config?: OpenClawConfig;

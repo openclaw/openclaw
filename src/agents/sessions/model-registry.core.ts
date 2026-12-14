@@ -18,6 +18,7 @@ import { sanitizeModelHeaders } from "../embedded-agent-runner/model.inline-prov
 import { hasUsableCustomProviderApiKey } from "../model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../model-auth-runtime-config.js";
 import { parseModelCatalogJson } from "../model-catalog-json.js";
+import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
 import { resolveModelPluginMetadataSnapshot } from "../model-discovery-context.js";
 import {
   buildSourceModelFields,
@@ -390,8 +391,23 @@ export class ModelRegistry {
         }),
       ),
     )) {
-      const inherited = providers[providerId];
+      const source = providers[providerId];
+      const inherited = source && captureProviderSource(source, "composed");
       const accepted = new Map(inherited?.models?.map((model) => [model.id, model]));
+      if (customResult.providers[providerId]?.auth === "none") {
+        for (const model of configured.models ?? []) {
+          const saved = accepted.get(model.id);
+          if (
+            saved?.contextWindow !== undefined &&
+            !modelTransportRoutesPhysicallyMatch(saved, {
+              api: model.api ?? configured.api,
+              baseUrl: model.baseUrl ?? configured.baseUrl,
+            })
+          ) {
+            delete saved.contextWindow;
+          }
+        }
+      }
       const current: RegistryProviderSources[string] = {
         api: configured.api,
         baseUrl: configured.baseUrl,
@@ -404,7 +420,7 @@ export class ModelRegistry {
         })),
       };
       providers[providerId] = inherited
-        ? mergeProviderModels(captureProviderSource(inherited, "composed"), current, {
+        ? mergeProviderModels(inherited, current, {
             providerId,
             modelIdMatching: "exact",
             sourceModelFields: sourceFields,

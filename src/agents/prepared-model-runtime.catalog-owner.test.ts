@@ -13,6 +13,7 @@ import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.
 import type { PluginManifestRecord } from "../plugins/manifest-registry.types.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import {
   preparePublishedModelCatalogOwnerIdentity,
@@ -602,6 +603,33 @@ describe("legacy provider catalog retention", () => {
       expect(failed.entries.map(({ id }) => id)).toEqual(["starter"]);
       return { owner, calls: worker.mock.calls.length };
     };
+
+    it("retains a custom window and failure across an unprobed rebuild", async () => {
+      const custom = {
+        api: "openai-completions" as const,
+        auth: "none" as const,
+        baseUrl: "http://127.0.0.1:8080/v1",
+        models: [modelDefinition(learned.id)],
+      };
+      const owner = await publishPreparedModelRuntimeSnapshot(
+        fixture.agentInput("pro", { models: { providers: { custom } } }),
+        { catalogMode: "static", provenance: "standalone" },
+      );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const refresh = () => owner.loadFullModelCatalog!({ refresh: true, providerIds: ["custom"] });
+      const observed = { ...learned, contextWindow: 524_288 };
+      worker.mockResolvedValue(
+        makeCatalog([observed], { providerOutcomes: ready.providerOutcomes }),
+      );
+      await refresh();
+      worker.mockResolvedValue(unavailable);
+      await refresh();
+      worker.mockResolvedValue(makeCatalog([{ ...learned, contextWindow: 128_000 }]));
+      await vi.advanceTimersByTimeAsync(30_000);
+      const rebuilt = await owner.loadFullModelCatalog!({ changedOnly: true });
+      expect(rebuilt.entries).toContainEqual(expect.objectContaining(observed));
+      expect(rebuilt.providerOutcomes).toEqual(unavailable.providerOutcomes);
+    });
 
     it("retries with backoff without a read or explicit refresh", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

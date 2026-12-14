@@ -51,11 +51,11 @@ it.each([200, 403])("keeps custom HTTP %i separate from plugin inventory", async
       timeoutSeconds: 10,
       headers: { "x-fixture": "source" },
     };
-    using send = vi.spyOn(transport, "fetchWithSsrFGuard").mockResolvedValue({
+    using send = vi.spyOn(transport, "fetchWithSsrFGuard").mockImplementation(async () => ({
       response: Response.json({ data: [{ id: "local", context_length: 524_288 }] }, { status }),
       finalUrl: custom.baseUrl + "/models",
       release: async () => undefined,
-    });
+    }));
     const outcomes: ProviderCatalogOutcome[] = [];
     const alias = {
       ...custom,
@@ -102,6 +102,12 @@ it.each([200, 403])("keeps custom HTTP %i separate from plugin inventory", async
     expect.soft(providers?.custom).toBeUndefined();
     expect.soft(sent.timeoutMs).toBe(10_000);
     expect(new Headers(sent.init?.headers).get("x-fixture")).toBe("prepared");
+    await captureProviderCatalogExpiries(() => captureProviderCatalogExpiries(discover), {
+      refresh: true,
+      providerIds: ["custom"],
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });
 

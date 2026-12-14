@@ -10,7 +10,7 @@ type CatalogExpiryCapture = {
   providers: Map<string, number>;
   servingLimits: Map<string, ModelServingContextLimit[]>;
   observedServingLimits?: ModelServingContextLimit[];
-  refresh?: { seen: Set<string>; retained: Set<string> };
+  refresh?: { seen: Set<string>; retained: Set<string>; providerIds?: readonly string[] };
   expiresAt?: number;
   discoveryBudget?: {
     timeoutMs: number | null;
@@ -73,12 +73,18 @@ export function resolveProviderCatalogDiscoveryTimeoutMs(providerId: string, tim
 
 export async function captureProviderCatalogExpiries<T>(
   load: () => Promise<T>,
-  options: { refresh?: boolean } = {},
+  options: { refresh?: boolean; providerIds?: readonly string[] } = {},
 ) {
   const providers = new Map<string, number>();
   const refresh = options.refresh
-    ? { seen: new Set<string>(), retained: new Set<string>() }
-    : undefined;
+    ? {
+        seen: new Set<string>(),
+        retained: new Set<string>(),
+        providerIds: options.providerIds,
+      }
+    : options.refresh === false
+      ? undefined
+      : capture.getStore()?.refresh;
   const servingLimits = new Map<string, ModelServingContextLimit[]>();
   const value = await capture.run(
     {
@@ -100,6 +106,7 @@ export async function captureProviderCatalogExpiries<T>(
 export async function withProviderCatalogExpiry<T>(
   load: () => Promise<T>,
   providerIds: (value: T) => string[],
+  customProvider?: string,
 ): Promise<T> {
   const parent = capture.getStore();
   if (!parent) {
@@ -118,15 +125,19 @@ export async function withProviderCatalogExpiry<T>(
       const previous = parent.providers.get(provider);
       parent.providers.set(provider, Math.min(previous ?? Infinity, current.expiresAt));
     }
-    if (current.observedServingLimits?.length) {
-      parent.servingLimits.set(provider, current.observedServingLimits);
+    if (current.observedServingLimits?.length || provider === customProvider) {
+      parent.servingLimits.set(provider, current.observedServingLimits ?? []);
     }
   }
   return value;
 }
 
-export function isLiveCatalogRefresh(): boolean {
-  return capture.getStore()?.refresh !== undefined;
+export function capturedServingLimits(provider: string) {
+  return capture.getStore()?.servingLimits.get(provider);
+}
+
+export function getProviderCatalogRefresh(): { providerIds?: readonly string[] } | undefined {
+  return capture.getStore()?.refresh;
 }
 
 export function consumeLiveCatalogRefresh(key: string): boolean {

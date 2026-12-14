@@ -1,9 +1,11 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { capturedServingLimits } from "../plugins/provider-catalog-expiry.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { PreparedProviderStaticCatalog } from "../plugins/provider-discovery.js";
 import {
@@ -14,17 +16,20 @@ import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { isRecord } from "../utils.js";
 import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import {
   buildSourceModelFields,
   findUnwritableProviderReason,
   mergeProviders,
   mergeWithExistingProviderSecrets,
+  normalizeProviderMapKeys,
   type ExistingProviderConfig,
 } from "./models-config.merge.js";
 import {
   materializeConfiguredProviderCatalogModels,
   normalizeProviderCatalogModelsForConfig,
 } from "./models-config.providers.catalog.js";
+import { servingContextDiscoveryModels } from "./models-config.providers.discovery-scope.js";
 import { resolveImplicitProviders } from "./models-config.providers.implicit.js";
 import { resolveProviderPluginLookupKey } from "./models-config.providers.policy.lookup.js";
 import type { SecretDefaults } from "./models-config.providers.secret-helpers.js";
@@ -278,6 +283,54 @@ function stripBlankProviderBaseUrls(
   return mutated ? next : providers;
 }
 
+function withCustomContextWindows(
+  id: string,
+  provider: ProviderConfig,
+  previous: unknown,
+): ProviderConfig {
+  const eligible = servingContextDiscoveryModels(provider);
+  if (!eligible.length) {
+    return provider;
+  }
+  const route = { api: "openai-completions", baseUrl: provider.baseUrl };
+  const limits = capturedServingLimits(id);
+  const windows = new Map<string, number>();
+  if (limits) {
+    for (const limit of limits) {
+      if (modelTransportRoutesPhysicallyMatch(route, limit)) {
+        windows.set(limit.id, limit.tokens);
+      }
+    }
+  } else if (
+    isRecord(previous) &&
+    previous.auth === "none" &&
+    previous.baseUrl &&
+    Array.isArray(previous.models)
+  ) {
+    for (const row of previous.models) {
+      if (!isRecord(row) || typeof row.id !== "string") {
+        continue;
+      }
+      const tokens = asPositiveSafeInteger(row.contextWindow);
+      const source = { api: row.api ?? previous.api, baseUrl: row.baseUrl ?? previous.baseUrl };
+      if (tokens && modelTransportRoutesPhysicallyMatch(source, route)) {
+        windows.set(row.id, tokens);
+      }
+    }
+  }
+  if (!windows.size) {
+    return provider;
+  }
+  const targets = new Set(eligible);
+  return {
+    ...provider,
+    models: provider.models.map((model) => {
+      const contextWindow = targets.has(model) && windows.get(model.id);
+      return contextWindow ? { ...model, contextWindow } : model;
+    }),
+  };
+}
+
 function resolveProvidersForMode(params: {
   mode: NonNullable<ModelsConfig["mode"]>;
   existingParsed: unknown;
@@ -433,6 +486,18 @@ export async function planOpenClawModelsJson(params: {
     providers: splitRootProviders,
     secretRefManagedProviders,
   });
+  if (mode === "merge") {
+    const saved: Record<string, unknown> =
+      isRecord(params.existingParsed) && isRecord(params.existingParsed.providers)
+        ? normalizeProviderMapKeys(params.existingParsed.providers)
+        : {};
+    for (const [id, declared] of Object.entries(splitRootProviders)) {
+      const provider = rootProviders[id];
+      if (provider && modelTransportRoutesPhysicallyMatch(declared, provider)) {
+        rootProviders[id] = withCustomContextWindows(id, provider, saved[id]);
+      }
+    }
+  }
   for (const providerId of skippedRootProviderIds) {
     delete rootProviders[providerId];
   }

@@ -39,6 +39,7 @@ import {
   mergePreparedNativeCatalog,
   prepareModelCatalogPublication,
   retainPreparedModelCatalogPublication,
+  selectPreparedModelCatalogInventory,
 } from "./prepared-model-runtime.catalog-publication.js";
 import {
   createCatalogInventoryPublisher,
@@ -47,6 +48,7 @@ import {
   preparedProviderCatalogSource,
   prepareRetainedProviderCatalog,
 } from "./prepared-model-runtime.catalog-source.js";
+import { customContextProviderIds } from "./prepared-model-runtime.configured.js";
 import * as retry from "./prepared-model-runtime.discovery-retry.js";
 import {
   assertPreparedModelRuntimeInputCurrent,
@@ -79,6 +81,12 @@ export function createPersistentModelCatalogAccess(
   eligibleProviders: readonly string[],
   initialAuth: PreparedModelCatalogAuth,
 ): PreparedModelRuntimeCatalogAccess {
+  const custom = new Set(
+    customContextProviderIds(
+      params.agentFacts.input.config,
+      params.pluginGeneration.pluginMetadataSnapshot,
+    ),
+  );
   const accountCatalog = createPreparedAccountCatalogAccess(
     params.isCurrent,
     params.retirementSignal,
@@ -268,6 +276,15 @@ export function createPersistentModelCatalogAccess(
         throw new Error("prepared model catalog worker omitted its auth generation");
       }
       const retained = published.inventory;
+      const skipped = new Set<string>();
+      if (!refresh && retained) {
+        for (const provider of custom) {
+          if (retained.providers.has(provider) && scope.has(provider)) {
+            skipped.add(provider);
+            scope.delete(provider);
+          }
+        }
+      }
       const retainedAuth =
         getPreparedModelFullCatalogAuth(published.catalog ?? staticCatalog) ?? currentAuth;
       const auth = providerIds
@@ -276,7 +293,7 @@ export function createPersistentModelCatalogAccess(
           )
         : discoveredAuth;
       const { legacyProviders, ...publication } = prepareModelCatalogPublication(
-        providerIds
+        providerIds || skipped.size > 0
           ? filterPreparedProviderCatalog(workerCatalog, (provider) =>
               scope.has(normalizeProvider(provider)),
             )
@@ -311,7 +328,11 @@ export function createPersistentModelCatalogAccess(
                 provider,
                 normalizeProvider,
               ),
-              ...retry.discoveryDeadline(failed, expiresAt, retained?.providers.get(provider)),
+              ...retry.discoveryDeadline(
+                failed && !custom.has(provider),
+                expiresAt,
+                retained?.providers.get(provider),
+              ),
               ...(legacyProviders.has(provider) ? { legacyAcquired: true } : {}),
             },
           ] as const;
@@ -325,9 +346,15 @@ export function createPersistentModelCatalogAccess(
         nativeSource,
         providers: completedProviders,
       };
-      const inventory = providerIds
-        ? mergePreparedModelCatalogInventory(retained, acquired, scope, normalizeProvider)
-        : acquired;
+      const keep = (id: string) => skipped.has(normalizeProvider(id));
+      const previous =
+        !providerIds && retained && skipped.size > 0
+          ? selectPreparedModelCatalogInventory(retained, keep)
+          : retained;
+      const inventory =
+        providerIds || skipped.size > 0
+          ? mergePreparedModelCatalogInventory(previous, acquired, scope, normalizeProvider)
+          : acquired;
       accountCatalog.reconcileAuth(discoveredAuth.authStore, (provider) =>
         scope.has(normalizeProvider(provider)),
       );
@@ -637,7 +664,12 @@ export function createPersistentModelCatalogAccess(
       ) {
         providerFailureRecorded = true;
         if (published.inventory) {
-          const inventory = retry.recordFailedDiscovery(published.inventory, demand.providers);
+          const inventory = retry.recordFailedDiscovery(
+            published.inventory,
+            (demand.providers ?? [...published.inventory.providers.keys()]).filter(
+              (id) => !custom.has(id),
+            ),
+          );
           published = { ...published, inventory };
           params.inventoryOwner.catalogInventory = inventory;
         }
