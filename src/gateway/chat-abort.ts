@@ -71,6 +71,7 @@ import {
 } from "./chat-abort-lifecycle-internal.js";
 import { appendChatCanvasBlocksToMessage } from "./chat-display-projection.canvas.js";
 import { resolveChatRunOwnerAgentId } from "./chat-run-owner.js";
+import { readQueuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { createChatAbortMarker, type ChatRunState } from "./server-chat-state.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
@@ -192,6 +193,10 @@ export function registerChatAbortController(params: {
     return createUnregisteredChatAbortController(ownEntry ? existingEntry : undefined);
   }
   const adapter: RpcSourceAdapter = {
+    cancelQueuedInput:
+      params.kind === "chat-send"
+        ? readQueuedChatInputAdmission(params.runId)?.cancelBeforeReattach
+        : undefined,
     authority: params.authority,
     requester: { connectionId: params.ownerConnId, deviceId: params.ownerDeviceId },
     lifecycleGeneration: params.lifecycleGeneration ?? getAgentEventLifecycleGeneration(),
@@ -387,7 +392,7 @@ export function captureQueuedChatInputStop(entry: RpcSourceRef, stopReason: stri
     return undefined;
   }
   return () => {
-    const cancellation = cancel();
+    const cancellation = cancel(entry.input.abortSignal);
     entry.adapter.queuedInputCancellation = cancellation;
     trackSessionControllerSourceWork(entry.input, cancellation);
     return cancellation;

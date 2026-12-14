@@ -22,7 +22,7 @@ export type RpcSourceTiming = {
 export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   timing?: RpcSourceTiming;
   abortedPartialSave?: Promise<string | undefined>;
-  cancelQueuedInput?: () => Promise<void>;
+  cancelQueuedInput?: (signal: AbortSignal) => Promise<void>;
   queuedInputCancellation?: Promise<void>;
   lifecycleGeneration?: string;
   operationalRunInstance?: OperationalRunInstanceRef;

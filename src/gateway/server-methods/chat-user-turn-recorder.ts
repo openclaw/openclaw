@@ -431,10 +431,12 @@ export function createGatewayChatUserTurnController(params: {
         }
       : {}),
   });
-  const { abortSignal } = admission.sourceRef.input;
-  admission.sourceRef.adapter.cancelQueuedInput = async () => {
-    if (recorder.getPendingInputMessage?.() && !recorder.isPendingInputConsumed?.()) {
-      await settleUserTurnPendingInput(recorder, abortSignal);
+  admission.sourceRef.adapter.cancelQueuedInput = async (signal) => {
+    if (!recorder.getPendingInputMessage?.()) {
+      return recoveredInput?.cancelBeforeReattach?.(signal);
+    }
+    if (!recorder.isPendingInputConsumed?.()) {
+      await settleUserTurnPendingInput(recorder, signal);
     }
   };
   bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });

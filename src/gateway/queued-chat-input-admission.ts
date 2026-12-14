@@ -17,6 +17,7 @@ type QueuedChatInputTarget = {
 
 type QueuedChatInputAdmission = {
   target: QueuedChatInputTarget;
+  cancelBeforeReattach?: (signal: AbortSignal) => Promise<void>;
   requestFingerprint: string;
   requesterProfile?: PreparedRequesterProfile;
   operatorAuthority?: AdmittedRunOperatorAuthority;
