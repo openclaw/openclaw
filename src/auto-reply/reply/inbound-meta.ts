@@ -190,6 +190,7 @@ function formatChatWindowTimestamp(
 function formatChatWindowMessage(
   value: unknown,
   envelope?: EnvelopeFormatOptions,
+  captionInQuote = false,
 ): string | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -205,15 +206,15 @@ function formatChatWindowMessage(
   const details = [
     messageId ? `#${messageId}` : undefined,
     timestamp,
-    value["is_reply_target"] === true ? "[reply target]" : undefined,
+    value["is_reply_target"] === true || captionInQuote ? "[reply target]" : undefined,
     replyToId ? `->#${replyToId}` : undefined,
   ].filter(Boolean);
   const media = mediaType ? `[${mediaType}${mediaLocator ? ` ${mediaLocator}` : ""}]` : undefined;
   const content = [body, media].filter(Boolean).join(" ");
-  if (!content) {
+  if (!content && !captionInQuote) {
     return undefined;
   }
-  return `${details.length > 0 ? `${details.join(" ")} ` : ""}${sender}: ${content}`;
+  return `${details.length > 0 ? `${details.join(" ")} ` : ""}${sender}${content ? `: ${content}` : ""}`;
 }
 
 function isChatWindowStructuredContext(
@@ -481,15 +482,46 @@ export function buildInboundUserContext(
   const replyToBody = rawReplyToBody ? truncateBodyHeadTail(rawReplyToBody) : rawReplyToBody;
   const replyToSender = normalizePromptMetadataString(ctx.ReplyToSender);
   const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
+  let replyTarget: QueuedGroupHistory["replyTarget"];
   if (replyChainPayload.length > 0 && !chatWindowCoversReplyContext && !currentMessageContext) {
     appendJsonContext("Reply chain of current user message (nearest first):", replyChainPayload);
   } else if (hasReplyTargetMetadata && !chatWindowCoversReplyContext && !currentMessageContext) {
-    appendJsonContext("Reply target of current user message:", {
+    const label = markInboundContextLabel("Reply target of current user message:");
+    const metadata = {
       message_id: replyToId,
       sender_label: replyToSender,
       is_quote: ctx.ReplyToIsQuote === true ? true : undefined,
-      body: replyToBody || undefined,
-    });
+    };
+    const formatReply = (body?: string) =>
+      formatContextJsonBlock(label, { ...metadata, body: body || undefined });
+    const original = formatReply(replyToBody);
+    blocks.push(original);
+    const target = pending?.replyTarget;
+    if (replyToSender && replyToId && target?.entry.messageId === replyToId && !metadata.is_quote) {
+      replyTarget = {
+        entry: target.entry,
+        original,
+        renderEdit(historyBody) {
+          const edited = target.readNewerCaption();
+          if (!edited) {
+            return undefined;
+          }
+          const rawBody = sanitizePromptBody(edited.body);
+          const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
+          if (body === replyToBody) {
+            return undefined;
+          }
+          const renderedHistory = sanitizeTranscriptText(historyBody, "body");
+          const inHistory =
+            body &&
+            (renderedHistory === body ||
+              (historyBody.startsWith(edited.body) && renderedHistory?.startsWith(body + " ")));
+          return inHistory
+            ? { quote: formatReply() }
+            : { quote: formatReply(body), historyWithoutCaption: edited.historyWithoutCaption };
+        },
+      };
+    }
   }
 
   const forwardedFrom = normalizePromptMetadataString(ctx.ForwardedFrom);
@@ -580,7 +612,7 @@ export function buildInboundUserContext(
           }) ?? [],
         ),
       ];
-      const formatLine = (body: string) => {
+      const formatLine = (body: string, captionInQuote?: boolean) => {
         const line = formatChatWindowMessage(
           {
             message_id: entry.messageId,
@@ -590,6 +622,7 @@ export function buildInboundUserContext(
             media_type: mediaTypes.length > 0 ? mediaTypes.join(", ") : undefined,
           },
           envelope,
+          captionInQuote,
         );
         if (!line || !entry.structuredContext?.length) {
           return line;
@@ -623,6 +656,13 @@ export function buildInboundUserContext(
       blocks.push(historyText);
       if (pendingGroupHistory?.retainQueuedRows) {
         pendingGroupHistory.ownBlock = historyText;
+        const replyEntry = replyTarget?.entry;
+        if (
+          replyEntry &&
+          pendingGroupHistory.own.some((row) => row.editable?.entry === replyEntry)
+        ) {
+          pendingGroupHistory.replyTarget = replyTarget;
+        }
       }
       hasHistory = true;
     }

@@ -26,6 +26,106 @@ import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
+it.each([
+  "rendered",
+  "unchanged",
+  "multiline",
+  "max caption",
+  "captionless",
+  "different row",
+  "over history limit",
+  "omitted from submission",
+] as const)("preserves the native reply target when its editable caption is %s", (kind) => {
+  const key = `agent:main:discord:channel:quoted-history-${kind.replaceAll(" ", "-")}`;
+  const target = {
+    messageId: "900",
+    body: kind === "captionless" ? "<media:image>" : "Thursday",
+    sender: "Ada",
+    media: [{ path: "/fixture/schedule.png", contentType: "image/png" }],
+  };
+  const rich = kind === "multiline" || kind === "max caption" || kind === "captionless";
+  const edited =
+    kind === "unchanged"
+      ? undefined
+      : kind === "multiline" || kind === "captionless"
+        ? ["Friday", "after noon"].join(String.fromCharCode(10))
+        : kind === "max caption"
+          ? ["Friday", "A".repeat(1988), "TAIL"].join(String.fromCharCode(10))
+          : "Friday";
+  const history =
+    kind === "different row"
+      ? [{ ...target, sender: "Other sender", body: "Other message" }]
+      : kind === "over history limit"
+        ? [target, { messageId: "901", sender: "Ada", body: "More recent" }]
+        : [target];
+  const { text, pendingGroupHistory } = buildInboundUserContext(
+    {
+      Provider: "discord",
+      ChatType: "channel",
+      InboundHistory: history,
+      SessionTranscriptContext: { historyKind: "recent", historyLimit: 1 },
+      ReplyToId: target.messageId,
+      ReplyToSender: target.sender,
+      ReplyToBody: kind === "captionless" ? undefined : target.body,
+    },
+    undefined,
+    undefined,
+    {
+      owner: Symbol("discord-quote-history"),
+      key,
+      limit: 1,
+      rowCount: history.length,
+      senders: new WeakMap(history.map((entry) => [entry, [entry.sender]])),
+      includesSender: () => false,
+      replyTarget: {
+        entry: target,
+        readNewerCaption: () =>
+          edited === undefined
+            ? undefined
+            : { body: edited, historyWithoutCaption: "<media:image>" },
+      },
+      retainQueuedRows: () => (entry) =>
+        entry === target && edited !== undefined
+          ? [edited, "<media:image>"].join(String.fromCharCode(10))
+          : entry.body,
+    },
+  );
+  const projected =
+    kind === "omitted from submission"
+      ? text.replace(pendingGroupHistory?.ownBlock ?? "", "")
+      : text;
+  const run = createRun(
+    {
+      prompt: "Which day?",
+      originatingChannel: "discord",
+      currentInboundContext: { text: projected },
+    },
+    { agentId: "main", sessionKey: key },
+  );
+  bindQueuedGroupHistory(run, pendingGroupHistory);
+  try {
+    expect(
+      enqueueFollowupRun(key, run, { mode: "followup", debounceMs: 0 }, "none", undefined, false),
+    ).toBe(true);
+    const rendered = consumePendingGroupHistory(run)?.text;
+    expect(rendered).toContain('"message_id":"900","sender_label":"Ada"');
+    expect(rendered?.match(/Thursday|Friday/g)).toEqual(
+      kind === "rendered" || rich
+        ? ["Friday"]
+        : kind === "unchanged"
+          ? ["Thursday", "Thursday"]
+          : ["Thursday"],
+    );
+    if (rich) {
+      expect(rendered).toContain(JSON.stringify(edited));
+      expect(rendered).toContain("#900 [reply target] Ada: <media:image> [image/png]");
+      expect(rendered?.split("[image/png]")).toHaveLength(2);
+    }
+  } finally {
+    clearFollowupQueue(key, "reset");
+  }
+});
+
 it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
