@@ -296,10 +296,7 @@ export async function resolveGatewayServicePackage(
   checkDeadline?.();
   const packageRootReal = await tryRealpath(packageRoot);
   checkDeadline?.();
-  const packageVersion = packageRoot
-    ? ((await readPackageVersion(packageRoot)) ?? undefined)
-    : undefined;
-  return { entrypoint, entrypointReal, packageRoot, packageRootReal, packageVersion };
+  return { entrypoint, entrypointReal, packageRoot, packageRootReal };
 }
 
 export async function summarizeGatewayServiceLayout(
@@ -316,7 +313,10 @@ export async function summarizeGatewayServiceLayout(
     tryRealpath(sourcePath),
     resolveGatewayServicePackage(command),
   ]);
-  const { entrypoint, entrypointReal, packageRoot, packageRootReal, packageVersion } = installation;
+  const { entrypoint, entrypointReal, packageRoot, packageRootReal } = installation;
+  const packageVersion = packageRoot
+    ? ((await readPackageVersion(packageRoot)) ?? undefined)
+    : undefined;
   const entrypointSourceCheckout = packageRootReal
     ? await isGatewayServiceSourceCheckoutRoot(packageRootReal)
     : undefined;

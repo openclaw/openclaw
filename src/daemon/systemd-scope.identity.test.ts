@@ -7,6 +7,7 @@ import {
   SystemdServiceAccountRefusalError,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
+import { findSystemdGatewayScope } from "./systemd-scope.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
 const findServices = vi.hoisted(() =>
@@ -71,7 +72,7 @@ it("stops comparing installation paths after the account lookup expires", async 
     }
     return 100;
   };
-  await expect(findInstalledSystemdGatewayScope({}, { checkDeadline })).rejects.toThrow("expired");
+  await expect(findSystemdGatewayScope({}, "system", { checkDeadline })).rejects.toThrow("expired");
   expect(resolve).toHaveBeenCalledTimes(1);
   expect(account).toHaveBeenCalledTimes(1);
 });
