@@ -17,6 +17,7 @@ import {
   formatCliOperatorError,
 } from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { createGatewayUnreachableTransportError } from "../gateway/transport-error.js";
 import * as processSignalBridge from "../infra/process-signal-bridge.js";
 import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
 import { SqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
@@ -24,6 +25,7 @@ import { loggingState } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
+import { sleep } from "../utils/sleep.js";
 import { agentCliCommand } from "./agent-via-gateway.js";
 import {
   createExplicitSystemAgentConfig,
@@ -41,6 +43,10 @@ const loadConfig = vi.hoisted(() => vi.fn());
 const loadConfigWithShellEnvFallback = vi.hoisted(() => vi.fn());
 const loadRuntimeConfig = vi.hoisted(() => vi.fn());
 const callGateway = vi.hoisted(() => vi.fn());
+vi.mock("../utils/sleep.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils/sleep.js")>();
+  return { ...actual, sleep: vi.fn(actual.sleep) };
+});
 const agentCommand = vi.hoisted(() => vi.fn());
 const agentModuleLoadCount = vi.hoisted(() => vi.fn());
 const loadAgentSessionModuleMock = vi.hoisted(() => vi.fn());
@@ -297,6 +303,7 @@ vi.mock("../audit/audit-recorder.js", () => ({
 let originalForceConsoleToStderr = false;
 
 beforeEach(() => {
+  vi.mocked(sleep).mockClear();
   originalExitCode = process.exitCode;
   process.exitCode = undefined;
   signalCaptures = [];
@@ -804,6 +811,45 @@ it.each([
     expectNoSignalListeners(signals);
   },
 );
+
+function createGatewayRefusedError() {
+  return createGatewayUnreachableTransportError({
+    cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18789"), {
+      code: "ECONNREFUSED",
+    }),
+    connectionDetails: {
+      url: "ws://127.0.0.1:18789",
+      urlSource: "local loopback",
+      message: "Gateway target: ws://127.0.0.1:18789",
+    },
+  });
+}
+
+it("retries a refused gateway connection, e.g. while the gateway restarts", async () => {
+  vi.mocked(sleep).mockResolvedValueOnce().mockResolvedValueOnce();
+  callGateway
+    .mockRejectedValueOnce(createGatewayRefusedError())
+    .mockRejectedValueOnce(createGatewayRefusedError())
+    .mockResolvedValueOnce({ status: "ok", result: { payloads: [{ text: "hello" }] } });
+
+  await runTo();
+
+  expect(callGateway).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(sleep).mock.calls.map(([ms]) => ms)).toEqual([1_000, 2_000]);
+  expect(mockMessages(runtime.error).join("\n")).not.toContain("may still be running");
+});
+
+it("gives up on a gateway that keeps refusing without claiming the turn may run", async () => {
+  vi.mocked(sleep).mockResolvedValueOnce().mockResolvedValueOnce().mockResolvedValueOnce();
+  const error = createGatewayRefusedError();
+  callGateway.mockRejectedValue(error);
+
+  await expect(runTo()).rejects.toBe(error);
+
+  expect(callGateway).toHaveBeenCalledTimes(4);
+  expect(vi.mocked(sleep).mock.calls.map(([ms]) => ms)).toEqual([1_000, 2_000, 5_000]);
+  expect(mockMessages(runtime.error).join("\n")).not.toContain("may still be running");
+});
 
 it("aborts while waiting for a transient gateway retry", async () => {
   vi.useFakeTimers();

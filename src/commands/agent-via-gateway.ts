@@ -66,6 +66,8 @@ import { markAgentRunExitCode, runLocalAgentCliTurn } from "./agent-local-turn.j
 import { readAgentMessageFile } from "./agent-message-input.js";
 
 const GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
+// Covers a restart, during which nothing listens, without hanging long when the Gateway is stopped.
+const GATEWAY_REFUSED_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000] as const;
 
 type AgentCliOpts = {
   message?: string;
@@ -224,6 +226,16 @@ function isTransientGatewayAgentConnectClose(err: unknown): boolean {
   }
   const reason = normalizeOptionalString(err.reason);
   return err.code === 1000 && (!reason || reason === "no close reason");
+}
+
+// A refused connection never reached the Gateway, so sending the turn again cannot run it twice.
+function isRefusedGatewayAgentConnect(err: unknown): boolean {
+  return (
+    isGatewayTransportError(err) &&
+    err.kind === "closed" &&
+    err.code === undefined &&
+    /\bECONNREFUSED\b/u.test(err.reason ?? "")
+  );
 }
 
 function validateExplicitSessionKeyForDispatch(
@@ -708,27 +720,32 @@ async function agentViaGatewayCommandWithTransientRetries(
   signalBridge: ReturnType<typeof createProcessSignalBridge>,
 ) {
   const runContext: { accepted?: ReturnType<typeof readAcceptedRunContext> } = {};
-  for (const [attempt, retryDelayMs] of [
-    ...GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS,
-    0,
-  ].entries()) {
+  let closedRetries = 0;
+  let refusedRetries = 0;
+  for (;;) {
     try {
       return await agentViaGatewayCommand(opts, runtime, signalBridge, runContext);
     } catch (err) {
       if (isAbortError(err)) {
         throw err;
       }
-      const isFinalAttempt = attempt === GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length;
-      if (isFinalAttempt || !isTransientGatewayAgentConnectClose(err)) {
+      const refused = isRefusedGatewayAgentConnect(err);
+      const retryDelayMs = refused
+        ? GATEWAY_REFUSED_CONNECT_RETRY_DELAYS_MS[refusedRetries++]
+        : isTransientGatewayAgentConnectClose(err)
+          ? GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS[closedRetries++]
+          : undefined;
+      if (retryDelayMs === undefined) {
         throw err;
       }
       runtime.error?.(
-        `Gateway agent connection closed during handshake; retrying in ${retryDelayMs}ms before failing.`,
+        refused
+          ? `Gateway refused the connection; retrying in ${retryDelayMs}ms before failing.`
+          : `Gateway agent connection closed during handshake; retrying in ${retryDelayMs}ms before failing.`,
       );
       await sleep(retryDelayMs, signalBridge.signal);
     }
   }
-  throw new Error("Gateway agent retry loop exhausted unexpectedly.");
 }
 
 export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
@@ -811,7 +828,11 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
       );
       return returnAfterSignalExit(result, signalBridge.getReceivedSignal(), runtime);
     } catch (err) {
-      if (!isAbortError(err) && isGatewayTransportError(err)) {
+      if (
+        !isAbortError(err) &&
+        isGatewayTransportError(err) &&
+        !isRefusedGatewayAgentConnect(err)
+      ) {
         const failureHint = err.kind === "timeout" ? "timed out" : "connection closed";
         const acceptedRun = readCliGatewayRunFailure(err);
         const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
