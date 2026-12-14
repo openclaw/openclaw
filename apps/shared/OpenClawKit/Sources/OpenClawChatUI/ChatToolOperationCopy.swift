@@ -74,7 +74,7 @@ enum ChatToolOperationCopy {
         if ChatToolActivityItem.commandToolNames.contains(name) ||
             (call.args["command"] is String && call.args.count <= 3 && !self.editorTools.contains(name))
         {
-            if let command = (call.args["command"] as? String).flatMap(self.shellPreview) {
+            if let command = self.string(call.args["command"]).map(self.shellPreview) {
                 let key = self.pick(
                     call.outcome,
                     "runningCommand",
@@ -91,9 +91,8 @@ enum ChatToolOperationCopy {
     private static let editorTools: Set<String> = ["str_replace_editor", "str_replace_based_edit_tool"]
 
     /// chat-command-highlight.solid.tsx: strip up to four shell setup clauses, then cap the one-line preview.
-    static func shellPreview(_ command: String) -> String? {
-        var rest = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rest.isEmpty else { return nil }
+    static func shellPreview(_ trimmedCommand: String) -> String {
+        var rest = trimmedCommand
         // tool-call-view.ts displays what the harness wrapped in sh -lc, not its wrapper.
         if let match = rest.wholeMatch(of: /(?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh\s+-l?c\s+(['"])([\s\S]+)\1/) {
             rest = String(match.2)
@@ -253,7 +252,16 @@ enum ChatToolOperationCopy {
             let receipt = status.flatMap { known.contains($0) ? $0 : nil } ?? "unknown"
             return self.toolCards("conversationDelivery.\(receipt)")
         }
-        guard let labels = ToolOperationCatalog.entry("operationLabels.\(name)") else { return nil }
+        let labelName = switch name {
+        case "knowledge_merge" where args["undo"] as? Bool == true: "knowledge_unmerge"
+        case "knowledge_history" where args["sequence"] is Int: "knowledge_revision"
+        case "knowledge_status" where args["view"] as? String == "diagnostics": "knowledge_diagnostics"
+        case "knowledge_timeline" where args["mode"] as? String == "last_seen": "knowledge_chronicle_last_seen"
+        case "knowledge_timeline" where args["mode"] as? String == "day" && args["week"] as? Bool != true:
+            "knowledge_chronicle_day"
+        default: name
+        }
+        guard let labels = ToolOperationCatalog.entry("operationLabels.\(labelName)") else { return nil }
         var action = args["action"] as? String
         let media = ["image_generate", "music_generate", "video_generate"].contains(name)
         if name == "message", action == "react" {
@@ -363,7 +371,7 @@ enum ChatToolOperationCopy {
                 .trimmingCharacters(in: .whitespaces)
             return flat.utf16.count > 120 ? self.prefixUTF16(flat, limit: 119) + "…" : flat
         }.flatMap(\.nilIfEmpty)
-        let base = "operationLabels.\(name).\(operation).\(phase)"
+        let base = "operationLabels.\(labelName).\(operation).\(phase)"
         guard let label = query.flatMap({ self.toolCards(base + "WithQuery", ["query": $0]) }) ?? self.toolCards(base)
         else { return nil }
         let target = name == "nodes" && operation == "describe"

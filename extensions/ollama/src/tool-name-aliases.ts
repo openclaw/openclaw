@@ -6,8 +6,6 @@ import {
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-// Ollama 0.40.1 tools.findTool searches the retained envelope before the JSON
-// name. Remove this workaround when supported servers parse structural names.
 const TOOL_CALL_ENVELOPES = [
   "<tool_call>",
   "<tool_calls>",
@@ -22,7 +20,6 @@ export function normalizeOllamaToolCallName(
 ): string {
   const trimmed = rawName.trim();
   const availableToolNames = options.availableToolNames;
-  // The shipped dispatcher is a durable name, not a tools.call prefix.
   if (!trimmed || trimmed === "tool_call" || availableToolNames?.has(trimmed)) {
     return trimmed;
   }
@@ -69,8 +66,6 @@ function restoreStreamNames(
   const result = stream.result.bind(stream);
   stream.result = async () => mapAssistantNames(await result(), mapName);
   const iterate = stream[Symbol.asyncIterator].bind(stream);
-  // Keep the producer stream identity and settlement tracking. The shared message
-  // transformer does not cover standalone toolcall_end or error event payloads.
   stream[Symbol.asyncIterator] = async function* () {
     for await (const event of { [Symbol.asyncIterator]: iterate }) {
       if (event.type === "done") {
@@ -124,8 +119,6 @@ export function wrapOllamaToolNames(baseFn: StreamFn | undefined): StreamFn {
     const activeNames = new Set(context.tools?.map((tool) => tool.name));
     const names = collectToolNames(context);
     const toWire = new Map<string, string>();
-    // Only advertised names participate in findTool. Completed history is data,
-    // including the retired dispatcher spelling; reserve it without translating it.
     for (const name of [...activeNames].toSorted()) {
       if (!name || !TOOL_CALL_ENVELOPES.some((envelope) => envelope.includes(name))) {
         continue;
@@ -174,7 +167,6 @@ export function wrapOllamaToolNames(baseFn: StreamFn | undefined): StreamFn {
       options?.onPayload,
       (payload, replacement) => {
         const request = replacement === undefined ? payload : replacement;
-        // OpenAI-compatible callers can choose a function through a payload hook.
         if (isRecord(request) && "tool_choice" in request) {
           request.tool_choice = mapToolChoice(request.tool_choice, mapName);
         }

@@ -10,10 +10,6 @@ import type { UpdateStepResult } from "./update-step-result.js";
 
 type UpdateRunDriver = z.infer<typeof UpdateRunDriverSchema>;
 
-/**
- * The process identity alone, as leases, recovery receipts and the public run carry
- * it. It lives here, not beside the driver schema, so Control UI bundles stay zod-free.
- */
 export function toUpdateRunDriver({ host, pid, startIdentity }: UpdateRunDriver): UpdateRunDriver {
   return { host, pid, startIdentity };
 }
@@ -61,7 +57,6 @@ export function updateStepDiagnostics(
   return { tails: filtered, reasonDetails };
 }
 
-/** A bounded diagnostic excerpt for a failed update step, never its command log or cwd. */
 export function summarizeUpdateStepFailure(
   step: Pick<
     UpdateStepResult,
@@ -69,7 +64,6 @@ export function summarizeUpdateStepFailure(
   >,
 ): string {
   const diagnostics = updateStepDiagnostics(step);
-  // Schema refusals lead with the cause, followed by documentation and generic recovery advice.
   const excerpts =
     step.name === "database-schema-preflight"
       ? [(step.stderrTail?.trim() || step.stdoutTail?.trim())?.split(/\r?\n/u)[0]]
@@ -88,12 +82,10 @@ export function summarizeUpdateStepFailure(
                 step.failureFacts?.map((fact) => fact.message?.trim() || fact.code).join("; ") ||
                 lastLine
               : lastLine;
-          // Recovery advice must not displace the initiating error inside this budget.
           const causeOnly = cause.split(/(?<=\.)\s+Installation recovery is unverified;/u)[0] ?? "";
           if (index !== 1 || !diagnostics.reasonDetails || causeOnly.includes(lastLine)) {
             return truncateUtf16Safe(causeOnly, 120);
           }
-          // A distinct terminal outcome shares the budget, but cannot crowd out the cause.
           const outcome = truncateUtf16Safe(lastLine, 60);
           return [truncateUtf16Safe(causeOnly, 120 - outcome.length - 2), outcome].join("; ");
         });
@@ -114,13 +106,11 @@ export type UpdateRunRecord = z.infer<typeof UpdateRunRecordSchema>;
 
 export const UPDATE_RUN_REPAIRED_STEP = "finalize:repaired-run";
 
-/** Standalone repair finishes an installed version without staging or validation. */
 export function isUpdateRepairRun(run: Pick<UpdateRunRecord, "steps">): boolean {
   const steps = new Set(run.steps.map(({ step }) => step));
   return steps.has("repairing") && !steps.has("staging") && !steps.has("validating");
 }
 
-/** Operational captures and in-memory recovery fields are outside the public run schema. */
 export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecord {
   const origin = { ...record.origin };
   delete origin.updateRecoveryCapture;
@@ -130,7 +120,6 @@ export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecor
   delete origin.packageRelease;
   delete origin.gitActivation;
   delete origin.releaseAdmission;
-  // The wire driver is closed: recorded boot namespaces stay local.
   if (origin.driver) {
     origin.driver = toUpdateRunDriver(origin.driver);
   }
@@ -153,13 +142,9 @@ export type CreateUpdateRunInput = Partial<
   runId?: string;
   trigger: UpdateRunRecord["trigger"];
   supersedeStaleIdentityless?: boolean;
-  /** Preview history must not repair canonical task data. */
   preview?: boolean;
-  /** Record an already completed repair without publishing a transient running row. */
   settlement?: { reason: string; detail: string };
-  /** Record an update its external supervisor accepted, from the time the update started. */
   accepted?: { startedAtMs: number };
-  /** Host-read update-request policy; storage records outcome eligibility only for a new run. */
   reportResult?: boolean;
 };
 
@@ -172,7 +157,6 @@ export type UpdateRunDiagnostics = Pick<
   failure?: Pick<UpdateRunStep, "step" | "detail" | "failureFacts" | "exitCode">;
 };
 
-// Record recovery depends on legacy expiry for its reason; both use the leaf recovery-state type.
 export function isAbandonedUpdateRun(
   record: Pick<UpdateRunRecoveryState, "status" | "reason">,
 ): boolean {
@@ -212,18 +196,17 @@ export function finishUpdateRunRecord(
   record: UpdateRunRecord,
   result: FinishUpdateRunResult,
 ): void {
-  // CLI and the new Gateway may finish together. The first durable terminal outcome wins.
   if (record.status !== "running") {
     return;
   }
   const now = Date.now();
-  // A thrown command or interrupted updater can miss its completion callback.
-  // Terminal runs cannot retain live steps after their lifecycle closes.
   for (const step of record.steps) {
     if (step.step === record.phase || step.status === "in_progress") {
+      if (step.status === "in_progress" || step.endedAtMs === undefined) {
+        step.endedAtMs = now;
+      }
       step.status =
         result.status === "failed" || result.status === "skipped" ? result.status : "completed";
-      step.endedAtMs = now;
     }
   }
   record.status = result.status;
@@ -242,7 +225,6 @@ export function finishUpdateRunRecord(
   record.downtimeMs = result.downtimeMs ?? record.downtimeMs;
 }
 
-/** Only the package-owner refusal before update work can bypass repair finalization. */
 export function isUnacknowledgedPackageOwnerRefusal(record: UpdateRunRecord): boolean {
   const requested = record.steps.find((step) => step.step === "requested");
   return (
@@ -264,7 +246,6 @@ export function isUnacknowledgedPackageOwnerRefusal(record: UpdateRunRecord): bo
     ((record.status === "skipped" &&
       record.reason === "unmanaged-package-install" &&
       requested?.status === "skipped") ||
-      // 2026.9.4 threw this exact error before it could record a structured refusal.
       (record.status === "failed" &&
         record.reason === "update-failed" &&
         requested?.status === "failed" &&

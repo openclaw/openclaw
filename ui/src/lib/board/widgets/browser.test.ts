@@ -108,6 +108,7 @@ describe("Browser dashboard presentation", () => {
     expect(h.request.mock.calls[0]?.[0]).toBe(browserMethods[admin ? 0 : 1]);
     expect(panel.dashboardTarget?.sessionScoped).toBe(admin ? undefined : true);
     expect(panel.dashboardTarget?.instanceId).toBe("first");
+    expect(panel.agentId).toBe("main");
     expect(panel.querySelector('[aria-label="New tab"], [aria-label^="Close tab"]')).toBeNull();
     const menu = await openBrowserActions(panel);
     const download = menu.querySelector('[role="menuitem"][aria-label="Download file"]');
@@ -116,6 +117,12 @@ describe("Browser dashboard presentation", () => {
       expect(menu.querySelector('[role="menuitem"][aria-label="New tab"]')).toBeNull();
       expect(h.element.textContent).toContain("isolated session browser");
     }
+  });
+
+  it("uses the explicit dashboard agent for an opaque session key", async () => {
+    const h = mountDashboard(async () => ({ ...response(), sessionKey: "dashboard-test" }));
+    h.element.session = { sessionKey: "dashboard-test", agentId: "writer" };
+    await vi.waitFor(() => expect(h.panel()?.agentId).toBe("writer"));
   });
 
   it.each([

@@ -6,17 +6,11 @@ import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel.js";
 
-// The message runtime is heavy and only needed when echo delivery actually
-// proceeds to a deliverable channel.
 const loadMessageRuntime = createLazyRuntimeModule(() => import("../channels/message/runtime.js"));
 
-/** Default operator-visible transcript echo format for preflight audio transcription. */
 export const DEFAULT_ECHO_TRANSCRIPT_FORMAT = '📝 "{transcript}"';
 
-// Authority comes from the message sender, so the label claims no authorship and no trust level.
-export function formatAudioTranscriptForAgent(transcript: string): string {
-  return `[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: ${JSON.stringify(transcript)}`;
-}
+export { formatAudioTranscriptForAgent } from "../shared/audio-transcript.js";
 
 const TELEGRAM_TRANSCRIPT_ECHO_INTENT_PREFIX = "transcript-echo:v1:";
 const TELEGRAM_TRANSCRIPT_ECHO_COMPLETION_RETENTION = {
@@ -25,7 +19,6 @@ const TELEGRAM_TRANSCRIPT_ECHO_COMPLETION_RETENTION = {
   maxEntries: 2_000,
 } as const;
 
-/** Sends a transcript echo back to the originating deliverable chat. */
 export async function sendTranscriptEcho(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;
@@ -55,8 +48,6 @@ export async function sendTranscriptEcho(params: {
     return;
   }
 
-  // Function replacer keeps `$` sequences in the transcript literal instead of
-  // being parsed as String.prototype.replace substitution patterns.
   const text = (params.format ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT).replace(
     "{transcript}",
     () => transcript,

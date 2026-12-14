@@ -76,8 +76,6 @@ it("keeps the same saved label readable after a live-runtime round trip", async 
   const states = [];
   const html = [];
   const labels: HTMLElement[] = [];
-  // Exercise the retained composer, not a remount: WebKit lost intrinsic width
-  // after the longer live runtime label returned to the same saved model.
   for (const stale of [true, false, true]) {
     const selectedSession = { ...session };
     current = createComposerProps({

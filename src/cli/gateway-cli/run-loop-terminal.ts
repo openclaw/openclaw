@@ -12,7 +12,6 @@ type HostLifecycle = ReturnType<typeof createGatewayHostLifecycle>;
 type UpdateOwner = GatewayRestartIntent["successorOwner"];
 export type GatewayShutdownFailure = { step: string; error: unknown };
 
-/** Terminal continuation shares the loop's live authority; it owns no copied request state. */
 export function createGatewayRunTerminal(params: {
   runtime: Pick<
     typeof import("./lifecycle.runtime.js"),
@@ -132,7 +131,6 @@ export function createGatewayRunTerminal(params: {
         (await eagerLifecycleRuntime.claimManagedServiceUpdateHandoff(owner)) &&
         sameManagedUpdateOwner(getManagedUpdateOwner(), owner)
       ) {
-        // Keep exact request ownership live through the synchronous terminal decision.
         finishLoop(code);
         return;
       }
@@ -158,7 +156,6 @@ export function createGatewayRunTerminal(params: {
         }
         continue;
       }
-      // Restoring the helper does not make a failed generation reusable.
       if (
         code === 0 &&
         !params.isForcedExitStarted() &&
@@ -187,8 +184,6 @@ export function createGatewayRunTerminal(params: {
         await forceExitAfterStabilityBundle("gateway.stop_close_failed", 1, shutdownFailure);
         return;
       }
-      // This continuation belongs to the run loop, not to the closed kernel or
-      // requesting lane. Native stop starts only after the existing joins.
       const result = await measureGatewayCloseStep("restart.close.hosted-stop", () =>
         owner.finishStop(),
       );

@@ -1,6 +1,5 @@
 import { normalizeManifestThemes } from "../../src/plugins/manifest-themes.ts";
 
-/** Packaging consumes the same declared paths as manifest discovery. */
 export function collectPluginThemeAssetPaths(manifest: Record<string, unknown>): string[] {
   if (typeof manifest.id !== "string") {
     return [];

@@ -1,4 +1,3 @@
-// Private provider construction helpers; keep registry and execution imports out of this leaf.
 export type { SpeechProviderPlugin } from "../plugins/types.js";
 export {
   normalizeApplyTextNormalization,

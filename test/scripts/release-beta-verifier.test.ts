@@ -362,7 +362,6 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
 
   function runCli(fixture: ReturnType<typeof workflowFixture>, extra: string[] = [], preload = "") {
     const timers = join(fixture.rootDir, "timers.mjs");
-    // Keep the production retry budget; only the isolated fixture's clock advances.
     writeFileSync(
       timers,
       `let now = Date.now(); Date.now = () => now; const delay = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...args) => { now += ms; return delay(fn, 0, ...args); };\n${preload}`,
@@ -519,7 +518,6 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-      // One hour of 10s retries under the default npm readback budget.
       expect(commands).toHaveLength(360);
       expect(commands.every((args) => args[0] === "npm" && args[1] === "view")).toBe(true);
     },
@@ -609,7 +607,6 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
         fixture.npm.tags[`@openclaw/${extensionId}`] = { beta: version };
       }
       writeFileSync(join(fixture.binDir, "npm.json"), JSON.stringify(fixture.npm));
-      // The collector's order is alphabetical: first, last, middle.
       if (surface === "npm") {
         writeFileSync(
           join(fixture.binDir, "npm-failures.json"),
@@ -962,7 +959,6 @@ syncBuiltinESMExports();`,
       "openclaw/openclaw",
       "44",
     );
-    // The existing v1 reader validates the shape before rejecting this unbound fixture.
     expect(parsePublicationDiagnostic(diagnostic, run)).toBeNull();
   });
 
@@ -1108,11 +1104,11 @@ describe("parseReleaseVerifyBetaArgs", () => {
 
 describe("validateClawHubBootstrapEvidence", () => {
   const clawhubToolchainIntegrity =
-    "sha512-VwM6FQrZVarFRDiEqG42npUeyCu/iLhPnpO+b7kKIGRXv+TA6Lb8pboHnIgT6cmjFEnW3j/pTbshWeDQMQ7QWQ==";
+    "sha512-C8iIFtKZ2s2b8lS8LL70aDkYAzZ0Q1W4P816shyFz80gm4FJe2J3Df+Y7NqooryR7N6nuL5V7uPf+3QXorKsbQ==";
   const clawhubToolchainSha256 = sha256(
     readFileSync(".github/release/clawhub-cli/package-lock.json"),
   );
-  const clawhubToolchainVersion = "0.23.3";
+  const clawhubToolchainVersion = "0.27.0";
   const releaseSha = "a".repeat(40);
   const workflowSha = "b".repeat(40);
   const packageSha = "c".repeat(64);

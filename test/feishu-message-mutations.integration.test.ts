@@ -259,7 +259,6 @@ it.each([
     respond(async ({ path }) => {
       if (path === waitAt) {
         if (renewed && ++tokens === 1) {
-          // The real SDK refreshes before the action's next request.
           return { code: 0, tenant_access_token: "short-lived-fixture-token", expire: 1 };
         }
         started.resolve();

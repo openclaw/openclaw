@@ -1,4 +1,3 @@
-// Inbound debounce policy tests cover channel message coalescing and delay decisions.
 import { describe, expect, it, vi } from "vitest";
 import { resolveInboundDebounceMs } from "../auto-reply/inbound-debounce.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -15,9 +14,7 @@ describe("shouldDebounceTextInbound", () => {
     expect(shouldDebounceTextInbound({ text: "hello", cfg, hasMedia: true })).toBe(false);
     expect(shouldDebounceTextInbound({ text: "/status", cfg })).toBe(false);
     expect(shouldDebounceTextInbound({ text: "/status plugins", cfg })).toBe(false);
-    expect(shouldDebounceTextInbound({ text: "stop", cfg })).toBe(false);
-    expect(shouldDebounceTextInbound({ text: "abort", cfg })).toBe(false);
-    // Batching would join a link code into other text, where it is no longer recognized.
+    expect(shouldDebounceTextInbound({ text: "/stop", cfg })).toBe(false);
     expect(shouldDebounceTextInbound({ text: "link ABCD-EFGH", cfg })).toBe(false);
   });
 
@@ -25,6 +22,8 @@ describe("shouldDebounceTextInbound", () => {
     const cfg = {} as Parameters<typeof shouldDebounceTextInbound>[0]["cfg"];
     expect(shouldDebounceTextInbound({ text: "hello there", cfg })).toBe(true);
     expect(shouldDebounceTextInbound({ text: "wait", cfg })).toBe(true);
+    expect(shouldDebounceTextInbound({ text: "stop", cfg })).toBe(true);
+    expect(shouldDebounceTextInbound({ text: "abort", cfg })).toBe(true);
     expect(shouldDebounceTextInbound({ text: "hello there", cfg, allowDebounce: false })).toBe(
       false,
     );

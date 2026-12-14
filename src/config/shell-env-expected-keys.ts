@@ -5,7 +5,6 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 
 const CORE_SHELL_ENV_EXPECTED_KEYS = ["OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD"];
 
-/** Includes configured plugin paths when selecting keys for login-shell import. */
 export function resolveShellEnvExpectedKeys(
   env: NodeJS.ProcessEnv,
   config?: OpenClawConfig,

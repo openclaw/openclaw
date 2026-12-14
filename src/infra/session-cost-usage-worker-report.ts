@@ -24,7 +24,10 @@ import {
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
 import { createSessionUsageRollupData } from "./session-cost-usage-rollup.js";
-import { scanUsageCostRollupInWorker } from "./session-cost-usage-worker-refresh.js";
+import {
+  scanUsageCostRollupInWorker,
+  USAGE_REPLAY_BYTES,
+} from "./session-cost-usage-worker-refresh.js";
 import type {
   UsageCostWorkerOperation,
   UsageCostWorkerResult,
@@ -35,9 +38,11 @@ import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { isTransientSqliteError } from "./unhandled-rejections.js";
 import { WorkerTaskError } from "./worker-task-pool.js";
 
-type RollupScan = Omit<Parameters<typeof scanUsageCostRollupInWorker>[0], "file" | "previous">;
+type RollupScan = Omit<
+  Parameters<typeof scanUsageCostRollupInWorker>[0],
+  "file" | "previous" | "sqliteRollup"
+>;
 
-/** Prepare bounded cache inputs synchronously inside their shared read snapshot. */
 export function prepareUsageCostReportEntry(params: {
   row: SessionCostUsageRollupRow;
   body: (row: SessionCostUsageRollupRow) => Uint8Array | null;
@@ -53,8 +58,6 @@ export function prepareUsageCostReportEntry(params: {
   params.throwIfCancelled();
   const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
   const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
-  // Exact partial boundaries need individual timestamps. Aligned reports use the
-  // committed aggregates; regrouping floating costs may change their final bit.
   const aligned =
     (!Number.isFinite(startMs) || startMs % USAGE_COST_QUARTER_MS === 0) &&
     (!Number.isFinite(endMs) || (endMs + 1) % USAGE_COST_QUARTER_MS === 0);
@@ -63,7 +66,6 @@ export function prepareUsageCostReportEntry(params: {
   return { valueJson: params.row.valueJson, blob, envelope, selected };
 }
 
-/** Project captured cache inputs; replay opens its own bounded transcript reads. */
 export async function readUsageCostReportEntry(params: {
   prepared: ReturnType<typeof prepareUsageCostReportEntry>;
   file: UsageCostTranscriptFile | undefined;
@@ -133,7 +135,6 @@ export async function readUsageCostReportEntry(params: {
         }
         const from = calendar.at(first);
         const to = calendar.at(last);
-        // A clock change can briefly enter a different day between equal date labels.
         return from.date === to.date && from.offset === to.offset;
       })
     ) {
@@ -166,6 +167,7 @@ export async function readUsageCostReportEntry(params: {
   const canonical = await scanUsageCostRollupInWorker({
     ...scan,
     file: snapshotFile,
+    sqliteRollup: { kind: "exact", startMs, endMs },
     checkProgress,
     resolveCosts: async (pairs) => {
       checkProgress();
@@ -181,7 +183,6 @@ export async function readUsageCostReportEntry(params: {
     if (error instanceof WorkerTaskError) {
       throw error;
     }
-    // Omit failed replays so the report stays partial without publishing incomplete usage.
     return undefined;
   });
   params.throwIfCancelled();
@@ -194,10 +195,8 @@ export async function readUsageCostReportEntry(params: {
   return { ...canonical, scannedAt: cached.scannedAt };
 }
 
-/** Detail reads: exact per-session summaries from rollups and their month partitions. */
 export async function projectUsageCostSessionsInWorker(params: {
   operation: Extract<UsageCostWorkerOperation, { kind: "sessions" }>;
-  /** Cache keys of `operation.sessions`, in order; undefined for unresolved archives. */
   sessionPaths: ReadonlyArray<string | undefined>;
   access: UsageCostCollectionAccess;
   readFreshness: ReturnType<typeof createUsageCostCollectionAccess>["readFreshness"];
@@ -207,11 +206,7 @@ export async function projectUsageCostSessionsInWorker(params: {
 }): Promise<UsageCostWorkerResult> {
   const { operation, sessionPaths, throwIfCancelled } = params;
   const selectedPaths = sessionPaths.filter((path) => path !== undefined);
-  // Exact sub-quarter/day-crossing requests share one bounded replay allowance.
-  const replayBudget = { remainingBytes: 16 * 1024 * 1024, deadline: performance.now() + 5_000 };
-  // Keep retained cache payloads and decoded JSON within one allowance. SQL readers
-  // omit individual blobs above 1 MiB and metadata above 64 KiB before materialization.
-  // Reserve compact numeric checkpoints before bodies can exhaust the allowance.
+  const replayBudget = { remainingBytes: USAGE_REPLAY_BYTES, deadline: performance.now() + 5_000 };
   const metadataLimit = Math.min(new Set(selectedPaths).size, 20_000);
   const cacheBudget = {
     remainingBytes: (operation.reportBudgetBytes ?? 32 * 1024 * 1024) - metadataLimit * 256,
@@ -225,7 +220,6 @@ export async function projectUsageCostSessionsInWorker(params: {
     entries: Map<string, ReturnType<typeof prepareUsageCostReportEntry>>,
   ): Promise<UsageCostWorkerResult> => {
     const byPath = new Map(rows.map((row) => [row.key, row]));
-    // Uncached sessions remain pending; only cached reports need transcript freshness.
     const selected = operation.sessions.flatMap((session, index) =>
       byPath.has(sessionPaths[index] ?? "") ||
       cacheBudget.deferredPaths.has(sessionPaths[index] ?? "")
@@ -250,7 +244,6 @@ export async function projectUsageCostSessionsInWorker(params: {
           generationHash: deferred?.sqliteGenerationHash,
         });
       } else if (!marker) {
-        // JSONL still needs its physical file identity; unusable SQLite rows need refresh.
         unresolved.push(session.sessionFile);
       }
     }
@@ -271,7 +264,6 @@ export async function projectUsageCostSessionsInWorker(params: {
         continue;
       }
       sqliteMutationTimes.set(filePath, mutation.mtimeMs);
-      // These are the recorded snapshot's replay bounds, not current transcript statistics.
       snapshots.push({
         kind: "sqlite",
         filePath,

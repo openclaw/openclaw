@@ -62,7 +62,6 @@ async function stageManifests(body: string, fixture: string, stage: string) {
         continue;
       }
       await mkdir(target, { recursive: true });
-      // The extraction stage reads only direct workspace manifests, not their source trees.
       const entries = await readdir(source, { withFileTypes: true });
       for (const entry of entries.filter((item) => item.isDirectory())) {
         const files = await readdir(join(source, entry.name));
@@ -181,7 +180,6 @@ describe("Dockerfile", () => {
       const installIndex = dockerfile.indexOf("pnpm install --frozen-lockfile");
       expect(installIndex).toBeGreaterThan(-1);
       const fixture = tempDirs.make("openclaw-docker-lifecycle-");
-      // Execute lifecycle scripts using only actual pre-install COPY inputs.
       for (const [, sources, destination] of dockerfile
         .slice(0, installIndex)
         .matchAll(/^COPY (?!-{2})([^\n]+) (\.\/\S*)$/gm)) {
@@ -244,7 +242,6 @@ describe("Dockerfile", () => {
   it("keeps the home traversable for custom UIDs and named-volume mount points private", async () => {
     const dockerfile = await readDockerfile();
     const runtime = dockerfile.slice(dockerfile.lastIndexOf("FROM base-runtime"));
-    // The node-owned parent must precede the private leaf directories.
     expectInOrder(
       runtime,
       "FROM base-runtime",

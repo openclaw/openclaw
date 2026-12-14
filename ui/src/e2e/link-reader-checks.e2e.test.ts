@@ -33,7 +33,6 @@ it("keeps check navigation, refresh, and long content usable in a narrow native 
     },
     async ({ page, gateway, panel, content, button }) => {
       await panel.getByText("Checks in progress", { exact: true }).waitFor();
-      // The section bar follows the reading position; the Checks tab carries the state.
       const current = () =>
         panel.locator('.lr-section-nav button[aria-current="location"]').allTextContents();
       expect(await current()).toEqual(["Overview"]);
@@ -59,7 +58,6 @@ it("keeps check navigation, refresh, and long content usable in a narrow native 
         true,
       );
       await expect.poll(current).toEqual(["Discussion1"]);
-      // A comment's own link lands it below the section bar, as an anchored link from chat does.
       await button("Overview").click();
       await panel.locator(".lr-comment-time").click();
       await expect

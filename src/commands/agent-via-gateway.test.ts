@@ -11,10 +11,15 @@ import {
   hasExecutionIdentityAdmissionSink,
 } from "../audit/execution-identity-admission.js";
 import { recordAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
-import { formatCliFailureLines, formatCliJsonFailure } from "../cli/failure-output.js";
+import {
+  formatCliFailureLines,
+  formatCliJsonFailure,
+  formatCliOperatorError,
+} from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/config.js";
 import * as processSignalBridge from "../infra/process-signal-bridge.js";
 import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
+import { SqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
 import { loggingState } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -296,11 +301,9 @@ beforeEach(() => {
   process.exitCode = undefined;
   signalCaptures = [];
   vi.clearAllMocks();
-  // clearAllMocks preserves rejecting exporter implementations across --local tests.
   startOneShotDiagnosticsExporters.mockReset();
   startOneShotDiagnosticsExporters.mockResolvedValue(null);
   vi.stubEnv("OPENCLAW_GATEWAY_URL", "");
-  // A fresh mock generation detects imports even after the real module was warmed.
   vi.doMock("./agent/session.runtime.js", async (importOriginal) => {
     loadAgentSessionModuleMock();
     return await importOriginal<typeof import("./agent/session.runtime.js")>();
@@ -523,7 +526,6 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
-// FIFOs have no stat-able size; drain until EOF. Windows lacks mkfifo.
 it.skipIf(process.platform === "win32")("reads a FIFO message file until EOF", async () => {
   const { dir } = testStore;
   const messageFile = path.join(dir, "pipe.md");
@@ -531,7 +533,6 @@ it.skipIf(process.platform === "win32")("reads a FIFO message file until EOF", a
   mockGatewaySuccessReply();
 
   const dispatch = runMessageFile(messageFile);
-  // Dispatch blocks on a writer; closing it supplies EOF to the bounded read.
   const writer = (async () => {
     const handle = await fs.promises.open(messageFile, "w");
     try {
@@ -575,6 +576,34 @@ it("retries gateway dispatch with shell env fallback for env URL auth", async ()
   expect(loadConfig).toHaveBeenCalledWith();
   expect(loadConfigWithShellEnvFallback).toHaveBeenCalledTimes(1);
   expect(loadConfigWithShellEnvFallback).toHaveBeenCalledWith();
+  expect(callGateway).toHaveBeenCalledTimes(2);
+});
+
+it("retries gateway dispatch with shell env fallback on a state database schema refusal and preserves it if the retry still refuses", async () => {
+  const fastConfig = loadConfig();
+  const refusal = new SqliteSchemaVersionError("State database uses newer schema version 999.");
+
+  loadConfig.mockReset();
+  loadConfig.mockReturnValueOnce(fastConfig);
+  loadConfigWithShellEnvFallback.mockReset();
+  loadConfigWithShellEnvFallback.mockResolvedValueOnce(fastConfig);
+  callGateway.mockRejectedValueOnce(refusal);
+  mockGatewaySuccessReply();
+
+  await runText({ sessionKey: "agent:main:incident-42" });
+
+  expect(loadConfigWithShellEnvFallback).toHaveBeenCalledTimes(1);
+  expect(callGateway).toHaveBeenCalledTimes(2);
+
+  loadConfig.mockReset();
+  loadConfig.mockReturnValueOnce(fastConfig);
+  loadConfigWithShellEnvFallback.mockReset();
+  loadConfigWithShellEnvFallback.mockResolvedValueOnce(fastConfig);
+  callGateway.mockReset();
+  callGateway.mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal);
+
+  await expect(runText({ sessionKey: "agent:main:incident-42" })).rejects.toBe(refusal);
+  expect(loadConfigWithShellEnvFallback).toHaveBeenCalledTimes(1);
   expect(callGateway).toHaveBeenCalledTimes(2);
 });
 
@@ -982,6 +1011,50 @@ it.each([false, true])(
   },
 );
 
+it("shows the requested model's memory diagnosis in local text and JSON after fallback exhaustion", async () => {
+  const { runWithModelFallback } = await import("../agents/model-fallback-runner.js");
+  const { FailoverError } = await import("../agents/failover/error.js");
+  const { MODEL_MEMORY_FAILURE_NOTICE } =
+    await import("../agents/failover/assistant-request-failure-copy.js");
+  const failure = await runWithModelFallback({
+    cfg: {},
+    provider: "ollama",
+    model: "large",
+    fallbacksOverride: ["ollama/small"],
+    skipAuthProfileRuntime: true,
+    run: async (provider, model) => {
+      if (model === "large") {
+        throw new FailoverError("500 REQUESTED_RAW_CANARY", {
+          provider,
+          model,
+          reason: "route_unavailable",
+          userMessage: MODEL_MEMORY_FAILURE_NOTICE,
+        });
+      }
+      throw new FailoverError("503 FALLBACK_RAW_CANARY", {
+        provider,
+        model,
+        status: 503,
+        reason: "server_error",
+      });
+    },
+  }).catch((err: unknown) => err);
+  expect(failure).toMatchObject({
+    reason: "server_error",
+    requested: { provider: "ollama", model: "large" },
+  });
+  const run = (json = false) => {
+    agentCommand.mockRejectedValueOnce(failure);
+    return runText({ to: "+1555", local: true, json }, json ? jsonRuntime : runtime);
+  };
+  const human = await run().catch((err: unknown) => err);
+  const machine = await run(true).catch((err: unknown) => err);
+  expect.soft(formatCliOperatorError(human)).toBe(MODEL_MEMORY_FAILURE_NOTICE);
+  expect.soft(formatCliJsonFailure(machine).error.message).toBe(MODEL_MEMORY_FAILURE_NOTICE);
+  vi.stubEnv("OPENCLAW_DEBUG", "1");
+  await expect(run()).rejects.toBe(failure);
+});
+
 it.each(["success", "run failure", "exporter failure"])(
   "handles local diagnostics: %s",
   async (outcome) => {
@@ -1056,7 +1129,6 @@ it.each([false, true])(
 
     const command = runText({ sessionKey: "agent:main:retry-provenance" });
     const rejection = expect(command).rejects.toBe(error);
-    // Module loading is not driven by fake time; observe dispatch before advancing it.
     await gatewayStarted.promise;
     await vi.advanceTimersByTimeAsync(33_000);
     await rejection;
@@ -1114,6 +1186,17 @@ it("scopes legacy explicit session keys before local embedded runs", async () =>
     sessionKey: "agent:ops:incident-42",
   });
   expect(loadRuntimeConfig).toHaveBeenCalledWith();
+});
+
+it("rejects an unrepresentable --agent instead of dispatching to main", async () => {
+  mockConfig(testStore.store, {
+    agents: { ownership: "explicit", entries: { main: {}, support: { name: "客服" } } },
+  });
+  mockGatewaySuccessReply();
+  await expect(runText({ agent: "客服" })).rejects.toThrow(/--agent/);
+  expectUncalled(callGateway, agentCommand);
+  await runText({ agent: "SUPPORT" });
+  expect(gatewayParams().agentId).toBe("support");
 });
 
 it.each([

@@ -67,7 +67,7 @@ export function setPlatform(platform: string) {
   });
 }
 
-const LOOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGUSR2"] as const;
+const LOOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP", "SIGUSR2"] as const;
 type LoopSignal = (typeof LOOP_SIGNALS)[number];
 
 export async function withIsolatedSignals(
@@ -96,7 +96,6 @@ export async function withIsolatedSignals(
   }
 }
 
-/** Existing exit-order assertions observe the joined result, never drive process exit. */
 export async function runGatewayLoop({
   runtime,
   ...params

@@ -1,11 +1,13 @@
 import "../agents/subagents/spawn/subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { useQueuedCollectorFixture } from "./session-utils.queued-collector.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import * as killRuntime from "../agents/subagents/registry/subagent-control-kill-runtime.js";
 import * as subagentKill from "../agents/subagents/registry/subagent-control-kill.js";
+import * as killSession from "../agents/subagents/registry/subagent-control-session.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { isSubagentRunQueued } from "../agents/subagents/registry/subagent-registry-read.js";
 import { loadSubagentSessionListRunsFromSqlite } from "../agents/subagents/registry/subagent-registry.store.sqlite.js";
@@ -125,7 +127,6 @@ describe("queued collector session projection", () => {
       getSessionRowProjection: () => getSessionRowProjection(context),
     });
     const unsubscribe = onSessionLifecycleEvent((event) => {
-      // The observer is joined by this fixture, not the short-lived launch that emits the event.
       publications.push(trackPublication(() => publishLifecycle(event)));
     });
     try {
@@ -160,7 +161,6 @@ describe("queued collector session projection", () => {
         expect(queued.activeRunIds).toEqual([second.runId]);
         await expectUnstartedChildHistory(context, queued.key, [second.runId!]);
         await Promise.all(publications);
-        // First observation can publish current facts instead of replaying the create reason.
         const published = broadcast.mock.calls.find(
           ([method, event]) =>
             method === "sessions.changed" &&
@@ -225,7 +225,6 @@ describe("queued collector session projection", () => {
       .mockImplementation(async (...args) => {
         const order = ++reads;
         const target = await readTarget(...args);
-        // Concurrent requester reads need not finish in invocation order.
         if (order === 1 && reads > 1) {
           await secondRead.promise;
         }
@@ -287,7 +286,6 @@ describe("queued collector session projection", () => {
         first,
         "First collector skipped depth preparation",
       );
-      // Finish the second preparation while the first still owns FIFO admission.
       const second = await spawnCollector(label);
       gate.resolve();
       const results = [await first, second];
@@ -544,10 +542,7 @@ describe("queued collector session projection", () => {
     using _ = vi.spyOn(subagentKill, "killSubagentRunAdmin").mockImplementation(async (...args) => {
       holdNotices = true;
       const result = await kill(...args);
-      // Real cancellation is complete; an awaited consumer can now observe
-      // another owner before it consumes the predecessor's result.
       await releaseSubagentRun(entry.runId);
-      // An unactivated reservation is preparation, not a capacity wait.
       reserveSwarmRun({
         runId: entry.runId,
         groupId: entry.groupId!,
@@ -594,37 +589,84 @@ describe("queued collector session projection", () => {
     }
   });
 
-  it.each([
-    ["session access revoked", false],
-    ["registry replaced", false],
-    ["session access revoked", true],
-  ] as const)("rejects queued-child Stop when %s (typed=%s)", async (failure, typed) => {
-    const { entry, registration } = await createQueuedReservation();
+  it.each(["before selection", "during selection", "after admission"] as const)(
+    "preserves the successor when a queued child is replaced %s",
+    async (phase) => {
+      const { entry, registration } = await createQueuedReservation();
+      const unrelated = await createQueuedReservation("unrelated");
+      const replaceBefore =
+        <Args extends unknown[], Result>(resume: (...args: Args) => Promise<Result>) =>
+        async (...args: Args) => {
+          const hold = expectDefined(holdQueuedSwarmRun(entry.runId), "original reservation");
+          expect(hold.withdraw()).toBe(true);
+          await hold.release();
+          reserveAgain(entry);
+          await registerSubagentRun(registration);
+          return resume(...args);
+        };
+      const { killSubagentRunAdmin } = subagentKill;
+      const { prepareSubagentKillSession } = killSession;
+      const { mutateSubagentRunForKill } = killRuntime;
+      using _ =
+        phase === "before selection"
+          ? vi
+              .spyOn(subagentKill, "killSubagentRunAdmin")
+              .mockImplementationOnce(replaceBefore(killSubagentRunAdmin))
+          : phase === "during selection"
+            ? vi
+                .spyOn(killSession, "prepareSubagentKillSession")
+                .mockImplementationOnce(replaceBefore(prepareSubagentKillSession))
+            : vi
+                .spyOn(killRuntime, "mutateSubagentRunForKill")
+                .mockImplementationOnce(replaceBefore(mutateSubagentRunForKill));
+      const respond = await abortCollector({
+        key: entry.childSessionKey,
+        runId: entry.runId,
+        agentId: "main",
+      });
+      expect(respond).toHaveBeenCalledOnce();
+      if (phase === "before selection") {
+        expect(respond).toHaveBeenCalledWith(
+          true,
+          { ok: true, status: "no-active-run", abortedRunId: null },
+          undefined,
+          undefined,
+        );
+      } else if (phase === "during selection") {
+        expectRejected(respond, {
+          code: "INVALID_REQUEST",
+          message: "Dormant subagent obligation changed; retry Stop.",
+        });
+      } else {
+        expectRejected(respond, {
+          code: "UNAVAILABLE",
+          message: "Subagent ownership changed during cancellation; retry.",
+        });
+      }
+      const successor = expectDefined(subagentRuns.get(entry.runId), "successor");
+      expect(successor.generation).toBeGreaterThan(entry.generation!);
+      expect(isSubagentRunQueued(successor)).toBe(true);
+      for (const untouched of [entry, successor, unrelated.entry]) {
+        expect(untouched.execution.endedAt).toBeUndefined();
+        expect(untouched.collectorCompletion).toBeUndefined();
+      }
+      expect(isSubagentRunQueued(unrelated.entry)).toBe(true);
+      expect(launchedRunIds).toEqual([]);
+    },
+  );
+
+  it.each([false, true])("rejects queued-child Stop on access loss (typed=%s)", async (typed) => {
+    const { entry } = await createQueuedReservation();
     const unrelated = await createQueuedReservation("unrelated");
     const context = requestContext();
-    let authorizationObserved = false;
     let accessRevoked = false;
-    const authorization = createDeferred();
-    // Preserve the post-authorization microtask race, but join queued registration's durable setup.
-    const mutation = authorization.promise.then(async () => {
-      if (!authorizationObserved) {
-        return;
-      }
-      if (failure === "session access revoked") {
-        accessRevoked = true;
-      }
-      if (failure === "registry replaced") {
-        await registerSubagentRun(registration);
-      }
-    });
     const assertCurrent = () => {
-      if (!authorizationObserved) {
-        authorizationObserved = true;
-        authorization.resolve();
-      }
       if (accessRevoked) {
         throw new Error("Session mutation authorization changed");
       }
+      queueMicrotask(() => {
+        accessRevoked = true;
+      });
     };
     const options = requestOptions(
       context,
@@ -637,28 +679,12 @@ describe("queued collector session projection", () => {
       ...options,
       sessionMutationAuthorization: { assertCurrent, assertTargetCurrent: assertCurrent },
     };
-    const { respond } = options;
-    const abort = typed
-      ? handleChatSend(authorizedOptions)
-      : sessionAbortHandlers["sessions.abort"]!(authorizedOptions);
-    await Promise.all([Promise.resolve(abort).finally(() => authorization.resolve()), mutation]);
-    if (failure === "session access revoked") {
-      expectRejected(respond);
+    if (typed) {
+      await handleChatSend(authorizedOptions);
     } else {
-      expect(respond).toHaveBeenCalledOnce();
-      const [ok, result, error] = respond.mock.calls[0]!;
-      if (ok) {
-        expect(result).toEqual({ ok: true, status: "no-active-run", abortedRunId: null });
-        expect(error).toBeUndefined();
-      } else {
-        expect(result).toBeUndefined();
-        expect(error).toMatchObject({ code: "INVALID_REQUEST" });
-      }
-      const replacement = subagentRuns.get(entry.runId);
-      expect(replacement).not.toBe(entry);
-      expect(replacement?.execution.endedAt).toBeUndefined();
-      expect(replacement?.collectorCompletion).toBeUndefined();
+      await sessionAbortHandlers["sessions.abort"]!(authorizedOptions);
     }
+    expectRejected(options.respond);
     expect(entry.execution.endedAt).toBeUndefined();
     expect(entry.collectorCompletion).toBeUndefined();
     if (typed) {
@@ -758,7 +784,6 @@ describe("queued collector session projection", () => {
       );
       admission.activeRunAbort.markExecutionStarted();
       context.chatRunState.getOrCreate(extraRunId).buffer = "Additional run partial";
-      // chat.send arms its stopped-reply fallback when the agent run starts.
       armTestProducer(
         context as never,
         extraRunId,
@@ -803,7 +828,6 @@ describe("queued collector session projection", () => {
           await handleChatSend(options);
         }
         const stopped = !foreign && !exact;
-        // A parent turn retired by this Stop's own abort does not revoke the admitted Stop.
         const collectorStopped = stopped && (scenario === "owned" || scenario === "parent-retired");
         expect.soft(respond.mock.calls[0]?.[0]).toBe(collectorStopped);
         if (foreignAdmission) {

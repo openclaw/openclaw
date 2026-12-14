@@ -214,11 +214,19 @@ it.each<[string, boolean, string[] | undefined, string[] | undefined]>([
         },
       });
     }
+    const applyRuntime = vi.fn<NonNullable<PersistOptions["applyRuntime"]>>().mockResolvedValue({
+      operationId: "test-install",
+      generation: 1,
+      pluginIds: ["vendor-plugin"],
+    });
     const next = await persistNpm("vendor-plugin", {
       config: {},
       install: { source: "path", sourcePath: rootDir },
       enable: enabled,
+      applyRuntime,
     });
+    expect(applyRuntime).toHaveBeenCalledOnce();
+    expect(applyRuntime.mock.calls[0]![0].newInstall === true).toBe(!previousIds);
     const records = writeIndex.mock.calls[0]?.[0] ?? {};
     expect((records["vendor-plugin"] as Record<string, unknown>).contextEngineIdsByPlugin).toEqual(
       declaredIds ? { "vendor-plugin": declaredIds } : undefined,
@@ -346,7 +354,6 @@ it.runIf(process.platform !== "win32")(
     fs.mkdirSync(realInstall, { recursive: true });
     const alias = path.join(directory.root, "state-alias");
     fs.symlinkSync(path.join(directory.root, "state"), alias);
-    // Service wrote the real spelling; the shell reinstall records the alias spelling.
     mockReplacedInstall("foo", {
       source: "clawhub",
       spec: "clawhub:foo",

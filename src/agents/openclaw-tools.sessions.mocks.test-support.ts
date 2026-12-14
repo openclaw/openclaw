@@ -17,7 +17,6 @@ vi.mock("../config/config.js", () => ({
       scope: "per-sender",
     },
     tools: {
-      // Keep sessions tools permissive in this suite; dedicated visibility tests cover defaults.
       sessions: { visibility: "all" },
       agentToAgent: { enabled: true },
     },

@@ -124,7 +124,6 @@ test.each(["token scopes", "approval baseline", "missing approval baseline"] as 
     expect(isCurrent(device, identity)).toBe(false);
     expect(resolveAuthenticatedDeviceTokenIdentity(device, authenticate(device))).toBeNull();
     if (change !== "token scopes") {
-      // Live verification rejects an over-scoped token even for a narrower request.
       expect(isCurrent(device, identity, "operator.read")).toBe(false);
     }
   },

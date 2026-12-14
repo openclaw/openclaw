@@ -60,10 +60,15 @@ it("preserves attachment-only bot DM content without treating it as commands (#2
     channel_type: "im",
     user: "U1",
     text: "",
-    attachments: [{ text: "Readiness probe failed" }],
+    attachments: [
+      { is_share: true, author_name: "Ada", text: "Rollout paused" },
+      { text: "Readiness probe failed" },
+    ],
   });
   const prepared = await test.prepare();
-  expect(prepared?.ctxPayload.RawBody).toContain("Readiness probe failed");
+  expect(prepared?.ctxPayload.RawBody).toBe(
+    "[Forwarded message from Ada]\nRollout paused\nReadiness probe failed",
+  );
   expect(prepared?.ctxPayload).toMatchObject({ CommandBody: "", BodyForCommands: "" });
   expect(prepared?.ctxPayload.BodyForAgent).toContain("Readiness probe failed");
 });

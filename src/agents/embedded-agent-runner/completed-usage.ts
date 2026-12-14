@@ -10,7 +10,6 @@ import {
   type UsageAccumulator,
 } from "./usage-accumulator.js";
 
-/** Resolve prices before combining work that may belong to different models. */
 export async function mergeCompletedAgentUsage(params: {
   usage: UsageAccumulator;
   diagnosticUsage: UsageAccumulator;
@@ -47,7 +46,6 @@ export async function mergeCompletedAgentUsage(params: {
   }
 }
 
-/** Billing totals span requests; only the selected result owns live context. */
 export function buildCompletedAgentUsageMeta(
   usage: UsageAccumulator,
   diagnosticUsage: UsageAccumulator,

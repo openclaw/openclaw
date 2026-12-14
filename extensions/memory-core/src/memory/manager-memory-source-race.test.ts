@@ -16,7 +16,6 @@ import { createManagerIndexFixture } from "./manager-index.test-support.js";
 import type { MemoryIndexManager } from "./manager.js";
 
 function indexReader(manager: MemoryIndexManager) {
-  // This fixture owns the manager and its published native database.
   const db = Reflect.get(manager, "db") as DatabaseSync;
   return {
     get: (sql: string, ...params: SQLInputValue[]) => db.prepare(sql).get(...params),
@@ -174,7 +173,6 @@ describe("memory source changes during indexing", () => {
       await releaseRecall.promise;
       return store;
     });
-    // Delegate unchanged before signaling the protected caller's deletion attempt.
     const deletion = manager as unknown as {
       deleteIndexedFile(
         pathname: string,
@@ -229,7 +227,6 @@ describe("memory source changes during indexing", () => {
     let sync: Promise<void> | undefined;
     try {
       await expect(Promise.race([recallReading.promise, recall])).resolves.toBe(true);
-      // Start from the test context, not from recall's reentrant workspace-lock context.
       sync = manager.sync({ reason: "watch" });
       void sync.catch(() => undefined);
       await expect(Promise.race([deletionAttempted.promise, sync])).resolves.toBe(true);

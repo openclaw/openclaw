@@ -2,7 +2,6 @@ import type { Writable } from "node:stream";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import type { ManagedRunStdin } from "../types.js";
 
-/** Keep direct children and service relays on the same observable stdin lifecycle. */
 export function createManagedChildStdin(
   stream: Writable | null | undefined,
   end: () => void = () => stream?.end(),
@@ -47,7 +46,6 @@ export function createManagedChildStdin(
       }
       try {
         stream.write(data, (error) => {
-          // Destroying the relay cancels buffered writes; the remote pipe is already closed.
           const code = extractErrorCode(error);
           callback?.(
             closedError && (code === "ECANCELED" || code === "ERR_STREAM_DESTROYED")
@@ -60,16 +58,13 @@ export function createManagedChildStdin(
       }
     },
     end() {
-      // Root exit can close stdin before a caller starts graceful shutdown.
       if (ended || destroyed || stream.destroyed || stream.writableEnded) {
         return;
       }
       ended = true;
       try {
         end();
-      } catch {
-        // Closing an already-failed child pipe is best effort.
-      }
+      } catch {}
     },
     destroy() {
       ended = true;
@@ -79,9 +74,7 @@ export function createManagedChildStdin(
       }
       try {
         stream.destroy(closedError);
-      } catch {
-        // Destroying an already-failed child pipe is best effort.
-      }
+      } catch {}
     },
   };
 }

@@ -1,4 +1,3 @@
-// Paired with fsync-tts-gateway-measure.ts; never enabled by the product.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import workerThreads, { getEnvironmentData, isMainThread } from "node:worker_threads";
@@ -20,7 +19,6 @@ if (!isMainThread && probe) {
       Atomics.add(control, 2, Math.round((performance.now() - started) * 1000));
     }
   };
-  // Retained task workers are created by a supervisor isolate with explicit execArgv.
   workerThreads.Worker = new Proxy(workerThreads.Worker, {
     construct(target, [filename, options]) {
       return new target(filename, {

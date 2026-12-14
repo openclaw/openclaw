@@ -1,15 +1,15 @@
-// Restart health probes for gateway service restarts and port listener recovery.
 import type { ChildProcess } from "node:child_process";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewayServiceProbeHosts } from "../../daemon/gateway-service-probe-hosts.js";
 import type { GatewayService } from "../../daemon/service.js";
+import { createGatewayCredentialPlan } from "../../gateway/credential-planner.js";
 import { createConfiguredGatewayLocalProbe } from "../../gateway/local-http-probe.js";
 import { classifyPortListener } from "../../infra/ports-format.js";
 import { STARTUP_MIGRATION_LEASE_TTL_MS } from "../../infra/startup-migration-checkpoint.js";
 import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
-import { isPidAlive } from "../../shared/pid-alive.js";
+import { isPidAlive, isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import { sleep } from "../../utils.js";
 import {
   GatewayRestartDeadlineError,
@@ -78,10 +78,8 @@ type GatewayRestartWaitOptions = {
   delayMs?: number;
   timeoutMs?: number;
   probeTimeoutMs?: number;
-  /** Absolute performance.now() deadline supplied by a longer diagnostic operation. */
   deadlineMs?: number;
   deadline?: GatewayRestartDeadline;
-  /** Diagnostics return the last observation at expiry; lifecycle callers keep throwing. */
   deadlineOutcome?: "throw" | "snapshot";
   phase?: string;
   env?: NodeJS.ProcessEnv;
@@ -93,9 +91,9 @@ type GatewayRestartWaitOptions = {
   requireChannelHealth?: boolean;
   requireOwnedListener?: boolean;
   allowUnattributedDiagnosticProbe?: boolean;
-  /** Diagnostics can report absence immediately; start/restart callers wait for installation. */
   waitForMissingService?: boolean;
   supervisorKeepsAlive?: boolean;
+  watchReplacedPid?: number;
   probeHosts?: readonly string[];
   probeContext?: GatewayRestartProbeContext;
   onProgress?: (phase: string) => void;
@@ -111,8 +109,6 @@ export async function waitForGatewayHealthyRestart(
       | { child: Pick<ChildProcess, "pid" | "exitCode" | "signalCode">; service?: never }
     ),
 ): Promise<GatewayRestartResult> {
-  // A cancelled scope kills native inspections at spawn. Polling on would only ever read
-  // an unknown service while a healthy Gateway keeps the interrupted command waiting.
   const signal = resolveCommandProcessSignal(params.deadline?.signal ?? params.signal);
   const read = <T>(phase: string, operation: () => Promise<T>) =>
     params.deadline
@@ -143,15 +139,12 @@ export async function waitForGatewayHealthyRestart(
       : Math.min(params.timeoutMs ?? remainingDeadlineMs, remainingDeadlineMs);
   const attempts = params.attempts ?? DEFAULT_RESTART_HEALTH_ATTEMPTS;
   const delayMs = params.delayMs ?? DEFAULT_RESTART_HEALTH_DELAY_MS;
-  // A longer update budget must not make an old heartbeat count as fresh progress.
   const progressWindowMs = attempts * delayMs;
-  // Doctor restoration uses this owner without supplying lifecycle-specific budgets.
   const standardDeadlineMs =
     timeoutMs ??
     (params.attempts === undefined && process.platform === "win32"
       ? resolveGatewayStartupTiming().deadlineMs
       : progressWindowMs);
-  // Native inspection shares the readiness deadline, not a network request's cap.
   const inspectionTimeoutMs = () =>
     params.deadline
       ? Math.max(1, params.deadline.remainingMs())
@@ -177,6 +170,7 @@ export async function waitForGatewayHealthyRestart(
     Math.ceil(stoppedFreeGraceMs / delayMs),
     Math.floor(attempts / 2),
   );
+  let installationReplaced: boolean | undefined;
   let observedRunning = false;
   let observedListener = false;
   let startupPhasePid: number | undefined;
@@ -199,7 +193,9 @@ export async function waitForGatewayHealthyRestart(
     if (snapshot.operatorScopeWarning) {
       return "connected-no-operator-scope";
     }
-    // The service manager still owns a running startup; a closed port is not an exit.
+    if (snapshot.authenticationError) {
+      return "auth-rejected";
+    }
     if (snapshot.portUsage.status === "free") {
       return "still-starting";
     }
@@ -225,17 +221,32 @@ export async function waitForGatewayHealthyRestart(
       await read("setup", async () => undefined);
       return withWaitContext(snapshot, "timeout", 0);
     }
-    const probeContext =
-      params.probeContext ??
-      (await read("probe-context", () =>
+    let probeContext = params.probeContext;
+    let awaitingProbeCredential = false;
+    const loadProbeContext = async () => {
+      if (probeContext) {
+        return probeContext;
+      }
+      const context = await read("probe-context", () =>
         resolveGatewayRestartProbeContext(params.env, undefined, signal, params.config).catch(
-          () => ({
-            auth: undefined,
-            config: {},
-          }),
+          () => ({ auth: undefined, config: params.config ?? {} }),
         ),
-      ));
-    const configuredProbe = createConfiguredGatewayLocalProbe(probeContext.config);
+      );
+      if (context.auth?.token || context.auth?.password) {
+        probeContext = context;
+      } else {
+        const plan = createGatewayCredentialPlan({ config: context.config, env: params.env });
+        awaitingProbeCredential =
+          context.auth === undefined ||
+          Boolean(
+            (plan.localTokenCanWin && plan.localToken.refPath) ||
+            (plan.localPasswordCanWin && plan.localPassword.refPath),
+          );
+      }
+      return context;
+    };
+    const probeConfig = probeContext?.config ?? params.config ?? (await loadProbeContext()).config;
+    const configuredProbe = createConfiguredGatewayLocalProbe(probeConfig);
     const probeHosts =
       params.probeHosts ??
       (await read("probe-hosts", async () => {
@@ -246,6 +257,7 @@ export async function waitForGatewayHealthyRestart(
       }));
 
     for (let attempt = 0; ; attempt += 1) {
+      awaitingProbeCredential = false;
       snapshot = await inspectGatewayRestart({
         assertCurrent: params.assertCurrent,
         service,
@@ -256,7 +268,7 @@ export async function waitForGatewayHealthyRestart(
         requireChannelHealth: params.requireChannelHealth,
         requireOwnedListener: params.requireOwnedListener,
         allowUnattributedDiagnosticProbe: params.allowUnattributedDiagnosticProbe,
-        probeContext,
+        loadProbeContext,
         configuredProbe,
         probeHosts,
         timeoutMs: inspectionTimeoutMs(),
@@ -268,17 +280,11 @@ export async function waitForGatewayHealthyRestart(
       signal?.throwIfAborted();
       const identifiedBoot = observedBootId === undefined && snapshot.gatewayBootId !== undefined;
       observedBootId = snapshot.gatewayBootId ?? observedBootId;
-      // Native inspection and network probes share the operator-visible wait.
-      // A monotonic clock bounds startup even when those operations stall.
       const elapsedMs = Math.max(0, performance.now() - startedAtMs);
       if (updateInProgress && snapshot.runtime.status === "running") {
-        // Old updaters invoke the candidate CLI without forwarding their budget. A live
-        // process earns the startup watchdog; later phases never reset its finite cap.
         updateStartupDeadlineMs ??= Math.max(standardDeadlineMs, STARTUP_MIGRATION_LEASE_TTL_MS);
       }
       const boundedDeadlineMs = timeoutMs ?? updateStartupDeadlineMs;
-      // Managed readiness needs a concrete process identity. Scheduled Tasks can
-      // report running without exposing a PID, so Windows retains status-only proof.
       const healthy =
         snapshot.healthy &&
         (!params.requireHealthRpc || snapshot.healthRpcVerified === true) &&
@@ -313,6 +319,38 @@ export async function waitForGatewayHealthyRestart(
       if (healthy) {
         return withWaitContext(snapshot, "healthy", elapsedMs);
       }
+      const pid = params.watchReplacedPid;
+      if (pid) {
+        if (
+          snapshot.staleConnection === "installation-replaced" &&
+          snapshot.runtime.pid === pid &&
+          allListenersOwnedByRuntimePid(snapshot.portUsage.listeners, pid)
+        ) {
+          installationReplaced = true;
+        }
+        if (
+          snapshot.runtime.status === "stopped" &&
+          snapshot.portUsage.status === "free" &&
+          isPidDefinitelyDead(pid)
+        ) {
+          installationReplaced ??= await read("last-shutdown", async () => {
+            const { didGatewayExitForReplacedInstallation } =
+              await import("../../infra/gateway-boot-lifecycle.js");
+            return (
+              (await didGatewayExitForReplacedInstallation(pid, params.env).catch(
+                ignoreNonCleanupCommandError,
+              )) === true
+            );
+          });
+          if (installationReplaced) {
+            return withWaitContext(
+              { ...snapshot, staleConnection: "installation-replaced" },
+              "stopped-free",
+              elapsedMs,
+            );
+          }
+        }
+      }
       snapshot.healthy = false;
       if (params.requireChannelHealth !== false && snapshot.channelProbeErrors?.length) {
         return withWaitContext(snapshot, "channel-errors", elapsedMs);
@@ -323,7 +361,7 @@ export async function waitForGatewayHealthyRestart(
       if (snapshot.buildIdMismatch) {
         return withWaitContext(snapshot, "build-id-mismatch", elapsedMs);
       }
-      if (snapshot.authenticationError) {
+      if (snapshot.authenticationError && !awaitingProbeCredential) {
         return withWaitContext(snapshot, "auth-rejected", elapsedMs);
       }
       if (snapshot.operatorScopeWarning) {
@@ -359,8 +397,6 @@ export async function waitForGatewayHealthyRestart(
         snapshot.probeError = `Gateway port ${params.port} is held by another process. Inspect it with openclaw gateway status --deep; stop the conflicting listener or choose another Gateway port.`;
         return withWaitContext(snapshot, "port-held", elapsedMs);
       }
-      // A live file owner can be migrating before its listener or service PID
-      // appears. Its startup phase retains the finite startup grace.
       if (
         !missingServiceFree &&
         !reportedStartupPhase &&
@@ -392,9 +428,6 @@ export async function waitForGatewayHealthyRestart(
           listenerOwnedByRuntimePid({ listener, runtimePid }),
         );
       const running = snapshot.runtime.status === "running";
-      // Before its listener the replacement has no phase endpoint, so the same service
-      // process still running is its startup signal. Afterwards only new phases from its
-      // own listener renew the watchdog; repeats and a supervisor's next process do not.
       const preListenerStartup =
         running &&
         runtimePid !== undefined &&
@@ -432,12 +465,10 @@ export async function waitForGatewayHealthyRestart(
           elapsedMs + progressWindowMs,
         );
       }
-      // Re-observing a service or listener after a failed probe is not new progress.
       observedRunning ||= running;
       observedListener ||= ownsListener;
       if (elapsedMs >= standardDeadlineMs) {
         const startupCapMs = Math.max(standardDeadlineMs, STARTUP_MIGRATION_LEASE_TTL_MS);
-        // Explicit budgets and the shipped updater marker keep their existing behavior.
         const deadlineMs =
           boundedDeadlineMs !== undefined
             ? boundedDeadlineMs

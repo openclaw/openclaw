@@ -1,12 +1,3 @@
-/**
- * Channel object-copy owner benchmark (synthetic inputs, no network or Gateway).
- * Run unchanged on base/candidate, alternating order, five samples per mode:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-object-copy-measure.ts timing 3000
- * Repeat with allocation; traced CPU is diagnostic, not a timing result.
- * One operation merges 64 physical message receipts or prepares 64 topic replies.
- * Compare output digests first. Acceptance: fewer copies and lower sampled
- * allocation, with untraced CPU non-adverse; this does not measure Gateway load.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { HeapProfiler } from "node:inspector";

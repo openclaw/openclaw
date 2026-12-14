@@ -1,4 +1,3 @@
-// Agent selection must not silently change the scope of aggregate status output.
 import { expect, it, vi } from "vitest";
 import { runStatusJsonCommand } from "./status-json-command.ts";
 import { createStatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";

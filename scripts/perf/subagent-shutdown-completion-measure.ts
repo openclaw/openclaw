@@ -1,13 +1,3 @@
-/**
- * Synthetic shutdown-owner measurement; never point this at live state.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-shutdown-completion-measure.ts \
- *   --fixture /absolute/team-shape-copy --output /absolute/result.json \
- *   [--source /absolute/subagent-registry.base.ts] [--allocation]
- * Interleave five A/A/B processes. Imports, seeding and hydration are outside timing.
- * Measure the joined shutdown owner with admission closed: 16 active children among
- * 4,300 retained runs. Acceptance: every interrupted child retains a required outcome;
- * report the cost of the durable writes, including any increase over quiet cancellation.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";

@@ -96,8 +96,6 @@ class MatrixTransportGenerationBusyError extends Error {
 }
 
 function buildSharedClientKey(auth: MatrixAuth): string {
-  // Serialize the tuple as a whole: Matrix URLs and credentials may contain `|`,
-  // so delimiter-joined keys can alias distinct clients and couple crypto/leases.
   return JSON.stringify([
     auth.homeserver,
     auth.userId,
@@ -222,8 +220,6 @@ async function resolveOpenSharedMatrixClientState(
       continue;
     }
     if (existing) {
-      // Wait for the state cached in this module to drain and retire before
-      // creating another client for the same auth key under a new owner.
       await awaitMatrixStartupWithAbort(existing.noLeases.promise, params.abortSignal);
       continue;
     }
@@ -237,8 +233,6 @@ async function resolveOpenSharedMatrixClientState(
     const { prepareMatrixClientStorage } = await loadMatrixCreateClientDeps();
     const preparedStorage = await prepareMatrixClientStorage(auth);
     throwIfMatrixStartupAborted(params.abortSignal);
-    // Preparation may choose an existing token-rotation alias. Admit that exact
-    // store before creation writes metadata, opens sync state, or initializes crypto.
     if (sharedClientStates.has(key) || sharedClientPromises.has(key)) {
       continue;
     }
@@ -335,7 +329,6 @@ function mergeReleaseMode(
   current: MatrixClientReleaseMode,
   requested: MatrixClientReleaseMode,
 ): MatrixClientReleaseMode {
-  // Release requirements belong to the generation; one lease cannot weaken another's durability.
   if (current === "persist" || requested === "persist") {
     return "persist";
   }
@@ -355,7 +348,6 @@ function abortTransientLeases(state: SharedMatrixClientState): void {
 
 function forceReleaseLeases(state: SharedMatrixClientState, releasePromise: Promise<void>): void {
   for (const lease of state.leases) {
-    // Only monitor owners join shutdown; their transient child tasks must be able to drain.
     lease.releasePromise ??= lease.role === "monitor" ? releasePromise : Promise.resolve();
     lease.abortController.abort();
   }
@@ -389,8 +381,6 @@ function beginGenerationRetirement(params: {
   const result = createDeferred<void>();
   state.retirementPromise = result.promise;
   const owner = Promise.resolve().then(async () => {
-    // Timeout bounds the caller, not SDK ownership. A replacement still waits for
-    // this one shutdown to finish; there is no separate late-drain recovery path.
     await state.startPromise?.catch(() => undefined);
     try {
       await state.client.quiesceSync();
@@ -408,8 +398,6 @@ function beginGenerationRetirement(params: {
     }
     await state.noLeases.promise;
     if (state.poisonError) {
-      // A failed first drain may still have crypto writes in flight. Rejoin them
-      // before discard; successful quiescence already blocked every producer.
       await state.client
         .drainPendingDecryptions("matrix failed shutdown")
         .catch((error: unknown) => {
@@ -498,8 +486,6 @@ function createSharedMatrixClientLease(
         leaseState.releasePromise = retireMonitorLease(state, leaseState);
         return leaseState.releasePromise;
       }
-      // Retirement drains monitor tasks, which can themselves release transient leases.
-      // Those child releases must not wait for the enclosing generation to finish.
       const shouldRetire = state.phase === "open" && (finalMonitor || state.leases.size === 0);
       if (!shouldRetire) {
         leaseState.releasePromise = state.poisonError
@@ -528,7 +514,6 @@ export async function acquireSharedMatrixClient(
   throwIfMatrixStartupAborted(abortSignal);
   const state = await resolveOpenSharedMatrixClientState(acquisition, lifecycle);
   if (abortSignal?.aborted) {
-    // An awaited creation can outlive its caller; retire an unclaimed client before rejecting.
     if (state.phase === "open" && state.leases.size === 0) {
       await beginGenerationRetirement({ state });
     }

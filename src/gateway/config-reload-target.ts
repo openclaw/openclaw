@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { resolveConfigWidePluginMetadataSnapshot } from "../config/io.plugin-metadata.js";
+import { resolveConfigWidePluginMetadataSnapshotAsync } from "../config/io.plugin-metadata.js";
 import {
   copyConfigResolutionFacts,
   serializeConfigResolutionFacts,
@@ -28,10 +28,12 @@ import type {
 } from "./config-reload.types.js";
 import { resolveGatewayStartupPluginActivationConfig } from "./plugin-activation-runtime-config.js";
 
-/** Plugin ids the Gateway startup plan loads for one config; reload replaces the set when it moves. */
-function planGatewayPluginIds(runtimeConfig: OpenClawConfig, sourceConfig: OpenClawConfig) {
+async function planGatewayPluginIds(runtimeConfig: OpenClawConfig, sourceConfig: OpenClawConfig) {
   const env = process.env;
-  const metadataSnapshot = resolveConfigWidePluginMetadataSnapshot({ config: sourceConfig, env });
+  const metadataSnapshot = await resolveConfigWidePluginMetadataSnapshotAsync({
+    config: sourceConfig,
+    env,
+  });
   const config = resolveGatewayStartupPluginActivationConfig({
     runtimeConfig,
     activationSourceConfig: sourceConfig,
@@ -49,8 +51,6 @@ function planGatewayPluginIds(runtimeConfig: OpenClawConfig, sourceConfig: OpenC
   );
 }
 
-// Only independent core sections are eligible. Their effective plan must also
-// require no actions (for example, changing a Talk capability owner is not a no-op).
 const INDEPENDENT_NOOP_SECTIONS = ["meta", "logging", "talk", "tui", "ui"] as const;
 
 function projectIndependentConfigEdit(
@@ -152,8 +152,6 @@ export async function prepareConfigReloadTarget(params: {
           candidateRuntimeConfig,
         )
       : undefined;
-  // Reprepare against the current env owner. Do not prepare or publish the
-  // deferred plugin's configuration as part of this independent edit.
   const prepareCandidate = (runtimeConfig: OpenClawConfig, sourceConfig: OpenClawConfig) =>
     opts.prepareConfigCandidate?.({
       runtimeConfig,
@@ -219,7 +217,7 @@ export function resolveConfigReloadDelta(
     nextPluginInstallConfig,
   );
   const changedPaths = [...configPaths.changedPaths, ...pluginInstallRecordChangedPaths];
-  const buildPlan = (pluginLifecycle: GatewayReloadPlan["pluginLifecycle"]) => {
+  const buildPlan = async (pluginLifecycle: GatewayReloadPlan["pluginLifecycle"]) => {
     const plan = buildGatewayReloadPlan(
       [...configPaths.reloadPaths, ...pluginInstallRecordChangedPaths],
       {
@@ -238,9 +236,8 @@ export function resolveConfigReloadDelta(
     if (plan.reloadPlugins || plan.restartGateway || changedPaths.length === 0) {
       return plan;
     }
-    // Any config path can move the plugin set (for example a selected web search provider).
-    const previousIds = planGatewayPluginIds(currentConfig, currentCompareConfig);
-    const nextIds = planGatewayPluginIds(nextConfig, nextCompareConfig);
+    const previousIds = await planGatewayPluginIds(currentConfig, currentCompareConfig);
+    const nextIds = await planGatewayPluginIds(nextConfig, nextCompareConfig);
     const movedIds = [
       ...[...previousIds].filter((id) => !nextIds.has(id)),
       ...[...nextIds].filter((id) => !previousIds.has(id)),

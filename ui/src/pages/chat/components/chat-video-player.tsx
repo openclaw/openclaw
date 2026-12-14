@@ -45,7 +45,6 @@ function ChatVideoPlayerContent(
   host: SolidBridgeElement<ChatVideoPlayerProps>,
 ) {
   host.style.display = "contents";
-  // Buffering can lower readyState after the first frame without another loadeddata event.
   const [frameReady, setFrameReady] = createSignal(false);
   const sourceController = new ChatMediaSourceOwner();
   const sourceState = projectOwner(sourceController, (owner) => owner);
@@ -59,7 +58,6 @@ function ChatVideoPlayerContent(
     if (!active || !currentMedia || !host.isConnected || (!mediaVisible && !host.autoplay)) {
       return;
     }
-    // The bridge holds current synchronous inputs for ref, event, and async callbacks.
     const pending = sourceController.sync(
       currentMedia,
       host.src,
@@ -79,8 +77,6 @@ function ChatVideoPlayerContent(
         return;
       }
       playRequested = true;
-      // Native sources start in the activation turn, before metadata/first-frame events.
-      // A browser may reject delayed conversion playback; its native Play control remains usable.
       void currentMedia.play().catch(() => undefined);
     };
     if (pending) {
@@ -130,7 +126,6 @@ function ChatVideoPlayerContent(
       return;
     }
     media?.pause();
-    // Touch activation need not focus a button; the modal still needs a return target.
     expandButton?.focus({ preventScroll: true });
     props.onExpand?.(source);
   };
@@ -163,7 +158,6 @@ function ChatVideoPlayerContent(
       const previousMedia = media;
       media = undefined;
       if (previousMedia) {
-        // Clear the departed node while retaining unavailable readiness until the source changes.
         sourceController.reset(previousMedia);
       }
     });

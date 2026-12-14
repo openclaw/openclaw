@@ -9,7 +9,6 @@ type CliStatusSummary = {
   runtime?: CliRuntimeStatus;
 };
 
-/** Fast status has only process-local identity; deep status admits the runtime inspection graph. */
 export async function projectDaemonRuntimeStatus(params: {
   deep?: boolean;
   service: GatewayService;

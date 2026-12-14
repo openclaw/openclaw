@@ -412,34 +412,3 @@ extension View {
             preview: preview))
     }
 }
-
-struct CommandEmptyStateRow: View {
-    let icon: String
-    let title: OpenClawTextValue
-    let detail: OpenClawTextValue
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: self.icon)
-                .font(OpenClawType.captionBold)
-                .foregroundStyle(OpenClawBrand.ok)
-                .frame(width: 30, height: 30)
-                .background {
-                    RoundedRectangle(cornerRadius: OpenClawRadius.xs, style: .continuous)
-                        .fill(OpenClawBrand.ok.opacity(0.10))
-                }
-            VStack(alignment: .leading, spacing: 2) {
-                self.title.text
-                    .font(OpenClawType.subheadSemiBold)
-                    .lineLimit(1)
-                self.detail.text
-                    .font(OpenClawType.caption2Medium)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 6)
-    }
-}

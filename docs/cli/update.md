@@ -878,9 +878,12 @@ checks of rewritten or re-indexed tables, and foreign-key checks by default. Age
 database version steps check only the schema catalog and the tables they declare.
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `--full-integrity-check` before creating a run; they do not support this selection.
-Run `openclaw doctor --fix --full-integrity-check` separately for full checks
-during Doctor migrations, then update without the flag. This does not scan an
-already-current database as a separate verification job. See
+On the first forward switch to dev, retry without this flag. Keep
+`--reapply-local-overrides` if you requested it. After the dev Gateway starts,
+run `openclaw doctor --fix --full-integrity-check` for any remaining migrations.
+Doctor does not recheck migrations the switch completed or scan an already-current
+database. On other prepared updates, run Doctor separately if you need full
+checks during Doctor migrations, then update without the flag. See
 [migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Legacy in-place updates also preserve each store's physical engine. Before
@@ -1091,16 +1094,16 @@ Use `openclaw update status` and Doctor for recovery guidance.
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--no-restart`                                   | Prepare the new release without restarting the running Gateway. Its next start activates the pending trial with automatic rollback protection.                                                                                                                                                                                                                                                   |
 | `--channel <stable\|extended-stable\|beta\|dev>` | Set and save the update channel after any required downgrade confirmation, before preparing the release. Extended-stable is package-only.                                                                                                                                                                                                                                                        |
-| `--tag <dist-tag\|version\|spec>`                | Override the package target for this update only. On `extended-stable`, an explicit target overrides the default verified selection without replacing the saved channel; normal compatibility checks still apply. Package installs reject the `main` shorthand; use `--channel dev` for the supported checkout and build flow. Other explicit package specs keep their package-manager behavior. |
+| `--tag <dist-tag\|version\|spec>`                | Pin a Git release or override the package target. On `extended-stable`, an explicit target overrides the default verified selection without replacing the saved channel; normal compatibility checks still apply. Package installs reject the `main` shorthand; use `--channel dev` for the supported checkout and build flow. Other explicit package specs keep their package-manager behavior. |
 | `--dry-run`                                      | Preview planned actions (channel/tag/target/restart flow) without writing config, installing, syncing plugins, or restarting.                                                                                                                                                                                                                                                                    |
 | `--admission <auto\|installed>`                  | Choose candidate admission when supported (`auto`, the default), or force installed admission checks. This option has no environment-variable form. Dry runs always use installed checks.                                                                                                                                                                                                        |
 | `--json`                                         | Print the durable run record as JSON, including steps, outcome, and plugin-maintenance notes.                                                                                                                                                                                                                                                                                                    |
 | `--timeout <seconds>`                            | Overall update budget in seconds, including target resolution, preparation, and following the restart. Without it, release preparation has a 45-minute deadline; checks and the launcher trial retain their own bounds.                                                                                                                                                                          |
 | `--drain-timeout <seconds>`                      | Immutable installations only: override the drain budget before interruption, independently of candidate check and readiness deadlines. Also accepted by `update recover`; healthy recovery never stops the process.                                                                                                                                                                              |
 | `--yes`                                          | Skip confirmation prompts (for example downgrade confirmation).                                                                                                                                                                                                                                                                                                                                  |
-| `--reapply-local-overrides`                      | Currently refused by prepared-release updates. Save edits, update without the flag, then [reapply overrides manually](/install/updating#local-packaged-code-overrides).                                                                                                                                                                                                                          |
+| `--reapply-local-overrides`                      | Replay trusted packaged code edits on the first forward package-to-dev switch. Other prepared-release updates require [manual replay](/install/updating#local-packaged-code-overrides).                                                                                                                                                                                                          |
 | `--accept-capabilities`                          | Accept each plugin's reviewed capability changes during post-update sync. This acknowledges the exact staged capability surface; it does not disable capability checks or establish future trust.                                                                                                                                                                                                |
-| `--full-integrity-check`                         | Refused by prepared-release updates. Use `openclaw doctor --fix --full-integrity-check` separately for full migration checks. Still accepted by `update repair`; `update wizard` follows the selected update path.                                                                                                                                                                               |
+| `--full-integrity-check`                         | Refused by prepared-release updates. After switching to dev, run `openclaw doctor --fix --full-integrity-check` for remaining migrations only. Still accepted by `update repair`; `update wizard` follows the selected update path.                                                                                                                                                              |
 
 Invalid `--channel` values are quoted as JSON strings in diagnostics, including
 escaped quotes, newlines, and control characters. This applies to `update`,
@@ -1216,6 +1219,8 @@ updaters cannot gain these diagnostics until the candidate has been installed.
 After the built-in updater converts a global npm install, run `openclaw update
 --dry-run` from the selected release. The preview uses that release’s version
 and verifies that the original npm package forwards to the same launcher.
+`openclaw update status` uses the same check to identify npm and reports
+dependencies from the selected release.
 
 `--dry-run --json` reports the known installed version in `currentVersion` for
 package and Git installs, including a saved dev channel that selects conversion
@@ -1228,9 +1233,21 @@ targets.
 completion profiles and caches are still repaired when needed; installing
 completion in a new shell profile remains an interactive choice.
 
-`--tag` changes only this package update. A saved `update.channel` continues to
-govern later foreground and automatic updates, even after a one-off beta
-install. Use `--channel` to change that policy.
+`openclaw update --tag v2026.12.7` on a Git checkout selects that exact release
+from its configured release remote. You can omit the leading `v`. An invalid
+version-like selector or a missing tag stops the update. Ordinary package aliases
+such as `latest` keep the Git channel selection. Use either `--tag` or `--sha`
+to pin a Git update.
+
+For a pinned Git release, `--dry-run` compares the tagged manifest with the
+serving Gateway, including from another worktree. If the Gateway is live but
+its version cannot be read, or the tagged manifest is unavailable, JSON
+reports `downgradeRisk: null`. Installing an older release or one whose risk
+is unknown requires confirmation or `--yes`. Git revision expressions and short
+commit IDs are rejected by `--tag`. Use a full commit ID with `--sha`.
+
+`--tag` applies to one update. The saved `update.channel` continues to govern
+later foreground and automatic updates. Use `--channel` to change that policy.
 
 For explicit package artifacts, configured plugin availability is checked against the privately staged package version before activation. `--dry-run` does not stage the artifact and reports that this check remains pending.
 

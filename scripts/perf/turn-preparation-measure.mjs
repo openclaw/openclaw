@@ -1,14 +1,3 @@
-/**
- * Synthetic attempt preparation through the real skills, tool-base, bootstrap,
- * bundle and system-prompt owners; no provider requests or live Gateway state.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/turn-preparation-measure.mjs \
- *   --root .local/turn-preparation-2128 --iterations 20 --files 62000 --plugins 64
- * Use the identical fixture and command on both heads; alternate at least five
- * pairs, with same-head A/A controls. Acceptance: exact bytes; no metric
- * regression over 20%, and owner CPU/allocation gains exceed A/A variation. Run --allocation separately from timing.
- * Setup is excluded. Each cohort's first turn is reported separately from warm.
- * This is owner composition, not Gateway end-to-end or a btrfs/35-GiB database claim.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -68,7 +57,6 @@ try {
 }
 const stateDir = path.join(root, "state"),
   workspace = path.join(root, "workspace");
-// A failed setup must not carry a prior transcript into the next comparison arm.
 await fs.rm(stateDir, { recursive: true, force: true });
 await fs.mkdir(stateDir, { recursive: true });
 await fs.mkdir(workspace, { recursive: true });

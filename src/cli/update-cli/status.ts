@@ -1,7 +1,7 @@
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { getTerminalTableWidth, renderTable } from "../../../packages/terminal-core/src/table.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
-import { readSessionSqliteMigrationWarnings } from "../../commands/doctor-session-sqlite-warnings.js";
+import { readSessionSqliteMigrationStatus } from "../../commands/doctor-session-sqlite-warnings.js";
 import { collectNodeRuntimeFindings } from "../../commands/node-runtime-diagnostics.js";
 import {
   formatUpdateAvailableHint,
@@ -17,6 +17,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../../config/validation-core.js";
 import {
   auditGatewayServiceConfig,
+  reportableDefinitionError,
   type ServiceDefinitionDrift,
 } from "../../daemon/service-audit.js";
 import { resolveGatewayService } from "../../daemon/service.js";
@@ -29,6 +30,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { readGatewayLastInstallationReplacementAsync } from "../../infra/gateway-boot-lifecycle.js";
 import { withSqliteDatabaseAdmissionWait } from "../../infra/sqlite-worker-database-admission-relay.js";
 import {
+  channelToNpmTag,
   normalizeUpdateChannel,
   resolveUpdateChannelDisplay,
 } from "../../infra/update-channels.js";
@@ -51,6 +53,7 @@ import { redactSensitiveText } from "../../logging/redact.js";
 import { defaultRuntime } from "../../runtime.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withArtifactPreservingStateSnapshot } from "../../state/openclaw-state-inspection-snapshot.js";
+import { canWriteUpdatePackage } from "../../update/package-write-access.js";
 import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -63,7 +66,6 @@ import { resolveRefusedRestartRecovery } from "./update-refused-restart-recovery
 
 export async function updateStatusCommand(opts: UpdateStatusOptions): Promise<void> {
   const checkTimeoutMs = parseUpdateTimeoutMs(opts.timeout);
-  // --timeout bounds update checks; a short network budget must not discard local history.
   const timeoutMs = resolveSafeTimeoutDelayMs(Math.max(30_000, checkTimeoutMs ?? 0));
   const scope = new AsyncWorkScope();
   const timer = setTimeout(
@@ -96,15 +98,12 @@ async function inspectUpdateStatus(
   type RunStatus = Awaited<ReturnType<typeof readUpdateRunStatusWithOwedSteps>>;
   let retainedRunStatus: RunStatus | undefined;
   const readRunStatus = async (): Promise<RunStatus> => {
-    // Keep completed history if optional enrichment outlives either enclosing deadline race.
     retainedRunStatus = await readUpdateRunStatusWithOwedSteps((status) => {
       retainedRunStatus = status;
     });
     return retainedRunStatus;
   };
   const deadline = performance.now() + timeoutMs;
-  // RPC and child-process timeouts require integer milliseconds; a fractional
-  // remainder is rejected by the channels.status schema (`at /timeoutMs: must be integer`).
   const remainingMs = () => Math.max(1, Math.ceil(deadline - performance.now()));
   const inspect = async <T>(
     section: string,
@@ -139,8 +138,6 @@ async function inspectUpdateStatus(
     "state database",
     () =>
       withUpdateDatabaseEngine(process.env, async () => ({
-        // Start every database reader in the selected scope, but retain each result independently
-        // so a stalled migration reader cannot discard completed history or recovery information.
         status: Promise.all([
           inspect<RunStatus>("update history", readRunStatus, {
             runStatusError: "Update history inspection unavailable",
@@ -169,8 +166,8 @@ async function inspectUpdateStatus(
           ),
           inspect(
             "migration warnings",
-            () => readSessionSqliteMigrationWarnings(),
-            [],
+            () => readSessionSqliteMigrationStatus(),
+            undefined,
             (message) => {
               migrationWarningErrors[1] = message;
             },
@@ -195,7 +192,7 @@ async function inspectUpdateStatus(
             ),
             Promise.resolve(undefined),
           ]),
-          warnings: Promise.resolve([[], []] as const),
+          warnings: Promise.resolve([[], undefined] as const),
         };
       }),
     undefined,
@@ -324,51 +321,36 @@ async function inspectUpdateStatus(
     isDefaultInstallIdentity(process.env) &&
     !resolveIsNixMode(process.env)
   ) {
-    try {
-      const command = await inspect(
-        "service command",
-        () =>
-          resolveGatewayService().readCommand(process.env, {
-            requireEffective: true,
-            timeoutMs: remainingMs(),
-          }),
-        null,
-        (message) => {
-          serviceDefinition = {
-            drift: [],
-            warnings: [safeMessage(`Service definition inspection failed: ${message}`)],
-          };
-        },
-      );
-      if (command) {
-        const audit = await inspect(
+    const command = await inspect(
+      "service command",
+      () =>
+        resolveGatewayService().readCommand(process.env, {
+          requireEffective: true,
+          timeoutMs: remainingMs(),
+        }),
+      null,
+    );
+    const audit = command
+      ? await inspect(
           "service definition",
           () => auditGatewayServiceConfig({ env: process.env, command, timeoutMs: remainingMs() }),
           undefined,
-        );
-        if (!audit) {
-          throw new Error("Service definition inspection unavailable");
-        }
-        serviceDefinition = {
-          drift: audit.definitionDrift ?? [],
-          warnings: [
-            ...(audit.definitionDrift ?? []).map((fact) => fact.message),
-            ...(audit.definitionDriftError ? [audit.definitionDriftError] : []),
-          ].map(safeMessage),
-        };
-      }
-    } catch (error) {
+        )
+      : undefined;
+    if (audit) {
+      const definitionError = reportableDefinitionError(audit);
       serviceDefinition = {
-        drift: [],
+        drift: audit.definitionDrift ?? [],
         warnings: [
-          safeMessage(`Service definition inspection failed: ${formatErrorMessage(error)}`),
-        ],
+          ...(audit.definitionDrift ?? []).map((fact) => fact.message),
+          ...(definitionError ? [definitionError] : []),
+        ].map(safeMessage),
       };
     }
   }
-  const [pendingMigrations, sessionWarnings] = databaseInspection
+  const [pendingMigrations, sessionMigration] = databaseInspection
     ? await databaseInspection.warnings
-    : [[], []];
+    : [[], undefined];
   const migrationWarnings = [
     ...pendingMigrations.map((pending) =>
       formatDeferredPluginMigration(
@@ -376,8 +358,9 @@ async function inspectUpdateStatus(
         updateInProgress ? { ...process.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" } : process.env,
       ),
     ),
-    ...sessionWarnings,
+    ...(sessionMigration?.warnings ?? []),
   ].map(safeMessage);
+  const historicalMigrationNotices = (sessionMigration?.historicalNotices ?? []).map(safeMessage);
   const migrationWarningsError = migrationWarningErrors.filter(Boolean).join("\n");
   const { releaseStatus, packageActivation, packageActivationError, packageReleases, releaseRows } =
     await inspectUpdateReleaseStatus({
@@ -409,6 +392,7 @@ async function inspectUpdateStatus(
       ...(serviceDefinition ? { serviceDefinition } : {}),
       ...(lastGatewayInstallationReplacement ? { lastGatewayInstallationReplacement } : {}),
       ...(migrationWarnings.length > 0 ? { migrationWarnings } : {}),
+      ...(historicalMigrationNotices.length > 0 ? { historicalMigrationNotices } : {}),
       ...(migrationWarningsError ? { migrationWarningsError } : {}),
       ...runStatus,
       ...(packageActivation ? { packageActivation } : {}),
@@ -420,6 +404,13 @@ async function inspectUpdateStatus(
     });
     return;
   }
+
+  const packageRoot = update.root ?? root;
+  const packageNotWritable =
+    packageRoot !== null && !(await canWriteUpdatePackage(packageRoot, update.installKind));
+  const automaticUpdateHint = packageNotWritable
+    ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
+    : null;
 
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);
   const currentRunHealth =
@@ -551,10 +542,17 @@ async function inspectUpdateStatus(
   for (const warning of migrationWarnings) {
     printWarning(`Warning: ${warning}`);
   }
+  for (const notice of historicalMigrationNotices) {
+    defaultRuntime.log(theme.muted(`Past session import: ${notice}`));
+  }
   if (migrationWarningsError) {
     printWarning(`Pending migration status unavailable: ${migrationWarningsError}`);
   }
-  if (migrationWarnings.length > 0 || migrationWarningsError) {
+  if (
+    migrationWarnings.length > 0 ||
+    historicalMigrationNotices.length > 0 ||
+    migrationWarningsError
+  ) {
     defaultRuntime.log("");
   }
   for (const error of inspectionErrors) {
@@ -588,8 +586,6 @@ async function inspectUpdateStatus(
           `Abandoned update detected; the Gateway will reconcile its recorded outcome. Stop the Gateway first (${formatCliCommand("openclaw gateway stop --force")}), then run ${formatCliCommand("openclaw update repair")} to reconcile it now.`,
         );
       }
-      // A refused restart on a Gateway that is not responding has a recovery verified against
-      // the live service just now; name it as the next step, not as saved triage advice.
       const refusedRestartRecovery =
         currentRunHealth?.kind === "unavailable"
           ? await inspect(
@@ -646,9 +642,10 @@ async function inspectUpdateStatus(
   }
 
   const updateHint =
-    activeRun || progressUnavailable || releaseStatus?.notice
+    automaticUpdateHint ??
+    (activeRun || progressUnavailable || releaseStatus?.notice
       ? null
-      : formatUpdateAvailableHint(update);
+      : formatUpdateAvailableHint(update));
   if (updateHint) {
     printWarning(updateHint);
   }

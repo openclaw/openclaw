@@ -65,7 +65,6 @@ async function runProvenanceTurn(
     await harness.completeTurn();
     await run;
   } finally {
-    // Rejection before native handlers attach must still settle the owned attempt.
     abortController.abort();
     await run.catch(() => {});
   }

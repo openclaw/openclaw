@@ -6,7 +6,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const head = "a".repeat(40);
-const landed = "c".repeat(40);
 const pullPath = "/repos/openclaw/openclaw/pulls/7";
 const actions = "/repos/openclaw/openclaw/actions";
 const pr = {
@@ -30,14 +29,6 @@ const lifecycleChanges = [
   { name: "target branch", changedPr: { ...pr, base: { ...pr.base, ref: "stable" } } },
 ];
 const mergedPr = { ...pr, state: "closed", merged: true, maintainer_can_modify: false };
-const rollout = {
-  number: 152415,
-  state: "closed",
-  merged: true,
-  merged_at: "2025-12-01T00:00:00Z",
-  merge_commit_sha: landed,
-  base: { ref: "main", repo: { full_name: "openclaw/openclaw" } },
-};
 const run = {
   id: 10,
   run_number: 20,
@@ -128,7 +119,6 @@ function evaluate(
   writeFileSync(outputPath, "");
   writeFileSync(environmentPath, "");
   writeFileSync(logPath, "");
-  // The resolver selects the PR for CI-completion events as well as PR/comments.
   writeFileSync(
     eventPath,
     JSON.stringify({ repository: { default_branch: "main" }, workflow_run: { id: 10 } }),
@@ -142,7 +132,6 @@ function evaluate(
         [`GET ${pullPath}`]: pr,
         [`GET /repos/openclaw/openclaw/commits/${head}/statuses`]: [],
         [`GET ${pullPath}/files`]: files,
-        "GET /repos/openclaw/openclaw/pulls/152415": rollout,
         "GET /repos/openclaw/openclaw/issues/7/comments": [],
         "GET /repos/openclaw/openclaw/issues/7/labels": [],
         [rolePath]: { role_name: "admin" },
@@ -684,7 +673,6 @@ describe("combined security review entry point", () => {
     { transportError: "ECONNRESET" },
   ])("rereads authority after a failed success write instead of replaying it: %j", (failure) => {
     const result = evaluate({
-      // First POST records pending; the dependency guard then records failure and success.
       [statusPath]: {
         responses: [{}, {}, failure, {}],
       },
@@ -1637,49 +1625,27 @@ describe("combined security review entry point", () => {
           .every((entry) => entry.path.endsWith(head)),
       ).toBe(true);
     } else {
-      // Only fixed field names belong in the diagnostic, never the PR's values.
       expect(result.stderr.trim()).toBe(
         `The pull request changed during security review (changed fields: ${changedFields.join(", ")}); the next automatic event will evaluate it.`,
       );
     }
   });
 
-  const exemptRoutes = {
-    "GET /repos/openclaw/openclaw/pulls/152415": { ...rollout, merged_at: "2026-02-01T00:00:00Z" },
-    [`GET /repos/openclaw/openclaw/compare/${landed}...${head}`]: {
-      base_commit: { sha: landed },
-      merge_base_commit: { sha: "b".repeat(40) },
-      status: "diverged",
-    },
-  };
-
-  it.each([true, false])(
-    "grandfathers an old branch without reusable guard evidence (CI=%s)",
-    (hasCi) => {
-      const result = evaluate({
-        ...exemptRoutes,
-        ...(hasCi ? {} : { [runsPath]: { total_count: 0, workflow_runs: [] } }),
-      });
-      expectReview(result, ["pending", hasCi ? "success" : "pending"]);
-      expect(result.reviews).toEqual([]);
-      expect(result.requests.some((entry) => entry.path.includes("/issues/"))).toBe(false);
-      expect(result.requests.some((entry) => entry.path.endsWith("/files"))).toBe(false);
-    },
-  );
-
-  it("does not autoscrub a grandfathered PR", () => {
-    const result = evaluate(exemptRoutes, "autoscrub");
-    expect(result.status, result.stderr).toBe(0);
-    expect(
-      result.requests
-        .filter((entry) => entry.method !== "GET")
-        .every((entry) => entry.body?.context === "openclaw/ci-gate"),
-    ).toBe(true);
-  });
-
-  it("leaves the combined gate failed when rollout metadata cannot be read", () => {
-    const result = evaluate({ "GET /repos/openclaw/openclaw/pulls/152415": { httpError: 403 } });
-    expectReview(result, ["pending", "failure"], 1);
-    expect(result.reviews).toEqual([]);
+  it("requires both security approvals for an old contributor PR", () => {
+    const result = evaluate({
+      [rolePath]: { role_name: "read" },
+    });
+    expectReview(result, ["pending", "failure"]);
+    for (const context of ["openclaw/dependency-review", "openclaw/security-sensitive-review"]) {
+      expect(result.reviews.findLast((entry) => entry.body?.context === context)?.body?.state).toBe(
+        "pending",
+      );
+    }
+    const notices = result.requests
+      .filter((entry) => entry.path === "/repos/openclaw/openclaw/issues/7/comments")
+      .map((entry) => entry.body?.body)
+      .join("\n");
+    expect(notices).toContain("/allow-dependencies-change");
+    expect(notices).toContain("/allow-security-sensitive-change");
   });
 });

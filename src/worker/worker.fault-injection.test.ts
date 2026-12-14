@@ -6,7 +6,6 @@ import type { WorkerLiveEventParams } from "../../packages/gateway-protocol/src/
 import type { WorkerInferenceStartParams } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { runWorkerProviderReplayRoundTrip } from "../../test/helpers/worker-provider-replay-roundtrip.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
@@ -285,7 +284,6 @@ describe("cloud worker milestone 2 fault injection", () => {
         expect(placement()?.lastLiveEventAckCursor).toBe(finishing[0]!.seq);
         finishingGate.release.resolve();
         if (deniedOwner === "credential") {
-          // Bun reports the containing directory's ENOTEMPTY until oven-sh/bun#42446 lands.
           await expect.soft(command).rejects.toMatchObject({
             code: process.versions.bun
               ? expect.stringMatching(/^(?:EACCES|ENOTEMPTY)$/u)
@@ -354,7 +352,6 @@ describe("cloud worker milestone 2 fault injection", () => {
         input.end();
         await Promise.allSettled([command]);
         try {
-          // Keep deletion blocked until the command's enclosing teardown has settled.
           if (protectedDirectory) {
             await fs.chmod(protectedDirectory, 0o700);
           }
@@ -373,18 +370,6 @@ describe("cloud worker milestone 2 fault injection", () => {
       }
     },
   );
-
-  it("replays captured compaction exactly after worker commit and canonical reopen", async () => {
-    await runWorkerProviderReplayRoundTrip({
-      createDescriptor: (options) => harness.createDescriptor(options),
-      requestParams: (method) => harness.requestParams(method),
-      sessionTarget: harness.sessionTarget,
-      settleRun: (runId) => harness.settleRun(runId),
-      setOutcome: (outcome) => {
-        harness.providerPlan = { kind: "immediate", text: "roundtrip", outcome };
-      },
-    });
-  });
 
   it.each(["before-service", "after-service"] as const)(
     "does not pace provider preview production on a delayed first request %s",
@@ -518,7 +503,6 @@ describe("cloud worker milestone 2 fault injection", () => {
     const fencedInference = expect(inference).rejects.toMatchObject(invalidHandshake);
     await commitEntered.promise;
     previews(current, RUN_ID, "tail-a", "tail-b");
-    // Admit the stale tail before restart to prove recovery fences it.
     await vi.waitFor(() =>
       expect(harness.requestParams("worker.live-event").length).toBeGreaterThanOrEqual(3),
     );

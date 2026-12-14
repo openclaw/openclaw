@@ -1,14 +1,17 @@
-import type { SessionEventTarget } from "../../auto-reply/reply/session-event-contract.js";
-/** Manual cron wake helper for queueing system events into sessions. */
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
-import { canCronScheduleReachActiveHours } from "../active-hours.js";
+import {
+  canCronScheduleReachActiveHours,
+  firstCronActiveTimeInRange,
+  isCronWithinActiveHours,
+} from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import type { CronServiceContract } from "../service-contract.js";
 import type { CronJob } from "../types.js";
+import type { DeferredHookAction } from "../wake-contract.js";
 import {
   computeJobNextRunAtMs,
   hasScheduledNextRunAtMs,
@@ -18,14 +21,30 @@ import {
 import {
   resolveCronNotificationQueueOwner,
   resolveCronFailureAlertSessionRoute,
-  type CronFailureAlertRoute,
-  type CronNotificationJob,
+  type CronNotificationIntent,
   type CronNotificationRouting,
 } from "./notification-intents.js";
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import type { CronServiceState } from "./state.js";
+import { preparesCronSessionEvents } from "./timer-session-route.js";
 
-function resolveDeferredReceiverRunAt(
+function isRunningOnceReceiver(job: CronJob): boolean {
+  return (
+    job.trigger?.once === true &&
+    (typeof job.state.runningAtMs === "number" || isCronJobActive(job.id))
+  );
+}
+
+export function resolveDeferredReceiverRunAt(
+  job: CronJob,
+  nowMs: number,
+  userTimezone?: string,
+): number | undefined {
+  const atMs = job.pacing ? (job.state.runningAtMs ?? nowMs) : nowMs;
+  return forecastDeferredReceiverRunAt(job, atMs, userTimezone);
+}
+
+function forecastDeferredReceiverRunAt(
   job: CronJob,
   nowMs: number,
   userTimezone?: string,
@@ -40,8 +59,9 @@ function resolveDeferredReceiverRunAt(
     return undefined;
   }
   let runAt = next;
-  if (typeof job.state.runningAtMs === "number" || isCronJobActive(job.id)) {
-    // Running jobs retain their current slot until settlement; only a later occurrence can receive.
+  const { runningAtMs, pacedNextRunAtMs } = job.state;
+  const reserved = pacedNextRunAtMs === next && (runningAtMs === undefined || runningAtMs < next);
+  if (!reserved && (runningAtMs !== undefined || isCronJobActive(job.id))) {
     const future =
       job.schedule.kind === "at"
         ? resolveForcePreservedOneShotAtMs(job)
@@ -62,28 +82,29 @@ function resolveDeferredReceiverRunAt(
     : runAt;
 }
 
-/** Keeps safety notices with their creator and limits failure routes to explicit origins. */
 export async function enqueueCronNotification(
   state: CronServiceState,
-  job: CronNotificationJob,
-  text: string,
-  kind: "auto-disabled" | "failure-alert",
+  notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
   routing: CronNotificationRouting,
-  options?: { failedTransport?: true; failureAlertRoute: CronFailureAlertRoute },
+  options?: { failedTransport: true },
 ): Promise<void> {
+  const { job, kind } = notification;
+  const text = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
+  const failureRoute = kind === "failure-alert" ? notification.route : undefined;
   const owner = resolveCronNotificationQueueOwner(job, kind);
   const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
   if (!agentId) {
     throw new CronAgentSelectionRequiredError();
   }
   const alertSession =
-    options && resolveCronFailureAlertSessionRoute(job, agentId, options.failureAlertRoute);
+    failureRoute && resolveCronFailureAlertSessionRoute(job, agentId, failureRoute);
   const sessionKey = alertSession ? alertSession.sessionKey : owner.sessionKey;
   const privateFallback =
     options?.failedTransport &&
+    failureRoute &&
     (Boolean(alertSession?.conversationKey) ||
-      options.failureAlertRoute.target === "owner" ||
-      options.failureAlertRoute.directPolicy === "block");
+      failureRoute.target === "owner" ||
+      failureRoute.directPolicy === "block");
   const deliveryContext = privateFallback
     ? { channel: INTERNAL_MESSAGE_CHANNEL }
     : sessionKey || (kind === "auto-disabled" && agentId)
@@ -97,12 +118,14 @@ export async function enqueueCronNotification(
     sessionKey,
     contextKey: `cron:${job.id}:${kind}`,
     jobId: job.id,
+    ...(kind === "auto-disabled" && notification.skipRepairAfterPost
+      ? { skipRepairAfterPost: true as const }
+      : {}),
     ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
     ...(privateFallback ? { deliver: false as const } : {}),
     ...(sessionKey ? {} : { createIfMissing: true as const }),
     ...(deliveryContext ? { deliveryContext } : {}),
   });
-  // Post-commit notices report failed acceptance without blocking sibling jobs.
   pending
     ?.then((result) => {
       if (!result.ok) {
@@ -117,27 +140,11 @@ export async function enqueueCronNotification(
     });
 }
 
-/** The v4 wake adapter targets ordinary immediate or explicitly scheduled session work. */
 export async function wake(
   state: CronServiceState,
-  opts: {
-    mode: "now" | "next-heartbeat";
-    expectedTarget?: SessionEventTarget;
-    createIfMissing?: true;
-    commitGuard?: () => void;
+  opts: Parameters<CronServiceContract["wake"]>[0] & {
+    hookAction?: DeferredHookAction;
     coalescing?: { onOutcome: (outcome: "queued" | "coalesced") => void };
-    text: string;
-    /**
-     * Internal session key to enqueue the system event against. When omitted,
-     * the dep resolves the configured system-agent target — wakes from a non-main
-     * session would otherwise route to the wrong place. Callers wiring an
-     * agent-tool `wake` should thread the resolved session key (e.g. from
-     * `cron-tool`'s `resolveInternalSessionKey`) so the event lands on the
-     * originating conversation lane.
-     */
-    sessionKey?: string;
-    /** The agent that owns the targeted conversation, independent of the ambient default. */
-    agentId?: string;
   },
 ): ReturnType<CronServiceContract["wake"]> {
   opts.commitGuard?.();
@@ -150,11 +157,6 @@ export async function wake(
   if (sessionKey && isSubagentSessionKey(sessionKey)) {
     return { ok: false, reason: "unwakeable-session-key" } as const;
   }
-  // Carry the originating session's channel-correct delivery context (e.g. the
-  // bound Telegram topic/thread) so a wake routes back into that thread instead
-  // of the chat root. Only attempt this when an origin session is targeted; a
-  // No-origin wakes keeps the empty option shape so the Gateway adapter can
-  // resolve the current system-agent owner and session atomically.
   const originDeliveryContext =
     opts.expectedTarget?.deliveryContext ??
     (sessionKey || agentId
@@ -177,6 +179,13 @@ export async function wake(
       } as const;
     }
     opts.commitGuard?.();
+    if (opts.captureWakeTarget) {
+      const target = state.deps.resolveSessionEventTarget?.({ sessionKey, agentId });
+      if (!target?.agentId || !target.sessionKey) {
+        throw new Error("Session event has no configured destination");
+      }
+      enqueueOpts.expectedTarget = await opts.captureWakeTarget(target.agentId, target.sessionKey);
+    }
     const pending = state.deps.enqueueSessionEvent(text, enqueueOpts);
     return pending
       ? pending.then((result) =>
@@ -205,15 +214,23 @@ export async function wake(
   }
   const nowMs = state.deps.nowMs();
   const userTimezone = state.deps.resolveUserTimezone?.();
-  let receiver: { job: CronJob; runAtMs: number } | undefined;
+  type Receiver = { job: CronJob; runAtMs: number };
+  const earlierThan = (a: Receiver, b: Receiver | undefined) =>
+    !b || a.runAtMs < b.runAtMs || (a.runAtMs === b.runAtMs && a.job.id < b.job.id);
+  let receiver: Receiver | undefined;
+  let inWindow: Receiver | undefined;
+  const waiting = new Map<string, Receiver>();
+  const closedRepeating: Receiver[] = [];
   for (const candidate of state.store?.jobs ?? []) {
-    const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
+    if ((opts.hookAction === "wake" && candidate.trigger) || isRunningOnceReceiver(candidate)) {
+      continue;
+    }
+    const runAtMs = forecastDeferredReceiverRunAt(candidate, nowMs, userTimezone);
     if (
       !target?.agentId ||
       !target.sessionKey ||
-      (candidate.payload.kind !== "agentTurn" &&
-        !(candidate.sessionTarget === "main" && candidate.payload.kind === "systemEvent")) ||
-      !(candidate.sessionTarget === "main" || candidate.sessionTarget.startsWith("session:")) ||
+      !preparesCronSessionEvents(candidate) ||
+      (candidate.payload.kind === "systemEvent" && candidate.sessionTarget !== "main") ||
       runAtMs === undefined
     ) {
       continue;
@@ -224,17 +241,72 @@ export async function wake(
         ? candidate.sessionTarget.slice(8)
         : undefined,
     });
-    if (
-      jobTarget?.agentId === target.agentId &&
-      jobTarget.sessionKey === target.sessionKey &&
-      (!receiver ||
-        runAtMs < receiver.runAtMs ||
-        (runAtMs === receiver.runAtMs && candidate.id < receiver.job.id))
-    ) {
-      receiver = { job: candidate, runAtMs };
+    if (jobTarget?.agentId !== target.agentId || jobTarget.sessionKey !== target.sessionKey) {
+      continue;
+    }
+    const slot = { job: candidate, runAtMs };
+    if (earlierThan(slot, receiver)) {
+      receiver = slot;
+    }
+    const pendingMs = Math.max(nowMs, runAtMs);
+    const active = candidate.activeHours;
+    if (!active || isCronWithinActiveHours(active, pendingMs, userTimezone)) {
+      if (earlierThan(slot, inWindow)) {
+        inWindow = slot;
+      }
+    } else if (candidate.schedule.kind === "at") {
+      const key = `${active.timezone ?? "user"}/${active.start}/${active.end}`;
+      if (earlierThan(slot, waiting.get(key))) {
+        waiting.set(key, slot);
+      }
+    } else {
+      closedRepeating.push(slot);
     }
   }
-  if (!state.deps.cronEnabled || state.stopped || !receiver || !state.deps.deferSessionEvent) {
+  if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
+    let best = inWindow;
+    let receiverMayRunAtMs = Infinity;
+    let bestAtMs = inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + 48 * 3_600_000;
+    for (const slot of [...waiting.values(), ...closedRepeating]) {
+      const { job, runAtMs } = slot;
+      const pendingMs = Math.max(nowMs, runAtMs);
+      const cron = job.schedule.kind === "cron";
+      const next = cron ? computeJobNextRunAtMs(job, pendingMs) : pendingMs;
+      if (next === undefined || next > bestAtMs) {
+        continue;
+      }
+      const opening = firstCronActiveTimeInRange(job.activeHours, next, bestAtMs, userTimezone);
+      if (opening === undefined) {
+        continue;
+      }
+      const at = cron && opening !== next ? computeJobNextRunAtMs(job, opening - 1) : opening;
+      if (at === undefined || at > bestAtMs) {
+        continue;
+      }
+      if (
+        job.schedule.kind === "every" ||
+        (cron && at !== opening && !isCronWithinActiveHours(job.activeHours, at, userTimezone))
+      ) {
+        if (slot === receiver) {
+          receiverMayRunAtMs = at;
+        }
+      } else if (at < bestAtMs || earlierThan(slot, best)) {
+        best = slot;
+        bestAtMs = at;
+      }
+    }
+    if (best && bestAtMs < receiverMayRunAtMs) {
+      receiver = best;
+    }
+  }
+  if (
+    !state.deps.cronEnabled ||
+    state.stopped ||
+    !receiver ||
+    !state.deps.deferSessionEvent ||
+    !target?.agentId ||
+    !target.sessionKey
+  ) {
     return {
       ok: false,
       reason:
@@ -251,7 +323,8 @@ export async function wake(
       !state.deps.cronEnabled ||
       state.stopped ||
       !currentJob ||
-      resolveDeferredReceiverRunAt(currentJob, state.deps.nowMs(), userTimezone) === undefined ||
+      isRunningOnceReceiver(currentJob) ||
+      forecastDeferredReceiverRunAt(currentJob, state.deps.nowMs(), userTimezone) === undefined ||
       resolveCronJobConfigRevision(currentJob) !== revision
     ) {
       throw new Error("Scheduled wake receiver changed during admission; retry the wake");
@@ -277,12 +350,17 @@ export async function wake(
     assertReceiverCurrent();
   };
   assertCurrent();
+  const expectedTarget = opts.captureWakeTarget
+    ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
+    : opts.expectedTarget;
+  const current = job.pacing && state.store?.jobs.find((candidate) => candidate.id === job.id);
+  const cutoff = current && resolveDeferredReceiverRunAt(current, nowMs, userTimezone);
   const pending = state.deps.deferSessionEvent(
     text,
-    job,
-    opts.expectedTarget,
+    current ?? job,
+    expectedTarget,
     assertCurrent,
-    runAtMs,
+    cutoff ?? runAtMs,
     opts.coalescing
       ? { ...opts.coalescing, revision, assertCurrent: assertReceiverCurrent }
       : undefined,

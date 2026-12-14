@@ -87,7 +87,6 @@ it("resumes history eviction after foreign state maintenance refuses admission",
         try {
           await withinTest(closed, signal);
         } finally {
-          // Retain TERM/KILL escalation only for failed or aborted ownership handshakes.
           await stopChildProcess(child, 5_000);
         }
       }

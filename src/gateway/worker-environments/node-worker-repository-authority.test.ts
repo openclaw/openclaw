@@ -52,7 +52,6 @@ function repositoryFixture(closeAt?: ClosingBoundary) {
       if (!authorized) {
         effectsAfterClosure += 1;
       }
-      // Model revocation while remote I/O is outstanding, not an aborted tunnel.
       await Promise.resolve();
       const boundary = Object.entries({
         seed: command.seed?.action === "apply",
@@ -206,7 +205,6 @@ it.each(["before upload", "after upload"])(
         code: "ENOENT",
       });
       await h.transfer.revoke("environment-1", fresh);
-      // Completed repository custody outlives its initiating turn; invocation-bound uploads do not.
       const retained = h.transfer.prepareUpload("environment-1", synced.manifestRef);
       expect(retained).toBeTruthy();
       await h.transfer.revoke("environment-1", retained);

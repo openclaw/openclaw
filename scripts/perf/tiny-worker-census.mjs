@@ -1,7 +1,3 @@
-// Idle worker census on an already-built, isolated Gateway; never connects to an existing server.
-// node --import ./scripts/tsx.mjs scripts/perf/tiny-worker-census.mjs --output <new-directory>
-// Reports process RSS (not per-isolate RSS), worker heaps/spaces and missing diagnostic coverage.
-// Compare separate built revisions. This is a cold/idle census, not a load-test latency gate.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";

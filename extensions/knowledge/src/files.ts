@@ -1,4 +1,4 @@
-import { root, type RootReadOptions } from "@openclaw/fs-safe/root";
+import { root, type Root, type RootReadOptions } from "@openclaw/fs-safe/root";
 import { parseDocument } from "yaml";
 import { AUXILIARY_MAX_BYTES } from "./limits.js";
 export const safeRoot = (rootPath: string) =>
@@ -8,11 +8,12 @@ export const safeRoot = (rootPath: string) =>
     hardlinks: "reject",
   });
 export async function readText(
-  rootPath: string,
+  rootPath: string | Root,
   relative: string,
   options?: Pick<RootReadOptions, "maxBytes" | "hardlinks">,
 ): Promise<string> {
-  const result = await (await safeRoot(rootPath)).read(relative, options);
+  const directory = typeof rootPath === "string" ? await safeRoot(rootPath) : rootPath;
+  const result = await directory.read(relative, options);
   return new TextDecoder("utf-8", { fatal: true }).decode(result.buffer);
 }
 export const parseYaml = (raw: string): unknown => {
@@ -23,7 +24,6 @@ export const parseYaml = (raw: string): unknown => {
     );
   }
   const value = doc.toJS({ maxAliasCount: 0 });
-  // Reject non-JSON values and deep metadata before exposing it through the host.
   const walk = (x: unknown, depth = 0): void => {
     if (depth > 20) {
       throw new Error("Metadata nesting exceeds 20 levels");

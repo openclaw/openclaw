@@ -8,8 +8,6 @@ import {
   withClaudeProjectsDir,
 } from "./cli-session-history.test-support.js";
 
-// These paths do not exist. Only images already present on a visible message
-// should survive; a native file attachment is not a persistence receipt.
 const caption = "[Layout] Keep this caption verbatim.";
 
 describe("Claude CLI attachment captions without an admission marker", () => {
@@ -96,7 +94,6 @@ describe("Claude CLI attachment captions without an admission marker", () => {
         content: caption,
         __openclaw: { externalId: "native-user" },
       });
-      // Also exercise the native user-message shape with sibling image blocks.
       if (count) {
         const native = claudeUser([{ type: "text", text: prompt }, ...imageBlocks]);
         await fs.writeFile(filePath, JSON.stringify(native));

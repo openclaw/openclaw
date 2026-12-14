@@ -83,6 +83,7 @@
         "api": "google-generative-ai",
         "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
         "family": "google",
+        "defaultUtilityModel": "gemini-3.5-flash-lite",
         "models": [
           {
             "id": "gemini-4-argon",
@@ -1143,7 +1144,7 @@
       "choiceLabel": "Sign in with Google (AI Ultra)",
       "choiceHint": "Use your Google AI Ultra plan",
       "groupId": "google",
-      "groupLabel": "Google (Google AI Ultra plan or Gemini API key)",
+      "groupLabel": "Google",
       "groupHint": "Sign in with Google to use Gemini models",
       "assistantPriority": -10,
       "personalAccount": true,
@@ -1160,7 +1161,7 @@
       "choiceLabel": "Gemini API key",
       "choiceHint": "Supported API-key access from aistudio.google.com/apikey",
       "groupId": "google",
-      "groupLabel": "Google (Google AI Ultra plan or Gemini API key)",
+      "groupLabel": "Google",
       "groupHint": "Sign in with Google to use Gemini models",
       "onboardingFeatured": true,
       "optionKey": "geminiApiKey",
@@ -1203,6 +1204,7 @@
     "musicGenerationProviders": ["google"],
     "realtimeVoiceProviders": ["google"],
     "speechProviders": ["google"],
+    "usageProviders": ["google"],
     "videoGenerationProviders": ["google"],
     "webSearchProviders": ["gemini"]
   },

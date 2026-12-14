@@ -29,7 +29,6 @@ it("waitForever keeps the event loop alive with a ref'd interval and pending pro
   const setIntervalSpy = vi.spyOn(global, "setInterval").mockReturnValue(interval);
   const promise = waitForever();
   expect(setIntervalSpy.mock.calls).toEqual([[expect.any(Function), 1_000_000]]);
-  // An unref'd interval exited with code 13 (unsettled top-level await).
   expect(unref).not.toHaveBeenCalled();
   expect(promise).toBeInstanceOf(Promise);
 });

@@ -1,13 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-fast-forward-measure.ts \
- *   --base <parent-sha> --output <new-directory-on-scratch-volume>
- *
- * Warm owner phase on 500 real linked worktrees and a 62k-file primary checkout.
- * Five interleaved A1/A2/B samples. Accept fewer Node reservation FS requests and
- * lower allocated bytes on clean attempts, zero linked scans on dirty attempts,
- * matching ref outcomes, and no >20% wall/CPU median or p95 regression.
- * Node CPU includes its filesystem workers. Git child CPU and syscalls are excluded.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

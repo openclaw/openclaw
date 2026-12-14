@@ -31,7 +31,6 @@ export function ExternalPanelLink(props: {
   );
 }
 
-/** Snapshot mutable native state so menu diffing can compare the previous action. */
 export function companionClearAction(input: CompanionClearProps) {
   return {
     id: "clear-side-chat",

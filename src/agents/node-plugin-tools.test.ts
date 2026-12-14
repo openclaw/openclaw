@@ -1,5 +1,3 @@
-/** Tests connected node-hosted plugin tool materialization. */
-
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -295,7 +293,6 @@ describe("materializeNodeTools", () => {
       { idempotencyKey: "turn-2:exec_0", params: { text: "second" } },
       { idempotencyKey: "turn-1:exec_0", params: { text: "first" } },
     ]);
-    // A replay shares the original model tool ID. Its dispatch key also contains a turn ID.
     expect(
       vi.mocked(callGatewayTool).mock.calls.map((call) => call[3]?.nodeInvokeToolCallId),
     ).toEqual(["exec_0", "exec_0", "exec_0"]);
@@ -643,6 +640,16 @@ describe("materializeNodeTools", () => {
     }
     expect(toolNames({ existingToolNames: new Set(["remote_echo"]) })).toEqual(names);
   });
+
+  it.each(["exec", "write", "Read", "bash", "gateway"])(
+    "preserves the core tool name %s across node-tool callers",
+    (name) => {
+      connectTool({ ...remoteEcho, name });
+
+      expect(toolNames()).toEqual([`node_1_${name}`]);
+      expect(toolNames({ toolDenylist: [name] })).toEqual([]);
+    },
+  );
 
   it("does not use local runtime grants for registered node tools", () => {
     connectTool(

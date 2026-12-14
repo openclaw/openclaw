@@ -49,7 +49,6 @@ async function fixtureEventBeforeSettlement(
   operation: PromiseLike<unknown>,
   message = `timeout waiting for ${file}`,
 ) {
-  // Record writes precede notification; the independent receipt pipe may drain after completion.
   const recorded = () => existsSync(file) && readFileSync(file, "utf8").length > 0;
   const settled = Promise.resolve(operation).then(
     () => {
@@ -114,7 +113,6 @@ async function runParentTerminationScenario(signal: AbortSignal) {
     "sendReceipt(process.env.READY_FILE, 'ready');",
   ]);
 
-  // Execute cancellation in a subprocess because runShard installs process-level signal handlers.
   writeModule(harness, [
     `import { runShard } from ${JSON.stringify(RUN_OXLINT_SHARDS_URL)};`,
     "const shardEnv = { ...process.env, OPENCLAW_OXLINT_SHARD_HEARTBEAT_MS: '0', OPENCLAW_OXLINT_SHARD_TIMEOUT_MS: '0' };",
@@ -282,7 +280,6 @@ describe("run-oxlint", () => {
         "sendReceipt(process.env.CHILD_PID_PATH, 'ready');",
       ]);
 
-      // The watchdog must test teardown, not win a race against child startup.
       let completion!: Promise<number>;
       const releaseAndWait = startProcessWatchdogFixture(() =>
         expect(
@@ -504,6 +501,30 @@ describe("run-oxlint", () => {
     expect(() =>
       selectCoreOxlintStripe(createOxlintShards({ cwd: "/repo" }), { index: 1, total: 2 }),
     ).toThrow("--core-stripe requires a non-empty core-only shard selection");
+  });
+
+  it("keeps native Gateway file coverage disjoint when splitting the full owner", () => {
+    const gateway = {
+      name: "core:gateway",
+      args: ["--tsconfig", "config/tsconfig/oxlint.core.json", "src/gateway"],
+    };
+    const inventory = (args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        [join(process.cwd(), "node_modules/oxlint/bin/oxlint"), "--debug", "files", ...args],
+        { encoding: "utf8", maxBuffer: 4 * 1024 ** 2 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim().split(/\r?\n/u);
+    };
+    const files = inventory(gateway.args);
+    const parts = selectCoreOxlintStripe(
+      [gateway],
+      { index: 1, total: 1 },
+      { isolateLargeTargets: true, splitGateway: true },
+    ).map(({ args }) => inventory(args));
+    expect(parts.every((part) => part.length > 0 && part.length < files.length)).toBe(true);
+    expect(parts.flat().toSorted()).toEqual(files.toSorted());
   });
 
   it("keeps UI off the Gateway row without moving other five-stripe targets", () => {

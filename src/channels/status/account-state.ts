@@ -48,22 +48,18 @@ export function resolveUnavailableChannelAccountSnapshot(
       (plugin) =>
         plugin.enabled && plugin.status === "error" && plugin.channelIds.includes(params.channelId),
     );
-  // Read-scoped status must redact loader text before truncation can split a credential.
   const pluginError =
     failedPlugin &&
     redactToolPayloadTextWithConfig(
       `Plugin ${failedPlugin.id} failed: ${failedPlugin.error}`,
       cfg.logging,
     );
-  // Cold owners have no operational account to resolve or probe. Stale owners
-  // retain usable credentials and are excluded by the secrets runtime lookup.
   const lastError = owner
     ? new SecretSurfaceUnavailableError(owner).message
     : pluginError && `${truncateUtf16Safe(pluginError, 1_000)}; run openclaw doctor`;
   if (!lastError) {
     return undefined;
   }
-  // Failed plugins have no live account: discard old probes/activity, but preserve config disables.
   const runtime = failedPlugin ? undefined : params.runtime;
   return {
     ...runtime,
@@ -106,7 +102,6 @@ export function resolveChannelAccountState(input: ChannelAccountStateInput): Cha
       configured: input.configured,
       ...(typeof linked === "boolean" ? { linked } : {}),
       running: !unavailable && input.runtime?.running === true,
-      // An absent connectivity signal is not a disconnect for socketless transports.
       ...(!unavailable && typeof input.runtime?.connected === "boolean"
         ? { connected: input.runtime.connected }
         : {}),

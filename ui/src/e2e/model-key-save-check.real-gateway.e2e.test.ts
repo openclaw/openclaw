@@ -124,7 +124,6 @@ const suite = createControlUiE2eSuite({
               baseUrl,
               models: [{ id: "current", name: "Fixture model" }],
             },
-            // Overriding baseUrl drops the bundled catalog, so list the model the check uses.
             "tencent-tokenhub": {
               baseUrl,
               api: "openai-completions",
@@ -161,16 +160,15 @@ async function open(route: string) {
   return url.href;
 }
 
-const SETTLED = /API key saved|Added|verified|rejected|failed|no access|overloaded|error/i;
+const SETTLED =
+  /API key saved|Added|verified|didn’t accept|rejected|failed|no access|overloaded|error/i;
 
-/** Saves through `save` and returns the settled text. */
 async function saveAndRead(scope: Locator, save: () => Promise<void>) {
   await save();
   const message = scope.locator(".settings-message, [role='alert'], [role='status']").filter({
     hasText: SETTLED,
   });
   await message.first().waitFor({ timeout: 30_000 });
-  // Let a check that follows the save finish before reading the final message.
   await expect.poll(async () => scope.getByText(/Checking/u).count(), { timeout: 30_000 }).toBe(0);
   return (await scope.textContent()) ?? "";
 }
@@ -243,7 +241,7 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         const row = await expandProvider(page, "fixture");
         const enterKey = async (key: string) => {
-          const button = row.getByRole("button", { name: "Replace API key: Fixture", exact: true });
+          const button = row.getByRole("button", { name: "Replace API key: fixture", exact: true });
           if ((await button.count()) > 0) {
             await button.click();
           }
@@ -252,9 +250,8 @@ suite.define(() => {
         const save = () => row.getByRole("button", { name: "Save", exact: true }).click();
 
         for (const [key, role, reason] of [
-          ["sk-synthetic-revoked", "alert", /didn’t accept it\. Authentication failed\./u],
-          ["sk-synthetic-noaccess", "alert", /didn’t accept it\. Authentication failed\./u],
-          // A 5xx says nothing about the key, so it's reported as an unfinished check.
+          ["sk-synthetic-revoked", "alert", /didn’t accept this key/u],
+          ["sk-synthetic-noaccess", "alert", /didn’t accept this key/u],
           [
             "sk-synthetic-servererror",
             "status",
@@ -264,13 +261,11 @@ suite.define(() => {
           await enterKey(key);
           firstFailureReplyAt.delete(key);
           await save();
-          // Allow the real Gateway time to commit the key and dispatch the check under CI load.
           await row.getByRole(role).filter({ hasText: reason }).waitFor({ timeout: 6_000 });
           const repliedAt = firstFailureReplyAt.get(key);
           expect(repliedAt, key).toBeDefined();
           expect(performance.now() - repliedAt!, key).toBeLessThan(2_000);
           expect(await row.getByText("API key saved.", { exact: true }).count(), key).toBe(0);
-          // A rejected key stays open to correct; an unfinished check closes the saved key's form.
           const fields = row.getByLabel("API key", { exact: true });
           if (key === "sk-synthetic-servererror") {
             await fields.waitFor({ state: "detached", timeout: 2_000 });
@@ -284,13 +279,12 @@ suite.define(() => {
         expect(good).toContain("API key saved and verified.");
         expect(await row.getByLabel("API key", { exact: true }).count()).toBe(0);
 
-        // Adding a provider checks the key the same way, inside the add dialog.
         const form = await openTencentTokenHubKeyForm(page);
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-revoked");
         const added = await saveAndRead(form, () =>
           form.getByRole("button", { name: "Save provider", exact: true }).click(),
         );
-        expect(added).toMatch(/Authentication failed/u);
+        expect(added).toContain("Enter a different one.");
         expect(await form.isVisible()).toBe(true);
         expect(await form.getByRole("textbox", { name: "API key" }).isEditable()).toBe(true);
       },

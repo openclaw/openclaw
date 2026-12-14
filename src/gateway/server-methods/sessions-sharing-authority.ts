@@ -17,12 +17,10 @@ import {
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Bind the caller and sharing facts once; each consumer applies its own operation policy. */
 export async function prepareSessionSharingAccess(
   params: Pick<GatewayRequestHandlerOptions, "client" | "context" | "respond" | "signal"> & {
     sessionKey: string;
     agentId?: string;
-    prepareMembership?: boolean;
   },
   callerChanged: () => never,
 ) {
@@ -44,13 +42,7 @@ export async function prepareSessionSharingAccess(
     }
   };
   assertCaller();
-  if (params.prepareMembership) {
-    while (projection.needsMembershipPreparation()) {
-      await projection.prepareMembership();
-      assertCaller();
-    }
-  }
-  const facts = await prepareSessionSharingRead({ cfg, ...targetRef, projection });
+  const facts = await prepareSessionSharingRead({ cfg, ...targetRef });
   return {
     projection,
     query: { key: targetRef.sessionKey, agentId: targetRef.agentId },
@@ -65,7 +57,6 @@ export async function prepareSessionSharingAccess(
         isMember: (_target, identityId) => current.membership.has(identityId),
         memberAccess: (_target, identityId) => current.memberAccess?.[identityId],
       });
-      // Synthetic profile and role preparation may invoke authority callbacks.
       const preparedProfile = client?.preparedSessionProfile;
       if (runAuthority) {
         const actor = resolveGatewayOperatorRoleActor(client);
@@ -99,7 +90,6 @@ export async function prepareSessionSharingAccess(
   };
 }
 
-/** Retain one facts owner through management reads, writer grants, and publication. */
 export async function prepareManagedSessionAccess(
   params: Pick<
     GatewayRequestHandlerOptions,
@@ -171,7 +161,6 @@ export async function prepareManagedSessionAccess(
       requireManageable(prepareCurrent(assertRequest), entry);
     return {
       target: selected,
-      // Lifecycle peers still fence the logical locator; worker I/O retains the physical source.
       lifecycleStorePath: access.storageTarget.storePath,
       current,
       assertCurrent: composeSessionSourceAssertion(
@@ -200,7 +189,6 @@ export function sharingExpectedEntry(target: SessionSharingTarget) {
   };
 }
 
-/** Capture the exact conversation whose membership write removed access. */
 export function sharingStopTarget(target: SessionSharingTarget): ChatRef & { sessionId: string } {
   return {
     ...chatRef({

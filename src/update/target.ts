@@ -1,8 +1,12 @@
 import path from "node:path";
+import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
+import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
+import { normalizePackageTagInput } from "../infra/package-tag.js";
+import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import {
@@ -30,19 +34,60 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { resolveGitReleaseCheckout } from "./git-wrapper.js";
 
-export type UpdateTarget =
-  | { kind: "git"; checkout: string; sha: string; version: string; replayedRoot?: string }
-  | {
-      kind: "package";
-      spec: string;
-      version: string;
-      engines?: { node?: string };
-      schemaVersions?: OpenClawSchemaVersions;
-      archivePath?: string;
-    };
+export type UpdateTarget = {
+  version: string;
+  engines?: { node?: string };
+  schemaVersions?: OpenClawSchemaVersions;
+} & (
+  | { kind: "git"; checkout: string; sha: string; replayedRoot?: string }
+  | { kind: "package"; spec: string; archivePath?: string }
+);
 
-/** A replay may have the same contents as the serving build but a new commit timestamp. */
+export function resolveGitReleaseTag({
+  tag,
+  sha,
+}: {
+  tag?: string;
+  sha?: string;
+}): string | undefined {
+  if (tag === undefined) {
+    return undefined;
+  }
+  const input = tag.trim();
+  const version = parseOpenClawReleaseVersion(input.replace(/^v/iu, ""));
+  if (!version) {
+    const alias = normalizePackageTagInput(input, ["openclaw"]) ?? input;
+    const revision =
+      /^[a-f\d]{4,64}$/iu.test(alias) ||
+      /~\d*(?:[~^:]|$)|\.\.|^(?:HEAD|[A-Z_]+_HEAD|AUTO_MERGE)$/u.test(alias);
+    const versionLike = /^(?:v[v._\s-]*)?\d/iu.test(alias);
+    const namedAlias =
+      !revision && !versionLike && /^[\w.!~*'()-]+$/u.test(alias) && validRange(alias) === null;
+    const packageSpec =
+      !canResolveRegistryVersionForPackageTarget(input) &&
+      (!input.includes("#") || /^[^#]*[:/]/u.test(input));
+    if (!input.startsWith("refs/") && (namedAlias || packageSpec)) {
+      return undefined;
+    }
+    throw new Error(
+      `Invalid Git release tag ${JSON.stringify(input)}. Use an exact release version.`,
+    );
+  }
+  if (sha) {
+    throw new Error("Choose either --tag or --sha for a Git update.");
+  }
+  return `v${version.version}`;
+}
+
+export function resolveTargetKind(
+  installed: UpdateTarget["kind"],
+  requestedChannel?: UpdateChannel,
+): UpdateTarget["kind"] {
+  return requestedChannel === "stable" || requestedChannel === "beta" ? "package" : installed;
+}
+
 export async function gitTargetIsCurrent(
   target: Extract<UpdateTarget, { kind: "git" }>,
   loaded: string | null,
@@ -78,7 +123,6 @@ export async function addGitCandidateWorktree(
   sha: string,
   step: StepFactory,
 ) {
-  // Fixture paths exceed MAX_PATH under the release root; the Git owner enables long paths.
   const argv = gitCommandArgv(checkout, ["worktree", "add", "--detach", releaseRoot, sha]);
   const result = await runStep(step("worktree", argv, checkout));
   if (isFailedUpdateStep(result)) {
@@ -86,20 +130,31 @@ export async function addGitCandidateWorktree(
   }
 }
 
-/** The check command and launcher readiness sender were introduced together. */
 export async function gitTargetSupportsReleaseUpdates(
   checkout: string,
   sha: string,
   timeoutMs: number,
 ): Promise<boolean> {
-  const result = await runCommandWithTimeout(
-    ["git", "-C", checkout, "cat-file", "-e", `${sha}:src/update/check-release.ts`],
-    { timeoutMs },
-  );
-  return result.code === 0;
+  const marker = "src/update/check-release.ts";
+  const deadline = Date.now() + timeoutMs;
+  const git = (args: string[]) =>
+    runCommandWithTimeout(["git", "-C", checkout, ...args], {
+      timeoutMs: Math.max(1, deadline - Date.now()),
+    });
+  const probe = await git(["cat-file", "-e", `${sha}:${marker}`]);
+  if (probe.termination === "exit") {
+    if (probe.code === 0) {
+      return true;
+    }
+    const tree = await git(["ls-tree", "--name-only", sha, "--", marker]);
+    if (tree.termination === "exit" && tree.code === 0 && !tree.stdout) {
+      return false;
+    }
+    throw new Error(tree.stderr || probe.stderr || "Git could not read the release-check file.");
+  }
+  throw new Error(probe.stderr || `Git lookup ended: ${probe.termination}`);
 }
 
-/** Resolve once; preparation and engine checks consume the same pinned target. */
 export async function resolveTarget(params: {
   kind: UpdateTarget["kind"];
   channel: UpdateChannel;
@@ -107,7 +162,6 @@ export async function resolveTarget(params: {
   tag?: string;
   sha?: string;
   timeoutMs?: number;
-  /** The release worktree or package archive lives here through preparation. */
   staging?: string;
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
@@ -119,7 +173,6 @@ export async function resolveTarget(params: {
     const requestedTag = params.tag ?? "latest";
     let spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requestedTag });
     if (!canResolveRegistryVersionForPackageTarget(spec) || spec !== `openclaw@${requestedTag}`) {
-      // Packing uses a private workspace; local artifact paths belong to the invoking cwd.
       if (spec.startsWith("file:")) {
         spec = `file:${path.resolve(spec.slice(5))}`;
       } else if (spec.startsWith(".") || path.isAbsolute(spec)) {
@@ -165,6 +218,11 @@ export async function resolveTarget(params: {
     if (!selected.version) {
       throw new Error(selected.error ?? "No release is available for this channel.");
     }
+    if (!isExactRegistryVersion(selected.version)) {
+      throw new Error(
+        `The package registry returned an invalid version: ${selected.version}. Try again later, or report this response to the registry operator.`,
+      );
+    }
     return {
       kind: "package",
       spec: `openclaw@${selected.version}`,
@@ -179,8 +237,10 @@ export async function resolveTarget(params: {
   if (params.channel === "extended-stable") {
     throw new Error("unsupported_git_channel");
   }
-  const checkout = params.checkout;
   const deadline = Date.now() + timeoutMs;
+  const checkout = params.tag
+    ? await resolveGitReleaseCheckout(params.checkout, params.checkout, timeoutMs)
+    : params.checkout;
   const runCommand: RunStepOptions["runCommand"] = (argv, options) =>
     runCommandWithTimeout(argv, {
       ...options,
@@ -210,10 +270,10 @@ export async function resolveTarget(params: {
     totalSteps: 1,
     results: steps,
   });
-  const explicit = params.sha ?? params.tag;
   const fetched = await fetchGitUpdateTarget({
     root: checkout,
     channel: params.sha ? "dev" : params.tag ? "stable" : params.channel,
+    releaseTag: params.tag,
     ...(params.sha ? { devTarget: { mode: "detached" as const, ref: params.sha } } : {}),
     name: "fetch",
     step,
@@ -221,8 +281,15 @@ export async function resolveTarget(params: {
     steps,
   });
   if (!fetched.ok) {
-    throw new Error(steps.at(-1)?.stderrTail || fetched.reason || "Git target fetch failed.");
+    throw new Error(
+      steps.at(-1)?.stderrTail ||
+        fetched.reason ||
+        (params.tag
+          ? `Could not fetch Git release tag ${params.tag}.`
+          : "Git target fetch failed."),
+    );
   }
+  const explicit = params.sha ?? fetched.releaseRevision;
   const ref =
     explicit ??
     (params.channel === "dev"
@@ -233,7 +300,6 @@ export async function resolveTarget(params: {
   }
   const upstream = await git(["rev-parse", "--verify", `${ref}^{commit}`]);
   const resolveLocalDevRevision = async (): Promise<{ sha: string; replayedRoot?: string }> => {
-    // A linked or private checkout's HEAD is not the operator's dev branch.
     const main = await git(
       ["rev-parse", "--verify", "--quiet", `refs/heads/${DEV_BRANCH}^{commit}`],
       true,
@@ -252,7 +318,7 @@ export async function resolveTarget(params: {
       return { sha: upstream };
     }
     if (base === upstream) {
-      return { sha: main }; // Upstream is already included; no rewrite is necessary.
+      return { sha: main };
     }
     if (!params.staging) {
       throw new Error("Replaying local main requires a candidate worktree.");
@@ -262,7 +328,6 @@ export async function resolveTarget(params: {
     const candidates = (
       await git(["rev-list", `--max-count=${DEV_UPDATE_CANDIDATE_LIMIT}`, upstream])
     ).split("\n");
-    // A fresh clone can contain local commits without having an identity for new ones.
     const commitConfig: string[] = [];
     for (const [key, fallback] of Object.entries({
       "user.name": "OpenClaw",
@@ -279,7 +344,6 @@ export async function resolveTarget(params: {
       const mergeLocalHistory = Boolean(
         await git(["rev-list", "--merges", "-1", `${sha}..${main}`]),
       );
-      // Equal blobs only predict the same conflict when replay starts from the same local base.
       const replayBase =
         sha === upstream ? base : await git([...noLazyFetch, "merge-base", main, sha], true);
       if (!replayBase) {
@@ -308,7 +372,6 @@ export async function resolveTarget(params: {
         };
       }
       if (replay.status === "replay-timeout") {
-        // A timed-out checkout may have left a partial worktree. Build this candidate in a fresh one.
         await git(["worktree", "remove", "--force", worktreeDir]);
         await params.onReplaySkipped?.(
           "Local commit replay timed out; preparing upstream. Local branches are unchanged.",
@@ -336,8 +399,15 @@ export async function resolveTarget(params: {
   };
   const revision =
     !explicit && params.channel === "dev" ? await resolveLocalDevRevision() : { sha: upstream };
-  const manifest: { version: string } = JSON.parse(
+  const manifest: { version: string; engines?: { node?: string } } = JSON.parse(
     await git(["show", `${revision.sha}:package.json`]),
   );
-  return { kind: "git", checkout, ...revision, version: manifest.version };
+  return {
+    kind: "git",
+    checkout,
+    ...revision,
+    version: manifest.version,
+    engines: manifest.engines,
+    schemaVersions: parsePackageOpenClawSchemaVersions(manifest),
+  };
 }

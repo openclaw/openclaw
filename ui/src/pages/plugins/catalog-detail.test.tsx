@@ -28,6 +28,7 @@ const detailProps = (result = createDiscoveryDetail(), overrides: Partial<Props>
   canInstall: true,
   installBlockedReason: null,
   onInstall: vi.fn(),
+  onOpenMcpServer: vi.fn(),
   iconUrls: {},
   ...overrides,
 });
@@ -69,11 +70,23 @@ it("renders complete catalog content in capability order", () => {
   result.detail.uiCapabilities = ["link-reader", "widget"];
   result.detail.skills = [{ name: "video-guide" }];
   result.detail.mcpServers = ["media-server"];
+  result.detail.mcpServerDetails = [
+    { name: "media-server", url: "https://mcp.example.com/media", auth: "oauth" },
+  ];
+  const onOpenMcpServer = vi.fn();
   const { query, all, container } = mount(result, {
     iconUrls: { [imageUrl]: "blob:package-icon" },
+    onOpenMcpServer,
   });
   expect(query(".plugin-catalog-detail__icon .plugins-tile--white")).not.toBeNull();
-  expect(query(".plugin-capabilities button, .plugin-capabilities h2 svg")).toBeNull();
+  expect(query(".plugin-capabilities h2 svg, .plugin-capabilities details")).toBeNull();
+  const buttons = [...all<HTMLButtonElement>(".plugin-capabilities button")];
+  expect(buttons.map((button) => button.textContent)).toEqual(["media-server"]);
+  expect(container.textContent).not.toContain("https://mcp.example.com/media");
+  buttons[0]!.click();
+  expect(onOpenMcpServer).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ name: "media-server", url: "https://mcp.example.com/media" }),
+  );
   expect([...all(".plugin-capabilities h2")].map((heading) => heading.textContent)).toEqual([
     "Capabilities",
     "Extensions",
