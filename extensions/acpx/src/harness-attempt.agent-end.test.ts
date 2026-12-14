@@ -1427,6 +1427,23 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Started.",
     },
     {
+      name: "a wake-up reply that leads with the silent token",
+      agent: "antigravity",
+      events: [
+        chunk("Opened "),
+        chunk("the PR."),
+        usage,
+        chunk("\n\nNO_REPLY"),
+        usage,
+        chunk("\n\nNO_"),
+        chunk("REPLY"),
+        chunk("\n⚠ NOT_FOUND (code 404)\n"),
+        usage,
+      ],
+      text: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+      visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+    },
+    {
       name: "a visible Antigravity wake-up reply",
       agent: "antigravity",
       events: [chunk("Started."), usage, chunk("\n\nAll "), chunk("done."), usage],
@@ -1455,7 +1472,11 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       }) => {
         params.onPromptStarted?.();
         for (const event of scenario.events) {
-          await (event.type === "status" ? params.onEvent : params.onOutputEvent)?.(event);
+          if (event.type === "status") {
+            params.onEvent?.(event);
+          } else {
+            await params.onOutputEvent?.(event);
+          }
         }
         return { sawOutput: true, terminalStatus: "completed" };
       },
