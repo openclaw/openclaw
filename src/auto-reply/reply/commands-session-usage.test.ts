@@ -130,11 +130,6 @@ describe("handleUsageCommand", () => {
     });
   });
 
-  it("keeps /usage costs as a cost report", async () => {
-    const result = await handleUsageCommand(buildUsageParams("/usage costs"), true);
-    expect(result?.reply?.text).toContain("Usage cost");
-  });
-
   it("uses the canonical target session agent for /usage cost", async () => {
     const result = await handleUsageCommand(buildUsageParams(), true);
 

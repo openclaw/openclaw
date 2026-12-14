@@ -104,6 +104,15 @@ it("settles the session read without releasing input after the aggregate fails",
   expect(events).toEqual(["settled"]);
 });
 
+it("keeps the plural cost report in turn order", async () => {
+  const { cfg } = await setupReply("followup");
+  const release = vi.fn();
+  const turnAdoptionLifecycle = { onAdopted: vi.fn(), ...bindReplyInputLane(release, () => false) };
+  const reply = await getSdkReply(sdkMessage("/usage costs"), { turnAdoptionLifecycle }, cfg);
+  expect(Array.isArray(reply) ? reply[0]?.text : reply?.text).toContain("Usage cost");
+  expect(release).not.toHaveBeenCalled();
+});
+
 it("cancels a direct SDK cost report after input release", async () => {
   const { cfg } = await setupReply("followup");
   const controller = new AbortController();
