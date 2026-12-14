@@ -286,15 +286,18 @@ export function createPluginGenerationFileCapture({
         ? undefined
         : nativeAdmission.materialize(real, inputBoundary, target, stat, source);
       let copiedContent: PluginCapturedSourceFact | undefined;
+      let copied = false;
       if (!native && retainedFile && !retainedReference) {
         copiedContent = retainedFile;
       } else if (!native) {
+        copied = true;
         copiedContent = copyPluginSourceFile(
           captured ?? real,
           captured ? directory : inputBoundary,
           target,
           {
             hashCopiedContent: true,
+            receipt: receipt.streamHash(),
             copyFile,
             openFile,
             ...(captured ? { preserveSourceMode: true } : {}),
@@ -315,6 +318,7 @@ export function createPluginGenerationFileCapture({
               ? (sourceText) => executionSources.set(relative, sourceText)
               : undefined,
           prepared: native?.content ?? copiedContent,
+          copied,
           onContent: (content) => {
             native?.record(content);
             sourceFacts?.set(path.relative(directory, target), {

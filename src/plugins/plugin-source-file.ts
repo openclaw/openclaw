@@ -183,6 +183,7 @@ export function copyPluginSourceFile(
   target: string,
   options: {
     hashCopiedContent?: boolean;
+    receipt?: Hash;
     preserveSourceMode?: boolean;
     copyFile?: typeof copyRootFileSync;
     openFile?: typeof openRootFileSync;
@@ -241,7 +242,7 @@ export function copyPluginSourceFile(
           }
           return hashCopiedContent
             ? {
-                ...hashPluginSourceDescriptor(copied.fd),
+                ...hashPluginSourceDescriptor(copied.fd, options.receipt),
                 sourceIdentity: pluginSourceStatIdentity(admitted),
               }
             : undefined;
@@ -260,7 +261,7 @@ export function copyPluginSourceFile(
         }
         return options.hashCopiedContent
           ? {
-              ...hashPluginSourceDescriptor(copied.fd),
+              ...hashPluginSourceDescriptor(copied.fd, options.receipt),
               sourceIdentity: pluginSourceStatIdentity(admitted, copied.sourceIdentity),
             }
           : undefined;

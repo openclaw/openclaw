@@ -23,6 +23,11 @@ type PluginReceiptFile = {
 export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt) {
   const events: Array<string | PluginReceiptFile> = [];
   let finished: PluginGenerationReceipt | undefined;
+  let streamed: Hash | undefined = createHash("sha256");
+  let streamPrefix = 0;
+  let streamOpen = true;
+  let streamPending = false;
+  const copiedFiles = new WeakSet<PluginReceiptFile>();
   const publishContent = (file: PluginReceiptFile, content: PluginSourceContent) => {
     if (content.sizeBytes !== file.sizeBytes) {
       throw new Error(
@@ -88,26 +93,71 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
   return {
     marker(framed: string): void {
       if (!finished) {
+        if (streamPending) {
+          streamed = undefined;
+        }
         events.push(framed);
+        if (streamOpen && streamed) {
+          streamed.update(framed);
+          streamPrefix = events.length;
+        }
       }
     },
+    streamHash(): Hash | undefined {
+      if (streamPending) {
+        streamed = undefined;
+      }
+      streamPending = !finished && streamOpen && streamed !== undefined;
+      return streamPending ? streamed : undefined;
+    },
     file(
-      params: Omit<PluginReceiptFile, "content"> & { prepared?: PluginSourceContent },
+      params: Omit<PluginReceiptFile, "content"> & {
+        prepared?: PluginSourceContent;
+        copied?: boolean;
+      },
       openFile?: RootFileOpenBatchSync["openFile"],
     ): void {
-      const { prepared: content, ...input } = params;
+      const { prepared: content, copied, ...input } = params;
       const file: PluginReceiptFile = input;
-      if (content) {
-        if (finished && !file.native) {
-          readContent(file, undefined, content, openFile);
-        } else {
-          publishContent(file, content);
-        }
-      } else if (!file.native || finished) {
-        readContent(file, undefined, undefined, openFile);
+      const copiedContent = copied === true && content !== undefined && !file.native;
+      const fedByCopy = copiedContent && streamPending;
+      if (streamPending && !fedByCopy) {
+        streamed = undefined;
       }
-      if (!finished) {
+      streamPending = false;
+      if (finished) {
+        if (content && file.native) {
+          publishContent(file, content);
+        } else {
+          readContent(file, undefined, content, openFile);
+        }
+        return;
+      }
+      if (content) {
+        publishContent(file, content);
+      }
+      if (copiedContent) {
+        copiedFiles.add(file);
+      }
+      if (fedByCopy) {
         events.push(file);
+        streamPrefix = events.length;
+        return;
+      }
+      if (streamOpen && streamed && !prepared) {
+        const stream = streamed;
+        streamed = undefined;
+        readContent(file, stream, file.content, openFile);
+        streamed = stream;
+      } else {
+        streamOpen = false;
+        if (!content && !file.native) {
+          readContent(file, undefined, undefined, openFile);
+        }
+      }
+      events.push(file);
+      if (streamOpen && streamed) {
+        streamPrefix = events.length;
       }
     },
     finish(): PluginGenerationReceipt {
@@ -122,18 +172,28 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
         metrics.receiptPasses++;
       }
       const signature = inputSignature();
-      const receipt =
-        signature !== undefined && prepared?.signature === signature
-          ? undefined
-          : createHash("sha256");
-      for (let offset = 0; offset < events.length; offset += 32) {
+      const matched = signature !== undefined && prepared?.signature === signature;
+      const resumed = !matched && !streamPending ? streamed : undefined;
+      streamed = undefined;
+      const receipt = matched ? undefined : (resumed ?? createHash("sha256"));
+      const start = resumed ? streamPrefix : 0;
+      for (const event of events.slice(0, start)) {
+        if (typeof event !== "string" && event.onSource && copiedFiles.has(event)) {
+          readContent(event, undefined, event.content);
+        }
+      }
+      for (let offset = start; offset < events.length; offset += 32) {
         {
           using opened = createRootFileOpenBatchSync();
           const openFile = opened.openFile.bind(opened);
           for (const event of events.slice(offset, offset + 32)) {
             if (typeof event === "string") {
               receipt?.update(event);
-            } else if (receipt || !event.content || !event.native) {
+            } else if (
+              receipt ||
+              !event.content ||
+              (!event.native && (!copiedFiles.has(event) || event.onSource))
+            ) {
               readContent(event, receipt, event.content, openFile);
             }
           }
