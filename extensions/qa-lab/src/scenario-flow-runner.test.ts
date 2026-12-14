@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
@@ -257,6 +258,7 @@ type GoalFlowOrder = {
   artifactBeforeContinue?: boolean;
   artifactAt?: number;
   artifactChangedAt?: number;
+  beforeRewrite?: string;
   receipt?: {
     at: number;
     completedAt?: number;
@@ -280,6 +282,8 @@ const automaticGoalOrder: GoalFlowOrder = {
 function runGoalFlow(order: GoalFlowOrder = {}) {
   const state = createQaBusState();
   const deliveredIds: string[] = [];
+  let beforeRewrite = order.beforeRewrite;
+  const mtimeMs = order.artifactAt ?? 1010;
   const sessionListCalls: string[] = [];
   const hasContinued = () =>
     state.getSnapshot().messages.some((m) => m.direction === "inbound" && m.text === "continue");
@@ -350,13 +354,13 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
             (file === `/qa-goal/${goalArtifact}` && hasContinued()) ||
             (order.artifactBeforeContinue && sessionListCalls.length >= 2)
           ) {
-            return goalArtifactText;
+            return beforeRewrite ?? goalArtifactText;
           }
           throw new Error("goal artifact has not been written");
         },
         stat: async () => ({
-          mtimeMs: order.artifactAt ?? 1010,
-          ctimeMs: order.artifactChangedAt ?? order.artifactAt ?? 1010,
+          mtimeMs,
+          ctimeMs: beforeRewrite === undefined ? (order.artifactChangedAt ?? mtimeMs) : mtimeMs,
         }),
       },
       normalizeLowercaseStringOrEmpty,
@@ -462,7 +466,7 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
               : [...completing, user, terminal("continue-run", order.continueReply ?? goalDone)],
         };
       },
-      waitForCompletedQaReply: (
+      waitForCompletedQaReply: async (
         _state: unknown,
         inbound: { id: string; text: string; timestamp: number },
       ) => {
@@ -483,6 +487,10 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
           }
         }
         if (continued) {
+          if (beforeRewrite !== undefined) {
+            await setImmediate();
+            beforeRewrite = undefined;
+          }
           for (const edit of order.edits ?? []) {
             state.editMessage({
               accountId: "qa-channel",
@@ -617,6 +625,13 @@ describe("scenario-flow-runner", () => {
       nativeApproval: "unrelated",
     },
     {
+      name: "identical rewrite between the first DONE and completion",
+      deliveries: [{ at: 1030, text: goalDone }],
+      beforeRewrite: goalArtifactText,
+      artifactChangedAt: 1060,
+      receipt: { at: 1070, runId: "continue-run" },
+    },
+    {
       name: "recorded completion and a separate acknowledgment without a receipt",
       sessionCompletedAt: 1020,
       deliveries: [{ at: 1030, text: goalDone }],
@@ -710,6 +725,19 @@ describe("scenario-flow-runner", () => {
   });
 
   it.each([
+    {
+      name: "identical rewrite after recorded completion",
+      ...automaticGoalOrder,
+      beforeRewrite: goalArtifactText,
+      artifactChangedAt: 1060,
+    },
+    {
+      name: "wrong content at first DONE corrected before completion",
+      deliveries: [{ at: 1030, text: goalDone }],
+      beforeRewrite: "unfinished",
+      artifactChangedAt: 1060,
+      receipt: { at: 1070, runId: "continue-run" },
+    },
     {
       name: "DONE before continue -> write -> second DONE",
       deliveries: [{ at: 950, text: goalDone }],
