@@ -49,7 +49,8 @@ private actor VoiceWakeCommandBarrier {
     func say(_ script: String) {
         for word in script.split(separator: " ") {
             self.clock += word == "/" ? 1 : 0.3
-            if word != "/" { self.revise(self.words + [String(word)]) }
+            let previous = word.hasPrefix("~") ? self.words.dropLast() : self.words[...]
+            if word != "/" { self.revise(Array(previous) + [String(word.trimmingPrefix("~"))]) }
         }
     }
 
@@ -187,6 +188,7 @@ private actor VoiceWakeCommandBarrier {
             "/ Claude / what time is it",
             "/ Claude / what time is it",
             "/ Hey, computer / ask Claude to summarize my mail",
+            "/ Clyde / ~Claude play music",
             "/ Claude.",
             "/ / / what is the weather",
             "/ Claude.",
@@ -227,8 +229,6 @@ private actor VoiceWakeCommandBarrier {
         speech.revise(["Claude", "what", "time", "is", "it"], gap: 0.5)
         try await Task.sleep(for: .milliseconds(50))
         speech.revise(["Claude", "turn", "the", "lights", "off"], gap: 0.5)
-        speech.say("/ Clyde /")
-        speech.revise(["Claude", "turn", "the", "lights", "off", "Claude", "play"])
         try await Task.sleep(for: .milliseconds(50))
 
         #expect(deliveries == ["turn on the lights", "play music", "what time is it", "turn the lights off"])
