@@ -54,6 +54,7 @@ export function observeMovedTurn(
   const client = state.client;
   let stopEvents: (() => void) | undefined;
   let sequence = 0;
+  let pending: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let messages: unknown[] = [];
   let opening: Promise<unknown> | undefined;
@@ -196,10 +197,18 @@ export function observeMovedTurn(
     publish();
   };
   const read = () => {
-    timer ??= setTimeout(() => void load(), 500);
+    timer ??= setTimeout(() => {
+      const request = pending;
+      void request?.then(() => {
+        if (request === pending) {
+          pending = load();
+        }
+      });
+    }, 500);
   };
   const stop = () => {
     sequence += 1;
+    pending = undefined;
     opening = undefined;
     stopEvents?.();
     stopEvents = undefined;
@@ -259,7 +268,7 @@ export function observeMovedTurn(
       handleAgentEvent(holder, readLiveAgentEvent(event));
       read();
     });
-    void load();
+    pending = load();
     stopEvents = () => {
       unsubscribe();
       void subscription

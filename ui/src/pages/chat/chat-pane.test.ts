@@ -159,6 +159,14 @@ it("follows only the workflow moved to this copy when the original chat is reuse
   };
   const message = { role: "user", content: "Count bolts" };
   const subscribeMessages = vi.fn(async () => ({ key: row.key, agentId: "main" }));
+  const history = vi.fn(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 750));
+    return {
+      sessionId: source.sessionId,
+      messages: [message],
+      inFlightRun: { runId: "inventory" },
+    };
+  });
   let spend = 2;
   const sourceUsage = vi.fn(() => ({
     ...row,
@@ -180,11 +188,7 @@ it("follows only the workflow moved to this copy when the original chat is reuse
           };
           return { sessions: [key === row.key ? sourceUsage() : copy] };
         }
-        return {
-          sessionId: source.sessionId,
-          messages: [message],
-          inFlightRun: { runId: "inventory" },
-        };
+        return history();
       },
     }),
     sessions: createSessionCapabilityFixture({ subscribeMessages, unsubscribeMessages: vi.fn() }),
@@ -204,6 +208,7 @@ it("follows only the workflow moved to this copy when the original chat is reuse
   const children = () => listSubagents(roster);
   expect(countRunningSubagents(roster)).toBe(1);
   expect(children()).toMatchObject([{ listed: true, status: "running" }]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const observer = observeMovedTurn(
     pane.context,
     state,
@@ -214,7 +219,17 @@ it("follows only the workflow moved to this copy when the original chat is reuse
     () => row,
   );
   onTestFinished(observer.stop);
-  await vi.waitFor(() => expect(state.followedTurn?.merge([])).toEqual([message]));
+  try {
+    observer.refresh();
+    await vi.advanceTimersByTimeAsync(500);
+    observer.refresh();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(state.followedTurn?.merge([])).toEqual([message]);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(history).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
   const reports = sessionContextReportsForGateway(pane.context.gateway);
   const target = {
     sessionKey: state.sessionKey,
