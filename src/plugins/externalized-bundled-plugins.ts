@@ -8,7 +8,6 @@ export type ExternalizedBundledPluginBridge = {
   expectedIntegrity?: string;
   clawhubSpec?: string;
   clawhubUrl?: string;
-  enabledByDefault?: boolean;
   legacyPluginIds?: readonly string[];
   channelIds?: readonly string[];
   preferOver?: readonly string[];

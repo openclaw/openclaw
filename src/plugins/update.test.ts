@@ -2923,49 +2923,35 @@ describe("syncPluginsForUpdateChannel", () => {
     },
   );
 
-  it.each(["renamed", "default-enabled"] as const)(
-    "externalizes a %s bundled plugin",
-    async (mode) => {
-      const renamed = mode === "renamed";
-      const oldId = renamed ? "qqbot" : "legacy-chat";
-      const pluginId = renamed ? "openclaw-qqbot" : oldId;
-      const spec = renamed ? "@tencent-connect/openclaw-qqbot@2.0.1" : "@openclaw/legacy-chat";
-      const version = renamed ? "2.0.1" : "2.0.0";
-      const installPath = `/tmp/openclaw-plugins/${pluginId}`;
-      resolveBundledPluginSourcesMock.mockReturnValue(new Map());
-      mockSuccessfulNpmUpdate({ pluginId, targetDir: installPath, version });
-      const result = await syncExternalizedPlugin({
-        config: renamed
-          ? createExternalizedPluginConfig({ pluginId: oldId, entryEnabled: true })
-          : {},
-        bridge: {
-          bundledPluginId: oldId,
-          pluginId,
-          npmSpec: spec,
-          channelIds: [oldId],
-          ...(renamed
-            ? { expectedIntegrity: "sha512-qqbot-catalog-pin" }
-            : { enabledByDefault: true }),
-        },
-      });
-      expect(result.summary.switchedToNpm).toEqual([pluginId]);
-      expectRecordFields(result.config.plugins?.installs?.[pluginId], {
-        source: "npm",
-        spec,
-        installPath,
-        version,
-      });
-      if (renamed) {
-        expect(npmInstallCall()?.expectedPluginId).toBe("openclaw-qqbot");
-        expect(npmInstallCall()?.expectedIntegrity).toBe("sha512-qqbot-catalog-pin");
-        expect(result.config.plugins?.entries?.qqbot).toBeUndefined();
-        expect(result.config.plugins?.entries?.["openclaw-qqbot"]).toEqual({ enabled: true });
-        expect(result.config.plugins?.installs?.qqbot).toBeUndefined();
-      } else {
-        expect(result.changed).toBe(true);
-      }
-    },
-  );
+  it("externalizes a renamed bundled plugin", async () => {
+    const pluginId = "openclaw-qqbot";
+    const spec = "@tencent-connect/openclaw-qqbot@2.0.1";
+    const installPath = `/tmp/openclaw-plugins/${pluginId}`;
+    resolveBundledPluginSourcesMock.mockReturnValue(new Map());
+    mockSuccessfulNpmUpdate({ pluginId, targetDir: installPath, version: "2.0.1" });
+    const result = await syncExternalizedPlugin({
+      config: createExternalizedPluginConfig({ pluginId: "qqbot", entryEnabled: true }),
+      bridge: {
+        bundledPluginId: "qqbot",
+        pluginId,
+        npmSpec: spec,
+        channelIds: ["qqbot"],
+        expectedIntegrity: "sha512-qqbot-catalog-pin",
+      },
+    });
+    expect(result.summary.switchedToNpm).toEqual([pluginId]);
+    expectRecordFields(result.config.plugins?.installs?.[pluginId], {
+      source: "npm",
+      spec,
+      installPath,
+      version: "2.0.1",
+    });
+    expect(npmInstallCall()?.expectedPluginId).toBe("openclaw-qqbot");
+    expect(npmInstallCall()?.expectedIntegrity).toBe("sha512-qqbot-catalog-pin");
+    expect(result.config.plugins?.entries?.qqbot).toBeUndefined();
+    expect(result.config.plugins?.entries?.["openclaw-qqbot"]).toEqual({ enabled: true });
+    expect(result.config.plugins?.installs?.qqbot).toBeUndefined();
+  });
 
   it.each(["npm", "clawhub", "source-fallback"] as const)(
     "selects npm releases before install and retains ClawHub fallback during %s externalization",

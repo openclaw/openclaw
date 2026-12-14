@@ -1275,6 +1275,11 @@ selects it: `openclaw update repair`, `openclaw doctor --fix`, and post-update
 convergence install the official package beside the old copy and leave the checkout
 untouched. If that install fails, the record keeps the checkout copy and Doctor warns
 with the `openclaw plugins install <package> --force` command to retry.
+When a plugin the previous version bundled ships as its own package in the target
+version, the update installs that package only if something uses it: a
+`plugins.entries` entry, a configured channel, a model, auth profile or provider
+selection, or provider credentials in the environment. A plugin that was merely
+enabled by default is not downloaded, which matches a fresh install of the target.
 An explicit package artifact (for example, a tarball path or URL) is validated
 and installed even when its version matches; matching versions do not prove
 that two artifacts contain the same code.

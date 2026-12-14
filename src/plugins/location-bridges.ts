@@ -54,7 +54,6 @@ function buildBridgeFromPersistedBundledRecord(
     ...(npmSpec ? { npmSpec } : {}),
     ...(expectedIntegrity ? { expectedIntegrity } : {}),
     ...(clawhubSpec ? { clawhubSpec } : {}),
-    ...(record.enabledByDefault ? { enabledByDefault: true } : {}),
     ...(channelIds.length ? { channelIds } : {}),
   };
 }
