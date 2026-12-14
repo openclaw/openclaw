@@ -7,6 +7,7 @@ plugins {
 android {
   namespace = "ai.openclaw.wear.shared"
   compileSdk = 37
+  compileSdkMinor = 1
 
   defaultConfig {
     minSdk = 31

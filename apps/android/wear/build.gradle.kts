@@ -63,6 +63,7 @@ android {
 
   namespace = "ai.openclaw.wear"
   compileSdk = 37
+  compileSdkMinor = 1
 
   defaultConfig {
     // Data Layer traffic is scoped to matching package names and signatures.

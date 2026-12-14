@@ -3873,21 +3873,6 @@ internal fun ChatEffortSliderControl(
       resetPreview()
     }
   }
-  sliderState.onValueChange = { value ->
-    if (active && enabled) {
-      sliderState.value = value
-      previewing = true
-      onPreviewChange(options.getOrNull(sliderState.value.roundToInt())?.id)
-    }
-  }
-  sliderState.onValueChangeFinished = {
-    if (active && enabled && previewing) {
-      options.getOrNull(sliderState.value.roundToInt())?.let { option ->
-        if (!option.id.equals(selectedId, ignoreCase = true)) onSelect(option.id)
-      }
-    }
-    resetPreview()
-  }
   val sliderIndex = sliderState.value.roundToInt()
   val previewOption = if (previewing) options.getOrNull(sliderIndex) else null
   val selectedLabel =
@@ -3910,6 +3895,21 @@ internal fun ChatEffortSliderControl(
     if (options.size > 2 && selectedPosition.anchored) {
       Slider(
         state = sliderState,
+        onValueChange = { value ->
+          if (active && enabled) {
+            sliderState.value = value
+            previewing = true
+            onPreviewChange(options.getOrNull(sliderState.value.roundToInt())?.id)
+          }
+        },
+        onValueChangeFinished = {
+          if (active && enabled && previewing) {
+            options.getOrNull(sliderState.value.roundToInt())?.let { option ->
+              if (!option.id.equals(selectedId, ignoreCase = true)) onSelect(option.id)
+            }
+          }
+          resetPreview()
+        },
         enabled = enabled,
         interactionSource = interactionSource,
         modifier =
