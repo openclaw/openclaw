@@ -170,7 +170,6 @@ export function ensureOpenClawStateRuntimeSchema(
         if (previousVersion === OPENCLAW_STATE_SCHEMA_VERSION) {
           assertNoLegacyStateRuntimeRepair(db, pathname);
           assertStateDatabaseIntegrityOnce(db, pathname);
-          ensureAdditiveStateColumns(db, "runtime");
           const indexes = repairCanonicalSqliteIndexes(db, pathname, OPENCLAW_STATE_SCHEMA_SQL, {
             verifyPhysicalIntegrity: false,
             allowMissingColumns: true,
@@ -179,6 +178,7 @@ export function ensureOpenClawStateRuntimeSchema(
               assertOpenClawStateDatabaseForMaintenance(db, { pathname });
             },
           });
+          ensureAdditiveStateColumns(db, "runtime");
           assertCurrentStateRuntimeSchema(db, pathname);
           writeCurrentStateSchemaMetadata(db, now);
           runtimeReady = true;

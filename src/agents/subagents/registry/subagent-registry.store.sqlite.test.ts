@@ -894,7 +894,7 @@ describe("subagent registry sqlite store", () => {
     ]);
   });
 
-  it("installs maintenance_protected and its partial index during automatic v42 startup", () => {
+  it("admits pre-upgrade v42 databases and installs maintenance_protected on first write", () => {
     const legacyRun = createRun({ runId: "pre-upgrade-run", createdAt: 100 });
     saveRuns(legacyRun);
     const dbPath = openOpenClawStateDatabase().path;
@@ -911,6 +911,24 @@ describe("subagent registry sqlite store", () => {
     }
 
     const upgraded = openOpenClawStateDatabase();
+    expect([...loadSubagentMaintenanceRunsInDatabase(upgraded).keys()]).toEqual([
+      "pre-upgrade-run",
+    ]);
+
+    const nextRun = createRun({
+      runId: "post-upgrade-completed",
+      createdAt: 110,
+      cleanupCompletedAt: 160,
+      execution: {
+        status: "terminal",
+        startedAt: 110,
+        endedAt: 150,
+        outcome: { status: "ok" },
+      },
+      delivery: { status: "delivered" },
+    });
+    saveSubagentRegistryChangesToSqlite(new Map([[nextRun.runId, nextRun]]), [nextRun.runId]);
+
     expect(
       upgraded.db
         .prepare(

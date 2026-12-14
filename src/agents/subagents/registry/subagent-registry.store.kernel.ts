@@ -14,6 +14,19 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 type SubagentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "subagent_runs">;
 const MAX_SUBAGENT_UPSERT_ROWS = 128;
 const MAX_SUBAGENT_DELETE_ROWS = 16;
+const SUBAGENT_MAINTENANCE_INDEX_NAME = "idx_subagent_runs_maintenance_protected";
+const CREATE_SUBAGENT_MAINTENANCE_INDEX_SQL =
+  "CREATE INDEX IF NOT EXISTS idx_subagent_runs_maintenance_protected ON subagent_runs(created_at, run_id) WHERE maintenance_protected IS NULL OR maintenance_protected != 0;";
+
+function ensureSubagentMaintenanceIndex(db: EngineConnection): void {
+  const exists =
+    /* sqlite-allow-raw -- Check first-use partial index before installing it. */ db
+      .prepare("SELECT 1 FROM main.sqlite_schema WHERE type = 'index' AND name = ? LIMIT 1")
+      .get(SUBAGENT_MAINTENANCE_INDEX_NAME) !== undefined;
+  if (!exists) {
+    db.exec(CREATE_SUBAGENT_MAINTENANCE_INDEX_SQL);
+  }
+}
 
 export function hasParentStoreColumns(db: EngineConnection): boolean {
   const schema = getPostgresPhysicalFacts(db) ?? getAdmittedSqliteSchemaFacts(db);
@@ -45,9 +58,12 @@ export function writeSubagentRunValuesInDatabase(
     ensureColumn(db, "subagent_runs", "controller_store_path TEXT");
   }
   let includeMaintenanceProtected = hasMaintenanceProtectedColumn(db);
-  if (values.length > 0 && !includeMaintenanceProtected && !isPostgresSqlConnection(db)) {
-    ensureColumn(db, "subagent_runs", "maintenance_protected INTEGER");
-    includeMaintenanceProtected = true;
+  if (values.length > 0 && !isPostgresSqlConnection(db)) {
+    if (!includeMaintenanceProtected) {
+      ensureColumn(db, "subagent_runs", "maintenance_protected INTEGER");
+      includeMaintenanceProtected = true;
+    }
+    ensureSubagentMaintenanceIndex(db);
   }
   for (let offset = 0; offset < values.length; offset += MAX_SUBAGENT_UPSERT_ROWS) {
     const slice = values.slice(offset, offset + MAX_SUBAGENT_UPSERT_ROWS);
