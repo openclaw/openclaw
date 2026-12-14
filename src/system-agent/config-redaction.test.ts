@@ -432,10 +432,10 @@ describe("configuration approval evidence", () => {
       ).toEqual({ unavailable: true });
       expect(
         describeSystemAgentConfigApproval({ kind: "config-unset", path: `${root}.args` }),
-      ).toBeUndefined();
+      ).toEqual({ description: `remove config ${root}.args` });
       expect(
         describeSystemAgentConfigApproval({ kind: "config-unset", path: `${root}.env.SAFE_LABEL` }),
-      ).toBeUndefined();
+      ).toEqual({ description: `remove config ${root}.env.SAFE_LABEL` });
     },
   );
 
@@ -556,13 +556,18 @@ describe("configuration approval evidence", () => {
     "nodeHost.mcp.servers.docs.args",
     "security.installPolicy.exec.args",
   ])("hides credentials after template-dependent flags at %s", (path) => {
-    for (const flag of ["${FLAG}", "${FLAG:---token}", "--${FLAG}", "-${FLAG}=literal-secret"]) {
+    for (const flag of ["${FLAG}", "${FLAG:---token}", "${FLAG:-inline=value}", "--${FLAG}"]) {
       const args = [flag, "synthetic-argv-secret", "visible-argument"];
       const review = configSet(path, args);
       expect(isSystemAgentSensitiveConfigValueImpl(path, args)).toBe(true);
       expect(review).toHaveProperty("description", expect.stringContaining("FLAG"));
       expect(review).toHaveProperty("description", expect.stringContaining("visible-argument"));
       expect(JSON.stringify(review)).not.toContain("synthetic-argv-secret");
+      expect(JSON.stringify(review)).not.toContain("literal-secret");
+    }
+    for (const flag of ["-${FLAG}=literal-secret", "--${FLAG:-password}=literal-secret"]) {
+      const review = configSet(path, [flag, "--verbose"]);
+      expect(review).toHaveProperty("description", expect.stringContaining("--verbose"));
       expect(JSON.stringify(review)).not.toContain("literal-secret");
     }
     const consecutive = ["${ORDINARY}", "${FLAG}", "synthetic-argv-secret", "visible-argument"];

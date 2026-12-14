@@ -284,6 +284,33 @@ function contextualArgsConfigPathKind(path: readonly string[]): "array" | "entry
   return path.length === start + 4 ? "array" : "entry";
 }
 
+function configArgvTemplateFlagKind(arg: string): "inline" | "separate" | undefined {
+  let offset = 0;
+  let literal = "";
+  let prefix: string | undefined;
+  for (const token of scanEnvTemplateTokens(arg)) {
+    const rendered = renderEnvTemplateToken(token);
+    const authored = token.kind === "escaped" ? `$${rendered}` : rendered;
+    const start = arg.indexOf(authored, offset);
+    literal += arg.slice(offset, start);
+    if (token.kind === "escaped") {
+      literal += rendered;
+    } else {
+      prefix ??= literal;
+    }
+    offset = start + authored.length;
+  }
+  literal += arg.slice(offset);
+  if (
+    prefix === undefined ||
+    prefix.includes("=") ||
+    !(prefix === "" || prefix === "-" || prefix.startsWith("--"))
+  ) {
+    return undefined;
+  }
+  return literal.includes("=") ? "inline" : "separate";
+}
+
 function redactConfigArgv(argv: readonly string[]): string[] {
   const redacted = redactSensitiveArgv(argv, "<redacted>");
   let consumesNext = false;
@@ -296,14 +323,10 @@ function redactConfigArgv(argv: readonly string[]): string[] {
       consumesNext = !arg.includes("=");
       continue;
     }
-    const token = scanEnvTemplateTokens(arg).find((entry) => entry.kind === "substitution");
-    if (!token) {
-      continue;
-    }
-    const prefix = arg.slice(0, arg.indexOf(renderEnvTemplateToken(token)));
-    if (!prefix.includes("=") && (prefix === "" || prefix === "-" || prefix.startsWith("--"))) {
+    const kind = configArgvTemplateFlagKind(arg);
+    if (kind) {
       redacted[index] = "<redacted>";
-      if (index + 1 < redacted.length) {
+      if (kind === "separate" && index + 1 < redacted.length) {
         redacted[index + 1] = "<redacted>";
       }
     }
