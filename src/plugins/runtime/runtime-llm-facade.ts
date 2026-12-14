@@ -1,4 +1,10 @@
 import type { OpenClawConfig } from "../../config/config.js";
+import {
+  captureExecRequestOwners,
+  execRequestAbortSignal,
+  retainExecRequestProcess,
+  withExecRequestTurn,
+} from "../../infra/exec-request-context.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { AsyncWorkScopeClosedError } from "../../shared/async-work-scope.js";
 import { createLazyRuntimeMethod, createLazyRuntimeSurface } from "../../shared/lazy-runtime.js";
@@ -6,7 +12,10 @@ import {
   createLlmCompleteError,
   createLlmOperatorAuthorizationError,
 } from "./runtime-llm-error.js";
-import { captureRuntimeLlmInvocationSource } from "./runtime-llm-invocation-source.js";
+import {
+  captureRuntimeLlmInvocationSource,
+  resolveRuntimeLlmActionTarget,
+} from "./runtime-llm-invocation-source.js";
 import type { PluginRuntime } from "./types.js";
 
 export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginRuntime["llm"] {
@@ -38,7 +47,28 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
           throw createLlmOperatorAuthorizationError(cause);
         });
         onAcquired({ release: () => release?.() });
-        return (await loadLlm()).complete(params, { ...source, action: { ...action, operator } });
+        const complete = async (signal: AbortSignal | undefined) => {
+          const llm = await loadLlm();
+          signal?.throwIfAborted();
+          return llm.complete(
+            { ...params, signal },
+            { ...source, action: { ...action, operator } },
+          );
+        };
+        const selected = resolveRuntimeLlmActionTarget(action, params.agentId);
+        if (!selected?.storePath) {
+          return complete(params.signal);
+        }
+        const identity = { ...selected, initiatingPersonalOperator: operator.authority };
+        return withExecRequestTurn({ identity }, async () => {
+          const owners = captureExecRequestOwners(identity);
+          const running = complete(execRequestAbortSignal(owners, params.signal));
+          retainExecRequestProcess(
+            owners,
+            running.then(() => undefined),
+          );
+          return await running;
+        });
       }).catch((error: unknown) => {
         throw error instanceof AsyncWorkScopeClosedError
           ? createLlmCompleteError("LLM_RUNTIME_LIFECYCLE", error.message, error)

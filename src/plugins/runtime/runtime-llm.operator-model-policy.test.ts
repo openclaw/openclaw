@@ -32,6 +32,7 @@ import {
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import * as lazyRuntime from "../../shared/lazy-runtime.js";
 import * as profileReader from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -844,45 +845,85 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   expect(mocks.complete).toHaveBeenCalledTimes(5);
 });
 
-it("stops selected-session model work by its admitted requester and physical session", async () => {
-  const target = {
-    agentId: "work",
-    sessionKey: "agent:work:main",
-    storePath: "selected-model-work/sessions.json",
-    sessionId: "selected-incarnation",
-  };
-  const authority = operator();
-  const entered = Promise.withResolvers<AbortSignal>();
-  mocks.acquire.mockImplementation(async ({ signal }) => {
-    if (!signal) {
-      throw new Error("selected-session Stop signal missing");
-    }
-    entered.resolve(signal);
-    await new Promise<void>((_resolve, reject) => {
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+it.each(["loading", "provider"] as const)(
+  "stops selected-session model work during %s by its admitted requester and physical session",
+  async (phase) => {
+    const target = {
+      agentId: "work",
+      sessionKey: "agent:work:main",
+      storePath: "selected-model-work/sessions.json",
+      sessionId: "selected-incarnation",
+    };
+    const authority = operator();
+    const loaded = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const teardown = new AbortController();
+    const createLazyRuntimeSurface = lazyRuntime.createLazyRuntimeSurface;
+    const loader = vi
+      .spyOn(lazyRuntime, "createLazyRuntimeSurface")
+      .mockImplementation((importer, select) =>
+        createLazyRuntimeSurface(async () => {
+          loaded.resolve();
+          if (phase === "loading") {
+            await resume.promise;
+          }
+          return importer();
+        }, select),
+      );
+    const entered = Promise.withResolvers<AbortSignal>();
+    mocks.acquire.mockImplementation(async ({ signal }) => {
+      if (!signal) {
+        throw new Error("selected-session Stop signal missing");
+      }
+      signal.throwIfAborted();
+      entered.resolve(signal);
+      await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+      return preparedModel();
     });
-    return preparedModel();
-  });
-  const pending = withPluginRuntimeGatewayRequestScope({ pluginId: "knowledge" }, () =>
-    withSessionActionModelScope(
-      { pluginId: "knowledge", target, captureOperator: async () => ({ authority }) },
-      () => createRuntimeLlmFacade(() => cfg).complete({ agentId: "work", messages: [] }),
-    ),
-  );
-  const rejected = expect(pending).rejects.toThrow();
-  const signal = await entered.promise;
-  const requester = (identity: { initiatingPersonalOperator?: AdmittedRunOperatorAuthority }) =>
-    identity.initiatingPersonalOperator?.profileId === authority.profileId;
-  captureExecRequestCancellation({ ...target, sessionId: "other-incarnation" }, requester).cancel();
-  captureExecRequestCancellation(target, () => false).cancel();
-  expect(signal.aborted).toBe(false);
-  const stop = captureExecRequestCancellation(target, requester);
-  stop.cancel();
-  await stop.settle();
-  await rejected;
-  expect(signal.aborted).toBe(true);
-  expect(mocks.complete).not.toHaveBeenCalled();
-});
+    const pending = withPluginRuntimeGatewayRequestScope({ pluginId: "knowledge" }, () =>
+      withSessionActionModelScope(
+        { pluginId: "knowledge", target, captureOperator: async () => ({ authority }) },
+        () =>
+          createRuntimeLlmFacade(() => cfg).complete({
+            agentId: "work",
+            messages: [],
+            signal: teardown.signal,
+          }),
+      ),
+    );
+    void pending.catch(() => {});
+    try {
+      await waitForWork(loaded.promise, pending);
+      const signal = phase === "provider" ? await entered.promise : undefined;
+      const requester = (identity: { initiatingPersonalOperator?: AdmittedRunOperatorAuthority }) =>
+        identity.initiatingPersonalOperator?.profileId === authority.profileId;
+      captureExecRequestCancellation(
+        { ...target, sessionId: "other-incarnation" },
+        requester,
+      ).cancel();
+      captureExecRequestCancellation(target, () => false).cancel();
+      expect(signal?.aborted ?? false).toBe(false);
+      const stop = captureExecRequestCancellation(target, requester);
+      expect(stop.cancel()).toBe(true);
+      resume.resolve();
+      await stop.settle();
+      await expect(pending).rejects.toThrow();
+      if (signal) {
+        expect(signal.aborted).toBe(true);
+      } else {
+        expect(mocks.acquire).not.toHaveBeenCalled();
+      }
+      expect(mocks.complete).not.toHaveBeenCalled();
+    } finally {
+      teardown.abort();
+      resume.resolve();
+      await pending.catch(() => {});
+      loader.mockRestore();
+    }
+  },
+);
 
 it.each(["tool", "recovery"] as const)(
   "keeps an independent %s source ahead of a pending action's invalid request",
