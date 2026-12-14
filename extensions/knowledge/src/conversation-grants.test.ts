@@ -153,7 +153,9 @@ it.each(["read", "read-write"] as const)(
       featurePrincipal(context, true, true, "main", stores.grantFor),
       { provision: false },
     );
-    if (opened.kind !== "ready") throw new Error("expected a ready store");
+    if (opened.kind !== "ready") {
+      throw new Error("expected a ready store");
+    }
     const original = opened.access.scope;
     let changed = false;
     const receipt = await opened.runtime.enqueue(opened.access.assertCurrent, () =>
@@ -198,12 +200,13 @@ it.each(["read", "read-write"] as const)(
       { provision: false },
     );
     expect(fresh.kind === "ready" && fresh.access.scope).toEqual({ visibility: "private" });
-    if (grant === "read")
+    if (grant === "read") {
       await expect(
         stores.open(featurePrincipal(context, true, true, "main", stores.grantFor), {
           provision: false,
         }),
       ).rejects.toThrow(/read-only/);
+    }
   },
 );
 
