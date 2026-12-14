@@ -3385,9 +3385,9 @@ JS
         bounded_probe_output() { return 124; }
         touch "$HOME/loaded"
         (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
-        rm "$HOME/loaded"
+        rm "$HOME/loaded" "$HOME/.local/bin/openclaw" "$repo/dist/entry.js"
         mkdir -p "$HOME/Library/LaunchAgents"
-        touch "$HOME/Library/LaunchAgents/ai.openclaw.gateway.plist"
+        touch "$repo/openclaw.mjs" "$HOME/Library/LaunchAgents/ai.openclaw.gateway.plist"
         (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
         rm "$HOME/Library/LaunchAgents/ai.openclaw.gateway.plist"
         bounded_probe_output() { echo '{'; }
@@ -3396,6 +3396,7 @@ JS
       )
       (
         printf '#!/usr/bin/env bash\\nset -euo pipefail\\nexec %q %q "$@"\\n' "$HOME/removed node" "$repo/dist/entry.js" > "$HOME/.local/bin/openclaw"
+        chmod +x "$HOME/.local/bin/openclaw"
         echo 'console.log(JSON.stringify({service:{loaded:false}}))' > "$repo/dist/entry.js"
         ensure_node() { :; }
         gateway_before_install="" install_openclaw_from_git "$repo"

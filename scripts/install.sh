@@ -3129,8 +3129,7 @@ install_openclaw_from_git() {
         clone_git_checkout_transactionally "$repo_url" "$repo_dir" --filter=blob:none
     elif [[ "${OS:-}" == macos ]] && {
         is_installer_git_wrapper "$HOME/.local/bin/openclaw" wrapper_node wrapper_entry ||
-            [[ ! -x "$HOME/.local/bin/openclaw" && -f "$repo_dir/openclaw.mjs" &&
-               ( -f "$repo_dir/dist/entry.js" || -f "$repo_dir/.git/openclaw-launcher" || -f "$repo_dir/.openclaw-launcher" ) ]]
+            [[ ! -x "$HOME/.local/bin/openclaw" && -f "$repo_dir/openclaw.mjs" ]]
     }; then
         if [[ ! -x "$wrapper_node" ]]; then
             ensure_node "$repo_dir" || return 1
