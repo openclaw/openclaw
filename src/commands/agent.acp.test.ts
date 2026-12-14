@@ -383,7 +383,7 @@ it("delivers a literal sentinel after stripping the leading control line", () =>
     expect(logLines).toContain("NO_REPLY");
   }));
 
-async function setupConfiguredAcpAgent() {
+async function setupConfiguredAcpAgent(entry: Record<string, unknown> = {}) {
   const cfg = configIoModule.loadConfig();
   const configured: OpenClawConfig = {
     ...cfg,
@@ -399,7 +399,7 @@ async function setupConfiguredAcpAgent() {
     throw new Error("Expected the fixture session store");
   }
   await writeSessionStoreSeed(storePath, {
-    "agent:coder:main": { sessionId: "coder-main" },
+    "agent:coder:main": { sessionId: "coder-main", ...entry },
   });
   registerAcpRuntimeBackend({ id: "acpx", runtime: {} as AcpRuntime });
   onTestFinished(() => unregisterAcpRuntimeBackend("acpx"));
@@ -449,6 +449,44 @@ it("keeps a configured ACP agent's turn native when the run selects a model expl
 
     await expect(
       runCommand({ sessionKey: "agent:coder:main", model: "openai/gpt-5.5" }),
+    ).rejects.toThrow();
+
+    expect(attemptExecutionMocks.runAgentAttempt).toHaveBeenCalled();
+    expect(initializeSession).not.toHaveBeenCalled();
+    expect(runTurn).not.toHaveBeenCalled();
+  }));
+
+it("keeps a saved native model selection native for a configured ACP agent", () =>
+  withAcpSession(async () => {
+    const { initializeSession, runTurn } = await setupConfiguredAcpAgent({
+      providerOverride: "openai",
+      modelOverride: "gpt-5.5",
+      modelOverrideSource: "user",
+    });
+    attemptExecutionMocks.runAgentAttempt.mockRejectedValueOnce(new Error("native attempt"));
+
+    await expect(runCommand({ sessionKey: "agent:coder:main" })).rejects.toThrow();
+
+    expect(attemptExecutionMocks.runAgentAttempt).toHaveBeenCalled();
+    expect(initializeSession).not.toHaveBeenCalled();
+    expect(runTurn).not.toHaveBeenCalled();
+  }));
+
+it("keeps a natively run parent native when a child's completion wakes it", () =>
+  withAcpSession(async () => {
+    const { initializeSession, runTurn } = await setupConfiguredAcpAgent({
+      modelProvider: "openai",
+      model: "gpt-5.5",
+      agentHarnessId: "openclaw",
+    });
+    attemptExecutionMocks.runAgentAttempt.mockRejectedValueOnce(new Error("native attempt"));
+
+    await expect(
+      runCommand({
+        sessionKey: "agent:coder:main",
+        message: "settled child findings",
+        inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+      }),
     ).rejects.toThrow();
 
     expect(attemptExecutionMocks.runAgentAttempt).toHaveBeenCalled();

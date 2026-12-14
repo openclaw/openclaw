@@ -329,7 +329,11 @@ export async function prepareAgentCommandExecution(
     assertAcpPreparationCurrent();
     const configuredAcpTarget =
       !isRawModelRun && sessionEntryRaw && acpResolution?.kind === "none"
-        ? resolveRunnableConfiguredAcpTarget(cfg, sessionAgentId, { ...opts, sessionKey })
+        ? resolveRunnableConfiguredAcpTarget(cfg, sessionAgentId, {
+            ...opts,
+            sessionKey,
+            sessionEntry: sessionEntryRaw,
+          })
         : undefined;
     const isAcpPlacedSession =
       configuredAcpTarget !== undefined ||

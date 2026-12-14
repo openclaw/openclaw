@@ -75,6 +75,7 @@ export async function resolveAgentRunAdmissionModel(
         sessionKey: params.resolvedSessionKey,
         model: effectiveModelOverride,
         provider: effectiveProviderOverride,
+        sessionEntry: params.sessionEntry,
       })
     ) {
       const providerFacts: { providerId?: string; authProviderId?: string } = {};

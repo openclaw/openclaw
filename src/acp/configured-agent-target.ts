@@ -6,6 +6,7 @@ import { resolveAgentConfig, resolveAgentWorkspaceDir } from "../agents/agent-sc
 import { AGENT_LANE_SUBAGENT } from "../agents/lanes.js";
 import { parseModelRef } from "../agents/model-selection-normalize.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import {
@@ -29,12 +30,21 @@ export function resolveRunnableConfiguredAcpTarget(
     sessionKey?: string;
     model?: string;
     provider?: string;
+    sessionEntry?: SessionEntry;
   },
 ): ConfiguredAcpTarget | undefined {
+  const entry = turn.sessionEntry;
   if (
     resolveAgentConfig(cfg, agentId)?.runtime?.type !== "acp" ||
     normalizeOptionalString(turn.model) ||
     normalizeOptionalString(turn.provider) ||
+    entry?.modelOverride ||
+    entry?.providerOverride ||
+    entry?.agentRuntimeOverride ||
+    entry?.lastSubmittedModel ||
+    entry?.model ||
+    entry?.modelProvider ||
+    entry?.agentHarnessId ||
     normalizeOptionalString(turn.lane) === AGENT_LANE_SUBAGENT ||
     isSubagentSessionKey(turn.sessionKey)
   ) {
