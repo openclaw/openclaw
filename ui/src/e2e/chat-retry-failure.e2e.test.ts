@@ -24,7 +24,7 @@ import {
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
-import { openChatModelPicker } from "../test-helpers/select-picker-e2e.ts";
+import { openChatModelPicker, selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI retry and terminal failure" });
@@ -1246,6 +1246,145 @@ suite.define(() => {
       expect(await gateway.getRequests("chat.send", { message: parked })).toHaveLength(0);
     });
   });
+
+  it.each(["continue", "expire"] as const)(
+    "offers immediate recovery only on a confirmed replacement route before reset: %s",
+    async (finish) => {
+      await suite.withPage({ locale: "en-US" }, async ({ page }) => {
+        const now = Date.parse("2026-12-10T14:00:00Z");
+        const resetAt = now + 30 * 60_000;
+        await page.clock.install({ time: now });
+        const limited = { modelProvider: "fixture", model: "example" };
+        const alternate = { modelProvider: "alternate", model: "replacement" };
+        const row = { key: sessionKey, kind: "direct" as const, sessionId: "route-fixture" };
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          agentModel: "fixture/default",
+          sessions: [{ ...row, ...limited }],
+          models: [
+            { id: "default", name: "Default model", provider: "fixture", available: true },
+            {
+              id: limited.model,
+              name: "Example",
+              provider: limited.modelProvider,
+              available: true,
+            },
+            {
+              id: alternate.model,
+              name: "Replacement",
+              provider: alternate.modelProvider,
+              available: true,
+            },
+          ],
+        });
+        const { runId } = await openRun(page, gateway);
+        await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+        const cause = {
+          provider: limited.modelProvider,
+          model: limited.model,
+          failoverReason: "rate_limit",
+          rateLimitResetAt: resetAt,
+        };
+        const failed = { ...row, updatedAt: now, status: "failed", lastRunId: runId };
+        await gateway.setSessionsListResponse({ sessions: [{ ...failed, ...limited }] });
+        await gateway.setHistoryMessages([
+          message("user", prompt, now - 2, ["input", 1, runId]),
+          message("assistant", partial, now - 1, ["partial", 2, runId]),
+          message("custom", summary, now, ["failure", 3, runId], {
+            customType: "run-failed-before-reply",
+            openclawRunError: { runId, summary, cause },
+          }),
+        ]);
+        await chat(gateway, runId, "error", { errorMessage: summary, errorDetail: cause });
+        const failure = page.locator(".chat-run-failure-row");
+        const picker = failure.getByRole("button", { name: "Choose another model", exact: true });
+        const offer = failure.getByRole("button", { name: /^Try at / });
+        const proceed = failure.getByRole("button", { name: "Continue", exact: true });
+        const actions = failure.locator(".chat-run-failure__action");
+        const scheduled = async () => {
+          await offer.waitFor();
+          expect(await actions.allTextContents()).toEqual([
+            "Choose another model",
+            expect.stringMatching(/^Try at /),
+          ]);
+          expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
+        };
+        const select = async (model: typeof limited) => {
+          const ref = model.modelProvider + "/" + model.model;
+          const after = (await gateway.getRequests("sessions.patch")).length;
+          await gateway.deferNext("sessions.patch");
+          await selectChatModelOption(page, ref);
+          await page.getByRole("button", { name: "Switch model", exact: true }).click();
+          expect(await gateway.waitForRequest("sessions.patch", { after })).toMatchObject({
+            params: { key: sessionKey, model: ref },
+          });
+          await proceed.waitFor({ state: "hidden" });
+          expect(
+            await failure.getByRole("button", { name: "Try again", exact: true }).count(),
+          ).toBe(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          await gateway.setSessionsListResponse({ sessions: [{ ...failed, ...model }] });
+          await gateway.resolveDeferred("sessions.patch");
+          await expect
+            .poll(() =>
+              page
+                .locator('[data-chat-model-select="true"]')
+                .getAttribute("data-chat-select-value"),
+            )
+            .toBe(ref);
+        };
+        await scheduled();
+        await offer.click();
+        const cancel = failure.getByRole("button", { name: "Cancel", exact: true });
+        await cancel.waitFor();
+        await openChatModelPicker(page);
+        await select(alternate);
+        expect(await cancel.count()).toBe(0);
+        await proceed.waitFor();
+        if (finish === "continue" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          await failure.locator(".chat-run-failure__description").waitFor();
+          for (const width of [1280, 320]) {
+            const frame = await takeControlUiScreenshotFrame(page, failure, [failure], {
+              viewport: { width, height: 900 },
+              animations: "disabled",
+            });
+            await writeFile(
+              path.join(suite.artifactDir, "confirmed-route-" + width + ".png"),
+              frame.png,
+            );
+          }
+          await page.setViewportSize({ width: 1280, height: 900 });
+        }
+        expect(await actions.allTextContents()).toEqual(["Choose another model", "Continue"]);
+        expect(await proceed.evaluate((button) => button.classList.contains("primary"))).toBe(true);
+        await picker.click();
+        await select(limited);
+        await scheduled();
+        await picker.click();
+        await select(alternate);
+        await proceed.waitFor();
+        let send = proceed;
+        if (finish === "expire") {
+          await page.clock.fastForward(30 * 60_000 + 1_000);
+          send = failure.getByRole("button", { name: "Try again", exact: true });
+          await send.waitFor();
+          expect(await actions.allTextContents()).toEqual(["Choose another model", "Try again"]);
+        }
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        await gateway.deferNext("chat.send");
+        await send.click();
+        expect(await gateway.waitForRequest("chat.send", { after: 1 })).toMatchObject({
+          params: { idempotencyKey: "retry:" + runId },
+        });
+        await failure.waitFor({ state: "detached" });
+        await paragraph(page, partial).waitFor();
+        if (finish === "continue") {
+          await page.clock.fastForward(30 * 60_000 + 1_000);
+        }
+        expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+      });
+    },
+  );
 
   it("keeps the described card while waiting and retires it when the timer sends", async () => {
     await suite.withPage({}, async ({ page }) => {

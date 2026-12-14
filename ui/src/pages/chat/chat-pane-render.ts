@@ -626,7 +626,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...(chatFailureRunId(state.chatRunError, selectedSession) &&
         this.runRecoveryActions(state, {
           canSend: state.connected && composerAvailability.canSend && nativeConversation,
-          canRetry: !requiredReason,
+          canRetry: !requiredReason && !state.chatModelSwitchPromises[state.sessionKey],
           cancelRetry: retryTimer?.cancel,
           isCurrentAgent,
           sessionId: selectedSession?.sessionId,

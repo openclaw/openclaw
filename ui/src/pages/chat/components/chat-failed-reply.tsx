@@ -127,11 +127,12 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       }
     };
     add("choose_model");
-    if (canRecoverWithModel && !resetRetry) {
-      const run = recovery.providerFailureContinue?.(notice);
-      if (run) {
-        admitted.push({ id: "continue", run });
-      }
+    const continueRun =
+      canRecoverWithModel && (!resetRetry || futureReset)
+        ? recovery.providerFailureContinue?.(notice)
+        : undefined;
+    if (continueRun) {
+      admitted.push({ id: "continue", run: continueRun });
     }
     const chatAction = requested.find(
       (id) => id !== "open_models" && id !== "choose_model" && Boolean(handler[id]),
@@ -145,7 +146,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
         run: () => modelsAction()?.(),
       });
     }
-    if (deadline !== undefined && resetRetry) {
+    if (resetRetry && !continueRun) {
       const timer = recovery.retryTimer;
       if (futureReset && timer) {
         admitted.push({
