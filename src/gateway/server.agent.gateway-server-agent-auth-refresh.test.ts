@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ResponseFrame } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -267,6 +270,52 @@ test("keeps an accepted run on its admitted runtime generation", async () => {
   } finally {
     releaseDispatch.resolve();
     agentCommandMock.mockImplementation(originalCommand!);
+  }
+});
+
+test("re-admits a worktree run whose runtime was replaced during workspace preparation", async () => {
+  const affectedAgentId = "auth-worktree";
+  const runId = "idem-agent-auth-worktree";
+  const before = await prepareAuthDispatchAgents(affectedAgentId);
+  expect(before.runtime).toBeDefined();
+  const handlerHelpers = await import("./agent-turn/agent-handler-helpers.js");
+  using _worktree = vi
+    .spyOn(handlerHelpers, "canPrepareAgentSessionWorktree")
+    .mockReturnValue(true);
+  const workspace = await import("./server-methods/session-create-project.js");
+  const worktreeDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-worktree-run-"));
+  const preparing = createDeferred();
+  const prepared = createDeferred();
+  using _prepare = vi
+    .spyOn(workspace, "prepareSessionWorkspaceForRun")
+    .mockImplementation(async ({ entry }) => {
+      // The run executes in its new worktree, so it cannot borrow the dispatch snapshot.
+      entry.spawnedCwd = worktreeDir;
+      preparing.resolve();
+      await prepared.promise;
+    });
+  try {
+    const rpc = sendAgentRpc(affectedAgentId, runId);
+    await expectStatus(rpc.response, "accepted");
+    await expect(Promise.race([preparing.promise, rpc.final])).resolves.toBeUndefined();
+
+    const { getRuntimeConfig } = await import("../config/io.js");
+    const config = getRuntimeConfig();
+    await prepareGatewayReplyRuntimeForTest({
+      force: true,
+      config: { ...config, messages: { ...config.messages, responsePrefix: "reloaded" } },
+    });
+    const after = await loadPublishedGatewayReplyDispatchRuntime({ agentId: affectedAgentId });
+    expect(after?.pluginGeneration).not.toBe(before.runtime?.pluginGeneration);
+    prepared.resolve();
+
+    await expectStatus(rpc.final, "ok");
+    expect(agentCommandCallsFor(runId)[0]?.[3]).toMatchObject({
+      pluginGeneration: after?.pluginGeneration,
+    });
+  } finally {
+    prepared.resolve();
+    await fs.rm(worktreeDir, { recursive: true, force: true });
   }
 });
 
