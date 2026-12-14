@@ -1,5 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveSessionTitleSource } from "../sessions/session-title-source.js";
+import {
+  resolveSessionTitleSource,
+  resolveTaskTitleSource,
+} from "../sessions/session-title-source.js";
 
 const DERIVED_GOAL_TITLE_MAX_LEN = 60;
 
@@ -89,20 +92,21 @@ function pickGoalSentence(normalized: string): string {
   return normalized;
 }
 
-function sessionTitleText(message?: string | null): string | undefined {
-  if (!message) {
-    return undefined;
-  }
-  const text = resolveSessionTitleSource(message)?.replace(/\s+/g, " ").trim();
+function sessionTitleText(source: string | null): string | undefined {
+  const text = source?.replace(/\s+/g, " ").trim();
   return text && !isHostEnvelope(text) ? text : undefined;
 }
 
 export function deriveTaskSessionTitle(task: string): string | undefined {
-  const opening = sessionTitleText(task)?.split(SENTENCE_BOUNDARY, 1)[0];
-  return opening ? truncateTitle(opening) : undefined;
+  const text = sessionTitleText(resolveTaskTitleSource(task));
+  if (!text) {
+    return undefined;
+  }
+  const [opening = text, next] = text.split(SENTENCE_BOUNDARY, 2);
+  return truncateTitle(next && /^\d+\.$/.test(opening) ? `${opening} ${next}` : opening);
 }
 
 export function deriveGoalSessionTitle(firstUserMessage?: string | null): string | undefined {
-  const text = sessionTitleText(firstUserMessage);
+  const text = firstUserMessage && sessionTitleText(resolveSessionTitleSource(firstUserMessage));
   return text ? truncateTitle(toSentenceCase(pickGoalSentence(text))) : undefined;
 }

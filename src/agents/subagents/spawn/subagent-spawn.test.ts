@@ -225,6 +225,18 @@ describe("spawnSubagentDirect seam flow", () => {
       label: "   ",
       expected: "Provide a mobile layout report.",
     },
+    {
+      task: "/docs/install.md needs a link audit.",
+      expected: "/docs/install.md needs a link audit.",
+    },
+    {
+      task: "1. Compare mobile layouts. 2. Report clipping.",
+      expected: "1. Compare mobile layouts.",
+    },
+    {
+      task: "1. Check keyboard navigation. 2. Report focus traps.",
+      expected: "1. Check keyboard navigation.",
+    },
     { task: "revisar  o\nmenu", expected: "revisar o menu" },
     { task: `${"a".repeat(58)}🦞more`, expected: `${"a".repeat(58)}…` },
     { task: "<environment_context>internal</environment_context>", expected: undefined },
