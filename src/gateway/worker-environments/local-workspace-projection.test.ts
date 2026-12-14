@@ -19,6 +19,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import * as fsSafe from "../../infra/fs-safe.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
@@ -229,10 +230,18 @@ registerSandboxCheckpointTests(() => owner, checkpointLog);
 it.each([
   ["ordinary", "z-link", "a-file"],
   ["Unicode", "\u00e9", "e\u0301"],
-])("preserves %s paths and contents when checkpointing", async (_label, link, file) => {
+])("preserves %s paths and contents when checkpointing", async (label, link, file, { skip }) => {
   const projection = await prepare();
   await fs.symlink("source.txt", path.join(projection, link));
-  await writeText(projection, file, "AB");
+  try {
+    await fs.writeFile(path.join(projection, file), "AB", { flag: "wx" });
+  } catch (error) {
+    if (label === "Unicode" && hasErrnoCode(error, "EEXIST")) {
+      skip();
+      return;
+    }
+    throw error;
+  }
   expect(await fs.readlink(path.join(projection, link))).toBe("source.txt");
   await expectText(projection, file, "AB");
   await checkpointLocalWorkspace(owner, { knownMutation: true });
