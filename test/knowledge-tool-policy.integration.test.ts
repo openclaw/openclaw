@@ -228,26 +228,29 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   });
 });
 
-it.each([false, true])(
-  "keeps distinct source events with unresolved dates (separate saves: %s)",
-  async (separate) => {
-    const text = "The gallery opened.";
-    const items = ["2025-04-01", "2025-05-01"].map((occurred_at) => ({
-      kind: "event",
+it.each(["event", "commitment"])(
+  "distinguishes unresolved %s dates across saves and retries",
+  async (kind) => {
+    const text = kind === "event" ? "The gallery opened." : "File the report.";
+    const dates = ["2025-04-01", "2025-05-01"];
+    const items = dates.map((value) => ({
+      kind,
       text,
-      occurred_at,
+      [kind === "event" ? "occurred_at" : "due_at"]: value,
     }));
-    const excerpt = items.map((item) => item.occurred_at + ": " + text).join("\n");
+    const extra = { kind: "fact", text: "A new fact." };
+    const excerpt = [...dates.map((date) => date + ": " + text), extra.text].join("\n");
     const { f, file } = await openImport(excerpt);
-    for (const batch of separate ? items.map((item) => [item]) : [items]) {
-      expect(
-        await f.tool(progress, { operation: "save", file, result: { excerpt, items: batch } }),
-      ).toMatchObject({
-        saved: batch.length,
-        unresolvedDate: true,
-      });
+    const save = (batch: { kind: string; text: string }[]) =>
+      f.tool(progress, { operation: "save", file, result: { excerpt, items: batch } });
+    if (kind === "event") {
+      expect(await save([items[0]!])).toMatchObject({ saved: 1, unresolvedDate: true });
+      expect(await save([items[1]!])).toMatchObject({ saved: 1, unresolvedDate: true });
+    } else {
+      expect(await save(items)).toMatchObject({ saved: 2, unresolvedDate: true });
     }
-    expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(2);
+    expect(await save([items[0]!, extra])).toMatchObject({ saved: 1, alreadyKnown: 1 });
+    expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(3);
   },
 );
 

@@ -264,7 +264,13 @@ function resolveRememberSubject(
   return { subject: "missing" };
 }
 
-type ImportSource = { root: string; lines: readonly string[]; hash: string; clipped: boolean };
+type ImportSource = {
+  root: string;
+  lines: readonly string[];
+  quotes?: readonly (string | undefined)[];
+  hash: string;
+  clipped: boolean;
+};
 
 function sameImportPassage(
   source: ImportSource,
@@ -334,10 +340,10 @@ export function planRemember(
     let retained: LoadedRecord | null | undefined;
     const partialDate = isOccurrencePeriod(item.occurred_at);
     const excerpt = item.excerpt ?? input.excerpt;
+    const quote = input.importSource?.quotes?.[planned.length];
     const ambiguousOccurrence =
-      !datedImport &&
-      submitted?.occurred_at != null &&
-      item.kind === "event" &&
+      omitted &&
+      (item.kind === "event" || item.kind === "commitment") &&
       excerpt !== undefined &&
       excerpt.split(item.text, 3).length > 2;
     let current: LoadedRecord | undefined;
@@ -353,8 +359,18 @@ export function planRemember(
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       const recorded = assertionKey(r.metadata, occurrence);
-      if (ambiguousOccurrence && recorded === undated) {
-        continue;
+      if (submitted && recorded === undated && !datedImport) {
+        const priorQuote = occurrenceEvidence(r.metadata)?.quote;
+        if (quote || priorQuote) {
+          if (r.metadata.attribution !== input.attribution || quote !== priorQuote) {
+            continue;
+          }
+          current = r;
+          break;
+        }
+        if (ambiguousOccurrence) {
+          continue;
+        }
       }
       if (
         datedImport &&
@@ -440,7 +456,7 @@ export function planRemember(
     const unresolved = retained && retained === existing ? datedImport : omitted;
     const passage =
       partialDate && !submittedDigest && excerpt !== undefined ? { excerpt } : submittedDigest;
-    const batchAssertion = item.kind === "event" ? (proposedAssertion ?? assertion) : assertion;
+    const batchAssertion = proposedAssertion ?? assertion;
     const key = JSON.stringify([item.kind, text, entities, batchAssertion, passage]),
       earlier = keys.indexOf(key);
     keys.push(existing || (partialDate && passage === undefined) ? undefined : key);

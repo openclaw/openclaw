@@ -73,6 +73,20 @@ function groundedSentence(text: string, value: string, sentences: readonly strin
 
 const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
 
+export function memoryImportQuote(
+  item: MemoryImportLearning["items"][number],
+  lines: readonly string[],
+) {
+  const value =
+    item.kind === "event" ? item.occurred_at : item.kind === "commitment" ? item.due_at : undefined;
+  if (!value || !(validSourceDate(value) || isOccurrencePeriod(value))) {
+    return undefined;
+  }
+  const quote = value + ": " + item.text;
+  const index = lines.indexOf(quote);
+  return index >= 0 && index === lines.lastIndexOf(quote) ? quote : undefined;
+}
+
 export function memoryImportDates(
   learning: MemoryImportLearning,
   entries: readonly string[] | undefined,

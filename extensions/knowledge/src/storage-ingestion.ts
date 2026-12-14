@@ -17,6 +17,7 @@ import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import {
   memoryImportDates,
   memoryImportEntries,
+  memoryImportQuote,
   type VerifiedLines,
 } from "./memory-import-dates.js";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
@@ -511,6 +512,9 @@ export class StorageIngestion extends StorageLifecycle {
     const verified = "memoryImport" in submission ? submission.verified : undefined;
     const submitted = "memoryImport" in submission ? submission.memoryImport : submission;
     const importEntries = verified ? memoryImportEntries(submitted.excerpt, verified) : undefined;
+    const importQuotes = importEntries
+      ? submitted.items.map((item) => memoryImportQuote(item, importEntries))
+      : undefined;
     const input: RememberInput =
       "memoryImport" in submission
         ? {
@@ -667,6 +671,7 @@ export class StorageIngestion extends StorageLifecycle {
                   ? {
                       root: path.join(this.config.root, scope),
                       lines: importEntries ?? [],
+                      quotes: importQuotes,
                       hash: digest(sourceExcerpt),
                       clipped: verified !== undefined && (!verified.start || !verified.end),
                     }
@@ -746,7 +751,12 @@ export class StorageIngestion extends StorageLifecycle {
           items: inserts.map((n) => ({
             key: `i${n}`,
             kind: "claim" as const,
-            input: claimPayload(input.items[n]!, plan[n]!, evidence, attribution),
+            input: claimPayload(
+              input.items[n]!,
+              plan[n]!,
+              importQuotes?.[n] ? { ...evidence, quote: importQuotes[n] } : evidence,
+              attribution,
+            ),
           })),
         },
         access,
