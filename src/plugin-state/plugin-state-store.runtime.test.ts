@@ -19,10 +19,13 @@ import {
   importPluginStateEntriesForDoctorForTests,
 } from "../plugin-sdk/plugin-state-test-runtime.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
+import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import {
+  capturePluginLifecycleAuthority,
   markPluginRegistryActive,
   markPluginRegistryRetired,
   revokePluginRecord,
+  supersedePluginRegistry,
   withPluginRegistryPreparationScope,
 } from "../plugins/registry-lifecycle.js";
 import type { PluginRecord } from "../plugins/registry-types.js";
@@ -496,6 +499,80 @@ describe("plugin-state-store.runtime", () => {
 
   const keyedOptions = { namespace: "runtime", maxEntries: 10 };
   const blobOptions = { ...keyedOptions, maxBytesPerEntry: 1024, maxBytesPerNamespace: 4096 };
+  it("refuses fresh state work while a superseded managed invocation drains", async ({
+    state: _state,
+  }) => {
+    const previous = setup("overlapping-state-owner");
+    const instance = getPluginInstance(previous.record)!;
+    const old = previous.runtime;
+    const sync = old.openSyncKeyedStore<string>(keyedOptions);
+    const keyed = old.openKeyedStore<string>(keyedOptions);
+    const v2 = old.openKeyedStoreV2<string>(keyedOptions);
+    const blob = old.openBlobStore<string>(blobOptions);
+    await keyed.register("key", "A");
+    await blob.register("key", new Uint8Array([1]), "A");
+    const started = createDeferredCore();
+    const published = createDeferredCore();
+    const attempts: Array<{ name: string; run: () => unknown }> = [
+      { name: "sync write", run: () => sync.register("key", "late") },
+      { name: "keyed write", run: () => keyed.register("key", "late") },
+      { name: "V2 write", run: () => v2.register("key", "late") },
+      { name: "native write", run: () => v2.deleteKeys!(["key"]) },
+      { name: "Blob write", run: () => blob.register("key", new Uint8Array([3]), "late") },
+      { name: "sync read", run: () => sync.lookup("key") },
+      { name: "keyed read", run: () => keyed.lookup("key") },
+      { name: "V2 read", run: () => v2.lookup("key") },
+      { name: "Blob read", run: () => blob.lookup("key") },
+      { name: "sync open", run: () => old.openSyncKeyedStore(keyedOptions) },
+      { name: "keyed open", run: () => old.openKeyedStore(keyedOptions) },
+      { name: "V2 open", run: () => old.openKeyedStoreV2(keyedOptions) },
+      { name: "Blob open", run: () => old.openBlobStore(blobOptions) },
+    ];
+    const pending = instance.run(async () => {
+      started.resolve();
+      await published.promise;
+      expect(instance.hasActiveCall).toBe(true);
+      expect(
+        capturePluginLifecycleAuthority(previous.registry.registry, previous.record, {
+          admittedRuntime: true,
+        })?.(),
+      ).toBe(true);
+      const results: Array<{ name: string; error?: string }> = [];
+      for (const { name, run } of attempts) {
+        try {
+          await run();
+          results.push({ name });
+        } catch (error) {
+          results.push({ name, error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      return results;
+    });
+    try {
+      await started.promise;
+      const successor = setup(previous.record.id);
+      supersedePluginRegistry(previous.registry.registry);
+      expect(instance.acceptingCalls).toBe(false);
+      const current = successor.runtime.openKeyedStoreV2<string>(keyedOptions);
+      const currentBlob = successor.runtime.openBlobStore<string>(blobOptions);
+      await current.register("key", "B");
+      await currentBlob.register("key", new Uint8Array([2]), "B");
+      published.resolve();
+      const results = await pending;
+      expect.soft(results).toEqual(
+        attempts.map(({ name }) => ({
+          name,
+          error: expect.stringMatching(/runtime is no longer active/u),
+        })),
+      );
+      expect.soft(await current.lookup("key")).toBe("B");
+      expect((await currentBlob.lookup("key"))?.metadata).toBe("B");
+    } finally {
+      published.resolve();
+      await Promise.allSettled([pending]);
+      await instance.dispose();
+    }
+  });
   it.for([
     ["runtime", "transaction"],
     ["runtime", "commit"],

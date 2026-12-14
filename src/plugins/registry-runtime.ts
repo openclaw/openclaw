@@ -123,6 +123,16 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
         throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
       }
     };
+    const assertStateRuntimeCurrent = () => {
+      if (
+        !capturePluginLifecycleAuthority(currentRegistry(), record, {
+          scopedRuntime: registryParams.activateGlobalSideEffects === false,
+          registration: true,
+        })?.()
+      ) {
+        throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
+      }
+    };
     const evaluateDecision = async <Evaluation, Outcome>(
       options: DecisionEvaluateOptions,
       run: (
@@ -225,11 +235,11 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           return {
             ...baseState,
             openBlobStore: <TMetadata>(options: OpenBlobStoreOptions) =>
-              createPluginBlobRuntimeStore<TMetadata>(pluginId, options, assertRuntimeCurrent),
-            ...createPluginStateRuntimeStores(pluginId, assertRuntimeCurrent, () =>
+              createPluginBlobRuntimeStore<TMetadata>(pluginId, options, assertStateRuntimeCurrent),
+            ...createPluginStateRuntimeStores(pluginId, assertStateRuntimeCurrent, () =>
               capturePluginStateOperationModuleSource(
                 getPluginInstance(record),
-                assertRuntimeCurrent,
+                assertStateRuntimeCurrent,
               ),
             ),
             openChannelIngressQueue: <TPayload, TMetadata = unknown, TCompletedMetadata = unknown>(
