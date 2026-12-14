@@ -102,8 +102,9 @@ export async function scanSystemdDir(params: {
 
   for (const { entry, name, fullPath, contents: bytes } of candidates) {
     const contents = bytes.toString("utf8");
-    const serviceMarker = hasGatewayServiceMarker(parseSystemdInlineEnvironment(contents));
-    const marker = serviceMarker ? "openclaw" : detectMarkerLineWithGateway(contents);
+    const environment = parseSystemdInlineEnvironment(contents);
+    const serviceMarker = hasGatewayServiceMarker(environment);
+    const marker = serviceMarker ? "openclaw" : detectMarkerLineWithGateway(contents, environment);
     if (!marker) {
       continue;
     }

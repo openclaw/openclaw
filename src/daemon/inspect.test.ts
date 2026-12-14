@@ -42,7 +42,7 @@ vi.mock("../process/exec.js", async (importOriginal) => {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const CLAWDBOT_GATEWAY_CONTENTS =
-  "[Service]\nExecStart=/usr/bin/node /opt/clawdbot/dist/entry.js gateway --port 18789\n";
+  "[Service]\nExecStart=/usr/bin/node /opt/openclaw/lib/node_modules/clawdbot/dist/entry.js gateway --port 18789\n";
 const CUSTOM_OPENCLAW_GATEWAY_CONTENTS =
   "[Service]\nExecStart=/usr/bin/node /opt/openclaw/dist/entry.js gateway --port 18888\n";
 
@@ -304,7 +304,8 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
   }
   await writeCommand(
     "runtime-options",
-    "/usr/bin/node -C development --import /opt/bootstrap.mjs /opt/clawdbot/dist/entry.js --profile rescue gateway run",
+    "/usr/bin/node -C development --import /opt/bootstrap.mjs /opt/openclaw/dist/entry.js --profile rescue gateway run\n" +
+      "Environment=CLAWDBOT_SERVICE_MARKER=clawdbot CLAWDBOT_SERVICE_KIND=gateway",
   );
   await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
   await write(path.join(userDir, "clawdbot-upgraded.service"), CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
@@ -554,7 +555,14 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
     "/Library/LaunchDaemons/ai.openclaw.node.plist",
     plist("ai.openclaw.node", ["/usr/bin/openclaw", "node"], "", serviceMetadata("node")),
   );
-  await writePlist("com.clawdbot.gateway", ["/usr/bin/clawdbot", "gateway"]);
+  await write(path.join(home, "openclaw/package.json"), '{"name":"clawdbot"}');
+  await writePlist("com.clawdbot.gateway", [
+    "/usr/bin/node",
+    "--import",
+    "tsx",
+    path.join(home, "openclaw/src/entry.ts"),
+    "gateway",
+  ]);
   const unreadable = path.join(userDir, "ai.openclaw.broken.plist");
   await write(unreadable, "malformed plist");
 

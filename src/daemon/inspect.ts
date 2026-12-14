@@ -269,6 +269,7 @@ async function scanWindowsStartupEntries(
       const commandMarker = detectWindowsServiceExecutionMarker(
         command.programArguments,
         command.workingDirectory,
+        command.environment,
       );
       const serviceMarker = hasGatewayServiceMarker(command.environment);
       gateway = hasGatewaySubcommandArg(command.programArguments) || serviceMarker;
@@ -586,6 +587,7 @@ async function scanGatewayServices(
             ? detectWindowsServiceExecutionMarker(
                 command.programArguments,
                 command.workingDirectory,
+                command.environment,
               )
             : null;
           gateway = Boolean(command && hasGatewaySubcommandArg(command.programArguments));
