@@ -244,7 +244,7 @@ suite.define(() => {
                 sessionKey: people[1]!.sessionKey,
               }),
             }),
-            response: expect.objectContaining({ ok: true }),
+            response: expect.objectContaining({ ok: true, payload: { ok: true } }),
           },
         ]);
       },
