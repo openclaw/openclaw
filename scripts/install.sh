@@ -4085,7 +4085,7 @@ prepare_stopped_git_gateway() {
             }
             const build = root => read(path.join(root, "dist/build-info.json"));
             const selected = build(owner)?.commit;
-            function matches() {
+            async function matches() {
                 const trial = read(path.join(prefix, "releases/.trial"));
                 if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") return selected === revision;
                 if (!trial.buildId || !trial.target) return false;
@@ -4096,7 +4096,14 @@ prepare_stopped_git_gateway() {
                     const expected = trial.pending ? trial.previous : trial.target;
                     if (trial.restoring || trial.attempts >= 2 || path.resolve(base, link) !== path.resolve(base, expected)) return false;
                 } else if (trial.phase !== "pending") return false;
-                const next = build(path.resolve(base, trial.target));
+                const target = path.resolve(base, trial.target);
+                if (!fs.existsSync(target) || !fs.realpathSync(target).startsWith(path.join(prefix, "releases") + path.sep)) return false;
+                if (trial.phase === "pending") {
+                    const { pathToFileURL } = await import("node:url");
+                    const { isManagedReleaseLauncher } = await import(pathToFileURL(path.join(owner, "src/update/launcher.ts")));
+                    if (isManagedReleaseLauncher && !await isManagedReleaseLauncher(fs.realpathSync(entry), env)) return false;
+                }
+                const next = build(target);
                 return next?.commit === revision && next.buildId === trial.buildId;
             }
             await import("tsx/esm");
@@ -4135,12 +4142,12 @@ prepare_stopped_git_gateway() {
                 console.error("The saved Gateway cannot run this checkout with " + runtime + ". Update its runtime and rerun the installer.");
                 process.exit(1);
             }
-            if (!matches()) {
+            if (!(await matches())) {
                 if (!selected || revision.startsWith(selected)) process.exit(1);
                 const run = spawnSync(runtime,
                     [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"],
                     {cwd, env, stdio:["ignore",2,2]});
-                if (run.status !== 0 || !matches()) process.exit(1);
+                if (run.status !== 0 || !(await matches())) process.exit(1);
             }
             console.log("prepared");
         ' "$owner" "$revision" "${owner%/releases/*}" "$current" "$invocation_dir")"; then

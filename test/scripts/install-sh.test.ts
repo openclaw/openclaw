@@ -3618,6 +3618,16 @@ CLI
       gateway_status_before="$PWD/status.json" git_gateway_release_seen=true
       echo '{"phase":"pending","target":"releases/other/openclaw","buildId":"other"}' > "$prefix/releases/.trial"
       if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
+      mkdir -p other/dist
+      cp "$release/dist/build-info.json" other/dist/
+      ln -s "$PWD/other" "$prefix/releases/elsewhere"
+      echo '{"v":2,"phase":"pending","target":"releases/elsewhere","buildId":"selected-build"}' > "$prefix/releases/.trial"
+      if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted foreign release"; exit 1; fi
+      echo '{"v":2,"phase":"pending","target":"releases/prepared/openclaw","buildId":"requested-build"}' > "$prefix/releases/.trial"
+      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
+      if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted incompatible launcher"; exit 1; fi
+      cp resident.mjs "$prefix/openclaw-launcher.mjs"
+      prepare_stopped_git_gateway node "$PWD/linked"
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
       mv saved/node saved/away
       if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted missing runtime"; exit 1; fi
