@@ -1186,6 +1186,7 @@ describe("deliverOutboundPayloads", () => {
     });
 
     expect(results).toHaveLength(1);
+    expect(results[0]?.messageId).toBe("media-2");
     expect(results[0]?.receipt?.platformMessageIds).toEqual(["media-1", "media-2"]);
     expect(results[0]?.receipt?.parts.map((part) => [part.platformMessageId, part.index])).toEqual([
       ["media-1", 0],
@@ -1209,6 +1210,69 @@ describe("deliverOutboundPayloads", () => {
       }),
     );
   });
+
+  it.each([
+    {
+      label: "adds no ids",
+      partialIds: ["post-1", "post-2"],
+      expectedMessageId: "post-2",
+      expectedNotifications: 1,
+    },
+    {
+      label: "adds an id",
+      partialIds: ["post-1", "post-2", "post-3"],
+      expectedMessageId: "post-3",
+      expectedNotifications: 2,
+    },
+  ])(
+    "preserves last-id adapter semantics when partial settlement $label",
+    async ({ partialIds, expectedMessageId, expectedNotifications }) => {
+      const receiptFor = (messageIds: string[]) =>
+        createMessageReceiptFromOutboundResults({
+          results: messageIds.map((messageId) => ({ messageId })),
+          kind: "text",
+        });
+      const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+        await ctx.onDeliveryResult?.({
+          channel: "matrix" as const,
+          messageId: "post-2",
+          receipt: receiptFor(["post-1", "post-2"]),
+        });
+        throw createChannelPartialDeliveryError(new Error("reply chain failed"), {
+          messageIds: partialIds,
+          receipt: receiptFor(partialIds),
+          content: "caption",
+          visibleReplySent: true,
+        });
+      });
+      setMatrixGroupedMediaAdapter({
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+      });
+      const onDeliveryResult = vi.fn();
+
+      const results = await deliverMatrix({
+        payloads: [
+          {
+            text: "caption",
+            mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+          },
+        ],
+        skipQueue: true,
+        bestEffort: true,
+        onDeliveryResult,
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0]?.messageId).toBe(expectedMessageId);
+      expect(results[0]?.receipt?.platformMessageIds).toEqual(partialIds);
+      expect(
+        results[0]?.receipt?.parts.map((part) => [part.platformMessageId, part.index]),
+      ).toEqual(partialIds.map((messageId, index) => [messageId, index]));
+      expect(onDeliveryResult).toHaveBeenCalledTimes(expectedNotifications);
+      expect(onDeliveryResult.mock.calls.at(-1)?.[0]?.messageId).toBe(expectedMessageId);
+    },
+  );
 
   it("groups mixed Matrix attachments only for non-durable delivery", async () => {
     const mediaUrls = ["https://example.com/missing.png", "https://example.com/good.png"];
