@@ -12,6 +12,7 @@ import {
   formatRunFailurePresentationText,
   HARNESS_UPDATE_REQUIRED_CODE,
   readRunFailureCause,
+  requestedFailureRecoveries,
   SESSION_REFRESH_PRESENTATION,
   STATE_CONTENTION_PRESENTATION,
   type RunFailurePresentation,
@@ -58,11 +59,33 @@ export const STATE_CONTENTION_SUMMARY = formatRunFailurePresentationText(
 );
 export const STATE_CONTENTION_DIAGNOSTIC = STATE_CONTENTION_PRESENTATION.details;
 
+function readProviderRecoveryCandidates(observation: unknown) {
+  return readProviderRunFailurePresentation(observation, {
+    openModelsAvailable: () => true,
+    chooseModelAvailable: true,
+  });
+}
+
+export function rewriteSessionRunFailurePresentation(
+  title: string,
+  original: RunFailurePresentation | undefined,
+  observation: unknown,
+): RunFailurePresentation {
+  const recoveries = requestedFailureRecoveries(original);
+  const models = readProviderRecoveryCandidates(observation)?.recoveries?.includes("open_models");
+  return {
+    title,
+    recoveries:
+      models && !recoveries.includes("open_models") ? [...recoveries, "open_models"] : recoveries,
+  };
+}
+
 /** These are presentation facts, never permission to retry or publish a run. */
 export function projectSessionRunFailurePresentation(params: {
   summary?: string;
   summaryAsTitle?: boolean;
   storedPresentation?: RunFailurePresentation;
+  recoverLegacyActions?: boolean;
   errorKind?: unknown;
   sessionRefreshRequired?: boolean;
   observation?: unknown;
@@ -80,6 +103,15 @@ export function projectSessionRunFailurePresentation(params: {
     const temporary = readTemporaryAuthorizationPresentation(params.summary);
     if (temporary) {
       return temporary;
+    }
+    if (params.recoverLegacyActions && params.summary && !params.errorKind) {
+      const classified = readProviderRecoveryCandidates(params.observation);
+      if (classified) {
+        return {
+          title: stored?.title ?? plainTextProviderRejection(params.summary),
+          recoveries: classified.recoveries ?? [],
+        };
+      }
     }
   }
   if (stored) {

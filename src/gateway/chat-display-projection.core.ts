@@ -526,6 +526,7 @@ function projectRunFailureNotices(
         summaryAsTitle: summaryAsTitle || Boolean(recovery),
         storedPresentation:
           notice?.presentation ?? readRunFailurePresentation(details?.presentation) ?? recovery,
+        recoverLegacyActions: !desktopSummary,
         errorKind: details?.errorKind,
         observation: cause,
       });

@@ -180,60 +180,75 @@ describe("durable pre-reply run failure", () => {
     });
   });
 
-  it("keeps the original failure before delivery and amends the same receipt after a rewrite", async () => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot({});
-      await seed();
-      const original = "Choose another model.";
-      const cause = { provider: "openai", failoverReason: "rate_limit" };
-      await persistGatewaySessionLifecycleEvent({
-        ...target,
-        event: {
-          ...event,
-          data: {
-            ...event.data,
-            errorNotice: original,
-            desktopErrorNotice: original,
-            errorObservation: cause,
+  it.each([
+    { reason: "rate_limit", recoveries: ["choose_model"] },
+    { reason: "server_error", recoveries: ["retry"] },
+    { reason: "model_not_found", recoveries: ["choose_model"] },
+    { reason: "auth", recoveries: ["open_models"] },
+    { reason: "tls_certificate", recoveries: [] },
+    { reason: undefined, recoveries: ["retry"] },
+  ])(
+    "amends only the wording of a $reason failure receipt after a rewrite",
+    async ({ reason, recoveries }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const original = "Choose another model.";
+        const observation = reason && { provider: "openai", failoverReason: reason };
+        await persistGatewaySessionLifecycleEvent({
+          ...target,
+          event: {
+            ...event,
+            data: {
+              ...event.data,
+              errorNotice: original,
+              desktopErrorNotice: original,
+              errorObservation: observation,
+            },
           },
-        },
+        });
+        const [before] = await reports();
+        assert(isRecord(before));
+        expect(before).toMatchObject({
+          content: original,
+          details: { runId, error },
+        });
+        if (!observation) {
+          expect(before.details).not.toHaveProperty("presentation");
+        }
+        const notice = "Please try this request again later.";
+        const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
+        assert(input);
+        await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
+        const presentation = { title: notice, recoveries };
+        const originalCause = observation ? { cause: observation } : {};
+        expect(await reports()).toEqual([
+          expect.objectContaining({
+            id: before.id,
+            content: notice,
+            details: { runId, error, ...originalCause, summaryAsTitle: true, presentation },
+          }),
+        ]);
+        const visible = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, { mode: "full", reason: "rewritten failure" }),
+        );
+        expect(visible.at(-1)?.openclawRunError).toEqual({
+          runId,
+          summary: notice,
+          summaryAsTitle: true,
+          ...originalCause,
+          presentation,
+        });
+        expect(loadSessionEntry(target)).toMatchObject({
+          lastRunId: runId,
+          lastRunError: notice,
+          status: "failed",
+          endedAt: event.ts,
+          goal: { status: "active" },
+        });
       });
-      const [before] = await reports();
-      assert(isRecord(before));
-      expect(before).toMatchObject({
-        content: original,
-        details: { runId, error, cause, presentation: { title: expect.any(String) } },
-      });
-      const notice = "Please try this request again later.";
-      const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
-      assert(input);
-      await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
-      expect(await reports()).toEqual([
-        expect.objectContaining({
-          id: before.id,
-          content: notice,
-          details: { runId, error, cause, summaryAsTitle: true, presentation: { title: notice } },
-        }),
-      ]);
-      const visible = projectChatDisplayMessages(
-        await readSessionMessagesAsync(target, { mode: "full", reason: "rewritten failure" }),
-      );
-      expect(visible.at(-1)?.openclawRunError).toEqual({
-        runId,
-        summary: notice,
-        summaryAsTitle: true,
-        cause,
-        presentation: { title: notice },
-      });
-      expect(loadSessionEntry(target)).toMatchObject({
-        lastRunId: runId,
-        lastRunError: notice,
-        status: "failed",
-        endedAt: event.ts,
-        goal: { status: "active" },
-      });
-    });
-  });
+    },
+  );
 
   it.each(["embedded", "command-rpc"] as const)(
     "keeps an internal missing result failed without blaming the prior successful user request through %s",

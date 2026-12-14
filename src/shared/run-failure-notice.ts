@@ -69,6 +69,12 @@ export type RunFailureNotice = {
   presentation?: RunFailurePresentation;
 };
 
+export function requestedFailureRecoveries(
+  presentation: RunFailurePresentation | undefined,
+): readonly RunFailureRecovery[] {
+  return presentation ? (presentation.recoveries ?? []) : ["retry"];
+}
+
 export function formatRunFailurePresentationText(presentation: RunFailurePresentation): string {
   return presentation.description
     ? `${presentation.title} ${presentation.description}`
@@ -97,7 +103,9 @@ export function readRunFailurePresentation(value: unknown): RunFailurePresentati
   return {
     title,
     ...(description && { description }),
-    ...(recoveries.size > 0 && { recoveries: [...recoveries] }),
+    ...((recoveries.size > 0 || (Array.isArray(actions) && actions.length === 0)) && {
+      recoveries: [...recoveries],
+    }),
     ...(details && { details }),
   };
 }

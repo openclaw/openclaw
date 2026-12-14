@@ -1,9 +1,21 @@
 import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
+import { setRuntimeConfigSnapshot } from "../../../src/config/runtime-snapshot.js";
+import {
+  appendTranscriptMessage,
+  loadSessionEntry,
+  readActiveTranscriptEntryAnchor,
+  replaceSessionEntry,
+} from "../../../src/config/sessions/session-accessor.js";
+import { amendSessionFailureNotice } from "../../../src/config/sessions/session-run-failure-notice.js";
 import { projectChatDisplayMessages } from "../../../src/gateway/chat-display-projection.js";
+import { readChatHistoryPage } from "../../../src/gateway/server-methods/chat-history-pages.js";
+import { recordGatewaySessionRunFailure } from "../../../src/sessions/session-run-error.js";
 import { buildPersistedUserTurnMessage } from "../../../src/sessions/user-turn-transcript.message.js";
+import { withOpenClawTestState } from "../../../src/test-utils/openclaw-test-state.js";
 import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -1472,6 +1484,151 @@ suite.define(() => {
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
     });
   });
+
+  it.each([
+    { reason: "server_error", action: "Try again" },
+    { reason: "model_not_found", action: "Choose another model" },
+  ])(
+    "keeps a plugin rewrite and only the eligible $action live and after reload",
+    async ({ reason, action }) => {
+      await withOpenClawTestState(
+        { layout: "state-only", label: "plugin-failure-rewrite" },
+        async (state) => {
+          setRuntimeConfigSnapshot({});
+          const storePath = path.join(state.sessionsDir(), "sessions.json");
+          const sessionId = "plugin-rewrite-fixture";
+          const scope = { agentId: "main", storePath, sessionKey, sessionId };
+          await suite.withPage(
+            { locale: "en-US", viewport: { width: 1280, height: 900 } },
+            async ({ page }) => {
+              const { gateway, runId } = await openRun(page);
+              await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+              const updatedAt = Date.now();
+              await replaceSessionEntry(scope, {
+                sessionId,
+                updatedAt,
+                status: "failed",
+                lastRunId: runId,
+              });
+              await appendTranscriptMessage(scope, {
+                eventId: "rewrite-input",
+                message: { role: "user", content: prompt, timestamp: updatedAt - 2 },
+              });
+              await appendTranscriptMessage(scope, {
+                eventId: "rewrite-partial",
+                message: {
+                  role: "assistant",
+                  content: textContent(partial),
+                  timestamp: updatedAt - 1,
+                },
+              });
+              const privateDiagnostic = "Fixture upstream diagnostic: not public.";
+              const oldText = "The model provider could not complete this request.";
+              const cause = { provider: "openai", failoverReason: reason };
+              await recordGatewaySessionRunFailure({
+                target: scope,
+                runId,
+                error: privateDiagnostic,
+                notice: oldText,
+                errorObservation: cause,
+              });
+              const input = readActiveTranscriptEntryAnchor({ ...scope, entryId: "rewrite-input" });
+              assert(input);
+              const title = "Please try this request again later.";
+              const notice = await amendSessionFailureNotice(
+                input,
+                { runId, sessionId },
+                { runId, notice: title },
+                () => {},
+              );
+              expect(notice).toBe(title);
+              const entry = loadSessionEntry(scope);
+              assert(entry);
+              expect(entry).toMatchObject({ status: "failed", lastRunError: title });
+              const history = await readChatHistoryPage({
+                entry,
+                provider: "openai",
+                sessionId,
+                storePath,
+                sessionAgentId: "main",
+                canonicalKey: sessionKey,
+                max: 20,
+                maxHistoryBytes: 1_000_000,
+                effectiveMaxChars: 10_000,
+                offset: undefined,
+                messageId: undefined,
+                ignoreCliSessionImports: true,
+              });
+              expect(JSON.stringify(history.messages)).not.toContain(privateDiagnostic);
+              expect(JSON.stringify(history.messages)).not.toContain(oldText);
+              const failed = {
+                key: sessionKey,
+                kind: "direct" as const,
+                updatedAt,
+                endedAt: updatedAt,
+                status: "failed" as const,
+                hasActiveRun: false,
+                activeRunIds: [],
+                lastRunId: runId,
+                lastRunError: entry.lastRunError,
+              };
+              await gateway.setSessionsListResponse({ sessions: [failed] });
+              await gateway.setHistoryMessages(history.messages);
+              await gateway.setMethodResponse("chat.history", {
+                ...history,
+                sessionInfo: failed,
+                sessionId,
+              });
+              await chat(gateway, runId, "error", { errorMessage: notice, errorDetail: cause });
+              const row = page.locator(".chat-run-failure-row");
+              const actions = row.locator(".chat-run-failure__action");
+              await row.getByText(title, { exact: true }).waitFor();
+              const liveActions = await actions.allTextContents();
+              await page.reload();
+              await row.getByText(title, { exact: true }).waitFor();
+              await paragraph(page, partial).waitFor();
+              if (reason === "server_error" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+                for (const width of [1280, 320]) {
+                  const frame = await takeControlUiScreenshotFrame(page, row, [row], {
+                    viewport: { width, height: 900 },
+                    animations: "disabled",
+                  });
+                  await writeFile(
+                    path.join(suite.artifactDir, "plugin-rewrite-" + width + ".png"),
+                    frame.png,
+                  );
+                }
+                await page.setViewportSize({ width: 1280, height: 900 });
+              }
+              expect(liveActions).toEqual([action]);
+              expect(await actions.allTextContents()).toEqual([action]);
+              expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
+                "An unexpected error stopped the reply before it was complete.",
+              );
+              if (reason !== "server_error") {
+                expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+                return;
+              }
+              await gateway.deferNext("chat.send");
+              await row.getByRole("button", { name: action, exact: true }).click();
+              expect(await gateway.waitForRequest("chat.send", { after: 1 })).toMatchObject({
+                params: { idempotencyKey: "retry:" + runId },
+              });
+              await row.waitFor({ state: "detached" });
+              await gateway.resolveDeferred("chat.send", {
+                __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" },
+              });
+              await page.locator('.chat-send-status[data-send-state="failed"]').waitFor();
+              await page.reload();
+              await paragraph(page, partial).waitFor();
+              expect(await row.count()).toBe(0);
+              expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+            },
+          );
+        },
+      );
+    },
+  );
 
   it.each([
     { source: "composer", disposition: "retry" },

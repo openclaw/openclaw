@@ -15,6 +15,9 @@ export function readChatFailurePresentation(
   available?: { startNewSession: boolean; openModels: () => boolean; chooseModel: boolean },
 ) {
   const { cause, presentation, summaryAsTitle } = failure;
+  if (summaryAsTitle && presentation?.recoveries) {
+    return presentation;
+  }
   if (cause?.code === HARNESS_UPDATE_REQUIRED_CODE) {
     return presentation ?? (available?.startNewSession ? HARNESS_UPDATE_PRESENTATION : undefined);
   }

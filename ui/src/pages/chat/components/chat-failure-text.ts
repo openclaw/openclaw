@@ -6,6 +6,7 @@ import {
 } from "../../../../../src/shared/provider-run-failure-shape.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
+  requestedFailureRecoveries,
   type RunFailureNotice,
   type RunFailurePresentation,
 } from "../../../../../src/shared/run-failure-notice.js";
@@ -17,10 +18,6 @@ export const isSingleFailure = (repeatCount: number | undefined) => (repeatCount
 export function usesProviderModelRecovery(failure: RunFailureNotice) {
   const reason = failure.cause?.failoverReason;
   return reason === "rate_limit" || reason === "billing";
-}
-
-export function requestedFailureRecoveries(presentation: RunFailurePresentation | undefined) {
-  return presentation ? (presentation.recoveries ?? []) : (["retry"] as const);
 }
 
 export function readCapabilityDependentInlineTitle(failure: RunFailureNotice) {
@@ -60,6 +57,7 @@ export function readRetiredChatFailureTitle(
       if (
         modelsTitle &&
         presentation?.title &&
+        !presentation.recoveries &&
         !presentation.description &&
         presentation.title !== modelsTitle
       ) {

@@ -480,6 +480,58 @@ it.each([
   expect(JSON.stringify(page.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
 });
 
+it("preserves typed recovery without replacing the title of older rewritten receipts", async () => {
+  const { scope, cursor } = await createTranscript();
+  const title = "Please try this request again later.";
+  await appendMessage(scope, { role: "user", content: "Review the notes." }, "question");
+  const expected = [];
+  for (const [failoverReason, recoveries] of [
+    ["server_error", ["retry"]],
+    ["model_not_found", ["choose_model"]],
+    ["auth", ["open_models"]],
+    ["tls_certificate", []],
+  ] as const) {
+    for (const hasTitle of [false, true]) {
+      const runId = failoverReason + String(hasTitle);
+      const cause = { provider: "openai", failoverReason };
+      await expect(
+        appendSessionTranscriptReport(scope, {
+          kind: "custom",
+          customTypes: ["run-failed-before-reply"],
+          selectReport: () => ({
+            customType: "run-failed-before-reply",
+            content: title,
+            display: true,
+            excludeFromContext: true,
+            details: {
+              runId,
+              cause,
+              summaryAsTitle: true,
+              error: "PRIVATE_DIAGNOSTIC",
+              ...(hasTitle ? { presentation: { title } } : {}),
+            },
+          }),
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expected.push({
+        runId,
+        summary: title,
+        summaryAsTitle: true,
+        cause,
+        presentation: { title, recoveries },
+      });
+    }
+  }
+  const page = await readTail(scope);
+  const delta = await readDelta(scope, cursor);
+  expect(page.messages.slice(1).map((message) => message.openclawRunError)).toEqual(expected);
+  expect(
+    delta.messages.slice(1).map((entry) => asOptionalRecord(entry.message)?.openclawRunError),
+  ).toEqual(expected);
+  expect(JSON.stringify(page.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
+  expect(JSON.stringify(delta.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
+
 it("projects saved-login guidance without a provider cause from old and new terminal receipts", async () => {
   const { scope, cursor } = await createTranscript();
   const title = "This saved login isn't available.";

@@ -2,6 +2,7 @@ import { createMemo, Show } from "solid-js";
 import { describeRunFailureRecovery } from "../../../../../src/shared/provider-run-failure-presentation.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
+  requestedFailureRecoveries,
   type RunFailureRecovery,
 } from "../../../../../src/shared/run-failure-notice.js";
 import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
@@ -13,7 +14,6 @@ import {
   isSingleFailure,
   readChatFailureTitle,
   readRetiredChatFailureTitle,
-  requestedFailureRecoveries,
   usesProviderModelRecovery,
 } from "./chat-failure-text.ts";
 import { ChatRunFailureNotice, type ChatRunFailureAction } from "./chat-run-failure-notice.tsx";
