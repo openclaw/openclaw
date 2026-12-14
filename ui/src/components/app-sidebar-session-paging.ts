@@ -7,6 +7,7 @@ import { appendSessionResults } from "../lib/sessions/reconcile.ts";
 import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
 import {
   isPrimarySessionListQuery,
+  isSessionListInvalidation,
   prepareSessionRefreshOptions,
 } from "../lib/sessions/session-list-query.ts";
 import { supportsWorkerKeyFilter } from "../lib/sessions/session-requests.ts";
@@ -153,10 +154,15 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     controller: AbortController;
     current(): boolean;
     row?: GatewaySessionRow | null;
-    refresh?: () => void;
+    refresh?: (pendingOnly?: boolean) => void;
   };
   const workers = new Map<string, WorkerLookup>();
-  const stopWorkerEvents = gateway.subscribeEvents(({ event, payload }) => {
+  let revalidateAll = false;
+  const stopWorkerEvents = gateway.subscribeEvents((frame) => {
+    const { event, payload } = frame;
+    if (event === "chat.metadata.changed" || isSessionListInvalidation(frame)) {
+      revalidateAll = true;
+    }
     if (workers.size && (event === "sessions.changed" || event === "session.message")) {
       for (const change of sessionChangedSnapshots(payload)) {
         const info = readSessionChangedEvent(change);
@@ -307,7 +313,11 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         }
         attempt = 0;
         lookup.row = worker?.key === key && !worker.archived ? worker : null;
-        lookup.refresh = enqueue;
+        lookup.refresh = (pendingOnly) => {
+          if (!pendingOnly || !lookup.row) {
+            enqueue();
+          }
+        };
         lineageRevision += 1;
         entry.publish();
       }
@@ -379,8 +389,9 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     entry.error = next.error;
     if (next.pagination?.prefixSampledAt !== undefined && next.pagination !== previous.pagination) {
       for (const lookup of workers.values()) {
-        lookup.refresh?.();
+        lookup.refresh?.(!revalidateAll && !sessions.eventSubscriptionError);
       }
+      revalidateAll = false;
     }
     if (retained && next.pagination && next.pagination !== previous.pagination) {
       const { hasMore, nextOffset } = next.pagination;
