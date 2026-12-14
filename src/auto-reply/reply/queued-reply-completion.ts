@@ -1,27 +1,28 @@
-import { readAgentRunTerminalMessageId } from "../../agents/agent-run-terminal-message.js";
+import {
+  bindAgentRunTerminalMessageId,
+  readAgentRunTerminalMessageId,
+} from "../../agents/agent-run-terminal-message.js";
 import { encodeCompletionMessageId } from "../../shared/web-push-completion.js";
 import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 
-const completionIdentity = Symbol("openclaw.queuedReplyCompletionIdentity");
 type Completion = QueuedFollowupReplyBatch["completion"];
-type CompletionWithIdentity = Completion & { [completionIdentity]?: string };
+type Completed = Extract<Completion, { kind: "completed" }>;
 
 export function bindQueuedReplyCompletionIdentity(
-  completion: Extract<Completion, { kind: "completed" }>,
+  completion: Completed,
   receipt:
     | {
         assistantTranscriptIdempotencyKey?: string;
       }
     | undefined,
-): Extract<Completion, { kind: "completed" }> {
+): Completed {
   const messageId = encodeCompletionMessageId(
     receipt?.assistantTranscriptIdempotencyKey,
     readAgentRunTerminalMessageId(receipt),
   );
-  return messageId ? Object.assign(completion, { [completionIdentity]: messageId }) : completion;
+  return bindAgentRunTerminalMessageId(completion, messageId);
 }
 
 export function readQueuedReplyCompletionIdentity(completion: Completion): string | undefined {
-  const internal: CompletionWithIdentity = completion;
-  return completion.kind === "completed" ? internal[completionIdentity] : undefined;
+  return completion.kind === "completed" ? readAgentRunTerminalMessageId(completion) : undefined;
 }

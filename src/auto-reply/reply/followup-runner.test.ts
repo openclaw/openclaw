@@ -190,10 +190,19 @@ beforeEach(() => {
 });
 
 describe("createFollowupRunner", () => {
-  it.each(["assistantTranscriptIdempotencyKey", "assistantTranscriptMessageId"] as const)(
-    "keeps committed %s internal without widening the queued callback",
-    async (field) => {
+  it.each([
+    { canvasOnly: false, key: "saved-final", identity: "key:saved-final" },
+    { canvasOnly: true, key: "saved-final", identity: "key:saved-final" },
+    { canvasOnly: true, key: undefined, identity: "id:saved-row" },
+  ])(
+    "keeps $identity private on the queued callback (canvasOnly: $canvasOnly)",
+    async ({ canvasOnly, key, identity }) => {
       const deliver = attachSource(turn);
+      if (!canvasOnly) {
+        const payloads = [{ text: "Saved reply" }];
+        state.resolveDecision.mockReturnValue({ kind: "deliver", payloads });
+        state.deliver.mockResolvedValue({ kind: "completed", payloads });
+      }
       const execution = createExecution();
       if (execution.execution.outcome.kind !== "settled") {
         throw new Error("Expected settled fixture");
@@ -212,24 +221,24 @@ describe("createFollowupRunner", () => {
             successfulToolNames: [],
             rerouted: false,
             terminalDisposition: "visible",
-            assistantTranscriptIdempotencyKey:
-              field === "assistantTranscriptIdempotencyKey" ? "saved-final" : undefined,
+            assistantTranscriptIdempotencyKey: key,
           },
-          field === "assistantTranscriptMessageId" ? "saved-final" : undefined,
+          "saved-row",
         ),
       };
       state.execute.mockResolvedValue(execution);
       await createRunner()(turn.queued);
       expect(deliver).toHaveBeenCalledOnce();
-      const completion = expectDefined(
-        deliver.mock.calls[0]?.[0],
-        "queued reply delivery",
-      ).completion;
-      expect(Object.keys(completion)).toEqual(["kind", "allowCanvasOnly"]);
-      expect(JSON.stringify(completion)).toBe('{"kind":"completed","allowCanvasOnly":true}');
-      expect(readQueuedReplyCompletionIdentity(completion)).toBe(
-        `${field === "assistantTranscriptIdempotencyKey" ? "key" : "id"}:saved-final`,
-      );
+      const batch = expectDefined(deliver.mock.calls[0]?.[0], "queued reply delivery");
+      const { completion } = batch;
+      const expected = canvasOnly
+        ? { kind: "completed", allowCanvasOnly: true }
+        : { kind: "completed" };
+      expect(Object.getOwnPropertySymbols(batch)).toHaveLength(0);
+      expect(Reflect.ownKeys(completion)).toEqual(Object.keys(expected));
+      expect({ ...completion }).toStrictEqual(expected);
+      expect(readQueuedReplyCompletionIdentity(completion)).toBe(identity);
+      expect(readQueuedReplyCompletionIdentity({ ...completion })).toBeUndefined();
     },
   );
 

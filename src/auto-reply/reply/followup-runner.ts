@@ -350,7 +350,7 @@ export function createFollowupRunner(
         decision.kind === "suppress" &&
         (decision.reason === "silent" || decision.reason === "message-tool-only")
       ) {
-        completion = { ...completion, allowCanvasOnly: true };
+        completion.allowCanvasOnly = true;
       }
       const delivery = await deliverFollowupDecision({
         decision,
