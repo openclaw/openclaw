@@ -54,6 +54,8 @@ export type RegisterSubagentRunParams = {
   completionRequesterSessionId?: string;
   completionRequesterLifecycleRevision?: string;
   spawnMode?: "run" | "session";
+  followupReceipt?: true;
+  hiddenFollowup?: true;
   attachmentId?: string;
   retainAttachmentsOnKeep?: boolean;
   collect?: boolean;
@@ -119,6 +121,8 @@ export function createSubagentRegistrationRecord(
     completionRequesterSessionId: registerParams.completionRequesterSessionId,
     completionRequesterLifecycleRevision: registerParams.completionRequesterLifecycleRevision,
     spawnMode: registerParams.spawnMode === "session" ? "session" : "run",
+    followupReceipt: registerParams.followupReceipt === true ? true : undefined,
+    hiddenFollowup: registerParams.hiddenFollowup === true ? true : undefined,
     label: registerParams.label,
     model: registerParams.model,
     agentDir: registerParams.agentDir,

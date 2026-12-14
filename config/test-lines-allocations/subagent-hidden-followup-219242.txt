@@ -1,0 +1,7 @@
+# Issue #219242: a hidden subagent follow-up must register run-mode cleanup unless a
+# durable fact (active thread binding or visible dashboard key) proves a visible session.
+# Folded a parameterized registration regression (hidden / pre-fix session receipt /
+# swept thread-bound row / dashboard child) into the existing sessions-send-followup
+# suite, plus a sweep-retention regression for follow-up receipts in the existing
+# subagent-registry suite; no new test file.
+201

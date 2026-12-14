@@ -18,6 +18,12 @@ import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "../registry/subagent-registry.test-helpers.js";
 import { readChildCompletionFindings } from "./subagent-announce-output.js";
 
+const mocks = vi.hoisted(() => ({ bindings: vi.fn() }));
+vi.mock("../../../infra/outbound/session-binding-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../infra/outbound/session-binding-service.js")>()),
+  listSessionBindingsBySessionAsync: mocks.bindings,
+}));
+
 const childSessionKey = "agent:main:subagent:leftover";
 const startedAt = 1_000_000;
 const endedAt = startedAt + 90_000;
@@ -25,6 +31,8 @@ const endedAt = startedAt + 90_000;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(startedAt);
+  mocks.bindings.mockReset();
+  mocks.bindings.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -113,6 +121,39 @@ it("reports a yielded command's exit whose wake never completed a child turn", a
   exitCommand(typecheck, 2, startedAt + 40_000);
 
   expect(await readFindings()).toContain("- pnpm tsgo (code 2)");
+});
+
+it("shares one task-end visibility decision across notice reads for a confirmed-hidden receipt", async () => {
+  startCommand("sleep", "sleep 600", startedAt + 10_000);
+  mocks.bindings.mockResolvedValueOnce([
+    { status: "active", targetKind: "subagent", metadata: { boundBy: "system" } },
+  ]);
+  mocks.bindings.mockRejectedValueOnce(new Error("binding read fault"));
+  vi.setSystemTime(endedAt + 5_000);
+  seedSubagentRunForReadTest({
+    runId: "leftover-run",
+    childSessionKey,
+    childAgentId: "main",
+    childSessionIdentity: { sessionId: "leftover-session" },
+    requesterStorePath: "/tmp/leftover-requester-store",
+    controllerStorePath: "/tmp/leftover-requester-store",
+    createdAt: startedAt,
+    startedAt,
+    endedAt,
+    outcome: { status: "ok" },
+    completion: { required: true, resultText: "Done." },
+    spawnMode: "session",
+    followupReceipt: true,
+    hiddenFollowup: true,
+  });
+  const run = subagentRuns.get("leftover-run")!;
+  expect((await readChildCompletionFindings([run], () => run)).text ?? "").not.toContain(
+    "Commands left behind",
+  );
+  expect((await readChildCompletionFindings([run], () => run)).text ?? "").not.toContain(
+    "Commands left behind",
+  );
+  expect(mocks.bindings).toHaveBeenCalledTimes(1);
 });
 
 it("counts an exit notice the child's turn adopted as received, and reports nothing for a visible session", async () => {

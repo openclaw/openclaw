@@ -15,14 +15,25 @@ import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outc
 import { getSession, listRunningSessions } from "../../bash-process-registry.js";
 import { createExecTool } from "../../bash-tools.exec-run.js";
 import { killAllControlledSubagentRuns } from "./subagent-control-kill.js";
+import { describeEndedSubagentCommands } from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import { registerSubagentRun } from "./subagent-registry.js";
 import { writeChildSession } from "./subagent-registry.persistence.test-support.js";
 
+const mocks = vi.hoisted(() => ({ bindings: vi.fn() }));
+vi.mock("../../../infra/outbound/session-binding-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../infra/outbound/session-binding-service.js")>()),
+  listSessionBindingsBySessionAsync: mocks.bindings,
+}));
+
 const fixture = useSubagentControlFixture();
 beforeEach(async () => captureRuntimeConfigAsyncReader()());
+beforeEach(() => {
+  mocks.bindings.mockReset();
+  mocks.bindings.mockResolvedValue([]);
+});
 const parentKey = "agent:main:main";
 const sleeper = `${JSON.stringify(process.execPath)} -e 'setTimeout(() => {}, 60000)'`;
 
@@ -117,6 +128,9 @@ type EndCause = {
   keeps?: boolean;
   spawnMode?: "session";
   sessionKind?: "dashboard";
+  followupReceipt?: true;
+  hiddenFollowup?: true;
+  binding?: "independent" | "spawn-owned" | "fault";
   end: (runId: string, childKey: string) => unknown;
 };
 
@@ -166,9 +180,43 @@ it.each<EndCause>([
     sessionKind: "dashboard",
     end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
   },
+  {
+    cause: "hidden follow-up receipt with a binding installed after registration (keeps)",
+    keeps: true,
+    spawnMode: "session",
+    followupReceipt: true,
+    hiddenFollowup: true,
+    binding: "independent",
+    end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
+  },
+  {
+    cause: "hidden follow-up receipt with a spawn-owned binding",
+    spawnMode: "session",
+    followupReceipt: true,
+    hiddenFollowup: true,
+    binding: "spawn-owned",
+    end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
+  },
+  {
+    cause: "hidden follow-up receipt when the binding re-read fails",
+    spawnMode: "session",
+    followupReceipt: true,
+    hiddenFollowup: true,
+    binding: "fault",
+    end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
+  },
 ])(
   "subagent task end: $cause",
-  async ({ cause, end, keeps, spawnMode, sessionKind = "subagent" }) => {
+  async ({
+    cause,
+    end,
+    keeps,
+    spawnMode,
+    sessionKind = "subagent",
+    followupReceipt,
+    hiddenFollowup,
+    binding,
+  }) => {
     if (process.platform === "win32") {
       return;
     }
@@ -188,10 +236,26 @@ it.each<EndCause>([
       cleanup: "keep",
       expectsCompletionMessage: false,
       ...(spawnMode ? { spawnMode } : {}),
+      ...(followupReceipt ? { followupReceipt, hiddenFollowup } : {}),
     });
     const pids = await startChildProcesses(childKey);
     try {
       expect(pids.every(isPidAlive)).toBe(true);
+      if (binding === "independent") {
+        mocks.bindings.mockResolvedValueOnce([
+          { status: "active", targetKind: "subagent", metadata: { boundBy: "system" } },
+        ]);
+      } else if (binding === "spawn-owned") {
+        mocks.bindings.mockResolvedValueOnce([
+          {
+            status: "active",
+            targetKind: "subagent",
+            metadata: { boundBy: "system", spawnOwned: true },
+          },
+        ]);
+      } else if (binding === "fault") {
+        mocks.bindings.mockRejectedValueOnce(new Error("binding read fault"));
+      }
       await end(runId, childKey);
       await vi.waitFor(() => expect(subagentRuns.get(runId)?.execution.endedAt).toBeDefined(), {
         timeout: 30_000,
@@ -204,6 +268,13 @@ it.each<EndCause>([
         expect(pids.filter(isPidAlive)).toEqual([]);
         expect(liveInScope(childKey)).toEqual([]);
       }
+      if (binding === "independent") {
+        expect(await describeEndedSubagentCommands(childKey, "main")).toBeUndefined();
+        expect(mocks.bindings).toHaveBeenCalledTimes(1);
+      } else if (binding === "spawn-owned" || binding === "fault") {
+        expect(await describeEndedSubagentCommands(childKey, "main")).toBeDefined();
+        expect(mocks.bindings).toHaveBeenCalledTimes(1);
+      }
     } finally {
       for (const pid of pids) {
         try {
@@ -214,6 +285,63 @@ it.each<EndCause>([
   },
   60_000,
 );
+
+it("a confirmed-hidden receipt cleans up when the binding re-read fails beside an older unclassified receipt", async () => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const childKey = "agent:main:subagent:mixed-history";
+  const storePath = await writeChildSession(fixture.stateDir, parentKey, "parent");
+  await writeChildSession(fixture.stateDir, childKey, "mixed-history");
+  const receipt = {
+    childSessionKey: childKey,
+    childAgentId: "main",
+    sessionEntry: loadSessionEntry({ storePath, sessionKey: childKey }),
+    requesterSessionKey: parentKey,
+    requesterAgentId: "main",
+    requesterDisplayKey: parentKey,
+    cleanup: "keep",
+    expectsCompletionMessage: false,
+    spawnMode: "session",
+    followupReceipt: true,
+  } as const;
+  await registerSubagentRun({ ...receipt, runId: "older-receipt", task: "older" });
+  lifecycle("older-receipt", childKey, { phase: "end" });
+  await vi.waitFor(
+    () => expect(subagentRuns.get("older-receipt")?.execution.endedAt).toBeDefined(),
+    { timeout: 30_000 },
+  );
+  await fixture.settle();
+  await registerSubagentRun({
+    ...receipt,
+    runId: "current-receipt",
+    task: "current",
+    hiddenFollowup: true,
+  });
+  const pids = await startChildProcesses(childKey);
+  try {
+    expect(pids.every(isPidAlive)).toBe(true);
+    mocks.bindings.mockRejectedValueOnce(new Error("binding read fault"));
+    lifecycle("current-receipt", childKey, { phase: "end" });
+    await vi.waitFor(
+      () => expect(subagentRuns.get("current-receipt")?.execution.endedAt).toBeDefined(),
+      { timeout: 30_000 },
+    );
+    await fixture.settle();
+    expect(pids.filter(isPidAlive)).toEqual([]);
+    expect(liveInScope(childKey)).toEqual([]);
+    expect(await describeEndedSubagentCommands(childKey, "main")).toBeDefined();
+    expect(mocks.bindings).toHaveBeenCalledTimes(1);
+  } finally {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Already stopped.
+      }
+    }
+  }
+}, 60_000);
 
 it("a later publication of an ended child's row leaves a replacement session's processes", async () => {
   if (process.platform === "win32") {

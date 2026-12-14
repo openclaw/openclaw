@@ -20,6 +20,7 @@ import { describeEndedTaskCommands } from "../../bash-process-observation.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import { isSubagentChildVisible } from "./subagent-child-visibility.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
 import { subagentRegistryLog as log } from "./subagent-registry-lifecycle-log.js";
 import {
@@ -148,7 +149,7 @@ function hasRetainedControllerExecution(entry: SubagentRunRecord): boolean {
   return resolver ? getRpcSourceForGateway(current.runId, resolver) !== undefined : false;
 }
 
-function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
+function getEndedSubagentTaskScopes(childSessionKey: string, childAgentId?: string) {
   if (isDashboardSessionKey(childSessionKey)) {
     return undefined;
   }
@@ -159,12 +160,22 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
       (run) =>
         !hasSubagentRunEnded(run) ||
         isYieldedSubagentRun(run) ||
-        run.suppressAnnounceReason === "steer-restart" ||
-        run.spawnMode === "session",
-    )
+        run.suppressAnnounceReason === "steer-restart",
+    ) ||
+    runs.every((run) => run.spawnMode === "session" && run.hiddenFollowup !== true)
   ) {
     return undefined;
   }
+  let latestRun = runs[0];
+  for (const run of runs) {
+    if ((run.execution.endedAt ?? 0) > (latestRun.execution.endedAt ?? 0)) {
+      latestRun = run;
+    }
+  }
+  const needsVisibilityCheck =
+    latestRun.followupReceipt === true && latestRun.hiddenFollowup !== true;
+  const recheckBindingForHiddenReceipt =
+    latestRun.followupReceipt === true && latestRun.hiddenFollowup === true;
   return {
     scopes: new Set(
       runs.flatMap((run) => [
@@ -173,7 +184,42 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
       ]),
     ),
     endedAt: Math.max(...runs.map((run) => run.execution.endedAt ?? 0)),
+    needsVisibilityCheck,
+    recheckBindingForHiddenReceipt,
+    executionKey: getSubagentRunRuntimeKey(latestRun),
   };
+}
+
+async function isEndedSubagentTaskVisible(
+  childSessionKey: string,
+  childAgentId?: string,
+): Promise<boolean | undefined> {
+  if (isDashboardSessionKey(childSessionKey)) {
+    return true;
+  }
+  return isSubagentChildVisible(childSessionKey, childAgentId);
+}
+
+const endedTaskCleanupDecisions = new WeakMap<object, Promise<boolean>>();
+
+function decideEndedTaskCleanup(
+  childSessionKey: string,
+  childAgentId: string | undefined,
+  ended: { needsVisibilityCheck: boolean; recheckBindingForHiddenReceipt: boolean },
+  executionKey: object,
+): Promise<boolean> {
+  let decision = endedTaskCleanupDecisions.get(executionKey);
+  if (!decision) {
+    decision = (async () => {
+      if (!ended.needsVisibilityCheck && !ended.recheckBindingForHiddenReceipt) {
+        return true;
+      }
+      const visible = await isEndedSubagentTaskVisible(childSessionKey, childAgentId);
+      return ended.needsVisibilityCheck ? visible === false : visible !== true;
+    })();
+    endedTaskCleanupDecisions.set(executionKey, decision);
+  }
+  return decision;
 }
 
 export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | undefined }) {
@@ -185,31 +231,43 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
     }
   }
   for (const [childSessionKey, childAgentId] of children) {
-    const ended = endedSubagentTask(childSessionKey, childAgentId);
+    const ended = getEndedSubagentTaskScopes(childSessionKey, childAgentId);
     if (!ended) {
       continue;
     }
-    void runWithGatewayDetachedWorkContinuation(
-      () =>
-        stopSessionExecProcesses(
-          ended.scopes,
-          () => {
-            if (!endedSubagentTask(childSessionKey, childAgentId)) {
-              throw new Error("Subagent task resumed before its processes were stopped");
-            }
-          },
-          ended.endedAt,
-        ),
-      "subagents:task-end-processes",
-    ).catch((error: unknown) => {
+    void runWithGatewayDetachedWorkContinuation(async () => {
+      if (
+        !(await decideEndedTaskCleanup(childSessionKey, childAgentId, ended, ended.executionKey))
+      ) {
+        return;
+      }
+      await stopSessionExecProcesses(
+        ended.scopes,
+        () => {
+          if (!getEndedSubagentTaskScopes(childSessionKey, childAgentId)) {
+            throw new Error("Subagent task resumed before its processes were stopped");
+          }
+        },
+        ended.endedAt,
+      );
+    }, "subagents:task-end-processes").catch((error: unknown) => {
       log.warn("failed to stop an ended subagent's processes", { childSessionKey, error });
     });
   }
 }
 
-export function describeEndedSubagentCommands(childSessionKey: string, childAgentId?: string) {
-  const ended = endedSubagentTask(childSessionKey, childAgentId);
-  return ended ? describeEndedTaskCommands(ended.scopes, ended.endedAt) : undefined;
+export async function describeEndedSubagentCommands(
+  childSessionKey: string,
+  childAgentId?: string,
+) {
+  const ended = getEndedSubagentTaskScopes(childSessionKey, childAgentId);
+  if (!ended) {
+    return undefined;
+  }
+  if (!(await decideEndedTaskCleanup(childSessionKey, childAgentId, ended, ended.executionKey))) {
+    return undefined;
+  }
+  return describeEndedTaskCommands(ended.scopes, ended.endedAt);
 }
 
 export function captureSubagentRetainedWork() {

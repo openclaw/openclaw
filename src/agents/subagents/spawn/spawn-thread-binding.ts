@@ -39,6 +39,7 @@ export function buildSpawnThreadBinding(params: {
       agentId,
       label: label || undefined,
       boundBy: "system",
+      spawnOwned: true,
       introText: resolveThreadBindingIntroText({
         agentId,
         label: label || undefined,
