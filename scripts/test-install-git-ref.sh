@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Run each installer in a fresh environment, without the developer's Git/npm config.
+
 if [[ "${1:-}" != --case ]]; then
   root="$(cd "$(dirname "$0")/.." && pwd)"
   default_installer="$root/scripts/install-cli.sh"
@@ -134,7 +134,7 @@ else
 fi
 printf '0\n' > "$work/probes"
 
-# Keep retry tests fast without replacing any Git behavior.
+
 sleep() { :; }
 export GIT_UPDATE=0
 if [[ "$scenario" == full ]]; then

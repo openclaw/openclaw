@@ -11,7 +11,11 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { registerTurnObject, runWithTurnObjectCensus } from "../../infra/turn-object-census.js";
+import {
+  bindTurnObjectScope,
+  registerTurnObject,
+  runWithTurnObjectCensus,
+} from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import {
@@ -268,6 +272,13 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
+  const censusHarness = selection.builtIn
+    ? "embedded"
+    : harness.id === "codex"
+      ? "codex"
+      : selection.ownerPluginId === "acpx"
+        ? "acp"
+        : undefined;
   if (
     !hasAgentHarnessThinkingLevel(params) &&
     !(
@@ -434,7 +445,7 @@ export async function runAgentHarnessAttempt(
   let result: EmbeddedRunAttemptResult;
   let assembly: ContextEngineAssemblySnapshot | undefined;
   try {
-    const run = () =>
+    const run = (execute: typeof runPreparedAttempt) =>
       runAgentHarnessOperation(harness, params, () =>
         runWithAgentRingZeroTools(ringZeroTools, async () => {
           const hostOpenClawAuthority =
@@ -509,21 +520,22 @@ export async function runAgentHarnessAttempt(
                         ? { ...input, toolsAllow: [] }
                         : input;
                     },
-                (prepared) => pluginAttempt.runWithHostScope(() => runPreparedAttempt(prepared)),
+                (prepared) => pluginAttempt.runWithHostScope(() => execute(prepared)),
               );
             },
           );
         }),
       );
     ({ result, assembly } = await runWithTurnObjectCensus(
-      harness.id === "codex" ? "codex" : selection.builtIn ? "embedded" : undefined,
+      censusHarness,
       resolveRunCensusTrigger(internalParams),
       undefined,
       () => {
         if (harness.id === "codex") {
           registerTurnObject("host_capability_snapshot", pluginAttempt.params.hostCapabilities);
         }
-        return runWithContextEngineAssemblyAttempt(run);
+        const execute = bindTurnObjectScope(runPreparedAttempt);
+        return runWithContextEngineAssemblyAttempt(() => run(execute));
       },
       ({ result: attemptResult }) => {
         const terminal = projectAgentRunAttemptTerminal(attemptResult.terminal);
@@ -538,7 +550,7 @@ export async function runAgentHarnessAttempt(
           ? "error"
           : "ok";
       },
-      internalParams.abortSignal,
+      { signal: internalParams.abortSignal },
     ));
   } finally {
     pluginAttempt.closeHostCapabilities();

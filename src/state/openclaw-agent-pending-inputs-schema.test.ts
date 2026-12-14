@@ -378,6 +378,7 @@ describe("pending input additive schema", () => {
           ),
         );
         database.exec("PRAGMA user_version = 19");
+        database.exec("DROP TABLE session_input_completions");
         if (!existing) {
           database.exec("DROP TABLE session_pending_inputs");
         }
@@ -405,6 +406,12 @@ describe("pending input additive schema", () => {
         }
         ensureSessionPendingInputsSchema(database);
         expect(tableHasColumn(database, "session_pending_inputs", "consumed_event_id")).toBe(true);
+        expectRow(
+          database,
+          "SELECT name FROM sqlite_schema WHERE name = 'idx_agent_session_pending_inputs_session'",
+          { name: "idx_agent_session_pending_inputs_session" },
+        );
+        expect(tableExists(database, "session_input_completions")).toBe(false);
         const after = database.prepare("PRAGMA schema_version").get();
         ensureSessionPendingInputsSchema(database);
         expect(database.prepare("PRAGMA schema_version").get()).toEqual(after);

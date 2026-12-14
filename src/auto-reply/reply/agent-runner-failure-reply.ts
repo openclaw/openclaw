@@ -24,6 +24,7 @@ import {
 import {
   renderAssistantRequestFailureCopy,
   renderRuntimeCoordinationFailureCopy,
+  renderSandboxMountTimeoutCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import {
@@ -316,6 +317,10 @@ export function buildExternalRunFailureReply(
             : "A local worker task timed out. Please try again.",
       isGenericRunnerFailure: false,
     };
+  }
+  const sandboxMountTimeoutCopy = renderSandboxMountTimeoutCopy(normalizedMessage);
+  if (sandboxMountTimeoutCopy) {
+    return { text: sandboxMountTimeoutCopy, isGenericRunnerFailure: false };
   }
   const failoverFacts =
     options?.failoverFacts ??

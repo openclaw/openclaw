@@ -19,12 +19,15 @@ import { makeTerminalInput } from "../agents/embedded-agent-runner/run/terminal-
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { renderAssistantRequestFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
+import { resolveReplyFailoverFacts } from "../agents/failover/request-error-facts.js";
+import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
   createAgentLifecycleTerminalBackstop,
   resolveAgentLifecycleTerminalMetadata,
 } from "../auto-reply/reply/agent-lifecycle-terminal.js";
+import { buildExternalRunFailureReply } from "../auto-reply/reply/agent-runner-failure-reply.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -139,6 +142,44 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
+  it("keeps runner-produced mount timeout guidance in saved Chat", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const failure = toSandboxProvisioningError(
+        new Error("Sandbox container mount inspection timed out.", {
+          cause: new DOMException("Aborted", "AbortError"),
+        }),
+        "docker",
+      );
+      const reply = buildExternalRunFailureReply(
+        { message: failure.message, error: failure },
+        {
+          failoverFacts: resolveReplyFailoverFacts(failure, failure.message),
+          shouldSurfaceToControlUi: true,
+        },
+      );
+      const { deliver, persisted } = terminalHarness(runId);
+      createAgentLifecycleTerminalBackstop({
+        runId,
+        sessionKey: target.sessionKey,
+        startedAt: 1_000,
+        getLifecycleGeneration: getAgentEventLifecycleGeneration,
+        resolveTerminationFields: () => ({}),
+        onTerminalEvent: deliver,
+      }).emit("error", failure, { errorNotice: reply.text });
+      await persisted();
+      const notice =
+        "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.";
+      const visible = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "mount timeout notice" }),
+      );
+      expect(visible.at(-1)).toMatchObject({ openclawRunError: { runId, summary: notice } });
+      expect(reply).toEqual({ text: notice, isGenericRunnerFailure: false });
+      expect(await reports()).toMatchObject([{ content: notice, details: { runId } }]);
+    });
+  });
+
   it("keeps the original failure before delivery and amends the same receipt after a rewrite", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});

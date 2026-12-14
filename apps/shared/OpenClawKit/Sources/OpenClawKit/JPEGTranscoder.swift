@@ -99,38 +99,32 @@ struct JPEGTranscoder: Sendable {
         thumbnail: (Int) throws -> CGImage) throws -> (data: Data, widthPx: Int, heightPx: Int)
     {
         var targetMaxPixelSize = maxPixelSize
-        func encode(maxPixelSize: Int, quality: Double) throws -> (data: Data, widthPx: Int, heightPx: Int) {
-            let opaqueImage = try Self.flattenAlphaIfNeeded(thumbnail(maxPixelSize))
-
-            let out = NSMutableData()
-            guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
-                throw JPEGTranscodeError.encodeFailed
-            }
-            let q = self.clampQuality(quality)
-            let encodeProps = [kCGImageDestinationLossyCompressionQuality: q] as CFDictionary
-            CGImageDestinationAddImage(dest, opaqueImage, encodeProps)
-            guard CGImageDestinationFinalize(dest) else {
-                throw JPEGTranscodeError.encodeFailed
-            }
-
-            return (out as Data, opaqueImage.width, opaqueImage.height)
+        let byteLimit = if let maxBytes, maxBytes > 0 {
+            maxBytes
+        } else {
+            Int.max
         }
-
-        guard let maxBytes, maxBytes > 0 else {
-            return try encode(maxPixelSize: targetMaxPixelSize, quality: quality)
-        }
-
-        let minQuality = max(0.2, self.clampQuality(quality) * 0.35)
+        let quality = self.clampQuality(quality)
+        let minQuality = max(0.2, quality * 0.35)
         let minPixelSize = 256
         var actualBytes = 0
 
         for _ in 0..<6 {
-            var q = self.clampQuality(quality)
+            let image = try Self.flattenAlphaIfNeeded(thumbnail(targetMaxPixelSize))
+            var q = quality
             for _ in 0..<6 {
-                let candidate = try encode(maxPixelSize: targetMaxPixelSize, quality: q)
-                actualBytes = candidate.data.count
-                if candidate.data.count <= maxBytes {
-                    return candidate
+                let out = NSMutableData()
+                guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)
+                else {
+                    throw JPEGTranscodeError.encodeFailed
+                }
+                let properties = [kCGImageDestinationLossyCompressionQuality: q] as CFDictionary
+                CGImageDestinationAddImage(dest, image, properties)
+                guard CGImageDestinationFinalize(dest) else { throw JPEGTranscodeError.encodeFailed }
+
+                actualBytes = out.length
+                if actualBytes <= byteLimit {
+                    return (out as Data, image.width, image.height)
                 }
                 if q <= minQuality { break }
                 q = max(minQuality, q * 0.75)
@@ -143,7 +137,7 @@ struct JPEGTranscoder: Sendable {
             targetMaxPixelSize = nextPixelSize
         }
 
-        throw JPEGTranscodeError.sizeLimitExceeded(maxBytes: maxBytes, actualBytes: actualBytes)
+        throw JPEGTranscodeError.sizeLimitExceeded(maxBytes: byteLimit, actualBytes: actualBytes)
     }
 
     /// JPEG cannot store alpha. Flatten transparent sources over white before encoding so ImageIO does not composite

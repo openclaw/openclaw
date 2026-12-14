@@ -149,6 +149,8 @@ export async function prepareSessionColdBatchInWorker(
   result.detachCandidates = selection.value.detachCandidates;
   result.cleanupSessionIds = selection.value.cleanupSessionIds;
   result.cleanupCursor = selection.value.cleanupCursor;
+  result.cleanupFingerprint = selection.value.cleanupFingerprint;
+  result.cleanupSkipped = selection.value.cleanupSkipped;
   result.needsReconcile = selection.value.needsReconcile;
   if (result.needsReconcile) {
     return result;

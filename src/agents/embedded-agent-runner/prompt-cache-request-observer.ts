@@ -33,6 +33,8 @@ export type PromptCacheRequestObservation = {
   cacheRead?: number;
   cacheWrite?: number;
   previousCacheRead?: number;
+  previousCacheWrite?: number;
+  previousReusable?: number;
   requestGapMs?: number;
   providerPrefix?: string;
   systemPromptSeries?: SystemPromptSeriesStatus;
@@ -45,6 +47,15 @@ export type PromptCacheRequestObservation = {
     current?: NonNullable<ProviderPromptState["lastAttempt"]>["wire"];
   };
 };
+
+export function shouldWarnPromptCacheDrop(observation: PromptCacheRequestObservation): boolean {
+  return (
+    !observation.dropCause?.startsWith("unattributed:") ||
+    (observation.cacheRead === 0 &&
+      observation.previousCacheRead === 0 &&
+      (observation.previousCacheWrite ?? 0) > 0)
+  );
+}
 
 export function createPromptCacheRequestObserver(
   params: Omit<
@@ -101,17 +112,19 @@ export function createPromptCacheRequestObserver(
       const providerPrefix = cacheBreak?.providerPrefix;
       const dropCause = !cacheBreak
         ? undefined
-        : cacheBreak.changes?.length
-          ? "tracked-input-change"
-          : !providerPrefix || providerPrefix === "unavailable"
-            ? "unattributed:provider-prompt-unavailable"
-            : providerPrefix === "prefix-match"
-              ? "provider-cache-reuse-lost:unchanged-prefix"
-              : providerPrefix.startsWith("continuation:")
-                ? "unattributed:continuation-wire-input"
-                : providerPrefix.startsWith("unverified-after:")
-                  ? "unattributed:bounded-prefix"
-                  : `provider-input-change:${providerPrefix}`;
+        : cacheBreak.changes?.some(({ code }) => code === "compaction")
+          ? "compaction"
+          : cacheBreak.changes?.length
+            ? "tracked-input-change"
+            : !providerPrefix || providerPrefix === "unavailable"
+              ? "unattributed:provider-prompt-unavailable"
+              : providerPrefix === "prefix-match"
+                ? "provider-cache-reuse-lost:unchanged-prefix"
+                : providerPrefix.startsWith("continuation:")
+                  ? "unattributed:continuation-wire-input"
+                  : providerPrefix.startsWith("unverified-after:")
+                    ? "unattributed:bounded-prefix"
+                    : `provider-input-change:${providerPrefix}`;
       const hasCacheTelemetry = usage?.cacheTelemetry?.state !== "unavailable";
       contextUsage =
         usage?.contextUsage?.state === "available"
@@ -128,6 +141,8 @@ export function createPromptCacheRequestObserver(
         messageCount: request.messageCount,
         broke: Boolean(cacheBreak),
         previousCacheRead: request.previousCacheRead ?? undefined,
+        previousCacheWrite: request.previousCacheWrite || undefined,
+        previousReusable: cacheBreak?.previousReusable,
         requestGapMs: request.requestGapMs,
         providerPrefix,
         systemPromptSeries: request.systemPromptSeries,

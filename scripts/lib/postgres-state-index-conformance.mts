@@ -8,7 +8,6 @@ import {
 import { TASK_RUN_INDEX_REPLACEMENTS_V24 } from "../../src/state/openclaw-state-db-schema-v24-indexes.ts";
 import { quote } from "./postgres-schema-catalog.mts";
 
-// Historical v22 definitions, independent of the migration's retired-index inventory.
 const historicalTaskIndexes = [
   ["idx_task_runs_run_id", "run_id"],
   ["idx_task_runs_status", "status"],
@@ -23,7 +22,6 @@ const historicalTaskIndexes = [
   ["idx_task_runs_runtime_ended", "runtime, ended_at, created_at, task_id"],
 ] as const;
 
-/** Verify forward-DDL index parity separately from shared-state runtime conformance. */
 export async function checkStateTaskIndexMigration(
   client: Client,
   namespace: string,
@@ -44,7 +42,6 @@ export async function checkStateTaskIndexMigration(
     await client.query("CREATE INDEX idx_task_runs_conformance_local ON task_runs(label)");
     const retained = (await client.query("SELECT * FROM task_runs ORDER BY task_id")).rows;
     const catalogSql = postgresCatalogQuery(namespace, true);
-    // Compare the historical v24 destination, not later index-ordering migrations.
     for (const name of TASK_RUN_INDEX_REPLACEMENTS_V24) {
       await client.query(`DROP INDEX ${quote(name)}`);
     }
@@ -65,7 +62,6 @@ export async function checkStateTaskIndexMigration(
       retained,
       "Task index migration changed retained task rows or payloads",
     );
-    // Include definitions: counts alone miss changed key order, predicates, or NULL ordering.
     assertPostgresCatalog(
       readPostgresCatalog((await client.query(catalogSql)).rows[0].catalog),
       fresh,

@@ -48,6 +48,7 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  releaseUnstartedProbe?: () => void;
   beforeRecoveryCompaction?: (context: {
     sessionId: string;
     provider: string;

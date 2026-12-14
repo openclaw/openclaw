@@ -32,8 +32,9 @@ export function compareSessionEntryPairs(
   a: SessionEntryPair,
   b: SessionEntryPair,
   sortBy: SessionsListParams["sortBy"] = "updatedAt",
+  ignoreSharedPins = false,
 ): number {
-  if (sortBy === "updatedAt") {
+  if (sortBy === "updatedAt" && !ignoreSharedPins) {
     const aPinnedAt = sessionEntryPin(a);
     const bPinnedAt = sessionEntryPin(b);
     if (aPinnedAt !== bPinnedAt) {

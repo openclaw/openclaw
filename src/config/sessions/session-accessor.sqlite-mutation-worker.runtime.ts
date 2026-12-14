@@ -161,6 +161,7 @@ async function runColdMutationWorker(
     data.sourceMatches,
   );
   const commitGate = data.commitGate;
+  const assertPending = () => assertSqliteReclamationAuthority(commitGate, () => undefined);
   let result: SessionColdMutationResult;
   let validation: OpenClawAgentDatabaseValidation | undefined;
   let transactionDatabase: EngineConnection | undefined;
@@ -214,9 +215,7 @@ async function runColdMutationWorker(
       } else {
         const batch =
           data.plan.kind === "cold-batch"
-            ? prepareColdBatchCommit(data.plan, () =>
-                assertSqliteReclamationAuthority(commitGate, () => undefined),
-              )
+            ? prepareColdBatchCommit(data.plan, assertPending)
             : undefined;
         const preparedDetach =
           data.plan.kind === "cold-detach"
@@ -225,8 +224,10 @@ async function runColdMutationWorker(
               ).prepareColdDetachmentInWorker(
                 { ...data.plan.databaseOptions, path: data.plan.storePath },
                 data.plan.candidate,
+                assertPending,
               )
             : undefined;
+        assertPending();
         result = await admit(() =>
           mutateSessionColdTranscriptInWorker(
             data.plan,
@@ -235,6 +236,7 @@ async function runColdMutationWorker(
             sourceGuard,
             preparedDetach,
             batch,
+            assertPending,
           ),
         );
       }

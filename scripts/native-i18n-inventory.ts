@@ -19,10 +19,6 @@ export function serializeNativeI18nInventory(entries: readonly NativeI18nInvento
       return { hash, row: { path, kind, surface, id, source } };
     }),
   );
-  // One line per site clusters a PR's rows beside its touched files; path-hash ordering
-  // keeps new sibling files out of the same insertion gap. Each position depends only
-  // on its row, so Git (including GitHub's server-side merge) combines independent edits
-  // cleanly and produces the same bytes as a fresh baseline.
   rows.sort(
     (left, right) =>
       compareAscii(left.hash, right.hash) ||

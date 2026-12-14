@@ -35,6 +35,7 @@ import {
   assertWorkerTurnInputAdmitted,
   getWorkerTurnToolSurface,
 } from "./placement-turn-claim-events.js";
+import { WorkerRunnerCapacityError } from "./tunnel-contract.js";
 import {
   loadWorkerConfiguredMcpTools,
   selectWorkerMcpAppGrant,
@@ -94,6 +95,7 @@ export async function executeWorkerTurn(
     assertRunCurrent: () => void;
     onTerminal: () => void;
     onReply: (result: EmbeddedAgentRunResult) => void;
+    bindToolAuthorityRoute?: (route: { provider: string; model: string }) => Promise<void>;
   },
 ) {
   const { placement, turn: input } = params;
@@ -195,6 +197,8 @@ export async function executeWorkerTurn(
       turn,
       assertCurrent: assertContextCurrent,
     });
+    assertContextCurrent();
+    await params.bindToolAuthorityRoute?.({ provider: modelRef.provider, model: modelRef.model });
 
     assertContextCurrent();
     const credential = await waitForTurnOperation({
@@ -217,9 +221,9 @@ export async function executeWorkerTurn(
     assertContextCurrent();
     await recoverWorkspaceBeforeTurn({ ...params, turn, tunnel, signal: turn.abortSignal });
     assertContextCurrent();
+    const nodeSupervisor = Boolean(environment.nodeDeviceId) && environment.sshEndpoint === null;
     const portalAvailable =
-      Boolean(environment.nodeDeviceId) &&
-      environment.sshEndpoint === null &&
+      nodeSupervisor &&
       (await params.environments.supportsNodePortal?.(
         placement.environmentId,
         placement.activeOwnerEpoch,
@@ -723,31 +727,6 @@ export async function executeWorkerTurn(
       const handoffAbort = new AbortController();
       let handoffPending: Promise<void> | undefined;
       let dispatchReady = false;
-      const onDispatchReady = () => {
-        if (dispatchReady) {
-          return;
-        }
-        dispatchReady = true;
-        params.onHandoff(
-          environment.nodeDeviceId && environment.sshEndpoint === null
-            ? { requiresTerminalReceipt: true }
-            : undefined,
-        );
-        turn.onExecutionPhase?.({ phase: "process_spawned", backend });
-        handoffPending = (async () => {
-          try {
-            if (!(await params.environments.acknowledgeCredentialDelivery(credential))) {
-              handoffAbort.abort(
-                new Error("Cloud worker credential owner changed during process handoff"),
-              );
-            }
-          } catch (error) {
-            handoffAbort.abort(
-              new Error("Cloud worker credential handoff failed", { cause: error }),
-            );
-          }
-        })();
-      };
       let processResult: Awaited<ReturnType<NonNullable<typeof tunnel.launchTurn>>>;
       try {
         processResult = await tunnel.launchTurn({
@@ -757,13 +736,36 @@ export async function executeWorkerTurn(
           timeoutMs: turn.timeoutMs,
           credentialExpiresAtMs: credential.expiresAtMs,
           signal: AbortSignal.any([githubGrant?.signal ?? signal, handoffAbort.signal]),
-          onDispatchReady,
+          onDispatchReady: () => {
+            if (dispatchReady) {
+              return;
+            }
+            dispatchReady = true;
+            params.onHandoff(nodeSupervisor ? { requiresTerminalReceipt: true } : undefined);
+            turn.onExecutionPhase?.({ phase: "process_spawned", backend });
+            handoffPending = (async () => {
+              try {
+                if (!(await params.environments.acknowledgeCredentialDelivery(credential))) {
+                  handoffAbort.abort(
+                    new Error("Cloud worker credential owner changed during process handoff"),
+                  );
+                }
+              } catch (cause) {
+                handoffAbort.abort(new Error("Cloud worker credential handoff failed", { cause }));
+              }
+            })();
+          },
         });
+      } catch (error) {
+        if (error instanceof WorkerRunnerCapacityError) {
+          turn.releaseUnstartedProbe?.();
+        }
+        throw error;
       } finally {
         mcpQuestions.dispose();
         await handoffPending;
       }
-      if (environment.nodeDeviceId && environment.sshEndpoint === null) {
+      if (nodeSupervisor) {
         params.onTerminal();
       }
       handoffAbort.signal.throwIfAborted();

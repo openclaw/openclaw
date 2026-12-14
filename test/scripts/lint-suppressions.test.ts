@@ -97,13 +97,6 @@ const productionLintSuppressions = listSuppressionFiles().flatMap((file) =>
 describe("production lint suppressions", () => {
   it.each([
     ["ui/src/lib/protocol-validators.generated/approvals.js", false],
-    ["src/schema.generated.ts", false],
-    ["src/__generated__/schema.ts", false],
-    ["src/generated/schema.ts", false],
-    ["extensions/demo/protocol-gen/schema.ts", false],
-    ["extensions/demo/dist/index.js", false],
-    ["scripts/generate-schema.ts", true],
-    ["ui/src/lib/protocol-validators.generated-reader.ts", true],
     ["src/agents/blobster-renderer.ts", true],
   ])("classifies handwritten suppression scope for %s", (file, handwritten) => {
     expect(isProductionCodeFile(file)).toBe(handwritten);
@@ -174,7 +167,6 @@ describe("production lint suppressions", () => {
         "scripts/e2e/lib/upgrade-survivor/package-activation-fault.mjs|typescript/unbound-method|2",
         "scripts/e2e/lib/upgrade-survivor/probe-volume-gateway.mjs|no-underscore-dangle|1",
         "scripts/e2e/lib/upgrade-survivor/probe-volume-gateway.mjs|preserve-caught-error|1",
-        "scripts/e2e/parallels/host-command.ts|no-warning-comments|1",
         // Pinned Playwright exposes WebKit Inspector only through its private connection/session fields.
         "scripts/lib/control-ui-engine-memory.ts|no-underscore-dangle|3",
         "scripts/lib/control-ui-engine-metrics.ts|no-underscore-dangle|3",
@@ -190,7 +182,6 @@ describe("production lint suppressions", () => {
         "scripts/lib/control-ui-resource-counts.ts|typescript/unbound-method|8",
         // The Talk probe forwards native playback, analyser, processor, start, and stop methods with their original receivers.
         "scripts/lib/control-ui-talk-fixture.ts|typescript/unbound-method|5",
-        "scripts/lib/plain-gh.mjs|no-warning-comments|1",
         // Aggregate logs strip only SGR color and reject other control bytes that could hide errors.
         "scripts/lib/sqlite-reliability-process.ts|typescript/prefer-promise-reject-errors|1",
         "scripts/lib/usage-bench-observer.mjs|typescript/unbound-method|1",

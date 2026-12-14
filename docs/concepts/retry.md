@@ -31,6 +31,22 @@ off exponentially from 2000 ms to a 30000 ms cap, with no jitter.
 
 ## Behavior
 
+### Shared request retries
+
+The shared `retryAsync` runner does not shorten a finite server-provided retry
+minimum to fit its effective allowed wait. The allowance comes from normalized
+`retryAfterMaxDelayMs`, or `maxDelayMs` when no separate allowance is supplied.
+An explicit allowance is at least the resolved minimum delay; a zero
+`maxDelayMs` without a separate allowance leaves the wait uncapped. If the server
+minimum exceeds that effective allowance, the runner stops retrying and returns
+the failure through its existing error path. Equality remains eligible. Legal
+waits retain their existing jitter behavior.
+
+This is the shared runner's contract, not a new configuration setting or a change
+to native harness retry policies. Callers must pass the original minimum rather
+than truncate it first. Any whole-operation deadline remains the caller's
+responsibility.
+
 ### Model providers
 
 With a replay-safe model fallback available, default embedded provider retries stop admitting retries once half the bounded run timeout is spent, including the initial request. Existing consecutive-outage retry windows still apply. This leaves an opportunity for fallback before a cron or run deadline. An in-flight request keeps its own timeout, so the remaining fallback time is not guaranteed. Explicit `retry.provider.maxRetries`, provider or session request timeouts, native harnesses, final fallback candidates, and runs without a fallback retain their existing policy; output-limit continuations are unchanged.

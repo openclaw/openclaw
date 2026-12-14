@@ -1,4 +1,3 @@
-// Pre-install selectors use only built-ins and the shared Node executable resolver.
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import nodeModule from "node:module";
@@ -13,14 +12,11 @@ import { createSourceTermMatcher } from "./test-source-term-matcher.mts";
 type SourceFile = { file: string; parseImports: boolean };
 export type SourceScan = { files: SourceFile[]; terms: string[]; matchingOnly: boolean };
 const MAX_SCAN_WORKERS = 8;
-// Worker startup costs tens of milliseconds; small scans stay on one thread.
 const MIN_FILES_PER_SCAN_WORKER = 256;
 type SourceToken = { value: string; literal?: boolean; statementEnd?: boolean; end?: number };
 const CONSERVATIVE_IMPORT_PATTERN =
   /\b(?:import|export)\s+(?:type\s+)?(?:[^'"`]*?\s+from\s+)?["'`]([^"'`]+)["'`]|\b(?:import(?:\.meta\.resolve)?|require(?:\.resolve)?)\s*\(\s*["'`]([^"'`]+)["'`]\s*\)|\bnew\s+URL\s*\(\s*["'`]([^"'`]+)["'`]\s*,\s*import\.meta\.url\s*,?\s*\)/gu;
 
-// The pre-install scan cannot load TypeScript. Token boundaries keep source fixtures,
-// comments, and template text from becoming executable import edges.
 function sourceTokens(source: string): {
   tokens: SourceToken[];
   uncertain: boolean;
@@ -96,7 +92,6 @@ function sourceTokens(source: string): {
     while (offset < source.length) {
       const char = source[offset]!;
       const code = source.charCodeAt(offset);
-      // Keep Unicode whitespace while avoiding a regexp for the common ASCII tokens.
       if (code === 32 || (code >= 9 && code <= 13) || (code > 127 && /\s/u.test(char))) {
         whitespace.lastIndex = offset;
         whitespace.exec(source);
@@ -145,8 +140,6 @@ function sourceTokens(source: string): {
         }
         continue;
       }
-      // Regex literals cannot contain executable imports. At expression starts,
-      // skip escaped characters and character classes through the closing slash.
       const previous = tokens.at(-1);
       const startsExpression =
         (char === "/" || char === "<") &&
@@ -157,7 +150,6 @@ function sourceTokens(source: string): {
                 previous.value,
               ))));
       if (char === "<" && (startsExpression || previous?.value === "default")) {
-        // JSX text and closing tags can hide imports behind apparent comments or regexps.
         jsxStart.lastIndex = offset;
         possibleJsx ||= jsxStart.test(source);
       }
@@ -262,7 +254,6 @@ function sourceTokens(source: string): {
         }
         tokens.push({ value });
       } else {
-        // Postfix updates end an operand; arrows start an expression or a function body.
         const operator = source.slice(offset, offset + 2);
         const value = ["=>", "++", "--"].includes(operator) ? operator : char;
         tokens.push({ value });
@@ -282,15 +273,12 @@ function hasUnparsedIdentifierTokens(tokens: SourceToken[]) {
 
 function runtimeSourceTokens(source: string) {
   try {
-    // Reuse the native syntax-erasure owner used by importFacts below. This
-    // parses only the changed blob; no compiler program or dependencies load.
     return sourceTokens(nodeModule.stripTypeScriptTypes(source, { mode: "strip" }));
   } catch {
     return null;
   }
 }
 
-/** Syntactic runtime export identities; null keeps unfamiliar syntax conservative. */
 export function readTestSelectorExportNames(source: string): string[] | null {
   const parsed = runtimeSourceTokens(source);
   if (
@@ -371,7 +359,6 @@ export function readTestSelectorExportNames(source: string): string[] | null {
       if (tokens[cursor + 1]?.value === "as") {
         names.add(tokens[cursor + 2]?.value ?? "<unknown>");
       } else {
-        // A wildcard's names belong to another source; retain mock coverage.
         return null;
       }
     } else if (["const", "let", "var"].includes(at() ?? "")) {
@@ -386,8 +373,6 @@ export function readTestSelectorExportNames(source: string): string[] | null {
         if (part.literal) {
           continue;
         }
-        // Do not infer extra exports from generics, comma expressions, or a
-        // following declaration separated by automatic semicolon insertion.
         if (depth === 0 && ["<", ">", "\\", ","].includes(part.value)) {
           return null;
         }
@@ -404,11 +389,9 @@ export function readTestSelectorExportNames(source: string): string[] | null {
       return null;
     }
   }
-  // Without ESM value exports this may publish arbitrary CommonJS keys.
   return moduleDepth === 0 && names.size > 0 ? [...names].toSorted() : null;
 }
 
-/** Tagged runtime binding identities; literal names cannot collide with namespace consumption. */
 export function readTestSelectorImportNames(source: string): Map<string, string[]> {
   const parsed = runtimeSourceTokens(source);
   const imports = new Map<string, string[]>();
@@ -418,7 +401,6 @@ export function readTestSelectorImportNames(source: string): Map<string, string[
     parsed.possibleJsx ||
     hasUnparsedIdentifierTokens(parsed.tokens)
   ) {
-    // Unknown syntax must not prove that a newly consumed export is absent.
     const specifiers = new Set(importFacts(source, false).imports);
     for (const match of source.matchAll(CONSERVATIVE_IMPORT_PATTERN)) {
       const specifier = match[1] ?? match[2] ?? match[3]?.replace(/[?#].*$/u, "");
@@ -549,9 +531,7 @@ function tokenExpressionEnd(tokens: SourceToken[], ends: Map<number, number>, st
   return index;
 }
 
-/** Source descriptors resolve `${sourceWorkerName}${extension}` beside their declaring module. */
 export function runtimeWorkerSpecifier(sourceWorkerName: string) {
-  // Extension substitution also resolves dotted stems such as `*.test-support`.
   return `./${sourceWorkerName}.js`;
 }
 
@@ -666,7 +646,6 @@ function runtimeWorkerFacts(tokens: SourceToken[]) {
   return { imports, workerExports };
 }
 
-/** Descriptor paths consumed through each runtime import binding. */
 export function readRuntimeWorkerDescriptorReads(source: string): Map<string, string[]> {
   const { tokens, uncertain, possibleJsx } = sourceTokens(source);
   const reads = new Map<string, Set<string>>();
@@ -796,7 +775,6 @@ export function readRuntimeWorkerDescriptorReads(source: string): Map<string, st
 }
 
 function mockSpecifiers(tokens: SourceToken[]): string[] {
-  // Keep module-like mock registrations regardless of the local Vitest binding.
   const specifiers = new Set<string>();
   for (let index = 0; index < tokens.length; index++) {
     if (
@@ -890,7 +868,6 @@ function importFacts(
   const { tokens, uncertain, possibleJsx } = sourceTokens(source);
   const mocks = mockSpecifiers(tokens);
   if (uncertain || possibleJsx || hasUnparsedIdentifierTokens(tokens)) {
-    // An unfamiliar lexical context cannot prove that a literal mock is absent.
     for (const match of source.matchAll(
       /\.\s*(?:mock|doMock)\s*(?:<[\s\S]*?>\s*)?\(\s*(?:import\s*\(\s*)?["'`]([^"'`]+)["'`]/gu,
     )) {
@@ -903,7 +880,6 @@ function importFacts(
   let unresolvedJsx = false;
   if (possibleJsx && !uncertain && classifyTypes) {
     try {
-      // Valid TypeScript generics/comparisons need no widening. Node rejects JSX.
       runtimeSource = nodeModule.stripTypeScriptTypes(source, { mode: "strip" });
     } catch {
       unresolvedJsx = true;
@@ -988,15 +964,12 @@ function importFacts(
     for (const match of source.matchAll(/\bsourceWorkerName\s*:\s*["'`]([^"'`]+)["'`]/gu)) {
       imports.add(runtimeWorkerSpecifier(match[1]!));
     }
-    // JSX or a quote swallowed by an unfamiliar regex context is not proof of no
-    // imports. Retain the broad literal scan, including possible fixture edges.
     for (const match of source.matchAll(CONSERVATIVE_IMPORT_PATTERN)) {
       const specifier = match[1] ?? match[2] ?? match[3]?.replace(/[?#].*$/u, "");
       if (specifier) {
         imports.add(specifier);
       }
     }
-    // JSX cannot invalidate erased header imports; later runtime uses still retain the edge.
     const typeOnlyImports =
       classifyTypes && possibleJsx ? leadingTypeOnlyImports(source, tokens) : [];
     return { imports: [...imports], typeOnlyImports, mocks, workerExports: [] };
@@ -1010,11 +983,8 @@ function importFacts(
     };
   }
   try {
-    // Node's parser distinguishes import types from calls and preserves named
-    // type-import side effects, matching this repo's verbatimModuleSyntax contract.
     runtimeSource ??= nodeModule.stripTypeScriptTypes(source, { mode: "strip" });
   } catch {
-    // JSX and transform-required syntax remain conservatively connected.
     return {
       imports: [...imports],
       typeOnlyImports: [],
@@ -1158,7 +1128,6 @@ function parseFacts(value: unknown) {
   ) {
     throw new Error("Invalid test selector source facts");
   }
-  // Rows omit the rare descriptor exports; the full-inventory payload is large.
   const exported: unknown = "workerExports" in value ? value.workerExports : [];
   if (
     !Array.isArray(exported) ||
@@ -1182,7 +1151,6 @@ function parseFacts(value: unknown) {
   };
 }
 
-/** Acquires complete JS-parsed facts with bounded asynchronous reads, joining one native child and its scan workers. */
 export function readTestSelectorSourceFacts(
   cwd: string,
   files: SourceFile[],
@@ -1193,8 +1161,6 @@ export function readTestSelectorSourceFacts(
   if (files.length === 0) {
     return [];
   }
-  // The selector API is synchronous. A finite child owns the async reads and
-  // exits before we return; inheriting loader hooks would reintroduce tsx work.
   const env = { ...process.env };
   delete env.NODE_OPTIONS;
   const executable = resolveNodeRuntimeExecutable({ env });
@@ -1216,9 +1182,6 @@ export function readTestSelectorSourceFacts(
       stdio: ["pipe", "pipe", "pipe"],
     });
   let result = scan();
-  // Recover the observed native parser crashes once, without scan workers.
-  // Node 24 has a related concurrent WASM teardown defect (nodejs/node#66366).
-  // Parser errors, output overflow, and cancellation must remain fatal.
   if (
     !result.error &&
     (result.signal === "SIGILL" ||
@@ -1232,7 +1195,6 @@ export function readTestSelectorSourceFacts(
       { cause: result.error },
     );
   }
-  // Position is the file identity, including unreadable and filtered rows.
   const rows: unknown = JSON.parse(result.stdout);
   if (!Array.isArray(rows) || rows.length !== files.length) {
     throw new Error("Invalid test selector source scan row count");
@@ -1276,8 +1238,6 @@ async function readSourceFacts() {
     terms: parseStrings(request.terms),
     matchingOnly: "matchingOnly" in request && request.matchingOnly === true,
   };
-  // Tokenizing the full inventory is CPU-bound; stripe large scans across
-  // worker threads and reassemble rows in request order.
   const workerCount =
     "singleThreaded" in request && request.singleThreaded === true
       ? 1
@@ -1312,7 +1272,6 @@ async function scanSourceFactsInWorkers(scan: SourceScan, count: number) {
         }),
     ),
   );
-  // Join every worker, including after a failure, before publishing or failing.
   const failures = results.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
@@ -1336,12 +1295,9 @@ export async function scanSourceFacts({ files, terms, matchingOnly }: SourceScan
     try {
       source = await readFile(file, "utf8");
     } catch {
-      // Git inventories include deleted files; preserve the selector's unreadable-file behavior.
       return null;
     }
     const { matches, references } = matchTerms(source);
-    // Targeted scans only need candidate edges. Omit nonmatches rather than
-    // publishing empty imports that could poison a later complete graph read.
     if (matchingOnly && matches.length === 0) {
       return null;
     }
@@ -1349,7 +1305,6 @@ export async function scanSourceFacts({ files, terms, matchingOnly }: SourceScan
       ? importFacts(source)
       : { imports: [], typeOnlyImports: [], mocks: [], workerExports: [] };
     if (parseImports) {
-      // Vitest loads these modules from config values instead of JavaScript imports.
       const configured = new Set(configuredRuntimeImports(source, file));
       facts.imports = [...new Set([...facts.imports, ...configured])];
       facts.typeOnlyImports = facts.typeOnlyImports.filter(
@@ -1379,7 +1334,6 @@ export async function scanSourceFacts({ files, terms, matchingOnly }: SourceScan
       }
     }),
   );
-  // Join every read, including after a scan failure, before publishing or failing.
   if (failures.length > 0) {
     throw new AggregateError(failures, "Test selector source scan failed");
   }

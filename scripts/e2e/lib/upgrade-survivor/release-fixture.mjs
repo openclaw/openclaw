@@ -1,4 +1,3 @@
-// Build a disposable successor from the same source as the packed PR head.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -109,7 +108,6 @@ patch(
   `, ${previous.schema - 1}].includes(`,
   `, ${previous.schema - 1}, ${previous.schema}].includes(`,
 );
-// The agent migration adds only a feature-local table and keeps its reader floor.
 patch(
   "src/state/openclaw-schema-versions.ts",
   `export const OPENCLAW_AGENT_SCHEMA_VERSION = ${previous.agentSchema};`,
@@ -135,7 +133,6 @@ patch(
 
 function migrateSessionArchiveUndoMarker(`,
 );
-// State preparation has committed; the candidate has not opened its listener.
 patch(
   "src/gateway/server-start.ts",
   "    const transport = await createGatewayHttpTransport({",

@@ -11,6 +11,7 @@ import { createPrependCorpus } from "./chat-thread-prepend-corpus.test-support.t
 import { createProps } from "./chat-thread.test-support.ts";
 import {
   buildCachedChatItems,
+  findLiveStreamIndex,
   getChatItemsGeneration,
   resetChatThreadState,
 } from "./chat-thread.ts";
@@ -539,7 +540,17 @@ describe("older-page prepend reuse", () => {
     resetChatThreadState();
     const corpus = createPrependCorpus(3_000);
     build("older-page", corpus.slice(1_000), {});
-    const sizes = seamBuilds(() => build("older-page", corpus, {}));
+    const sizes = seamBuilds(() => {
+      const items = build("older-page", corpus, {});
+      const first = items[0];
+      if (!first) {
+        throw new Error("Expected a prepended history row");
+      }
+      const read = vi.fn(Reflect.get);
+      items[0] = new Proxy<typeof first>(first, { get: read });
+      expect(findLiveStreamIndex(items)).toBe(-1);
+      expect(read).not.toHaveBeenCalled();
+    });
     expect(sizes.reduce((total, size) => total + size, 0)).toBeLessThan(1_100);
     resetChatThreadState();
   });
