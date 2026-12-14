@@ -5,6 +5,8 @@ import {
   fetchOk,
   normalizeCdpHttpBaseForJsonEndpoints,
   resolveCdpTabOwnership,
+  resolveCdpTabOwnershipContext,
+  withCdpSocket,
 } from "./cdp.helpers.js";
 import { navigateChromeMcpPageOnTarget } from "./chrome-mcp-actions.js";
 import {
@@ -15,7 +17,8 @@ import {
   type ChromeMcpOpenOptions,
   type ChromeMcpProfileOptions,
 } from "./chrome-mcp-contracts.js";
-import { extractStructuredPages } from "./chrome-mcp-result.js";
+import { normalizeChromeMcpOptions } from "./chrome-mcp-options.js";
+import { extractJsonMessage, extractStructuredPages } from "./chrome-mcp-result.js";
 import {
   getChromeMcpRoutingState,
   registerChromeMcpTargets,
@@ -256,4 +259,195 @@ export async function openChromeMcpTab(
       throw openError;
     }
   });
+}
+
+export async function resolveChromeMcpDurableTargetHandles(params: {
+  profileName: string;
+  profileOptions?: ChromeMcpProfileOptions;
+  tabs: readonly BrowserTab[];
+  durableRecords: readonly {
+    nativeTargetId: string;
+    profileFingerprint: string;
+    browserInstanceFingerprint: string;
+  }[];
+  options?: ChromeMcpOpenOptions;
+}): Promise<{ resolved: boolean; handlesByNativeTargetId: Map<string, string> }> {
+  const handlesByNativeTargetId = new Map<string, string>();
+  if (params.durableRecords.length === 0 || params.tabs.length === 0) {
+    return { resolved: true, handlesByNativeTargetId };
+  }
+  const normalized = normalizeChromeMcpOptions(params.profileOptions);
+  if (!normalized.browserUrl) {
+    return { resolved: false, handlesByNativeTargetId };
+  }
+  const resolvedContext = await resolveCdpTabOwnershipContext({
+    profileName: params.profileName,
+    cdpUrl: normalized.browserUrl,
+    nativeTargetId: "probe",
+    timeoutMs: params.options?.timeoutMs,
+    signal: params.options?.signal,
+    ssrfPolicy: params.options?.cdpPolicy ?? {},
+  });
+  if (resolvedContext.ownership.status !== "durable" || !resolvedContext.browserWebSocketUrl) {
+    return { resolved: false, handlesByNativeTargetId };
+  }
+  const expectedProfileFp = resolvedContext.ownership.profileFingerprint;
+  const expectedBrowserFp = resolvedContext.ownership.browserInstanceFingerprint;
+  const matchingNativeIds = new Set<string>();
+  for (const record of params.durableRecords) {
+    if (
+      record.profileFingerprint === expectedProfileFp &&
+      record.browserInstanceFingerprint === expectedBrowserFp
+    ) {
+      matchingNativeIds.add(record.nativeTargetId);
+    }
+  }
+  if (matchingNativeIds.size === 0) {
+    return { resolved: true, handlesByNativeTargetId };
+  }
+  try {
+    return await withCdpSocket(
+      resolvedContext.browserWebSocketUrl,
+      async (send) => {
+        params.options?.signal?.throwIfAborted();
+        const response = await send("Target.getTargets");
+        params.options?.signal?.throwIfAborted();
+        const targetInfos =
+          response && typeof response === "object"
+            ? (response as { targetInfos?: unknown }).targetInfos
+            : undefined;
+        if (!Array.isArray(targetInfos)) {
+          return { resolved: false, handlesByNativeTargetId };
+        }
+        const liveNativeIds: string[] = [];
+        for (const info of targetInfos) {
+          if (!info || typeof info !== "object") {
+            continue;
+          }
+          const rec = info as { targetId?: unknown; type?: unknown };
+          if (
+            typeof rec.targetId === "string" &&
+            (rec.type === undefined || rec.type === "page") &&
+            matchingNativeIds.has(rec.targetId)
+          ) {
+            liveNativeIds.push(rec.targetId);
+          }
+        }
+        if (liveNativeIds.length === 0) {
+          return { resolved: true, handlesByNativeTargetId };
+        }
+        const probes: Array<{
+          nativeTargetId: string;
+          sessionId: string;
+          probeKey: string;
+          token: string;
+        }> = [];
+        let allAttached = true;
+        try {
+          for (const nativeTargetId of liveNativeIds) {
+            try {
+              const attached = (await send("Target.attachToTarget", {
+                targetId: nativeTargetId,
+                flatten: true,
+              })) as { sessionId?: unknown } | undefined;
+              const sessionId =
+                typeof attached?.sessionId === "string" ? attached.sessionId : undefined;
+              if (!sessionId) {
+                allAttached = false;
+                continue;
+              }
+              const probeKey = `__openclawMcpOwner_${randomUUID().replaceAll("-", "")}`;
+              const token = randomUUID();
+              await send(
+                "Runtime.evaluate",
+                {
+                  expression: `Object.defineProperty(globalThis, ${JSON.stringify(probeKey)}, { value: ${JSON.stringify(token)}, configurable: true }); true;`,
+                  returnByValue: true,
+                },
+                sessionId,
+              );
+              probes.push({ nativeTargetId, sessionId, probeKey, token });
+            } catch {
+              allAttached = false;
+            }
+          }
+          if (probes.length === 0) {
+            return { resolved: false, handlesByNativeTargetId };
+          }
+          const probeByKey = new Map(probes.map((entry) => [entry.probeKey, entry]));
+          const probeKeys = probes.map((entry) => entry.probeKey);
+          const probeFn = `() => { const keys = ${JSON.stringify(probeKeys)}; const hits = {}; for (const k of keys) { const v = globalThis[k]; if (typeof v === "string") { hits[k] = v; } } return hits; }`;
+          let allMatched = allAttached;
+          await withChromeMcpLease(
+            params.profileName,
+            params.profileOptions,
+            params.options ?? {},
+            async (operation) => {
+              const routing = getChromeMcpRoutingState(operation.session);
+              for (const tab of params.tabs) {
+                const pageId = [...routing.targetIdByPageId].find(
+                  ([, targetId]) => targetId === tab.targetId,
+                )?.[0];
+                if (pageId === undefined) {
+                  continue;
+                }
+                try {
+                  const evaluated = extractJsonMessage(
+                    await operation.callTool("evaluate_script", {
+                      pageId,
+                      function: probeFn,
+                      waitForStableDom: false,
+                    }),
+                  );
+                  if (!evaluated || typeof evaluated !== "object") {
+                    continue;
+                  }
+                  for (const [key, value] of Object.entries(evaluated as Record<string, unknown>)) {
+                    const probe = probeByKey.get(key);
+                    if (!probe || value !== probe.token) {
+                      continue;
+                    }
+                    const existing = handlesByNativeTargetId.get(probe.nativeTargetId);
+                    if (existing && existing !== tab.targetId) {
+                      allMatched = false;
+                    } else {
+                      handlesByNativeTargetId.set(probe.nativeTargetId, tab.targetId);
+                    }
+                  }
+                } catch {
+                  allMatched = false;
+                }
+              }
+            },
+          );
+          if (handlesByNativeTargetId.size !== liveNativeIds.length) {
+            allMatched = false;
+          }
+          return { resolved: allMatched, handlesByNativeTargetId };
+        } finally {
+          for (const probe of probes) {
+            await send(
+              "Runtime.evaluate",
+              {
+                expression: `delete globalThis[${JSON.stringify(probe.probeKey)}]; true;`,
+                returnByValue: true,
+              },
+              probe.sessionId,
+            ).catch(() => {});
+            await send("Target.detachFromTarget", { sessionId: probe.sessionId }).catch(() => {});
+          }
+        }
+      },
+      {
+        lookup: resolvedContext.browserWebSocketLookup,
+        signal: params.options?.signal,
+        handshakeTimeoutMs: params.options?.timeoutMs,
+      },
+    );
+  } catch (error) {
+    if (params.options?.signal?.aborted) {
+      throw params.options.signal.reason ?? error;
+    }
+    return { resolved: false, handlesByNativeTargetId };
+  }
 }

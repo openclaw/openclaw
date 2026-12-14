@@ -234,7 +234,7 @@ type CdpTabOwnershipParams = {
   ssrfPolicy: SsrFPolicy;
 };
 
-async function resolveCdpTabOwnershipContext(params: CdpTabOwnershipParams): Promise<{
+export async function resolveCdpTabOwnershipContext(params: CdpTabOwnershipParams): Promise<{
   ownership: BrowserTabOwnership;
   browserWebSocketUrl?: string;
   browserWebSocketLookup?: CdpEndpointPin["lookup"];

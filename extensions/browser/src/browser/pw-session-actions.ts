@@ -507,6 +507,7 @@ export async function createPageViaPlaywright(
     isolatedContext?: true;
     headless?: true;
     timeoutMs?: number;
+    onTargetCreated?: (targetId: string) => void;
   } & BrowserNavigationPolicyOptions,
 ): Promise<PlaywrightOwnedPage> {
   const assertCurrent = () => {
@@ -578,6 +579,9 @@ export async function createPageViaPlaywright(
     const createdTargetId = (await pageTargetInfo(page).catch(() => null))?.targetId ?? null;
     assertCurrent();
     clearBlockedTarget(opts.cdpUrl, createdTargetId ?? undefined);
+    if (createdTargetId) {
+      opts.onTargetCreated?.(createdTargetId);
+    }
 
     if (targetUrl !== "about:blank") {
       let response: Response | null = null;

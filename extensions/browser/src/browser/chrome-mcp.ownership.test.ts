@@ -8,9 +8,10 @@ import {
   type ToolCall,
 } from "./chrome-mcp.test-support.js";
 
-const { fetchJsonMock, fetchOkMock } = vi.hoisted(() => ({
+const { fetchJsonMock, fetchOkMock, withCdpSocketMock } = vi.hoisted(() => ({
   fetchJsonMock: vi.fn(),
   fetchOkMock: vi.fn(),
+  withCdpSocketMock: vi.fn(),
 }));
 
 vi.mock("./chrome-mcp-connect.js", async (importOriginal) => {
@@ -24,6 +25,18 @@ vi.mock("./cdp.helpers.js", async (importOriginal) => {
     ...actual,
     fetchJson: fetchJsonMock,
     fetchOk: fetchOkMock,
+    withCdpSocket: withCdpSocketMock,
+    resolveCdpTabOwnershipContext: async (
+      params: Parameters<typeof actual.resolveCdpTabOwnershipContext>[0],
+    ) => ({
+      ownership: {
+        status: "durable" as const,
+        nativeTargetId: params.nativeTargetId,
+        profileFingerprint: "sha256:fixture-profile",
+        browserInstanceFingerprint: "sha256:fixture-browser",
+      },
+      browserWebSocketUrl: "ws://127.0.0.1:9222/devtools/browser/fixture-id",
+    }),
     resolveCdpTabOwnership: async (params: Parameters<typeof actual.resolveCdpTabOwnership>[0]) => {
       const version = (await fetchJsonMock(
         `${actual.normalizeCdpHttpBaseForJsonEndpoints(params.cdpUrl)}/json/version`,
@@ -47,7 +60,11 @@ vi.mock("./cdp.helpers.js", async (importOriginal) => {
   };
 });
 
-import { openChromeMcpTab } from "./chrome-mcp.js";
+import {
+  listChromeMcpTabs,
+  openChromeMcpTab,
+  resolveChromeMcpDurableTargetHandles,
+} from "./chrome-mcp.js";
 import { BrowserCdpEndpointBlockedError } from "./errors.js";
 
 type FakePage = {
@@ -293,4 +310,94 @@ describe("Chrome MCP durable tab ownership", () => {
       expect(opened.ownership).toEqual({ status: "non-durable", reason });
     },
   );
+
+  it("resolves durable opaque handles by verified browser and native target identity without matching URL", async () => {
+    const pageGlobals = new Map<string, Record<string, string>>([
+      ["NATIVE-A", {}],
+      ["NATIVE-B", {}],
+    ]);
+    const pages: FakePage[] = [
+      { id: 1, nativeTargetId: "NATIVE-A", url: "https://same.example/" },
+      { id: 2, nativeTargetId: "NATIVE-B", url: "https://same.example/" },
+    ];
+    const callTool = vi.fn(async (call: ToolCall) => {
+      if (call.name === "list_pages") {
+        return pagesResult(pages);
+      }
+      if (call.name === "evaluate_script") {
+        const page = pages.find((entry) => entry.id === call.arguments?.pageId);
+        const store = page ? (pageGlobals.get(page.nativeTargetId) ?? {}) : {};
+        return textResult("```json\n" + JSON.stringify(store) + "\n```");
+      }
+      throw new Error(`unexpected tool: ${call.name}`);
+    });
+    const session = createSessionStub(callTool, 123);
+    setChromeMcpSessionFactoryForTest(() => session);
+
+    const detached: string[] = [];
+    withCdpSocketMock.mockImplementationOnce(
+      async (
+        _wsUrl: string,
+        fn: (
+          send: (m: string, p?: Record<string, unknown>, s?: string) => Promise<unknown>,
+        ) => Promise<unknown>,
+      ) =>
+        await fn(async (method, params, sessionId) => {
+          if (method === "Target.getTargets") {
+            return {
+              targetInfos: pages.map((page) => ({ targetId: page.nativeTargetId, type: "page" })),
+            };
+          }
+          if (method === "Target.attachToTarget") {
+            return { sessionId: `sess:${String(params?.targetId)}` };
+          }
+          if (method === "Runtime.evaluate") {
+            const targetId = String(sessionId ?? "").replace(/^sess:/, "");
+            const expr = String(params?.expression ?? "");
+            const setMatch = /defineProperty\(globalThis, "([^"]+)", \{ value: "([^"]+)"/.exec(
+              expr,
+            );
+            if (setMatch) {
+              pageGlobals.get(targetId)![setMatch[1]] = setMatch[2];
+            }
+            const delMatch = /delete globalThis\["([^"]+)"\]/.exec(expr);
+            if (delMatch) {
+              delete pageGlobals.get(targetId)![delMatch[1]];
+            }
+            return { result: { value: true } };
+          }
+          if (method === "Target.detachFromTarget") {
+            detached.push(String(params?.sessionId));
+            return {};
+          }
+          return {};
+        }),
+    );
+
+    const tabs = await listChromeMcpTabs("chrome-live", cdpProfile);
+    const resolved = await resolveChromeMcpDurableTargetHandles({
+      profileName: "chrome-live",
+      profileOptions: cdpProfile,
+      tabs,
+      durableRecords: [
+        {
+          nativeTargetId: "NATIVE-A",
+          profileFingerprint: "sha256:fixture-profile",
+          browserInstanceFingerprint: "sha256:fixture-browser",
+        },
+        {
+          nativeTargetId: "NATIVE-B",
+          profileFingerprint: "sha256:fixture-profile",
+          browserInstanceFingerprint: "sha256:other-browser",
+        },
+      ],
+      options: { cdpPolicy: {} },
+    });
+
+    expect(resolved.resolved).toBe(true);
+    expect(resolved.handlesByNativeTargetId.get("NATIVE-A")).toBe(tabs[0]?.targetId);
+    expect(resolved.handlesByNativeTargetId.has("NATIVE-B")).toBe(false);
+    expect(pageGlobals.get("NATIVE-A")).toEqual({});
+    expect(detached).toEqual(["sess:NATIVE-A"]);
+  });
 });

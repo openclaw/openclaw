@@ -6,6 +6,7 @@ import { fetchOk, normalizeCdpHttpBaseForJsonEndpoints } from "./cdp.helpers.js"
 import { appendCdpPath } from "./cdp.js";
 import { getChromeMcpModule } from "./chrome-mcp.runtime.js";
 import type { ResolvedBrowserProfile } from "./config.js";
+import { resolveBrowserEngine } from "./engines/registry.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
@@ -92,14 +93,20 @@ export function createProfileSelectionOps({
     const sessionKey = resolveSelectionSessionKey(options?.sessionKey);
     const currentStickyTargetId = () => getStickyTargetId(runtime, sessionKey);
     const inFlightSelectionToken = Symbol("ensureTabAvailable");
+    const engineAdapter = resolveBrowserEngine(profile.engine);
     const ownSessionTargetIds = new Set<string>();
     const trackedOtherSessionTargetIds = new Set<string>();
+    let durableOpaqueRecords: Awaited<
+      ReturnType<typeof readTrackedBrowserTabOwnersForProfile>
+    >["durableOpaqueRecords"] = [];
+    let resolvedDurableOpaqueHandles = false;
     let durableOwnershipAvailable = true;
     try {
       if (sessionKey && targetId === undefined && !currentStickyTargetId()) {
         const tracked = await readTrackedBrowserTabOwnersForProfile(profile.name);
         options?.signal?.throwIfAborted();
         durableOwnershipAvailable = tracked.durableReadAvailable;
+        durableOpaqueRecords = tracked.durableOpaqueRecords;
         for (const [trackedTargetId, owners] of tracked.owners.entries()) {
           if (owners.has(sessionKey)) {
             ownSessionTargetIds.add(trackedTargetId);
@@ -108,6 +115,47 @@ export function createProfileSelectionOps({
           }
         }
       }
+      const ensureDurableOpaqueHandlesResolved = async (tabs: BrowserTab[]) => {
+        if (
+          resolvedDurableOpaqueHandles ||
+          !capabilities.usesChromeMcp ||
+          !sessionKey ||
+          targetId !== undefined ||
+          currentStickyTargetId() ||
+          durableOpaqueRecords.length === 0 ||
+          tabs.length === 0
+        ) {
+          return;
+        }
+        resolvedDurableOpaqueHandles = true;
+        const mod = await getChromeMcpModule();
+        const result = await mod.resolveChromeMcpDurableTargetHandles({
+          profileName: profile.name,
+          profileOptions: profile,
+          tabs,
+          durableRecords: durableOpaqueRecords,
+          options: {
+            signal: options?.signal,
+            timeoutMs: options?.timeoutMs,
+            cdpPolicy: getCdpControlPolicy(),
+          },
+        });
+        options?.signal?.throwIfAborted();
+        if (!result.resolved) {
+          durableOwnershipAvailable = false;
+        }
+        for (const record of durableOpaqueRecords) {
+          const handle = result.handlesByNativeTargetId.get(record.nativeTargetId);
+          if (!handle) {
+            continue;
+          }
+          if (record.sessionKey === sessionKey) {
+            ownSessionTargetIds.add(handle);
+          } else {
+            trackedOtherSessionTargetIds.add(handle);
+          }
+        }
+      };
       const eligibleSessionTabs = (tabs: BrowserTab[]) => {
         if (!sessionKey || targetId !== undefined || currentStickyTargetId()) {
           return tabs;
@@ -140,16 +188,33 @@ export function createProfileSelectionOps({
 
       const readTabs = async (): Promise<BrowserTab[]> => {
         try {
-          const tabs = await listTabs(options);
-          if (sessionKey && targetId === undefined && !currentStickyTargetId()) {
-            await waitForOtherInFlightTargetCreations(runtime, sessionKey, options?.signal);
+          for (let attempt = 0; ; attempt += 1) {
+            const tabs = await listTabs(options);
+            if (sessionKey && targetId === undefined && !currentStickyTargetId()) {
+              const waited = await waitForOtherInFlightTargetCreations(
+                runtime,
+                sessionKey,
+                options?.signal,
+              );
+              if (waited && attempt === 0) {
+                continue;
+              }
+            }
+            options?.signal?.throwIfAborted();
+            await ensureDurableOpaqueHandlesResolved(tabs);
+            sawSuccessfulList = true;
+            if (tabs.length > 0) {
+              const excludedAtRead =
+                sessionKey && targetId === undefined && !currentStickyTargetId()
+                  ? listOtherSessionInFlightTargetIds(runtime, sessionKey)
+                  : undefined;
+              lastNonEmptyTabs =
+                excludedAtRead && excludedAtRead.size > 0
+                  ? tabs.filter((tab) => !excludedAtRead.has(tab.targetId))
+                  : tabs;
+            }
+            return tabs;
           }
-          options?.signal?.throwIfAborted();
-          sawSuccessfulList = true;
-          if (tabs.length > 0) {
-            lastNonEmptyTabs = tabs;
-          }
-          return tabs;
         } catch (err) {
           options?.signal?.throwIfAborted();
           lastListError = err;
@@ -157,7 +222,24 @@ export function createProfileSelectionOps({
         }
       };
 
-      const openImplicitTab = async (): Promise<BrowserTab> => {
+      const assertImplicitAllocationCapacity = (tabs: BrowserTab[]) => {
+        const maxPages = engineAdapter.maxPagesPerConnection;
+        if (maxPages === undefined) {
+          return;
+        }
+        const openPageCount = Math.max(
+          tabs.filter((tab) => (tab.type ?? "page") === "page").length,
+          lastNonEmptyTabs.filter((tab) => (tab.type ?? "page") === "page").length,
+        );
+        if (openPageCount >= maxPages) {
+          throw new BrowserError(
+            `${engineAdapter.descriptor.label} profile "${profile.name}" supports ${maxPages} page per connection, and its existing page is already in use by another session. Pass an explicit targetId to intentionally share that tab, or use a separate browser profile or connection.`,
+          );
+        }
+      };
+
+      const openImplicitTab = async (tabs: BrowserTab[]): Promise<BrowserTab> => {
+        assertImplicitAllocationCapacity(tabs);
         noteBrowserPageAccess("startedOrOpened");
         const opened = await openTab("about:blank", {
           ...options,
@@ -169,7 +251,10 @@ export function createProfileSelectionOps({
           await trackImplicitOpenedTab(
             { ...opened, resolvedProfile: profile.name },
             async (openedTargetId) => {
-              await closeTab(openedTargetId, { timeoutMs: options?.timeoutMs });
+              await closeTab(openedTargetId, {
+                timeoutMs: options?.timeoutMs,
+                exactTargetId: true,
+              });
             },
           );
         }
@@ -188,7 +273,7 @@ export function createProfileSelectionOps({
           eligibleObserved.length === 0 &&
           eligibleCurrent.length === 0
         ) {
-          openedTab = await openImplicitTab();
+          openedTab = await openImplicitTab(tabs);
         }
       };
 
@@ -283,7 +368,7 @@ export function createProfileSelectionOps({
         !effectiveStickyTargetId &&
         sawSuccessfulList
       ) {
-        chosen = await openImplicitTab();
+        chosen = await openImplicitTab(unfilteredTabs);
       }
 
       if (!chosen) {

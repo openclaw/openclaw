@@ -55,6 +55,7 @@ afterEach(async () => {
 function createSelectionHarness(
   initialTabs: BrowserTab[],
   opts?: {
+    profile?: Partial<ProfileRuntimeState["profile"]>;
     listTabs?: (runtime: ProfileRuntimeState, tabs: BrowserTab[]) => Promise<BrowserTab[]>;
     openTab?: (
       url: string,
@@ -79,6 +80,7 @@ function createSelectionHarness(
     driver: "openclaw" as const,
     attachOnly: true,
     headless: true,
+    ...opts?.profile,
   };
   const runtime: ProfileRuntimeState = {
     profile,
@@ -697,11 +699,148 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     });
 
     failEntriesRead = true;
+    try {
+      const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
+        harness.ops.ensureTabAvailable(undefined),
+      );
+      expect(chosenB.targetId).toBe("OPENED_1");
+      expect(chosenB.targetId).not.toBe("DURABLE_TAB_A");
+      expect(harness.openTab).toHaveBeenCalledTimes(1);
+    } finally {
+      failEntriesRead = false;
+    }
+  });
+
+  it("keeps failed opens reserved through rollback and ignores pre-settlement listings", async () => {
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    const failedTab: BrowserTab = {
+      targetId: "FAILED_OPEN_1",
+      title: "",
+      url: "about:blank",
+      type: "page",
+      wsUrl: "ws://127.0.0.1:18800/devtools/page/FAILED_OPEN_1",
+    };
+    const harness = createSelectionHarness([failedTab]);
+    const tokenA = Symbol("open-failed");
+    claimInFlightTargetId(harness.runtime, tokenA, failedTab.targetId, SESSION_A);
+    const finishRollback = beginInFlightTargetOpen(harness.runtime, SESSION_A);
+
+    const rollbackTask = (async () => {
+      await closeGate;
+      harness.tabs.splice(0);
+      releaseInFlightTargetId(harness.runtime, tokenA);
+      finishRollback();
+    })();
+
+    const pendingB = withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
+      harness.ops.ensureTabAvailable(undefined),
+    );
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 25);
+    });
+    releaseClose();
+    await rollbackTask;
+    const chosenB = await pendingB;
+    expect(chosenB.targetId).toBe("OPENED_1");
+    expect(chosenB.targetId).not.toBe("FAILED_OPEN_1");
+    expect(harness.openTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases creation wait once provisional targetId is published before slow navigation", async () => {
+    const existingTab: BrowserTab = {
+      targetId: "EXISTING_UNOWNED",
+      title: "Existing",
+      url: "https://existing.example/",
+      type: "page",
+      wsUrl: "ws://127.0.0.1:18800/devtools/page/EXISTING_UNOWNED",
+    };
+    const provisionalTab: BrowserTab = {
+      targetId: "SLOW_NAV_TARGET",
+      title: "",
+      url: "about:blank",
+      type: "page",
+      wsUrl: "ws://127.0.0.1:18800/devtools/page/SLOW_NAV_TARGET",
+    };
+    const harness = createSelectionHarness([existingTab, provisionalTab]);
+    const tokenA = Symbol("slow-open");
+    const finishCreate = beginInFlightTargetOpen(harness.runtime, SESSION_A);
+    claimInFlightTargetId(harness.runtime, tokenA, provisionalTab.targetId, SESSION_A);
+    finishCreate();
+
     const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
       harness.ops.ensureTabAvailable(undefined),
     );
-    expect(chosenB.targetId).toBe("OPENED_1");
-    expect(chosenB.targetId).not.toBe("DURABLE_TAB_A");
-    expect(harness.openTab).toHaveBeenCalledTimes(1);
+    expect(chosenB.targetId).toBe("EXISTING_UNOWNED");
+    releaseInFlightTargetId(harness.runtime, tokenA);
+  });
+
+  it("returns actionable guidance on a full single-page Lightpanda profile without opening a second page", async () => {
+    const soleTab: BrowserTab = {
+      targetId: "LP_PAGE_1",
+      title: "Lightpanda",
+      url: "https://a.example/",
+      type: "page",
+      wsUrl: "ws://127.0.0.1:18800/devtools/page/LP_PAGE_1",
+    };
+    const harness = createSelectionHarness([soleTab], {
+      profile: { name: "lp-local", engine: "lightpanda" },
+    });
+
+    const chosenA = await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
+      harness.ops.ensureTabAvailable(undefined),
+    );
+    expect(chosenA.targetId).toBe("LP_PAGE_1");
+
+    await expect(
+      withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
+        harness.ops.ensureTabAvailable(undefined),
+      ),
+    ).rejects.toThrow(/explicit targetId.*separate browser profile/i);
+    expect(harness.openTab).not.toHaveBeenCalled();
+    expect(harness.tabs).toHaveLength(1);
+    expect(harness.runtime.lastTargetIdBySession?.get(SESSION_A)).toBe("LP_PAGE_1");
+    expect(harness.runtime.lastTargetIdBySession?.get(SESSION_B)).toBeUndefined();
+  });
+
+  it("closes an unregistered implicit page by exact target identity so labels cannot be hijacked", async () => {
+    const otherTab: BrowserTab = {
+      targetId: "OTHER_PAGE",
+      title: "Other",
+      url: "https://other.example/",
+      type: "page",
+      wsUrl: "ws://127.0.0.1:18800/devtools/page/OTHER_PAGE",
+    };
+    const harness = createSelectionHarness([otherTab]);
+    harness.tabs[0] = { ...otherTab, label: "OPENED_1" };
+    assignTabAliases(harness.runtime, harness.tabs);
+    harness.runtime.lastTargetIdBySession = new Map([[SESSION_A, "OTHER_PAGE"]]);
+
+    let rollbackError: unknown;
+    await expect(
+      withBrowserRequestScope(
+        {
+          sessionKey: SESSION_B,
+          trackImplicitOpenedTab: async (opened, closeOpened) => {
+            const idx = harness.tabs.findIndex((t) => t.targetId === opened.targetId);
+            if (idx >= 0) {
+              harness.tabs.splice(idx, 1);
+            }
+            try {
+              await closeOpened(opened.targetId);
+            } catch (err) {
+              rollbackError = err;
+            }
+            throw new Error("registration failed");
+          },
+        },
+        () => harness.ops.ensureTabAvailable(undefined),
+      ),
+    ).rejects.toThrow("registration failed");
+
+    expect(rollbackError).toBeInstanceOf(Error);
+    expect(harness.tabs.map((t) => t.targetId)).toEqual(["OTHER_PAGE"]);
   });
 });

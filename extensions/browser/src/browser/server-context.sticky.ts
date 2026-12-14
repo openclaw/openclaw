@@ -179,7 +179,8 @@ export async function waitForOtherInFlightTargetCreations(
   runtime: ProfileRuntimeState,
   sessionKey: string,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
+  let waited = false;
   for (;;) {
     signal?.throwIfAborted();
     const pending: Promise<void>[] = [];
@@ -189,8 +190,9 @@ export async function waitForOtherInFlightTargetCreations(
       }
     }
     if (pending.length === 0) {
-      return;
+      return waited;
     }
+    waited = true;
     if (signal) {
       let onAbort: (() => void) | undefined;
       const abortPromise = new Promise<never>((_, reject) => {

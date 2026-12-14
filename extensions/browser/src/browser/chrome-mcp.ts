@@ -9,6 +9,7 @@ export {
   ensureChromeMcpAvailable,
   listChromeMcpTabs,
   openChromeMcpTab,
+  resolveChromeMcpDurableTargetHandles,
 } from "./chrome-mcp-tabs.js";
 export {
   clickChromeMcpCoords,

@@ -77,9 +77,12 @@ an unmarked baseline. Existing-session snapshots omit deltas.
 ### Tab cleanup ownership
 
 Session tab cleanup applies only to tabs a session owns: tabs created by the
-OpenClaw browser tool with `action: "open"` and tabs opened from that session's
-Browser panel in the Control UI. OpenClaw does not adopt tabs that were already
-open, opened outside OpenClaw, or otherwise have unknown ownership. The
+OpenClaw browser tool with `action: "open"`, pages implicitly allocated by a
+targetless browser tool action when no unowned tab is available for that
+session, and tabs opened from that session's Browser panel in the Control UI.
+Pre-existing tabs that a session selects without creating them—including tabs
+already open, opened outside OpenClaw, or otherwise having unknown
+ownership—are not adopted and are not closed by session cleanup. The
 `browser.tabCleanup` block controls periodic idle and cap sweeps for primary
 sessions. Changes apply on the next sweep without restarting the browser;
 disabling it does not disable explicit session lifecycle cleanup.

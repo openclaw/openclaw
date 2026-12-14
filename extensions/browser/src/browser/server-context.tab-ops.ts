@@ -438,6 +438,16 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
               ...(headless ? { headless: true } : {}),
               ...(opts?.signal ? { signal: opts.signal } : {}),
               ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+              onTargetCreated: (provisionalTargetId) => {
+                createdTargetId = provisionalTargetId;
+                claimInFlightTargetId(
+                  runtime,
+                  inFlightToken,
+                  provisionalTargetId,
+                  selectionSessionKey,
+                );
+                finishCreate();
+              },
               ...ssrfPolicyOpts,
             });
             closeCreatedPage = page.close;
@@ -606,16 +616,24 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       );
       return committedUrl ? adoptValidatedTab(opened, { ...opts, label: normalizedLabel }) : opened;
     } catch (openError) {
-      releaseInFlightTargetId(runtime, inFlightToken);
-      if (closeCreatedPage) {
-        await closeCreatedPage().catch(() => {});
-      } else if (createdTargetId) {
-        await fetchOk(
-          appendCdpPath(cdpHttpBase, `/json/close/${encodeURIComponent(createdTargetId)}`),
-          cleanupTimeoutMs,
-          undefined,
-          cdpPolicy,
-        ).catch(() => {});
+      const finishRollback =
+        closeCreatedPage || createdTargetId
+          ? beginInFlightTargetOpen(runtime, selectionSessionKey)
+          : undefined;
+      try {
+        if (closeCreatedPage) {
+          await closeCreatedPage().catch(() => {});
+        } else if (createdTargetId) {
+          await fetchOk(
+            appendCdpPath(cdpHttpBase, `/json/close/${encodeURIComponent(createdTargetId)}`),
+            cleanupTimeoutMs,
+            undefined,
+            cdpPolicy,
+          ).catch(() => {});
+        }
+      } finally {
+        releaseInFlightTargetId(runtime, inFlightToken);
+        finishRollback?.();
       }
       throw openError;
     } finally {
