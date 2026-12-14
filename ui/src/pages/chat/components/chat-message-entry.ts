@@ -5,7 +5,7 @@ import type { buildCachedChatItems } from "../chat-thread.ts";
 export class ChatMessageEntryAnimations {
   private input: ReturnType<typeof buildCachedChatItems> | null = null;
   private projected: ReadonlyMap<string, string | null> = new Map();
-  private committed: ReadonlyMap<string, string | null> = new Map();
+  private committed: ReadonlyMap<string, string | null> | null = null;
   private readonly refs = new Map<string, (element?: Element) => void>();
   private readonly seen = new Set<string>();
   private readonly pending = new Set<string>();
@@ -44,7 +44,8 @@ export class ChatMessageEntryAnimations {
       return;
     }
     const keys = [...entries.keys()];
-    const previousHead = keys.findIndex((key) => this.committed.has(key));
+    const committed = this.committed;
+    const previousHead = committed ? keys.findIndex((key) => committed.has(key)) : -1;
     this.pending.clear();
     for (const [index, key] of keys.entries()) {
       const identity = entries.get(key);
@@ -54,7 +55,7 @@ export class ChatMessageEntryAnimations {
       if (
         enabled &&
         this.enabled &&
-        (this.committed.size === 0 || (previousHead >= 0 && index >= previousHead)) &&
+        (committed?.size === 0 || (previousHead >= 0 && index >= previousHead)) &&
         !this.seen.has(identity)
       ) {
         this.pending.add(identity);

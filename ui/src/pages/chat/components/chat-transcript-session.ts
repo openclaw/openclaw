@@ -79,8 +79,8 @@ export type ChatTranscriptSession = {
     messageRowsByKey: ReadonlyMap<string, string>,
     source?: TranscriptProjectionSource,
   ): void;
-  syncSearchOpen(open: boolean): void;
-  readAnnouncement(searchOpen: boolean, announce: boolean): string;
+  syncSearchOpen(open: boolean, announce: boolean): void;
+  readonly liveAnnouncementText: string;
   activeMessageId(messageIds: readonly string[]): string | null;
   revealMessage(target: TranscriptMessageTarget): boolean;
   handleFocusIn(event: FocusEvent): void;

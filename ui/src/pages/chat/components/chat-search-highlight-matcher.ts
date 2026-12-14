@@ -284,8 +284,28 @@ type FindMatch = {
   inlineTarget?: InlineScrollTarget;
 };
 
+function radicalVerticalList(node: HTMLElement): Element | undefined {
+  const row = node.firstElementChild;
+  const list = row?.firstElementChild;
+  return row?.classList.contains("vlist-r") && list?.classList.contains("vlist") ? list : undefined;
+}
+
+function radicalSign(node: HTMLElement): HTMLElement | undefined {
+  const list = radicalVerticalList(node);
+  if (list) {
+    for (const layer of list.children) {
+      for (const child of layer.children) {
+        if (child instanceof HTMLElement && child.classList.contains("hide-tail")) {
+          return child;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 function radicalInlineBounds(node: HTMLElement): Pick<DOMRect, "left" | "right"> | undefined {
-  const wrapper = node.firstElementChild?.firstElementChild?.firstElementChild;
+  const wrapper = radicalVerticalList(node)?.firstElementChild;
   const radicand = wrapper?.lastElementChild;
   if (
     !wrapper?.classList.contains("svg-align") ||
@@ -453,9 +473,7 @@ function matchesFor(
       for (const part of rendered) {
         part.clip = part.clip ?? entry.clip;
         if (!reveal && part.node instanceof HTMLElement && part.node.matches(ROOT_BODY)) {
-          const sign = part.node.querySelector<HTMLElement>(
-            ":scope > .vlist-r > .vlist > span > .hide-tail",
-          );
+          const sign = radicalSign(part.node);
           if (sign) {
             part.node = sign;
             part.matches[0]!.to = sign.childNodes.length;

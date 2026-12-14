@@ -1,15 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import {
-  Loading,
-  Show,
-  lazy,
-  createEffect,
-  createMemo,
-  createSignal,
-  onSettled,
-  untrack,
-  useContext,
-} from "solid-js";
+import { Loading, Show, lazy, createMemo, createSignal, onSettled, useContext } from "solid-js";
 import { routeIdFromPath } from "../../../app-route-paths.ts";
 import { handleMarkdownCodeBlockClick } from "../../../components/markdown-code-blocks.ts";
 import {
@@ -269,8 +259,24 @@ function ChatThreadContent(
       stopWidgetComments?.();
     };
   });
+  const searchOwner = createMemo(() => getTranscriptState(paneId()).search);
+  const announce = () =>
+    input.props.announceTranscript !== false && !input.props.loading && !input.props.restoring;
   const search = createMemo(() =>
-    projectOwner(getTranscriptState(paneId()).search, (owner) => owner.snapshot, Object.is),
+    projectSource(searchOwner(), {
+      read: (owner) => owner.snapshot,
+      subscribe: (owner, notify) => {
+        let open = owner.snapshot.open;
+        return owner.subscribe(() => {
+          if (owner.snapshot.open !== open) {
+            open = owner.snapshot.open;
+            presentation().session.syncSearchOpen(open, announce());
+          }
+          notify();
+        });
+      },
+      equality: Object.is,
+    }),
   );
   const searchOpen = createMemo(() => search().read().open);
   const searchFilter = createMemo(() => {
@@ -319,7 +325,7 @@ function ChatThreadContent(
     const projection = projectChatTranscript(
       input.props,
       session,
-      searchFilter() ?? untrack(() => search().read()),
+      searchFilter() ?? searchOwner().snapshot,
       input.projectAutomations,
       searchOpen,
     );
@@ -327,23 +333,13 @@ function ChatThreadContent(
     if (projection.isEmpty || projection.isLoading) {
       session.entryAnimations.sync(
         EMPTY_ENTRY_KEYS,
-        input.props.announceTranscript !== false && !untrack(searchOpen) && !input.props.loading,
+        input.props.announceTranscript !== false &&
+          !searchOwner().snapshot.open &&
+          !input.props.loading,
       );
     }
     return { session, projection };
   });
-  createEffect(
-    () => ({ owner: getTranscriptState(paneId()).search, session: presentation().session }),
-    ({ owner, session }) => {
-      let open = owner.snapshot.open;
-      return owner.subscribe(() => {
-        if (owner.snapshot.open !== open) {
-          open = owner.snapshot.open;
-          session.syncSearchOpen(open);
-        }
-      });
-    },
-  );
   if (splitColdRows) {
     current();
   }
@@ -428,10 +424,7 @@ function ChatThreadContent(
   const announcement = createMemo(() => {
     const open = searchOpen();
     contents();
-    return current().session.readAnnouncement(
-      open,
-      input.props.announceTranscript !== false && !input.props.loading && !input.props.restoring,
-    );
+    return open ? "" : current().session.liveAnnouncementText;
   });
   return (
     <>

@@ -37,12 +37,17 @@ function saved(
   return { role, content, timestamp, __openclaw };
 }
 
-async function setupEntryTranscript(messages: unknown[] = []) {
+async function setupEntryTranscript(messages: unknown[] = [], enableBeforeFirstCommit = false) {
   const transcript = createTestTranscript();
   const props = threadProps("pane-entry", "agent:main:entry", messages, {
     runId: null,
     runWorking: false,
   });
+  if (enableBeforeFirstCommit) {
+    transcript.renderSession(props.sessionKey, (session) =>
+      session.entryAnimations.setEnabled(true),
+    );
+  }
   let container = document.body.appendChild(document.createElement("div"));
   let view = createChatThreadHarness(container, transcript);
   onTestFinished(() => {
@@ -105,9 +110,10 @@ describe("chat transcript entry lifecycle", () => {
   it.each(["animationend", "animationcancel", "disconnect"])(
     "retires a new prompt on %s without disturbing existing bubbles",
     async (eventType) => {
-      const view = await setupEntryTranscript([
-        { role: "user", content: "existing prompt", timestamp: 1_000 },
-      ]);
+      const view = await setupEntryTranscript(
+        [{ role: "user", content: "existing prompt", timestamp: 1_000 }],
+        eventType === "animationend",
+      );
       const existing = bubbles(view.container)[0];
       view.set({ queue: [pendingSend("new-prompt")] });
       const submitted = expectDefined(bubbles(view.container)[1], "submitted prompt");

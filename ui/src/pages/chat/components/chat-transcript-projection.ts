@@ -1,4 +1,4 @@
-import { merge, untrack } from "solid-js";
+import { merge } from "solid-js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
@@ -740,7 +740,7 @@ export function projectChatTranscript(
         renderRow,
         latestTranscriptAnnouncement(collapsedItems, liveItem),
         props.announceTranscript !== false &&
-          !untrack(searchOpen) &&
+          !state.search.snapshot.open &&
           !props.loading &&
           !props.restoring,
         header,
