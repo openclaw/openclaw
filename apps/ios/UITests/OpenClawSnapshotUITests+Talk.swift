@@ -56,10 +56,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(talk.waitForExistence(timeout: 8))
         talk.tap()
         XCTAssertTrue(app.staticTexts["chat-talk-status"].firstMatch.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["Sign-in failed for this model."].exists)
-        // Talk hides the model chip; the row under the card takes its place.
+        XCTAssertTrue(app.staticTexts["Sign-in failed for this model"].waitForExistence(timeout: 3))
+        // Talk hides the model chip; the status strip above the composer keeps Sign in, with no second row.
         XCTAssertFalse(app.buttons["chat-composer-inline-model"].exists)
-        let signIn = app.buttons["chat-model-sign-in"]
+        XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
+        let signIn = app.buttons["Sign in again"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 3))
         XCTAssertEqual(signIn.label, "Sign in again")
         self.attachScreenshot(named: "talk-model-auth-failed")

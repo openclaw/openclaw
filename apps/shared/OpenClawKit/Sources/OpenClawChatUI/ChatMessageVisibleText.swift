@@ -3,7 +3,7 @@ import Foundation
 extension OpenClawChatDisplayOptions {
     func isMessageVisible(_ message: OpenClawChatMessage, activeRunIDs: Set<String>) -> Bool {
         if let shown = self.presetVisibility(of: message, activeRunIDs: activeRunIDs) { return shown }
-        if message.content.contains(where: \.isInlineAttachment) {
+        if message.hasRecommendation || message.content.contains(where: \.isInlineAttachment) {
             return true
         }
 
