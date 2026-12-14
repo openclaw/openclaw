@@ -20,7 +20,7 @@ import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/s
 import { isSecretEgressProxyActive } from "../secrets/egress-proxy/registry.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
 import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
-import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -400,6 +400,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         session?: ExecProcessHandle["session"],
       ) => markShellCallResult(attachExecApprovalReview(result, approvalReview), receipt, session);
       let run: ExecProcessHandle;
+      let subagentSession: boolean;
       let returnAfterMs: number | undefined;
       try {
         if (elevatedRequested) {
@@ -508,8 +509,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             ? preparedRunEnvironment.localIdentityEnv.GH_CONFIG_DIR
             : undefined;
 
-        const subagentSession =
-          notifyOnExit && backgroundAvailable ? await resolveSubagentSession() : false;
+        subagentSession =
+          backgroundAvailable && (notifyOnExit || required) && (await resolveSubagentSession());
         const lifetime = resolveExecLifetime(
           params.timeoutSeconds,
           startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec,
@@ -693,10 +694,11 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       }
 
       try {
-        if (required && isSubagentSessionKey(run.session.sessionKey)) {
+        if (required && subagentSession) {
           run.session.requiredSubagentHandoff = true;
         }
-        const needsExitWake = required && isOneShotRunSessionKey(run.session.sessionKey);
+        const needsExitWake =
+          required && (subagentSession || isOneShotRunSessionKey(run.session.sessionKey));
         if (!toolAborted && yieldWindow !== null && (!needsExitWake || hasExitWake(run.session))) {
           if (yieldWindow === 0) {
             onYieldNow();

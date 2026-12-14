@@ -405,6 +405,31 @@ describe("background completion notifications", () => {
     await state.cleanup();
   });
 
+  it.each([true, false])(
+    "keeps a hidden dashboard child waiting without an exit wake (notify=%s)",
+    async (notifyOnExit) => {
+      const child = "agent:main:dashboard:hidden-command";
+      writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env: state.env }), child, {
+        sessionId: "hidden-command",
+        lifecycleRevision: "original-revision",
+        updatedAt: Date.now(),
+        spawnedBy: sessionKey,
+        spawnDepth: 1,
+      });
+      const tool = createTool({ sessionKey: child, config: {}, notifyOnExit });
+      let result: ReturnType<typeof execute> | undefined;
+      await heldExit(async (exit) => {
+        result = execute(tool, shellEcho("child done"), { awaitResults: true, timeoutSeconds: 0 });
+        await Promise.race([exit.waitStarted, result]);
+        await vi.advanceTimersByTimeAsync(120_001);
+      });
+      await expect(result).resolves.toMatchObject({
+        details: { status: "completed", exitCode: 0 },
+      });
+      expect(receipts).toHaveLength(0);
+    },
+  );
+
   it("delivers an assembled exec completion to the conversation's auto-thread", async () => {
     const exec = expectDefined(
       createOpenClawCodingTools({
