@@ -294,6 +294,25 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         params.requireNoExternalCapabilities === true,
       )
     : appServer.start;
+  const subscription =
+    typeof params.inferenceRoute === "object" ? params.inferenceRoute : undefined;
+  const prepared = params.inferenceRoute ? params.preparedAuth : undefined;
+  const snapshot = prepared?.kind === "profile" ? prepared.snapshot : undefined;
+  const login = snapshot?.loginParams;
+  const forwarded = subscription?.forwardedProfileId;
+  if (
+    (forwarded || login?.type === "chatgptAuthTokens") &&
+    (prepared?.kind !== "profile" ||
+      prepared.profileId !== forwarded ||
+      login?.type !== "chatgptAuthTokens" ||
+      (!workspace.codexHome && !snapshot?.chatgptUserId))
+  ) {
+    throw new Error("Codex did not apply the forwarded profile to the current native client.");
+  }
+  const forwardedChatgptIdentity =
+    !workspace.codexHome && login?.type === "chatgptAuthTokens" && snapshot?.chatgptUserId
+      ? { accountId: login.chatgptAccountId, userId: snapshot.chatgptUserId }
+      : undefined;
   const authSelection = params.preparedAuth
     ? { preparedAuth: params.preparedAuth }
     : { authProfileId: params.profile };
@@ -310,6 +329,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   const client = await loadSharedClient().then(({ createIsolatedCodexAppServerClient }) =>
     createIsolatedCodexAppServerClient({
       ...clientOptions,
+      forwardedChatgptIdentity,
       authProfileStore: params.authProfileStore,
     }),
   );
@@ -345,9 +365,6 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   const timeout = setTimeout(() => abortRun(timeoutError), Math.max(1, remainingRunMs));
   timeout.unref?.();
   let fallbackInput: CodexUserInput[];
-  const subscription =
-    typeof params.inferenceRoute === "object" ? params.inferenceRoute : undefined;
-  const prepared = params.inferenceRoute ? params.preparedAuth : undefined;
   let revision = params.inferenceRoute && !prepared ? client.getModelCatalogRevision() : undefined;
   let account: CodexGetAccountResponse | undefined;
   let assertRelayCurrent: (() => void) | undefined;
@@ -373,7 +390,6 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   };
   try {
     assertRouteCurrent();
-    const forwarded = subscription?.forwardedProfileId;
     if (prepared) {
       // Codex serializes account/read behind login and its post-response account/updated.
       // Pin the read's wire revision, not a later revision observed after the await.
@@ -385,18 +401,14 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       );
       revision = receipt.revision;
       assertRouteCurrent();
-      const snapshot = prepared.kind === "profile" ? prepared.snapshot : undefined;
-      const login = snapshot?.loginParams;
-      if (forwarded || login?.type === "chatgptAuthTokens") {
+      if (login?.type === "chatgptAuthTokens") {
         if (
           prepared.kind !== "profile" ||
           prepared.profileId !== forwarded ||
-          login?.type !== "chatgptAuthTokens" ||
           !hasCodexAppServerAccountHandoff(client, login.chatgptAccountId) ||
           account?.account?.type !== "chatgpt" ||
           !Object.is(account.requiresOpenaiAuth, true) ||
-          (!workspace.codexHome &&
-            (!snapshot?.chatgptUserId || account.userId !== snapshot.chatgptUserId)) ||
+          (forwardedChatgptIdentity && account.userId !== forwardedChatgptIdentity.userId) ||
           (account.workspaceRouting
             ? account.workspaceRouting.chatgptAccountId !== login.chatgptAccountId
             : !workspace.codexHome)
@@ -415,8 +427,6 @@ async function runBoundedCodexAppServerTurnInWorkspace(
           "Codex did not confirm the prepared API-key account on its private client.",
         );
       }
-    } else if (forwarded) {
-      throw new Error("Codex did not apply the forwarded profile to the current native client.");
     }
     const modelSelection = await resolveCodexBoundedTurnModel({
       client,

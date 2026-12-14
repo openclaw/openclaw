@@ -111,6 +111,7 @@ type CodexAppServerClientStartupOptions = Omit<
     | "assertCurrentAsync"
   > & {
     lifetime: CodexAppServerStartupLifetime;
+    forwardedChatgptIdentity?: codexAuth.CodexForwardedChatgptIdentity;
     authProfileId: string | null | undefined;
     onInitializedClient?: () => void;
     onManagedFallback?: (startOptions: CodexAppServerStartOptions) => boolean;
@@ -587,7 +588,9 @@ function createSharedCodexAppServerClientStartup(
 }
 
 export async function createIsolatedCodexAppServerClient(
-  options?: CodexAppServerClientOptions,
+  options?: CodexAppServerClientOptions & {
+    forwardedChatgptIdentity?: codexAuth.CodexForwardedChatgptIdentity;
+  },
 ): Promise<CodexAppServerClient> {
   await options?.assertCurrentAsync?.();
   options?.assertCurrent?.();
@@ -601,6 +604,7 @@ export async function createIsolatedCodexAppServerClient(
     startInitializedCodexAppServerClient({
       ...startContext,
       lifetime,
+      forwardedChatgptIdentity: options?.forwardedChatgptIdentity,
       authProfileId:
         usesNativeAuth || context.preparedAuth?.kind === "api-key" ? null : context.authProfileId,
       runtimeArtifactMode:
@@ -845,6 +849,7 @@ async function startInitializedCodexAppServerClientOnce(
         {
           agentDir: params.agentDir,
           authProfileId: params.authProfileId ?? undefined,
+          forwardedChatgptIdentity: params.forwardedChatgptIdentity,
           authMode:
             params.preparedAuth?.kind === "api-key" || isCodexResponsesOAuth(params.preparedAuth)
               ? "prepared-api-key"
@@ -863,6 +868,7 @@ async function startInitializedCodexAppServerClientOnce(
           agentDir: params.agentDir,
           authProfileId: params.authProfileId,
           preparedAuth: params.preparedAuth,
+          forwardedChatgptIdentity: params.forwardedChatgptIdentity,
           authRequirement: params.authRequirement,
           startOptions,
           config: params.config,

@@ -48,6 +48,7 @@ import type {
   CodexAppServerPreparedAuth,
   CodexAppServerPreparedAuthProfileSnapshot,
   CodexAppServerResolvedPreparedAuth,
+  CodexForwardedChatgptIdentity,
 } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerHomeScope, CodexAppServerStartOptions } from "./config-contracts.js";
@@ -383,6 +384,7 @@ export async function applyCodexAppServerAuthProfile(params: {
   preparedAuth?: CodexAppServerResolvedPreparedAuth;
   authRequirement?: CodexAppServerAuthRequirement;
   startOptions?: CodexAppServerStartOptions;
+  forwardedChatgptIdentity?: CodexForwardedChatgptIdentity;
   config?: AuthProfileOrderConfig;
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
@@ -438,6 +440,12 @@ export async function applyCodexAppServerAuthProfile(params: {
     });
   }
   if (loginParams) {
+    if (loginParams.type === "chatgptAuthTokens") {
+      assertForwardedChatgptCredential(params.forwardedChatgptIdentity, {
+        access: loginParams.accessToken,
+        accountId: loginParams.chatgptAccountId,
+      });
+    }
     try {
       await params.client.request("account/login/start", loginParams, {
         assertCurrent: params.assertCurrent,
@@ -461,12 +469,18 @@ export async function refreshCodexAppServerAuthTokens(
   params: CodexAppServerAuthProfileLookup & {
     agentDir: string;
     authHandoff?: CodexAppServerAuthHandoff;
+    forwardedChatgptIdentity?: CodexForwardedChatgptIdentity;
     previousAccountId?: string | null;
   },
 ): Promise<CodexChatgptAuthTokensRefreshResponse> {
   const previousAccountId = params.previousAccountId?.trim();
   const handoffAccountId = params.authHandoff?.chatgptAccountId.trim();
-  if (previousAccountId && handoffAccountId && previousAccountId !== handoffAccountId) {
+  if (
+    previousAccountId &&
+    ((handoffAccountId && previousAccountId !== handoffAccountId) ||
+      (params.forwardedChatgptIdentity &&
+        previousAccountId !== params.forwardedChatgptIdentity.accountId))
+  ) {
     throw codexWorkspaceChangedError("before");
   }
   if (previousAccountId) {
@@ -498,6 +512,10 @@ export async function refreshCodexAppServerAuthTokens(
   ) {
     throw codexWorkspaceChangedError("during");
   }
+  assertForwardedChatgptCredential(params.forwardedChatgptIdentity, {
+    access: loginParams.accessToken,
+    accountId: loginParams.chatgptAccountId,
+  });
   return {
     accessToken: loginParams.accessToken,
     chatgptAccountId: loginParams.chatgptAccountId,
@@ -509,6 +527,7 @@ async function resolveCodexAppServerAuthProfileLoginParamsInternal(
   params: CodexAppServerAuthProfileLookup & {
     agentDir: string;
     authHandoff?: CodexAppServerAuthHandoff;
+    forwardedChatgptIdentity?: CodexForwardedChatgptIdentity;
     previousAccountId?: string | null;
     forceOAuthRefresh?: boolean;
   },
@@ -599,11 +618,14 @@ async function resolveOAuthCredentialForCodexAppServer(
     store: AuthProfileStore;
     preferStoreCredential: boolean;
     forceRefresh: boolean;
+    forwardedChatgptIdentity?: CodexForwardedChatgptIdentity;
     authHandoff?: CodexAppServerAuthHandoff;
     previousAccountId?: string | null;
     config?: AuthProfileOrderConfig;
   },
 ): Promise<OAuthCredential> {
+  const forwarded = params.forwardedChatgptIdentity;
+  assertForwardedChatgptCredential(forwarded, credential);
   const ownerAgentDir = await resolvePersistedAuthProfileOwnerAgentDirAsync({
     agentDir: params.agentDir,
     profileId,
@@ -630,6 +652,9 @@ async function resolveOAuthCredentialForCodexAppServer(
       `Codex app-server auth profile "${profileId}" is no longer an OpenAI OAuth credential in its persisted OpenClaw store. Run "openclaw doctor" to inspect credential ownership, or select an existing OpenAI profile.`,
     );
   }
+  if ((persistedProfile || !useScopedCredential) && persistedCredential?.type === "oauth") {
+    assertForwardedChatgptCredential(forwarded, persistedCredential);
+  }
   const store = useScopedCredential
     ? params.store
     : await resolveCodexAppServerAuthProfileStore({
@@ -652,6 +677,7 @@ async function resolveOAuthCredentialForCodexAppServer(
     useScopedCredential || !persistedOAuthCredential
       ? overlaidOAuthCredential
       : persistedOAuthCredential;
+  assertForwardedChatgptCredential(forwarded, overlaidOAuthCredential);
   const reuseCompletedRotation =
     params.forceRefresh &&
     (Boolean(persistedOAuthCredential) || params.preferStoreCredential) &&
@@ -669,13 +695,18 @@ async function resolveOAuthCredentialForCodexAppServer(
     throw codexWorkspaceChangedError("before");
   }
   const expectedAccountId = callbackAccountId ?? selectedAccountId;
+  const validateCredential = (candidate: OAuthCredential) => {
+    assertForwardedChatgptCredential(forwarded, candidate);
+    assertCodexOAuthRefreshWorkspace(profileId, candidate, expectedAccountId);
+  };
   if (useScopedCredential && overlaidOAuthCredential) {
     return await resolveScopedOAuthCredential({
       store,
       profileId,
       credential: overlaidOAuthCredential,
       forceRefresh: params.forceRefresh && !reuseCompletedRotation,
-      expectedAccountId,
+      validateCredential,
+      forwardedChatgptIdentity: forwarded,
       config: params.config,
     });
   }
@@ -689,7 +720,7 @@ async function resolveOAuthCredentialForCodexAppServer(
         `Codex app-server auth profile "${profileId}" could not refresh. Sign in again with OpenClaw, then retry.`,
       );
     }
-    assertCodexOAuthRefreshWorkspace(profileId, refreshedRuntimeCredential, expectedAccountId);
+    validateCredential(refreshedRuntimeCredential);
     store.profiles[profileId] = refreshedRuntimeCredential;
     return refreshedRuntimeCredential;
   }
@@ -701,12 +732,7 @@ async function resolveOAuthCredentialForCodexAppServer(
     forceRefresh:
       params.forceRefresh && Boolean(persistedOAuthCredential) && !reuseCompletedRotation,
     allowProfileFallback: false,
-    ...(expectedAccountId
-      ? {
-          validateOAuthCredential: (candidate: OAuthCredential) =>
-            assertCodexOAuthRefreshWorkspace(profileId, candidate, expectedAccountId),
-        }
-      : {}),
+    ...(expectedAccountId || forwarded ? { validateOAuthCredential: validateCredential } : {}),
   });
   if (
     !resolved ||
@@ -717,6 +743,9 @@ async function resolveOAuthCredentialForCodexAppServer(
     throw unresolvedCodexOAuthError(profileId, [currentCredential, store.profiles[profileId]]);
   }
   const candidate = { ...resolved.credential, access: resolved.apiKey };
+  if (forwarded) {
+    validateCredential(candidate);
+  }
   if (isDeepStrictEqual(params.store.profiles[profileId], credential)) {
     params.store.profiles[profileId] = candidate;
   }
@@ -762,13 +791,14 @@ async function resolveScopedOAuthCredential(params: {
   profileId: string;
   credential: OAuthCredential;
   forceRefresh: boolean;
-  expectedAccountId?: string;
+  validateCredential: (candidate: OAuthCredential) => void;
+  forwardedChatgptIdentity?: CodexForwardedChatgptIdentity;
   config?: AuthProfileOrderConfig;
 }): Promise<OAuthCredential> {
   const existingRefresh = scopedOAuthRefreshQueues.get(params.store)?.get(params.profileId);
   if (existingRefresh) {
     const refreshed = await existingRefresh;
-    assertCodexOAuthRefreshWorkspace(params.profileId, refreshed, params.expectedAccountId);
+    params.validateCredential(refreshed);
     return refreshed;
   }
   if (!params.forceRefresh && hasUsableOAuthCredential(params.credential)) {
@@ -780,6 +810,7 @@ async function resolveScopedOAuthCredential(params: {
   const refresh = (async () => {
     const current = params.store.profiles[params.profileId];
     const credential = current?.type === "oauth" ? current : params.credential;
+    assertForwardedChatgptCredential(params.forwardedChatgptIdentity, credential);
     if (!params.forceRefresh && hasUsableOAuthCredential(credential)) {
       return credential;
     }
@@ -799,18 +830,42 @@ async function resolveScopedOAuthCredential(params: {
         `Codex app-server auth profile "${params.profileId}" changed while refreshing. Retry with the newly selected OpenAI profile.`,
       );
     }
+    assertForwardedChatgptCredential(params.forwardedChatgptIdentity, refreshed);
     params.store.profiles[params.profileId] = refreshed;
     return refreshed;
   })();
   storeRefreshes.set(params.profileId, refresh);
   try {
     const refreshed = await refresh;
-    assertCodexOAuthRefreshWorkspace(params.profileId, refreshed, params.expectedAccountId);
+    params.validateCredential(refreshed);
     return refreshed;
   } finally {
     if (storeRefreshes.get(params.profileId) === refresh) {
       storeRefreshes.delete(params.profileId);
     }
+  }
+}
+
+function assertForwardedChatgptCredential(
+  expected: CodexForwardedChatgptIdentity | undefined,
+  credential: Pick<OAuthCredential, "access" | "accountId" | "authFlow"> | undefined,
+): void {
+  if (!expected) {
+    return;
+  }
+  const identity = credential && resolveOpenAICodexAuthIdentity(credential);
+  if (
+    !identity ||
+    identity.userId !== expected.userId ||
+    credential?.authFlow === "chatgpt-identity" ||
+    credential?.authFlow === "chatgpt-token-sharing"
+  ) {
+    throw new Error(
+      "Codex could not confirm the selected ChatGPT member. Retry with the selected profile.",
+    );
+  }
+  if (identity.accountId !== expected.accountId) {
+    throw codexWorkspaceChangedError("during");
   }
 }
 

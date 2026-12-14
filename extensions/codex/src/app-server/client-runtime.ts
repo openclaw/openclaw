@@ -121,6 +121,7 @@ export function ensureCodexAppServerClientRuntime(
     existing.context = { ...existing.context, config: context.config };
     return;
   }
+  const { forwardedChatgptIdentity } = context;
   const runtime: ClientRuntime = {
     context,
     onThreadOwnershipChange,
@@ -174,6 +175,7 @@ export function ensureCodexAppServerClientRuntime(
         refreshCodexAppServerAuthTokens({
           agentDir: runtime.context.agentDir,
           authProfileId: runtime.context.authProfileId,
+          forwardedChatgptIdentity,
           ...(authHandoff ? { authHandoff } : {}),
           ...(previousAccountId ? { previousAccountId } : {}),
           ...(runtime.context.authProfileStore

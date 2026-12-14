@@ -49,6 +49,7 @@ export type CodexAppServerAuthRequirement =
   | "environment-api-key"
   | "subscription"
   | "native-command";
+export type CodexForwardedChatgptIdentity = Readonly<{ accountId: string; userId: string }>;
 export type CodexAppServerAuthHandoff = Readonly<{
   accessFingerprint: string;
   chatgptAccountId: string;

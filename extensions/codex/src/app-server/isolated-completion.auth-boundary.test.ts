@@ -780,6 +780,9 @@ describe("isolated completion account and daemon ownership", () => {
         const pending = runCodexIsolatedCompletion(params, { pluginConfig });
         if (changed) {
           await expect(pending).rejects.toThrow("did not apply the forwarded profile");
+          if (selection === "agent with unidentified credential") {
+            expect(boundary.start).not.toHaveBeenCalled();
+          }
           expect(boundary.calls.some(({ method }) => method === "thread/start")).toBe(false);
           expect(boundary.inferenceAccounts).toEqual([]);
           return;
