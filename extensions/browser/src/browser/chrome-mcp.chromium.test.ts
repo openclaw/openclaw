@@ -223,18 +223,19 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           <option selected>Copy SECRET-PIN</option>
         </select>
         <button aria-label="Copy SECRET-PIN" aria-description="Info SECRET-PIN"></button>
-          <div onclick="void 0"><strong>SECRET-</strong><em>PIN</em></div>
-          <input type="password" value="Alpha BetaGamma">
-          <button><strong>Alpha</strong> <em>Beta</em><strong>Gamma</strong></button>
+        <div onclick="void 0"><strong>SECRET-</strong><em>PIN</em></div>
+        <input type="password" value="Alpha BetaGamma">
+        <button><strong>Alpha</strong> <em>Beta</em><strong>Gamma</strong></button>
         <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
         <input aria-label="Email" autocomplete="username" value="visible@example.test">
         <input aria-label="Password" type="password" value="SECRET-PASSWORD">
         <div role="button" aria-labelledby="code">
           <input id="code" aria-label="Code" autocomplete="one-time-code" value="123456">
         </div>
+        <button aria-label="Step 2 123 456"></button>
         <button>Order 91234567</button>
         <input aria-label="Card" autocomplete="cc-number" value="4242424242424242">
-        <input aria-label="Security code" autocomplete="cc-csc" value="123">`);
+        <input aria-label="Security code" autocomplete="cc-csc" value="837">`);
         const [tab] = await listChromeMcpTabs(profileName, profile, { timeoutMs: 30_000 });
         const target = { profileName, profile, targetId: tab!.targetId, timeoutMs: 10_000 };
         const screenshot = await takeChromeMcpLabeledScreenshot(target);
@@ -253,7 +254,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         );
         expect(response.statusCode, JSON.stringify(response.body)).toBe(200);
         expect(JSON.stringify(response.body)).toContain("1. [redacted] -> https://example.test/");
-        expect(JSON.stringify(response.body)).not.toMatch(/SECRET-|Alpha|Beta|Gamma/);
+        expect(JSON.stringify(response.body)).not.toMatch(/SECRET-|Alpha|Beta|Gamma|123 456/);
         await page.getByLabel("Password").evaluate((input) => input.setAttribute("type", "text"));
         await page
           .getByLabel("PIN", { exact: true })
@@ -263,8 +264,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           const ai = buildAiSnapshotFromChromeMcpSnapshot({ root: tree });
           expect(ai.snapshot).toContain("Order 91234567");
           expect(ai.snapshot).toContain("visible@example.test");
-          expect(ai.snapshot).not.toMatch(/4242424242424242|value="123"/);
-          expect(JSON.stringify([tree, ai])).not.toMatch(/SECRET-|\b123456\b/);
+          expect(ai.snapshot).not.toMatch(/4242424242424242|value="837"/);
+          expect(JSON.stringify([tree, ai])).not.toMatch(/SECRET-|\b123 ?456\b/);
         }
         const nodes = flattenChromeMcpSnapshotToAriaResult(root).nodes;
         const value = (name: string) => nodes.find((node) => node.name === name)?.value;

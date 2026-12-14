@@ -374,6 +374,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <button><span>SECRET-</span><span>PIN</span></button>
           <input autocomplete="one-time-code" value="123456">
           <button><strong>Step 2 </strong><em>123</em><strong>456</strong></button>
+          <button aria-label="Step 2 123 456"></button>
           <button>Order 91234567</button>
           <input type="password" value="SeparateWords">
           <button>Separate</button><span>Words</span>
@@ -450,7 +451,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             for (const [format, snapshot] of Object.entries(snapshots)) {
               const output = JSON.stringify(snapshot);
               expect(output, `${state} ${format}`).not.toMatch(
-                /SECRET-|Alpha|Beta|Gamma|ShortKey|LongTail/,
+                /SECRET-|Alpha|Beta|Gamma|ShortKey|LongTail|123 456/,
               );
               expect(output.replace(/[\u200b\u00ad]/g, ""), format).not.toContain("765432");
               expect(output, format).toContain("visible@example.test");

@@ -401,7 +401,7 @@ export async function redactAiSnapshotFieldValues(
   const fragments: Array<{ index: number; text: string; head: string }> = [];
   const flushFragments = () => {
     if (fragments.length > 1) {
-      sensitive.redactFragments(
+      sensitive.matchText(
         fragments.map(({ text }) => text),
         (part) => {
           const { index, head } = fragments[part]!;

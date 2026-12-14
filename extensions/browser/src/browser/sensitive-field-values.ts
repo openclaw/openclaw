@@ -144,9 +144,9 @@ export class SensitiveSnapshotValues {
     }
   }
 
-  redactFragments(parts: string[], mask: (index: number) => void) {
-    if (parts.length < 2 || !this.values.size) {
-      return;
+  matchText(parts: string[], mask?: (index: number) => void): boolean {
+    if (!this.values.size) {
+      return false;
     }
     const boundaries = new Set<number>();
     let length = 0;
@@ -173,6 +173,9 @@ export class SensitiveSnapshotValues {
         ) {
           continue;
         }
+        if (!mask) {
+          return true;
+        }
         while (first < compact.length && offset + compact[first]!.length <= start) {
           offset += compact[first++]!.length;
         }
@@ -183,8 +186,9 @@ export class SensitiveSnapshotValues {
       }
     }
     for (const index of matched) {
-      mask(index);
+      mask?.(index);
     }
+    return matched.size > 0;
   }
 
   redactLabel(text: string, limit: number): string {
@@ -213,25 +217,7 @@ export class SensitiveSnapshotValues {
     if (!text || !this.needsRedaction) {
       return text;
     }
-    if (this.missingValue) {
-      return REDACTED_FIELD_VALUE;
-    }
-    const normalized = normalizeSnapshotText(text);
-    const compact = normalized.replaceAll(" ", "");
-    for (const value of this.values) {
-      if (!compact.includes(value)) {
-        continue;
-      }
-      if (
-        /^\d+$/.test(value) &&
-        !normalized.split(/\D+/).includes(value) &&
-        !compact.split(/\D+/).includes(value)
-      ) {
-        continue;
-      }
-      return REDACTED_FIELD_VALUE;
-    }
-    return text;
+    return this.missingValue || this.matchText([text]) ? REDACTED_FIELD_VALUE : text;
   }
 }
 
@@ -479,7 +465,7 @@ export function redactSnapshotLabels<T>(
   const fragments: Array<{ node: T; text: string }> = [];
   const flush = () => {
     if (fragments.length > 1) {
-      sensitive.redactFragments(
+      sensitive.matchText(
         fragments.map(({ text }) => text),
         (index) => setName(fragments[index]!.node, REDACTED_FIELD_VALUE),
       );

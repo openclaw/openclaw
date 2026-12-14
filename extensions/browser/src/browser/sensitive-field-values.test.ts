@@ -24,8 +24,10 @@ function axNode(
 it("preserves separate numbers around a split code and ignores longer digit runs", () => {
   const sensitive = new SensitiveSnapshotValues();
   sensitive.add("123456");
+  expect(sensitive.redact("Step 2 123 456")).toBe(REDACTED_FIELD_VALUE);
+  expect(sensitive.redact("Order 91234567")).toBe("Order 91234567");
   const mask = (parts: string[]) => {
-    sensitive.redactFragments(parts, (index) => {
+    sensitive.matchText(parts, (index) => {
       parts[index] = REDACTED_FIELD_VALUE;
     });
     return parts;
