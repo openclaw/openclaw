@@ -19,7 +19,8 @@ import {
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { formatThreadBindingDurationLabel } from "../../channels/thread-bindings-messages.js";
 import { parseDurationMs } from "../../cli/parse-duration.js";
-import { extractDeliveryInfo, type SessionEntry } from "../../config/sessions.js";
+import { extractDeliveryInfo } from "../../config/sessions.js";
+import type { InternalSessionEntry, SessionFastModeFields } from "../../config/sessions/types.js";
 import { logVerbose } from "../../globals.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
@@ -131,10 +132,11 @@ async function persistSessionCommandSetting<
       params.sessionEntry[field] = value;
     }
     // Choosing a speed is the retry after a provider declined Fast.
-    const touchedFields: Array<keyof SessionEntry> =
+    const touchedFields: Array<keyof InternalSessionEntry> =
       field === "fastMode" ? [field, "_fastModeDeclined"] : [field];
     if (field === "fastMode") {
-      delete params.sessionEntry._fastModeDeclined;
+      const fastFields: SessionFastModeFields = params.sessionEntry;
+      delete fastFields._fastModeDeclined;
     }
     if (!(await persistCommandSession({ ...params, touchedFields }))) {
       return sessionEntryPersistenceConflictReply();

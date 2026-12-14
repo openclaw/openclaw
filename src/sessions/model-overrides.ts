@@ -1,5 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { SessionEntry, SessionFastModeFields } from "../config/sessions/types.js";
 import {
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
@@ -132,8 +132,9 @@ export function applyModelOverrideToSessionEntry(params: {
   }
 
   // Choosing a model again, even the current one, retries a declined Fast.
-  if (entry._fastModeDeclined) {
-    delete entry._fastModeDeclined;
+  const fastFields: SessionFastModeFields = entry;
+  if (fastFields._fastModeDeclined) {
+    delete fastFields._fastModeDeclined;
     updated = true;
   }
   if (updated) {
