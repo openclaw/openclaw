@@ -34,11 +34,6 @@ export type InternalSessionTranscriptTarget = {
 
 export type InternalSessionTranscriptWriteLockParams = SessionTranscriptReadParams & {
   config?: TranscriptMessageAppendOptions<unknown>["config"];
-  /**
-   * Guards every commit. Only the omitted agent is inferred; the original locator is retained.
-   * It is prepared before the
-   * writer is reserved: its session-row reads cannot run while the write holds the store.
-   */
   assertCurrent?: SessionSourceAssertion;
 };
 
