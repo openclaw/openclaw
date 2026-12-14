@@ -19,7 +19,6 @@ import { resolveSessionStorePathForScope } from "../../config/sessions/session-s
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
-import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { matchCommandPrefix, rejectUnauthorizedCommand } from "./command-gates.js";
 import { resolveBoundAcpThreadSessionKey } from "./commands-acp/targets.js";
 import type { CommandHandler, CommandHandlerResult } from "./commands-types.js";
@@ -112,9 +111,7 @@ export async function handleCompactCommand(
   }
   if (
     resolveSessionDispatchKind(params.sessionKey, targetSessionEntry) === "acp" ||
-    isAcpSessionKey(
-      await resolveBoundAcpThreadSessionKey(params, resolveCommandTurnTargetSessionKey(params.ctx)),
-    )
+    isAcpSessionKey(await resolveBoundAcpThreadSessionKey(params))
   ) {
     return compactionUnavailable(
       "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",

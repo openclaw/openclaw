@@ -69,7 +69,10 @@ describe("dashboard WebChat ACP binding", () => {
     });
     await closeOpenClawStateDatabaseAsync();
     expect(await resolveBinding()).toBe(targetSessionKey);
-    const compactParams = buildCommandTestParams("/compact", cfg, webchatContext());
+    const compactParams = buildCommandTestParams("/compact", cfg, {
+      ...webchatContext(),
+      CommandTargetSessionKey: sessionKey,
+    });
     compactParams.sessionKey = sessionKey;
     compactParams.sessionEntry = { sessionId: "dashboard-session", updatedAt: Date.now() };
     expect((await handleCompactCommand(compactParams, true))?.reply?.text).toBe(
