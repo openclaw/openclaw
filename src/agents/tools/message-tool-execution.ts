@@ -1032,26 +1032,26 @@ function* createMessageToolSteps(
               !result.dryRun &&
               !partial &&
               outcome.ok &&
-              ((id && id.toLowerCase() !== "unknown" && fact?.status === "settled") ||
-                (!id &&
-                  message &&
-                  result.handledBy === "core" &&
-                  result.sendResult?.deliveryStatus === "sent" &&
-                  sent?.messageId === "" &&
-                  "target" in sent &&
-                  sent.target?.acknowledgedWithoutId === true));
-            if (
+              result.handledBy === "core" &&
+              result.sendResult?.deliveryStatus === "sent" &&
               message &&
-              confirmed &&
               runTarget &&
               result.channel === runTarget.channel &&
               result.to === runTarget.target &&
-              (result.accountId ?? accountId) === runTarget.accountId
-            ) {
+              (result.accountId ?? accountId) === runTarget.accountId &&
+              ((id && id.toLowerCase() !== "unknown" && fact?.status === "settled") ||
+                (!id &&
+                  sent?.messageId === "" &&
+                  "target" in sent &&
+                  sent.target?.acknowledgedWithoutId === true))
+                ? { message, target: runTarget }
+                : undefined;
+            if (confirmed) {
+              const { target } = confirmed;
               try {
                 const expected = {
-                  sessionKey: runTarget.sessionKey,
-                  message,
+                  sessionKey: target.sessionKey,
+                  message: confirmed.message,
                   mode: "followup",
                   timeoutSeconds: 0,
                 };
@@ -1060,10 +1060,10 @@ function* createMessageToolSteps(
                   args: { ...expected },
                   signal,
                   executionArgs: [
-                    new PostedSessionReply(runTarget.sessionKey, runTarget.sessionId, {
-                      channel: runTarget.channel,
-                      accountId: runTarget.accountId,
-                      to: runTarget.target,
+                    new PostedSessionReply(target.sessionKey, target.sessionId, {
+                      channel: target.channel,
+                      accountId: target.accountId,
+                      to: target.target,
                     }),
                   ],
                 });
@@ -1099,9 +1099,6 @@ function* createMessageToolSteps(
               runNotice = partialRunNotice;
             } else if (!confirmed) {
               runNotice = uncertainRunNotice;
-            } else if (!message) {
-              runNotice =
-                "The destination or final text could not be verified. Inspect the post; do not resend it.";
             } else if (targetChanged) {
               runNotice =
                 "The destination session changed before admission. No turn started. Do not repeat the post; check the group binding.";
