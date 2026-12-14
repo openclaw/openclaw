@@ -176,6 +176,7 @@ export async function createFixture(
       withOwnedTranscriptWrite: vi.fn(),
     },
     setup: {
+      effectiveCwd: "/workspace",
       effectiveFsWorkspaceOnly: false,
       effectiveWorkspace: "/workspace",
       emitPrepStageSummary,

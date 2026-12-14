@@ -1,5 +1,3 @@
-// Preemptive compaction tests cover token-pressure estimates before prompt
-// submission and the route chosen to compact, truncate, or proceed.
 import type { ToolResultMessage } from "@openclaw/llm-core";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -16,10 +14,9 @@ let estimateRenderedLlmBoundaryTokenPressure: typeof import("./preemptive-compac
 let formatPrePromptPrecheckLog: typeof import("./preemptive-compaction.js").formatPrePromptPrecheckLog;
 let shouldPreemptivelyCompactBeforePrompt: typeof import("./preemptive-compaction.js").shouldPreemptivelyCompactBeforePrompt;
 let resolveProjectedRequestPressure: typeof import("./preemptive-compaction.js").resolveProjectedRequestPressure;
+let resolvePersistedRequestAnchor: typeof import("./preemptive-compaction.js").resolvePersistedRequestAnchor;
 
 beforeAll(async () => {
-  // Import after the session-token mock is installed so token estimates match
-  // the runtime environment these helpers protect.
   vi.resetModules();
   ({
     estimateLlmBoundaryTokenPressure,
@@ -29,6 +26,7 @@ beforeAll(async () => {
     formatPrePromptPrecheckLog,
     shouldPreemptivelyCompactBeforePrompt,
     resolveProjectedRequestPressure,
+    resolvePersistedRequestAnchor,
   } = await import("./preemptive-compaction.js"));
 });
 
@@ -107,8 +105,6 @@ function makeToolResultMessage(...texts: string[]): ToolResultMessage {
 }
 
 function makeJsonToolResultMessage(payload: unknown): AgentMessage {
-  // JSON tool results reach providers through rendered boundary payloads; this
-  // fixture proves estimates count object payloads, not just text blocks.
   return {
     role: "toolResult",
     toolCallId: `call_${timestamp}`,
@@ -145,7 +141,6 @@ describe("preemptive-compaction", () => {
       imageTokenProfile: "openai-astra-patches",
     });
     const screenshot = makeToolResultMessage();
-    // The PNG IHDR describes 1200 x 745 pixels, independent of compressed byte count.
     screenshot.content.push({
       type: "image",
       mimeType: "image/png",
@@ -203,7 +198,6 @@ describe("preemptive-compaction", () => {
       contextTokenBudget: 110_000,
       reserveTokens: 0,
     });
-    // gpt-tokenizer 3.4.0/o200k_base: 57,572 schema tokens and 4,941 system tokens.
     expect(projected.estimatedPromptTokens).toBeGreaterThanOrEqual(62_513);
     expect(projected.route).toBe("fits");
     expect(preflight.route).toBe("fits");
@@ -215,8 +209,6 @@ describe("preemptive-compaction", () => {
   ] as const)(
     "admits prose but protects dense pending data: %s",
     (pattern, measuredTokens, fits) => {
-      // gpt-4.1-mini input counts from the real Responses serializer, with a
-      // 107-token prior response and five 16,031-character synthetic result blocks.
       const text = pattern.repeat(Math.ceil(16_031 / pattern.length)).slice(0, 16_031);
       const decision = resolveProjectedRequestPressure({
         context: { messages: [makeToolResultMessage(...Array<string>(5).fill(text))] },
@@ -230,7 +222,6 @@ describe("preemptive-compaction", () => {
   );
 
   it("rejects short-key JSON that exceeds the measured provider window", () => {
-    // Real Responses input count: 26,806 tokens, versus 114 with an empty result.
     const text = '{"id":123,"ok":false,"path":"src/a.ts","value":[1,2,3]}\n'
       .repeat(1300)
       .slice(0, 65_000);
@@ -264,12 +255,135 @@ describe("preemptive-compaction", () => {
       route: "compact_only",
       toolResultReducibleChars: 0,
     });
-    // The request estimator adds 12 framing tokens to the synthetic usage anchor.
-    expect([decision.estimatedPromptTokens, decision.overflowTokens]).toEqual([41_012, 1_012]);
+    expect([decision.estimatedPromptTokens, decision.overflowTokens]).toEqual([41_015, 1_015]);
   });
 
   const verboseHistory =
     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(40);
+
+  it("prices a model-switch request locally instead of another model's measured request", () => {
+    const model = makeProviderModelFixture({
+      id: "gpt-5.5",
+      provider: "openai",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 272_000,
+    });
+    // The view replays the previous model's last reply, measured over its full 257k request.
+    const measured = (provider: string, id: string): AgentMessage =>
+      Object.assign(makeProviderAssistant({ promptTokens: 257_000, totalTokens: 257_100 }), {
+        provider,
+        model: id,
+      });
+    const decide = (reply: AgentMessage) =>
+      shouldPreemptivelyCompactBeforePrompt({
+        messages: [
+          { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+          reply,
+          { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
+        ],
+        model,
+        systemPrompt: "sys",
+        prompt: "",
+        contextTokenBudget: 272_000,
+        reserveTokens: 20_000,
+      });
+
+    const switched = decide(measured("anthropic", "claude-opus-5-5"));
+    expect(switched).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
+    expect(switched.estimatedPromptTokens).toBeLessThan(5_000);
+    expect(decide(measured("openai", "gpt-5.5"))).toMatchObject({
+      pressureSource: "provider_context_usage",
+      route: "compact_only",
+    });
+    // Returning after another model's turn that reported no context usage: this model's own
+    // older measurement saw a different request, so neither scan reuses it.
+    const returning: AgentMessage[] = [
+      { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+      measured("openai", "gpt-5.5"),
+      { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
+      Object.assign(makeUnavailableAssistant({ totalTokens: 4_000 }), {
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+      }),
+      { role: "user", content: "back again", timestamp: timestamp++ } as AgentMessage,
+    ];
+    expect(
+      shouldPreemptivelyCompactBeforePrompt({
+        messages: returning,
+        model,
+        systemPrompt: "sys",
+        prompt: "",
+        contextTokenBudget: 272_000,
+        reserveTokens: 20_000,
+      }),
+    ).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
+    expect(resolvePersistedRequestAnchor(returning, model)).toBeUndefined();
+    // The prompt preflight names only the route, and prices the switch the same way.
+    expect(
+      shouldPreemptivelyCompactBeforePrompt({
+        messages: [
+          { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+          measured("anthropic", "claude-opus-5-5"),
+          { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
+        ],
+        route: { provider: "openai", id: "gpt-5.5" },
+        systemPrompt: "sys",
+        prompt: "",
+        contextTokenBudget: 272_000,
+        reserveTokens: 20_000,
+      }),
+    ).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
+  });
+
+  it.each(["empty", "reasoning"] as const)(
+    "keeps this model's measurement past another model's failed attempt (%s)",
+    (output) => {
+      const model = makeProviderModelFixture({
+        id: "gpt-5.5",
+        provider: "openai",
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        contextWindow: 272_000,
+      });
+      const failed = {
+        role: "assistant",
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        content:
+          output === "reasoning" ? [{ type: "thinking", thinking: "Planning the next step." }] : [],
+        usage: createZeroUsageFixture(),
+        stopReason: "error",
+        errorMessage: "overloaded",
+        timestamp: timestamp++,
+      } as AgentMessage;
+      // Another model was tried and failed before answering; this model answers again.
+      const messages: AgentMessage[] = [
+        { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+        Object.assign(makeProviderAssistant({ promptTokens: 257_000, totalTokens: 257_100 }), {
+          api: "openai-responses",
+          provider: "openai",
+          model: "gpt-5.5",
+        }),
+        { role: "user", content: "keep going", timestamp: timestamp++ } as AgentMessage,
+        failed,
+      ];
+      expect(
+        shouldPreemptivelyCompactBeforePrompt({
+          messages,
+          model,
+          systemPrompt: "sys",
+          prompt: "",
+          contextTokenBudget: 272_000,
+          reserveTokens: 20_000,
+        }),
+      ).toMatchObject({ pressureSource: "provider_context_usage", route: "compact_only" });
+      expect(resolvePersistedRequestAnchor(messages, model)).toMatchObject({
+        contextTokens: 257_100,
+      });
+    },
+  );
 
   it("counts the current system prompt after a provider usage boundary", () => {
     const result = shouldPreemptivelyCompactBeforePrompt({
@@ -441,8 +555,6 @@ describe("preemptive-compaction", () => {
   });
 
   it("uses rendered LLM-boundary pressure when the runtime owns the final payload shape", () => {
-    // Runtime renderers can add large provider-facing payloads after transcript
-    // assembly, so the precheck must prefer that boundary estimate when present.
     const renderedPrompt = "x".repeat(60_000);
     const estimatedPromptTokens = estimateRenderedLlmBoundaryTokenPressure({
       systemPrompt: "sys",
@@ -481,7 +593,6 @@ describe("preemptive-compaction", () => {
       prompt: "continue",
     });
 
-    // The bodies alone contain 180k characters, beyond this 40k-token window.
     expect(estimatedPromptTokens).toBeGreaterThan(40_000);
 
     const result = shouldPreemptivelyCompactBeforePrompt({
@@ -581,7 +692,6 @@ describe("preemptive-compaction", () => {
       })),
     );
 
-    // gpt-tokenizer 3.4.0/o200k_base counts 317,977 tokens for this dense catalog.
     expect(toolSchemaTokens).toBeGreaterThanOrEqual(317_977);
     expect(toolSchemaTokens).toBeGreaterThan(contextTokenBudget - reserveTokens);
 
@@ -601,10 +711,6 @@ describe("preemptive-compaction", () => {
   });
 
   it("does not double-count tool schema tokens when a provider boundary is available", () => {
-    // The provider boundary totalTokens already includes the tool schemas from
-    // its request. Adding toolSchemaTokens again would over-count an unchanged
-    // catalog. This test verifies the fix: when a provider boundary exists,
-    // toolSchemaTokens are not added on top of the boundary total.
     const providerTotal = 100_000;
     const messages = [
       makeProviderAssistant({ promptTokens: 80_000, totalTokens: providerTotal }),
@@ -631,7 +737,6 @@ describe("preemptive-compaction", () => {
       toolSchemaTokens,
     });
 
-    // With a provider boundary, tool schema tokens must not inflate the estimate.
     expect(withToolSchema.estimatedPromptTokens).toBe(withoutToolSchema.estimatedPromptTokens);
     expect(withToolSchema.pressureSource).toBe("provider_context_usage");
   });

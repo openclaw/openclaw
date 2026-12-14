@@ -123,7 +123,6 @@ async function runAgentSpawnBridge(params: {
     outputSchema: schema,
   });
   const requestFingerprint = `sha256:${sha256Hex(stableStringify(spawnInput))}`;
-  // The registry persists this exact tuple and payload hash before launch.
   const idempotencyKey = `${params.codeModeRunId}:${params.request.id}`;
   const requesterSessionKey = resolveCodeModeRequesterSessionKey(params.ctx);
   const replay = await resolveSwarmLaunchReplay(

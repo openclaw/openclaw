@@ -82,7 +82,6 @@ suite.define(() => {
       await gateway.waitForRequest("config.get");
       const agentPicker = page.locator(".settings-sidebar__agent openclaw-agent-select");
       await agentPicker.locator(".agent-select__trigger").click();
-      // Switching agents is the user action under test; the Tools panel must survive it.
       await agentPicker
         .locator(".agent-select__option[data-agent-option]")
         .filter({ hasText: "Writer" })

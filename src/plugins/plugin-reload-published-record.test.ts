@@ -4,7 +4,7 @@ import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plu
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
-import { computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "./installed-plugin-index-records.js";
 import { reloadManagedPlugin } from "./management-mutations.js";
 import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js";
@@ -42,7 +42,6 @@ it.each([false, true])(
           version: "2026.12.1",
           acceptedSurface,
           acceptedSurfaceHash: computeDeclaredSurfaceHash(acceptedSurface),
-          // Npm's in-memory record can carry absent optional fields. JSON drops them.
           sourcePath: undefined,
         };
         await seedInstalledPluginIndex({ [pluginId]: record }, { config, env: state.env });

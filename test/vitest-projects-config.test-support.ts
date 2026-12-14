@@ -1,4 +1,3 @@
-// Stateful Vitest project inventory helpers run in the isolated unit-fast lane.
 import { globSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -33,7 +32,6 @@ export async function listVitestConfigTestFiles(
           process.argv = [previousArgv[0] ?? "node", previousArgv[1] ?? "vitest"];
           try {
             const configUrl = pathToFileURL(path.resolve(process.cwd(), configPath));
-            // Focused runs may have cached a CLI-narrowed default config before the audit clears argv.
             configUrl.searchParams.set("openclaw-vitest-ownership-audit", String(configImportId++));
             const mod = (await import(configUrl.href)) as Record<string, unknown>;
             const defaultConfig = (mod.default ?? {}) as VitestConfig;
@@ -85,9 +83,7 @@ export async function auditFullSuiteTestFileOwnership(): Promise<{
         !file.includes(".live.test.") &&
         !file.includes(".e2e.test.") &&
         !file.startsWith("test/fixtures/") &&
-        // Browser retention probes belong to their opt-in census config.
         !file.startsWith("scripts/control-ui-retention/") &&
-        // The iroh binding's node:test suites run in its own iroh-node workflow.
         !file.startsWith("crates/openclaw-iroh-node/") &&
         file !== "src/gateway/gateway.test.ts",
     )

@@ -1,4 +1,3 @@
-// Project recall against real session lineage and a registered native provider.
 import { randomUUID } from "node:crypto";
 import { beforeAll, expect, it } from "vitest";
 import { withDiagnosticsTimelineObserver } from "../infra/diagnostics-timeline.js";
@@ -15,7 +14,6 @@ import { prepareProjectMemoryBootstrap } from "./project-memory-bootstrap.js";
 const PROJECT_KEY = "github.com/OpenClaw/OpenClaw";
 
 beforeAll(async () => {
-  // Keep cold module loading outside the deadline in this audience contract test.
   await import("../plugins/memory-runtime.js");
 });
 
@@ -27,7 +25,6 @@ it.each([
   await withChildAudience(true, async ({ audience, root, write }) => {
     let elapsed = 0;
     const durations = new Map<string, number>();
-    // A lineage parent reset revokes the child's inherited audience.
     const revoke = (stage: "candidates" | "close") => {
       if (stage === staleDuring) {
         write(AUDIENCE_ROOT_KEY, { ...root, lifecycleRevision: randomUUID(), updatedAt: 2 });

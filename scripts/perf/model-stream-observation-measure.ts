@@ -1,11 +1,3 @@
-/**
- * Exercise diagnostic stream consumption, optionally through real plugin bindings.
- * node --import ./scripts/tsx.mjs scripts/perf/model-stream-observation-measure.ts
- *   --plugin-bound --listeners metrics --turns 10000 --chunks 100
- *   --mode timing --output /path/to/result.json
- * Alternate --owner source snapshots; use mode allocation separately from timing,
- * and --trace-gc-nvp in a separate pass for promotion. Timings require A/A controls.
- */
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";
@@ -192,8 +184,6 @@ const unsubscribe =
           includePromptStats: values.listeners === "full",
         },
       );
-// Probe consecutive resumptions from interleaved callers; creating a generator in a
-// transport context alone does not establish the identity on its later next().
 identityProbe = [];
 const probes = await Promise.all([wrapped(model, context), wrapped(model, context)]);
 const iterators = probes.map((stream) => stream[Symbol.asyncIterator]());

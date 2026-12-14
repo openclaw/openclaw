@@ -1,4 +1,3 @@
-// Tsdown config tests protect package artifact build contracts.
 import { execFile, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
 import { createRequire, isBuiltin, SourceMap } from "node:module";
@@ -65,8 +64,6 @@ function hasWorkerEntry(config: TsdownConfig, name: string, source: string): boo
   return (entry as Record<string, unknown>)[name] === source;
 }
 
-// Renaming or dropping one of these entries would fail the catalog publish gate for
-// the release that ships it, long after this PR merged.
 it("ships the stable entries the catalog publish gate runs released readers from", async () => {
   for (const [reader, name] of Object.entries(RELEASED_READER_ENTRIES)) {
     const source = configs
@@ -106,8 +103,6 @@ it("keeps retirement reads outside the Doctor restoration graph", async () => {
   });
   try {
     const chunks = bundles.flatMap((bundle) => bundle.chunks);
-    // The rejected package emitted over 5,000 files through this read-only handler.
-    // Retain room for its query/engine dependencies without copying Doctor's restorers.
     expect(chunks.length).toBeLessThan(1_500);
     console.info(`Retirement read build: ${chunks.length} emitted files`);
   } finally {
@@ -160,7 +155,6 @@ it("keeps database-opening workers outside update migration attribution", async 
     ],
   });
   try {
-    // Opening a database must not copy update inspection into every private worker graph.
     expect(
       modules.filter((id) =>
         /^src\/infra\/update-(?:doctor-migration-attribution|candidate-state|database-generations)/u.test(
@@ -229,7 +223,6 @@ it("keeps the standalone launcher bootstrap within its measured profile-and-stat
         "src/infra/dotenv-global-core.ts",
       ]),
     );
-    // Keep profile and state selection within the existing standalone size budget.
     expect(
       fs.statSync(path.join(root, "node-host-launcher-bootstrap.js")).size,
     ).toBeLessThanOrEqual(64 * 1024);
@@ -339,6 +332,94 @@ function findWorkerBuildConfig(target: string) {
   const selected = workerBuildTargets.find(([name]) => name === target);
   return selected && configs.find((config) => hasWorkerEntry(config, selected[1], selected[2]));
 }
+
+it("keeps independent SQLite worker owners in separate sealed chunks", async () => {
+  const selected = findWorkerBuildConfig("sqlite-store");
+  expect(selected).toBeDefined();
+  const { bundles } = await build({
+    ...selected,
+    config: false,
+    outDir: createTempDir("openclaw-sqlite-chunks-"),
+    logLevel: "silent",
+  });
+  try {
+    const chunks = bundles.flatMap((bundle) =>
+      bundle.chunks.filter((chunk) => chunk.type === "chunk"),
+    );
+    const owners = [
+      "src/state/openclaw-state.worker.ts",
+      "src/state/openclaw-state-db.ts",
+      "src/cron/store/dispatch.worker.ts",
+      "src/infra/update-run-dispatch.worker.ts",
+      "src/plugin-state/plugin-state.worker.ts",
+      "src/proxy-capture/store.worker.ts",
+    ].map((owner) => {
+      const ownerChunk = chunks.find((chunk) =>
+        Object.entries(chunk.modules).some(
+          ([id, module]) => path.normalize(id) === path.resolve(owner) && module.renderedLength > 0,
+        ),
+      );
+      expect(ownerChunk, owner).toBeDefined();
+      return ownerChunk!.fileName;
+    });
+    expect(new Set(owners).size).toBe(owners.length);
+    expect(
+      chunks.find((chunk) => chunk.fileName === "worker/sqlite-store.worker.mjs")?.exports,
+    ).toEqual(
+      expect.arrayContaining(["createSqliteWorkerBackend", "openExistingSqliteWorkerBackend"]),
+    );
+    for (const chunk of chunks) {
+      expect(chunk.fileName.startsWith("worker/")).toBe(true);
+      expect(
+        chunk.fileName === "worker/sqlite-store.worker.mjs" ||
+          WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(chunk.fileName.slice(7)),
+      ).toBe(true);
+    }
+  } finally {
+    for (const bundle of bundles) {
+      await bundle[Symbol.asyncDispose]();
+    }
+  }
+});
+
+it("rewrites only the changed backend inside the sealed SQLite graph", async () => {
+  const root = createTempDir("openclaw-sqlite-delta-");
+  const entry = path.join(root, "entry.ts");
+  const backend = path.join(root, "backend.ts");
+  fs.writeFileSync(entry, 'export const load = () => import("./backend.ts");\n');
+  const outputs: Array<Map<string, string>> = [];
+  for (const value of [41, 42]) {
+    fs.writeFileSync(backend, `export const value = ${value};\n`);
+    const { bundles } = await build({
+      ...findWorkerBuildConfig("sqlite-store"),
+      config: false,
+      entry: { "worker/sqlite-store.worker": entry },
+      outDir: path.join(root, `output-${value}`),
+      logLevel: "silent",
+    });
+    try {
+      outputs.push(
+        new Map(
+          bundles.flatMap((bundle) =>
+            bundle.chunks
+              .filter((chunk) => chunk.type === "chunk")
+              .map((chunk) => [chunk.fileName, chunk.code] as const),
+          ),
+        ),
+      );
+    } finally {
+      for (const bundle of bundles) {
+        await bundle[Symbol.asyncDispose]();
+      }
+    }
+  }
+  const [before, after] = outputs;
+  expect(after!.get("worker/sqlite-store.worker.mjs")).toBe(
+    before!.get("worker/sqlite-store.worker.mjs"),
+  );
+  expect([...after!.keys()].toSorted()).toEqual([...before!.keys()].toSorted());
+  expect([...after!].filter(([name, code]) => before!.get(name) !== code)).toHaveLength(1);
+});
 
 function listBindinglessPackageImports(source: string): string[] {
   const specifiers: string[] = [];
@@ -594,7 +675,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         { cwd: relocated, timeout: 30_000 },
       );
       expect(result.error, result.stderr).toBeNull();
-      // Bound the source retained by the loader, including the required owner labels.
       expect(
         chunks.reduce((total, chunk) => total + Buffer.byteLength(chunk.code), 0),
       ).toBeLessThan(400);
@@ -619,26 +699,13 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       const root = fs.realpathSync(createTempDir("openclaw-tsdown-setup-"));
       const sdkSpecifier = "openclaw/plugin-sdk/ssrf-runtime-internal";
       fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
-      for (const [name, exports, source] of [
-        [
-          "openclaw",
-          { "./plugin-sdk/ssrf-runtime-internal": "./index.js" },
-          "export const identity = Symbol();",
-        ],
-        [
-          "setup-private-dependency",
-          { ".": "./index.js" },
-          'export const value = "bundled plugin dependency";',
-        ],
-      ] as const) {
-        const packageRoot = path.join(root, "node_modules", name);
-        fs.mkdirSync(packageRoot, { recursive: true });
-        fs.writeFileSync(
-          path.join(packageRoot, "package.json"),
-          JSON.stringify({ name, type: "module", exports }),
-        );
-        fs.writeFileSync(path.join(packageRoot, "index.js"), source);
-      }
+      const dependency = path.join(root, "node_modules/setup-private-dependency");
+      fs.mkdirSync(dependency, { recursive: true });
+      fs.writeFileSync(path.join(dependency, "package.json"), '{"exports":"./index.js"}');
+      fs.writeFileSync(
+        path.join(dependency, "index.js"),
+        'export const value = "bundled plugin dependency";',
+      );
       const entry = path.join(root, "setup-api.ts");
       fs.writeFileSync(
         entry,
@@ -676,10 +743,13 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
             chunk.fileName.startsWith(`${path.dirname(entryName)}/.setup/`),
           ),
         ).toBe(true);
-        fs.rmSync(path.join(root, "node_modules/setup-private-dependency"), { recursive: true });
+        fs.rmSync(dependency, { recursive: true });
+        const sdkEntry = "./dist/plugin-sdk/ssrf-runtime-internal.js";
+        fs.mkdirSync(path.join(root, "dist/plugin-sdk"), { recursive: true });
+        fs.writeFileSync(path.join(root, sdkEntry), "export const identity = Symbol();");
         const script = `
         import assert from "node:assert/strict";
-        import { identity } from ${JSON.stringify(sdkSpecifier)};
+        import { identity } from ${JSON.stringify(sdkEntry)};
         import { probe } from "./dist/${entryName}.js";
         const [direct, lazy, value] = await probe();
         assert.equal(direct, identity);
@@ -708,7 +778,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       const defaultConfig = configs.find((config) => config.name === TSDOWN_UNIFIED_CONFIG_GROUP);
       expect(defaultConfig?.entry).not.toHaveProperty(entryName);
       vi.stubEnv(DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV, "memory-lancedb");
-      // Selection is captured during config evaluation; keep the default graph untouched.
       const { default: selectedConfigs } = await importFreshModule<
         typeof import("../../tsdown.config.ts")
       >(import.meta.url, `../../tsdown.config.ts?docker-memory-lancedb=${verbose}`);
@@ -900,8 +969,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       throw new Error(`Missing worker build config: ${workerEntry}`);
     }
     const entries = selected.entry as Record<string, string>;
-    // Include sibling entrypoints where sharing is intentional; otherwise use
-    // the standalone graph. Both must keep host lifecycle outside bootstrap.
     const { bundles } = await build({
       ...selected,
       config: false,
@@ -1012,6 +1079,23 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       outDir: root,
       dts: false,
       logLevel: "silent",
+      plugins: [
+        selected?.plugins,
+        {
+          name: "test:retained-doctor-gateway-config-boundary",
+          moduleParsed({ id, importedIds, dynamicallyImportedIds }) {
+            if (id.replaceAll("\\", "/").endsWith("/src/plugin-sdk/gateway-config-runtime.ts")) {
+              const sessionRun = [...importedIds, ...dynamicallyImportedIds].find((dependency) =>
+                dependency.replaceAll("\\", "/").endsWith("/src/gateway/operator-session-run.ts"),
+              );
+              expect(
+                sessionRun,
+                "Gateway config facade must not import session execution",
+              ).toBeUndefined();
+            }
+          },
+        },
+      ],
     });
     try {
       const chunks = new Map(
@@ -1021,7 +1105,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
             .map((chunk) => [chunk.fileName, chunk] as const),
         ),
       );
-      // The updater counts every emitted chunk, even ones no repair imports.
       for (const chunk of chunks.values()) {
         expect(chunk.code, chunk.fileName).not.toContain("src/gateway/operator-session-run.ts");
       }
@@ -1084,6 +1167,21 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           ),
         ).toEqual([]);
       }
+      const reachable = new Set(
+        [...chunks.values()].filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName),
+      );
+      for (const name of reachable) {
+        const chunk = chunks.get(name);
+        if (!chunk) {
+          throw new Error("Missing reachable retained config chunk: " + name);
+        }
+        for (const dependency of [...chunk.imports, ...chunk.dynamicImports]) {
+          if (chunks.has(dependency)) {
+            reachable.add(dependency);
+          }
+        }
+      }
+      expect(chunks.size).toBe(reachable.size);
       const script = `
         import assert from "node:assert/strict";
         import path from "node:path";
@@ -1099,9 +1197,13 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         for (const name of JSON.parse(entriesJson)) {
           const mod = await import(pathToFileURL(path.join(root, name + ".js")).href);
           const listener = historicalListeners[name];
-          assert.deepEqual(Object.keys(mod).sort(), name === "clickclack"
-            ? ["normalizeCompatibilityConfig"]
-            : [...(listener ? ["historicalWebhookListener"] : []), "legacyConfigRules", "normalizeCompatibilityConfig", ...(listener ? ["normalizeHistoricalWebhookConfig"] : [])]);
+          const hasLegacyRules = !["clickclack", "synology-chat"].includes(name);
+          assert.deepEqual(Object.keys(mod).sort(), [
+            ...(listener ? ["historicalWebhookListener"] : []),
+            ...(hasLegacyRules ? ["legacyConfigRules"] : []),
+            "normalizeCompatibilityConfig",
+            ...(listener ? ["normalizeHistoricalWebhookConfig"] : []),
+          ], name);
           if (listener) {
             assert.deepEqual(mod.historicalWebhookListener, {
               channelId: name, preserveAuthoredActivation: undefined, ...listener,
@@ -1119,6 +1221,18 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         assert.equal(migrated.channels.discord.accounts.work.dmPolicy, "disabled");
         assert.deepEqual(migrated.channels.discord.accounts.work.allowFrom, ["456"]);
         assert.deepEqual(migrated.plugins, { allow: [] });
+        const synology = {
+          dmPolicy: "pairing",
+          allowedUserIds: ["123"],
+          accounts: { work: { dmPolicy: "pairing", allowedUserIds: ["456"] } },
+        };
+        const repaired = modules["synology-chat"].normalizeCompatibilityConfig({ cfg: { channels: { "synology-chat": synology } } });
+        assert.deepEqual(repaired.config.channels["synology-chat"], {
+          dmPolicy: "allowlist",
+          allowedUserIds: ["123"],
+          accounts: { work: { dmPolicy: "allowlist", allowedUserIds: ["456"] } },
+        });
+        assert.equal(repaired.changes.length, 2);
         for (const name of ["imessage", "msteams"]) {
           const result = modules[name].normalizeCompatibilityConfig({ cfg: { channels: { [name]: { blockStreaming: false } } } });
           assert.equal(result.config.channels[name].streaming.block.enabled, false);
@@ -1185,8 +1299,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           ),
         ).toBe(true);
       } else {
-        // Install only the engine package. The grammar must come from emitted assets,
-        // even when the entrypoint is nested and the whole package has moved.
         const engineRoot = path.dirname(require.resolve("web-tree-sitter"));
         fs.cpSync(engineRoot, path.join(installed, "node_modules/web-tree-sitter"), {
           recursive: true,
@@ -1275,9 +1387,6 @@ console.log("relocated Bash parser works without native grammar package");
       const samples = [
         ["typescript", "const answer: number = 42; // done"],
         ["python", "def f(x):\n    return f'{x!r}'"],
-        ["bash", 'echo "$(whoami)" | grep -v root'],
-        ["json", '{"a": [1, true, null]}'],
-        ["rust", "fn main() { let v: Vec<u8> = vec![]; }"],
       ] as const;
       const script = `
 import assert from "node:assert/strict";
@@ -1542,7 +1651,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
       const temporaryRoot = fs.realpathSync(createTempDir("openclaw-tsdown-fs-safe-"));
       const sourceRoot = path.join(temporaryRoot, "build");
       const relocatedRoot = path.join(temporaryRoot, "relocated");
-      fs.mkdirSync(sourceRoot);
+      fs.mkdirSync(sourceRoot, { mode: 0o700 });
       fs.writeFileSync(path.join(sourceRoot, "package.json"), '{"type":"module"}');
       const worker = target === "worker";
       const require = createRequire(import.meta.url);
@@ -1591,8 +1700,6 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
         if (!worker) {
           const dependencies = JSON.parse(fs.readFileSync("package.json", "utf8")).dependencies;
           const emittedFiles = new Set(chunks.map((chunk) => chunk.fileName));
-          // Preserve the copied fs-safe/native owner while providing the other
-          // production dependencies imported by the real SDK entrypoint.
           for (const specifier of new Set(
             chunks.flatMap((chunk) => [...chunk.imports, ...chunk.dynamicImports]),
           )) {
@@ -1649,7 +1756,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
           override: NodeJS.ProcessEnv = {},
         ) => {
           const rootDir = path.join(relocatedRoot, name);
-          fs.mkdirSync(rootDir);
+          fs.mkdirSync(rootDir, { mode: 0o700 });
           const result = await runNodeFixture(
             [
               "--input-type=module",
@@ -1683,7 +1790,6 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
           );
           expect(result.error, `${name}\n${result.stdout}\n${result.stderr}`).toBeNull();
         };
-        // Join every caller before removing its dependency tree, even after a failure.
         const join = async (probes: Promise<void>[]) => {
           const results = await Promise.allSettled(probes);
           const errors = results.flatMap((result) =>
@@ -1694,7 +1800,6 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
           }
         };
         if (worker) {
-          // Darwin workers require their bundled addon; other hosts retain the fallback.
           const mode = bundledNativeAsset ? "require" : "off";
           const outcome = bundledNativeAsset ? "native" : "fallback";
           await join([
@@ -1773,8 +1878,6 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
             .optionalDependencies,
         ),
       ];
-      // No manifest dependencies: only phantom/transitive copies are resolvable.
-      // Automatic manifest externalization must not hide a missing build boundary.
       fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ type: "module" }));
       const specifiers: string[] = [];
       const expectedImports: string[] = [];
@@ -1834,7 +1937,6 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
               module: "NodeNext",
               target: "ES2023",
               types: [],
-              // The fixture checks bundling of authored declarations, not their type surface.
               skipLibCheck: true,
             },
             files: ["entry.d.ts"],

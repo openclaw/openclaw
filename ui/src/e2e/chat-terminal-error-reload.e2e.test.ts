@@ -99,7 +99,6 @@ suite.define(() => {
         ...(!suppressed ? { openclawRunError: { runId, summary } } : {}),
         __openclaw: { id: "failure", seq: reloadActive ? 2 : 3, runId },
       };
-      // History is display-projected; custom receipts have no session.message event.
       const settled = {
         sessionId: active.sessionId,
         sessionInfo: failed,

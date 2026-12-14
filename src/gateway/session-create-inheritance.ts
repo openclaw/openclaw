@@ -27,10 +27,6 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 type SessionCreation = NonNullable<CreateGatewaySessionParams["creation"]> &
   Pick<SessionEntry, "inheritedGitContributorProfileIds">;
 
-/**
- * Classify a create request. A standalone root is a new top-level conversation:
- * no requested parent, fork, plugin owner, incognito boundary, or main target.
- */
 export function isStandaloneSessionCreate(
   params: Pick<CreateGatewaySessionParams, "authorizedPluginId" | "fork">,
   facts: {
@@ -49,12 +45,10 @@ export function isStandaloneSessionCreate(
   );
 }
 
-/** Inherit parent selection without replacing explicitly requested choices. */
 export function inheritSessionCreateParentFields(params: {
   parent: SessionEntry | undefined;
   newExplicitChild: boolean;
   newStandaloneRoot: boolean;
-  /** A new standalone root created by an operator, under any DM or session scope. */
   newOperatorRoot: boolean;
   selectedModel?: string;
   overrides: Pick<
@@ -79,28 +73,20 @@ export function inheritSessionCreateParentFields(params: {
     delete inherited.cyberAccessProgram;
   }
   if (overrides.fastMode !== undefined) {
-    // Explicit choices have already been validated by the canonical patch owner.
     delete inherited.fastMode;
   }
-  // Communication inheritance initializes only a new explicit child, never an existing entry.
   if (params.newExplicitChild && overrides.communication === undefined && parent?.communication) {
     inherited.communication = { ...parent.communication };
   }
-  // Standalone chats without a selection use the configured default.
   if (params.newStandaloneRoot && !params.selectedModel) {
     inherited.modelOverrideSource = "default";
   }
-  // An operator-created root is a direct chat with its operator, whichever turn
-  // path (chat.send, sessions_send, cron, the agent method) first runs it.
-  // Memory audience resolution reads this durable root fact; each turn still
-  // decides owner status.
   if (params.newOperatorRoot) {
     inherited.chatType = "direct";
   }
   return inherited;
 }
 
-/** Prepare the parent before lifecycle custody, while accepted input can still settle. */
 export async function prepareSessionCreateParent(input: {
   params: Pick<CreateGatewaySessionParams, "cfg" | "creation" | "fork" | "authorizedPluginId">;
   key: string;
@@ -151,12 +137,10 @@ function resolveResidentProfileId(profileId: string): string | undefined {
   try {
     return readResidentUserProfileId(profileId);
   } catch {
-    // Catalog readiness never expands ownership: unresolved aliases fall back to the agent.
     return undefined;
   }
 }
 
-/** Derives trusted child policy and ownership from the locked spawn parent. */
 export function resolveSessionCreateInheritance(params: {
   request: Pick<CreateGatewaySessionParams, "cfg" | "creation">;
   parent: {
@@ -209,7 +193,6 @@ export function resolveSessionCreateInheritance(params: {
   };
 }
 
-/** Project the trusted spawn policy only onto a genuinely new child row. */
 export function resolveSpawnPolicy(
   params: Pick<CreateGatewaySessionParams, "spawnToolPolicy" | "preparedPermissionSelection">,
   parentSessionKey: string | undefined,

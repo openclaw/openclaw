@@ -104,8 +104,6 @@ export const toolUsageHandlers: GatewayRequestHandlers = {
         agentId,
         agentRuntime: "openclaw",
       });
-      // Inventory MCP rows carry the bundle owner, not the server in their catalog
-      // ID; history resolves MCP calls from exact IDs and recorded server evidence.
       const catalog = inventory.groups.flatMap((group) =>
         group.tools
           .filter((tool) => tool.source !== "mcp")

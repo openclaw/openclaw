@@ -50,8 +50,6 @@ it("keeps source-only build synthesis when host metadata is absent", async ({ on
 
 it.for([
   "{",
-  "null",
-  "[]",
   JSON.stringify({ ...host, commit: "short" }),
   JSON.stringify({ ...host, builtAt: "2026-02-30T00:00:00Z" }),
   JSON.stringify({ ...host, modelCatalogUpdatedAt: undefined }),

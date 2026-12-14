@@ -1,7 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|snapshot|full|refreshed|refresh-full]
-// Synthetic-only, no provider. Measures real registration/bind and Gateway startup
-// through the node runtime and authenticated loopback workspace-transfer route.
-// Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import fs from "node:fs/promises";
@@ -17,7 +13,17 @@ const fileCount = Number(process.argv[3] ?? 64_000);
 const sampleCount = Number(process.argv[4] ?? 5);
 const mode = process.argv[5] ?? "prepared";
 const trustedAncestors = process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS;
-assert.ok(["prepared", "snapshot", "full", "refreshed", "refresh-full"].includes(mode));
+assert.ok(
+  [
+    "prepared",
+    "snapshot",
+    "full",
+    "refreshed",
+    "refresh-full",
+    "bind-witness",
+    "bind-idle",
+  ].includes(mode),
+);
 const refresh = mode === "refreshed" || mode === "refresh-full";
 const prepareArtifacts = mode === "prepared" || mode === "snapshot" || mode === "refreshed";
 assert.ok(Number.isSafeInteger(fileCount) && fileCount > 0);
@@ -57,6 +63,8 @@ const { captureWorkspaceManifest } =
   await import("../../src/gateway/worker-environments/workspace-manifest-worker.js");
 const { serializeWorkerWorkspaceManifest } =
   await import("../../src/gateway/worker-environments/workspace-manifest.js");
+const { prepareRepositoryWorkerProjectSource } =
+  await import("../../src/gateway/worker-environments/repository-project-admission.js");
 const rows: Array<Record<string, unknown>> = [];
 const { NodeWorkerPreparedWorkspaceStore } =
   await import("../../src/node-host/node-worker-prepared-workspace-store.js");
@@ -97,12 +105,14 @@ function createFreshNode(env: NodeJS.ProcessEnv) {
       const id = ++sequence;
       pending.set(id, { resolve, reject });
       child.send({ id, method, args });
-    }) as Promise<T>; // The task-owned IPC endpoint dispatches only these typed runtime methods.
+    }) as Promise<T>;
   return {
     prepare: (...args: Parameters<Runtime["prepare"]>) =>
       call<Awaited<ReturnType<Runtime["prepare"]>>>("prepare", args),
     exec: (...args: Parameters<Runtime["exec"]>) =>
       call<Awaited<ReturnType<Runtime["exec"]>>>("exec", args),
+    launch: () => call<void>("launch", []),
+    inspect: () => call<void>("inspect", []),
     quiescence: {
       close: async () => {
         const exited = new Promise<void>((resolve) => {
@@ -194,6 +204,58 @@ try {
       ephemeral: true,
       filesystemIsolation: process.platform === "linux",
     };
+    if (mode === "bind-witness" || mode === "bind-idle") {
+      for (let pairSample = 0; pairSample < sampleCount; pairSample++) {
+        const node = createFreshNode({
+          ...env,
+          OPENCLAW_STATE_DIR: path.join(nodeHome, `witness-state-${pairSample}`),
+        });
+        const registration = {
+          action: "register" as const,
+          ...identity,
+          workspaceDir,
+          homeDir,
+          sourceManifestRef: base.manifestRef,
+          preparedManifestRef: prepared.manifestRef,
+        };
+        try {
+          if (mode === "bind-idle") {
+            await node.inspect();
+          }
+          const registerStart = performance.now();
+          await node.prepare(registration);
+          const registrationMs = performance.now() - registerStart;
+          if (mode === "bind-idle") {
+            await node.inspect();
+          }
+          const launched = pairSample % 2 === 0;
+          if (launched) {
+            await node.launch();
+          }
+          const start = performance.now();
+          const result = await node.prepare({
+            action: "bind",
+            ...identity,
+            sessionId: `session-${pairSample}`,
+            sessionKey: `agent:main:synthetic-${pairSample}`,
+            ownerEpoch: 1,
+          });
+          assert.equal(result.verifiedInitialState, true);
+          assert.equal(result.preparedManifestRef, prepared.manifestRef);
+          const row = {
+            sample: pairSample,
+            launched,
+            registrationMs,
+            bindMs: performance.now() - start,
+          };
+          rows.push(row);
+          console.log(JSON.stringify(row));
+        } finally {
+          await node.quiescence.close();
+        }
+      }
+      break;
+    }
     let runtime = snapshot ? createFreshNode(env) : new NodeWorkerWorkspaceRuntime(runtimeOptions);
     const phases: Record<string, number> = {};
     const timed = async <T,>(name: string, operation: () => Promise<T>) => {
@@ -283,8 +345,6 @@ try {
     assert.ok(address && typeof address !== "string");
     try {
       if (refresh) {
-        // A was already registered. Simulate the provider completing B in the
-        // same unbound checkout, then measure adoption of its replacement baseline.
         await runtime.prepare(registration);
         refreshing = true;
         await fs.writeFile(path.join(workspaceDir, "d0/f0.txt"), "advanced head\n");
@@ -344,13 +404,67 @@ try {
         await runtime.quiescence.close();
         identity.environmentId = `fork-${sample}`;
         registration.environmentId = identity.environmentId;
-        // Preparation has exited. The restored reserve registers on its serving
-        // node with a fresh process-global computation pool, then reports READY.
         runtime = createFreshNode({
           ...env,
           OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state"),
         });
         await timed("forkRegistration", () => runtime.prepare(registration));
+      }
+      const store = getSessionRepositoryWorkspaceStore();
+      const repository = await store.create({
+        ...session,
+        url,
+        runSetupScript: true,
+        assertCurrent,
+      });
+      const originalFetch = globalThis.fetch;
+      const sourceRequests: string[] = [];
+      const tree = git("rev-parse", "HEAD^{tree}");
+      globalThis.fetch = async (input) => {
+        const pathname = new URL(new Request(input).url).pathname;
+        sourceRequests.push(pathname);
+        return trace.measure(`source HTTP ${pathname}`, async () => {
+          let value: unknown;
+          if (pathname === "/repos/example/synthetic") {
+            value = {
+              node_id: "R_synthetic",
+              clone_url: url,
+              private: false,
+              default_branch: "main",
+            };
+          } else if (pathname.startsWith("/repos/example/synthetic/commits/")) {
+            value = { sha: baseCommit, commit: { tree: { sha: tree } } };
+          } else if (pathname === `/repos/example/synthetic/git/trees/${tree}`) {
+            value = { sha: tree, truncated: false, tree: [] };
+          } else {
+            throw new Error(`Unexpected synthetic source request: ${pathname}`);
+          }
+          return new Response(JSON.stringify(value));
+        });
+      };
+      try {
+        const sourceInput = {
+          namespace: identity.gatewayNamespace,
+          repository: { agentId: session.agentId, url },
+          getConfig: () => ({ agents: { entries: { main: { workspace: sampleRoot } } } }),
+          assertCurrent,
+          readNativeCredential: async () => undefined,
+        };
+        const admitted = await prepareRepositoryWorkerProjectSource(sourceInput);
+        sourceRequests.length = 0;
+        await timed("workspacePreparation", async () => {
+          await trace.measure("Gateway repository owner", async () => {
+            await store.prepare(repository.workspaceId);
+          });
+          await trace.measure("Gateway source admission", () =>
+            prepareRepositoryWorkerProjectSource({
+              ...sourceInput,
+              knownRecipe: () => ({ setupRecipe: admitted.setupRecipe, recipe: admitted.recipe }),
+            }),
+          );
+        });
+      } finally {
+        globalThis.fetch = originalFetch;
       }
       attached = true;
       const bound = await timed("bind", () =>
@@ -395,13 +509,6 @@ try {
               { url: `ws://127.0.0.1:${address.port}` },
             ),
           ),
-      });
-      const store = getSessionRepositoryWorkspaceStore();
-      const repository = await store.create({
-        ...session,
-        url,
-        runSetupScript: true,
-        assertCurrent,
       });
       let phase: string | undefined;
       let phaseStart = performance.now();
@@ -476,7 +583,7 @@ try {
         .filter(Boolean)
         .map((line) => JSON.parse(line));
       trace.includeReceipts(receipts.filter((receipt) => receipt.startMs >= sampleStartedAt));
-      rows.push({ sample, phasesMs: phases, timingTree: trace.snapshot() });
+      rows.push({ sample, phasesMs: phases, sourceRequests, timingTree: trace.snapshot() });
       trace.print();
       console.log(JSON.stringify(rows.at(-1)));
     } finally {
@@ -500,9 +607,15 @@ console.log(
       sampleCount,
       mode,
       scope:
-        "Node bind and repository startup bodies, with authenticated loopback artifact transfer",
+        mode === "bind-witness" || mode === "bind-idle"
+          ? "Node registration and bind bodies; fresh serving nodes alternate a launch after READY with no launch"
+          : "Gateway source preparation, Node bind and repository startup bodies, with authenticated loopback artifact transfer",
       omitted: [
-        "Dispatch admission/source HTTP, placement attachment and credential writes",
+        "Dispatch admission, placement attachment and credential writes",
+        mode === "bind-witness" || mode === "bind-idle"
+          ? "Gateway source admission, repository startup and artifact transfer"
+          : "Source HTTP latency and credential probing: fixed anonymous source responses",
+        "Runtime artifact qualification: existing deployment artifact producers are outside this fixture",
         "Node RPC transport latency",
         ...(process.platform === "linux" ? [] : ["Linux filesystem isolation"]),
         "AWS lazy storage reads and production repository content sizes",

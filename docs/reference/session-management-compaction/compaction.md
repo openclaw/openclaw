@@ -32,6 +32,8 @@ summarization reports a failure instead of claiming there was no content.
 
 Plugins can add prompt context after compaction through `before_prompt_build`.
 
+<a id="summary-input-and-tool-pairing" />
+
 ### Tool pairing
 
 The compaction cut point keeps assistant tool calls paired with their matching `toolResult` entries: if the cut would land between a call and its result, OpenClaw moves it so the pair stays together in the retained tail.
@@ -49,7 +51,7 @@ The built-in OpenClaw runtime compacts in three cases:
 
 The persisted `contextBudgetStatus` is a pre-prompt pressure estimate, not an execution command. Completed direct commands, normal replies, and queued follow-up replies record it when the runtime supplies one. `/status` can show this estimate, marked with `~` and `est`, when fresh token usage is unavailable. Compaction and session resets invalidate old estimates; a completed run without a diagnostic clears the previous one unless that run preserves the session's model state (for example, a heartbeat). Its `route` and `shouldCompact` fields can report pressure while the provider attempt is still admitted. Use completed compaction counts and transcript entries to verify that compaction actually happened.
 
-`agents.defaults.compaction.maxActiveTranscriptBytes` (positive bytes or a size string such as `"20mb"`; unset or `0` disables it) only bounds [fresh-thread seeds for Codex app-server](/plugins/codex-harness-runtime/compaction).
+`agents.defaults.compaction.maxActiveTranscriptBytes` (positive bytes or a size string such as `"20mb"`; unset or `0` disables it) bounds [fresh-thread seeds for Codex app-server](/plugins/codex-harness-runtime/compaction) and, when set lower than the default, the history a direct API model receives after a [model switch or fallback](/concepts/model-failover).
 
 OpenAI-compatible Chat Completions output caps also reuse matching measurements within a tool continuation, after provider-specific tool-call ID normalization. A new user turn, missing usage, or changed request prefix keeps the conservative estimate; the previous turn's token count does not automatically replace that estimate.
 
@@ -59,9 +61,18 @@ client maintenance threshold also enters recovery. The hard check uses the
 prepared provider-bound projection and adds only pending content to a matching
 previous response's usage; it does not add a compaction reserve to the hard
 window. Text tool results use the same CJK-aware character estimate as other
-text, with dense encoded-data accounting. The hard check uses nominal occupancy;
-compaction planning retains its separate safety margin. Deferring threshold maintenance does not disable
+text, with dense encoded-data accounting. Content appended after a measured
+response carries the estimator's safety margin; a request with no measurement
+yet uses nominal occupancy. Deferring threshold maintenance does not disable
 hard admission. Recovery still requires settled, replay-safe tool work.
+
+The checkpoint request must also leave room for its output. The warm request
+(the next request plus the checkpoint instruction) is sent only when it fits the
+window together with the requested output; otherwise the cold request serves the
+checkpoint. The cold request uses the latest context measurement to scale its
+history budget only when the provider, model, and API match the summarizer.
+This leaves room for summary output even with dense content such as JSON or
+source code.
 
 ## Compaction settings
 

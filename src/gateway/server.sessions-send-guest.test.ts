@@ -57,10 +57,7 @@ installGatewayTestHooks({
 
 async function withFollowup(
   run: (fixture: {
-    send: (
-      sessionKey?: string,
-      args?: { timeoutSeconds?: number; watch?: boolean },
-    ) => Promise<unknown>;
+    send: (sessionKey?: string, args?: { timeoutSeconds?: number }) => Promise<unknown>;
     revoke: () => void;
     profileId: string;
     child: string;
@@ -288,7 +285,7 @@ it.for(["success", "failure", "cancelled"] as const)(
         return async () => {
           await waitForCompletion(signal);
           expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
-          expect(agentCommandMock).toHaveBeenCalledTimes(outcome === "success" ? 1 : 2);
+          expect(agentCommandMock).toHaveBeenCalledOnce();
           expect(agentCommandMock.mock.calls[0]?.[0]).toMatchObject({ sessionKey: parent, runId });
           const accepted = await readInput();
           expect(JSON.stringify(accepted.transcript)).toContain(MESSAGE);
@@ -303,10 +300,6 @@ it.for(["success", "failure", "cancelled"] as const)(
             expect(await observe()).toMatchObject({
               status: "error",
               error: "The saved review could not be read.",
-            });
-            expect(agentCommandMock.mock.calls[1]?.[0]).toMatchObject({
-              sessionKey: parent,
-              message: expect.stringContaining("The saved review could not be read."),
             });
           } else {
             expect(await observe()).toMatchObject({ status: "error", stopReason: "rpc" });
@@ -354,7 +347,6 @@ it("rejects late self-followup delivery after the accepted session is replaced",
           await waitForCompletion(signal);
           expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
           expect(agentCommandMock).toHaveBeenCalledOnce();
-          // Session replacement must not redirect the returned notice or source-channel send.
           expect(delivery).not.toHaveBeenCalled();
         } finally {
           finish.resolve();
@@ -391,8 +383,7 @@ it("returns a delivered send as accepted when the guest may not wait for its rep
       return { payloads: [], meta: { durationMs: 1 } };
     });
     try {
-      // agent.wait needs operator.write, which this guest lacks; the input is already accepted.
-      const sent = (await send(undefined, { timeoutSeconds: 30, watch: true })) as {
+      const sent = (await send(undefined, { timeoutSeconds: 30 })) as {
         details: Record<string, unknown>;
       };
       expect(sent.details).toMatchObject({
@@ -424,7 +415,7 @@ it("delivers a guest send with a reply wait exactly once", async ({ signal }) =>
       ).persistApproved();
       return { payloads: [], meta: { durationMs: 1 } };
     });
-    await expect(send(undefined, { timeoutSeconds: 30, watch: true })).resolves.toMatchObject({
+    await expect(send(undefined, { timeoutSeconds: 30 })).resolves.toMatchObject({
       details: { runId },
     });
     await waitForCompletion(signal);

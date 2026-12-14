@@ -260,7 +260,6 @@ describe("waitForDescendantSubagentSummary", () => {
         if (runId === "orchestrator-successor") {
           cronReply = finalSynthesis;
         } else if (workers.every((entry) => entry.execution.endedAt !== undefined)) {
-          // Admission can take longer than the final-reply grace period.
           setTimeout(admitSuccessor, 100);
         }
         return { status: "ok" };

@@ -1,5 +1,3 @@
-// Pure interruption-outcome mapping for cron runs; kept separate so the
-// cancellation/timeout branches and their invariants are directly testable.
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import type { CronJob, CronRunErrorClassification, CronWebhookDeliveryOutcome } from "../types.js";
 import type { IsolatedAgentSetupTimeoutSignal } from "./timer-execution-timeout.js";
@@ -72,9 +70,6 @@ export function withPrimaryWebhookInterruption(params: {
   errorClassification?: CronRunErrorClassification;
   outcome?: CronWebhookDeliveryOutcome;
 }): CronCoreRunOutcome {
-  // Mirror deliverPrimaryWebhook's unfired-trigger gate: a trigger that
-  // evaluated false never requested delivery, so an interruption must not
-  // downgrade its intentional non-outcome to a delivery failure.
   if (
     resolveCronDeliveryPlan(params.job).mode !== "webhook" ||
     params.result.triggerEval?.fired === false
@@ -85,7 +80,6 @@ export function withPrimaryWebhookInterruption(params: {
     ...params,
     outcome: params.outcome ?? { status: "not-delivered" },
   });
-  // Delivery interruption must not replace a completed core failure's classification.
   return result.status !== "error" &&
     params.outcome?.status !== "delivered" &&
     params.errorClassification

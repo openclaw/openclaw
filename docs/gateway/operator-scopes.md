@@ -288,6 +288,11 @@ agents available for session creation and agent runs, a maximum set of operator
 scopes, and whether newly created sessions require sandboxing. It can also require
 an access policy supplied by a plugin.
 
+A role's agent list also covers requests that name an agent's workspace or
+memory: `memory.search`, `memory.get`, `memory.status`, `agents.files.*`,
+`agents.workspace.*` and `doctor.memory.*` refuse an agent outside the list.
+When such a request omits the agent, the Gateway default agent must be in the list.
+
 ```json5
 {
   gateway: {
@@ -516,7 +521,17 @@ Or keep the defaults and add browser access:
 
 Both lists use ordinary tool-policy names, groups, and wildcards. Core, plugin,
 and MCP tools are eligible when otherwise offered and authorized; there is no
-fixed upper allowlist. Agent tool policy and each tool's authorization checks
+fixed upper allowlist.
+
+A participant's turn lists the same tools as the session owner's turn, and
+tool search shows the session's whole catalog. The participant tool list
+applies when a tool is called: a call to a listed tool outside it never runs
+and returns a refusal. The refusal's `participation.status` is `requestable`
+when the invitation is the only reason for the refusal, or `not_grantable` for
+tools no participant can use, such as `openclaw`. A tool that sender, group,
+agent, sandbox, run, or owner-only policy also denies keeps that ordinary
+refusal, which the session creator cannot waive. Each participant turn also tells the
+agent which tools that participant can call. Agent tool policy and each tool's authorization checks
 still apply. Listing a tool does not make an unavailable or agent-denied tool
 available. The `openclaw` tool is always denied, and participants cannot mutate
 Gateway configuration, roles, or membership, or restart the Gateway, even with
@@ -550,7 +565,9 @@ child rows or source bindings never restore owner authority. The retained spawn
 record can require current completion custody; it cannot reconstruct that custody
 or serve as a second restart mechanism.
 
-Include the discovery tools when the participant needs deferred tools. Explicitly
+Include the discovery tools when the participant needs deferred tools. Without
+`tool_search`, `tool_describe`, and `dispatch_action`, tools the session defers
+to search are listed but cannot be reached. Explicitly
 allowing tools delegates the agent's or Gateway's capabilities intentionally.
 Existing role and scope checks use the admitted participant, not the session
 creator. Plugin JavaScript, MCP servers, desktop access, and channel credentials
@@ -1250,7 +1267,7 @@ Project RPCs use these scopes:
 | `projects.add`                         | `operator.write` and the `controlPlaneWrite` method flag.                                                                                                                                                     |
 | `projects.register`, `projects.remove` | `operator.admin`.                                                                                                                                                                                             |
 | `projects.rename`                      | `operator.admin`. Renames a registered or cloned project; agent-workspace projects are rejected.                                                                                                              |
-| `projects.searchRemote`                | `operator.read`.                                                                                                                                                                                              |
+| `projects.searchRemote`                | `operator.write`.                                                                                                                                                                                             |
 
 `repositoryIdentity` describes only an already discoverable project, not a clone
 URL or permission to read private repository content. Origins outside the

@@ -68,7 +68,7 @@ import {
   resolveCronScheduledToolPolicy,
   type CronScheduledToolCallerOrigin,
 } from "./scheduled-tool-policy.js";
-import { authorizeCronScriptTools } from "./script-activation.js";
+import { assertCronScriptToolScopes, authorizeCronScriptTools } from "./script-activation.js";
 import {
   DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS,
   DEFAULT_CRON_SCRIPT_TOOL_BUDGET,
@@ -101,15 +101,9 @@ import type {
 const MAX_CACHED_TRIGGER_RUNTIMES = 128;
 const HEADLESS_TRIGGER_WALL_CLOCK_MS = 30_000;
 const HEADLESS_TRIGGER_TOOL_BUDGET = 5;
-// Preparation can outlive the evaluation that started it so a slow host warms the
-// cache for the next tick. Script budgets above this floor bound their own preparation.
 const MIN_TRIGGER_PREPARATION_TIMEOUT_MS = 120_000;
-// Holds a finished evaluation for MCP teardown at most this long; a hung connect or shutdown
-// keeps retiring as tracked work instead of holding the result and trigger slot.
 const CRON_SCRIPT_MCP_CLEANUP_GRACE_MS = 1_000;
 
-// Compile-time sync with the leaf contract in ./types.ts: a new code-mode
-// failure code must be added to CronTriggerFailureCode or this line errors.
 type AssertTriggerCodesCoverHeadless = [CodeModeFailureCode | "tool_budget_exceeded"] extends [
   CronTriggerFailureCode,
 ]
@@ -132,7 +126,6 @@ type PreparedTriggerRuntime = {
     messageActionTurnCapability: string | undefined,
     authority?: ScriptToolAuthority,
   ) => Promise<AnyAgentTool[]>;
-  /** Starts this evaluation's own MCP runtime for servers its toolsAllow names by prefix. */
   acquireMcpTools?: (
     admitted: AdmittedRunContext,
     reservedToolNames: readonly string[],
@@ -258,7 +251,6 @@ async function prepareTriggerRuntime(
         callerOrigin: params.callerOrigin,
         execTarget: params.execTarget,
       });
-      // Core and MCP tools of one evaluation share one policy owner, like embedded runs.
       const capabilityProfiles = new WeakMap<
         AdmittedRunContext,
         Promise<ResolvedConversationCapabilityProfile>
@@ -288,7 +280,6 @@ async function prepareTriggerRuntime(
         }
         return profile;
       };
-      // LSP runtimes are session-scoped and intentionally outside trigger v1.
       const createTools: PreparedTriggerRuntime["createTools"] = async (
         admitted,
         signal,
@@ -306,9 +297,6 @@ async function prepareTriggerRuntime(
               requireExplicitMessageTarget: authority?.pluginExecutionAuthority ? true : undefined,
               abortSignal: signal,
               prepareHostFileMutation: assertSource?.prepareSessionSourceStorageEffect,
-              // A short yieldMs still waits: no later turn collects that handle.
-              // With the process tool, explicit background: true stays detached and survives
-              // this script's abort.
               exec: { config, allowBackground: false },
               sandbox,
               sessionKey,
@@ -379,8 +367,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
   const runHeadless = deps.runHeadless ?? runCodeModeScriptHeadless;
   const prepareRuntime =
     deps.prepareRuntime ?? ((params) => prepareTriggerRuntime(params, deps.loadPluginRegistry));
-  // Config and plugin lifecycle identity bound preparation reuse. Cache only preparation:
-  // tool instances capture run authority, abort signals, and secret egress state.
   const runtimeCache = new Map<string, TriggerRuntimeCacheEntry>();
 
   const retireRuntime = (jobId: string, entry: TriggerRuntimeCacheEntry) => {
@@ -411,7 +397,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     ) {
       runtimeCache.delete(request.jobId);
       runtimeCache.set(request.jobId, cached);
-      // A preparation can outlive this evaluation's deadline and serve the next tick.
       const retained = await reuseCronTriggerRuntime(cached, scope);
       if (retained) {
         return retained;
@@ -427,7 +412,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       clearTimeout(preparationTimer);
       cancelSignal?.removeEventListener("abort", cancelPreparation);
     };
-    // Expiry evicts even a preparation that ignores its signal; a late result is disposed.
     const preparationTimer = setTimeout(
       () => {
         settlePreparation();
@@ -447,8 +431,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         registry && capturePluginLifecycleAuthority(registry, undefined, { scopedRuntime: true });
       return {
         ...runtime,
-        // Per-plugin replacement disposes one instance without retiring this
-        // retained registry; its stale hooks would fail every later tool call.
         isCurrent: () =>
           !registry ||
           (registryCurrent?.() === true && isPluginRegistryRecordSetAdmitting(registry)),
@@ -466,7 +448,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     if (runtimeCache.size > MAX_CACHED_TRIGGER_RUNTIMES && oldest) {
       retireRuntime(...oldest);
     }
-    // Failed preparations evict themselves so the next tick retries cold.
     void promise
       .catch(() => {
         retireRuntime(request.jobId, entry);
@@ -475,8 +456,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     try {
       return await retainCronTriggerRuntime(entry, scope);
     } catch (error) {
-      // A missed deadline keeps preparation running for the next tick instead of
-      // repeating the same cold load forever; cancellation still starts cold.
       if (!(error instanceof CodeModeHeadlessTimeoutError)) {
         retireRuntime(request.jobId, entry);
       }
@@ -491,7 +470,11 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       label: string;
     },
   ): Promise<
-    | { kind: "completed"; result: Extract<CodeModeHeadlessResult, { status: "completed" }> }
+    | {
+        kind: "completed";
+        result: Extract<CodeModeHeadlessResult, { status: "completed" }>;
+        sessionKey: string;
+      }
     | { kind: "error"; code: CronTriggerFailureCode; error: string }
   > {
     const evaluationScope = createHeadlessDeadlineScope(
@@ -505,7 +488,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     let mcp: CronScriptMcpTools | undefined;
     let releaseRuntime = () => {};
     try {
-      // Conditions can act without a model run; restore the original source before preparation.
       using operator = await restoreCronScriptOperatorSource(
         params.job,
         deps.resolveGatewayContext?.(),
@@ -513,10 +495,12 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         params.deliveryAttemptFence,
       );
       const { job } = params;
+      if (operator && !job.requiresOperatorSource) {
+        assertCronScriptToolScopes(operator.authority, job.payload.toolsAllow);
+      }
       const activation = job.requiresOperatorSource
         ? authorizeCronScriptTools(operator?.authority, job.payload.toolsAllow)
         : undefined;
-      // Scripts have no sandbox placement; a child of a sandbox-required session never runs on the host.
       if (params.occurrence.childParent?.sandbox === "required") {
         throw new TypeError(
           operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
@@ -526,7 +510,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
         agentId: job.agentId,
-        // A missing cap means all tools. Make it explicit when building a fresh scheduled grant.
         toolsAllow: job.payload.toolsAllow ?? (activation ? ["*"] : undefined),
         scheduledToolPolicy: activation
           ? activation.scheduledToolPolicy
@@ -543,15 +526,27 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         wallClockMs: params.wallClockMs,
       });
       releaseRuntime = release;
+      const scheduledExecution = await params.occurrence.mint({
+        cfg: runtime.context.config,
+        agentId: runtime.context.agentId,
+        runId,
+        runSessionKey: runtime.context.sessionKey,
+        toolsAllow: request.toolsAllow,
+        operatorAuthority: operator?.authority,
+      });
+      if (
+        scheduledExecution.result.status === "ready" &&
+        scheduledExecution.result.facts.resources.sandbox.basis.some(
+          (basis) => basis !== "agent-config",
+        )
+      ) {
+        scheduledExecution.release();
+        throw new TypeError(
+          operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
+        );
+      }
       admission = prepareCronRunAdmission({
-        scheduledExecution: await params.occurrence.mint({
-          cfg: runtime.context.config,
-          agentId: runtime.context.agentId,
-          runId,
-          runSessionKey: runtime.context.sessionKey,
-          toolsAllow: request.toolsAllow,
-          operatorAuthority: operator?.authority,
-        }),
+        scheduledExecution,
         operatorAuthority: operator?.authority,
         cfg: runtime.context.config,
         runId,
@@ -586,8 +581,12 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         approvalSignals: [evaluationScope.signal],
       });
       assertActive();
-      const triggerState = await observePrAutoFix(params, caller, evaluationScope, assertActive);
-      // Reload during setup is best effort; the next invocation refreshes its cache.
+      const { script, state: triggerState } = await observePrAutoFix(
+        params,
+        caller,
+        evaluationScope,
+        assertActive,
+      );
       const senderBit = readScheduledScriptSenderBit(admitted);
       const toolAuthority = activation
         ? {
@@ -605,7 +604,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         ),
       );
       assertActive();
-      if (cronScriptReferencesMcp(params.script)) {
+      if (cronScriptReferencesMcp(script)) {
         const reservedToolNames = tools.map((tool) => tool.name);
         mcp = await withPluginRuntimeRegistryScope(runtime.pluginRegistry, () =>
           runtime.acquireMcpTools?.(admitted, reservedToolNames, toolAuthority),
@@ -613,7 +612,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       }
       let mcpUnavailable: string | undefined;
       if (mcp) {
-        // Server connection and tool listing spend the evaluation's own deadline.
         const surface = await evaluationScope.wait(mcp.surface);
         tools = [...tools, ...surface.tools];
         mcpUnavailable = surface.unavailable;
@@ -640,24 +638,22 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         }
         const result = await runHeadless({
           ctx,
-          code: params.script,
+          code: script,
           wallClockMs: remainingWallClockMs,
           maxToolCalls: params.maxToolCalls,
           extraNamespaces: [triggerStateNamespace(triggerState, params.streamBatch)],
           signal: evaluationScope.signal,
         });
         if (result.status === "failed") {
-          // A failed server is absent from `MCP`; name why when the script fails.
           return scriptFailure(
             mcpUnavailable ? `${result.error} (${mcpUnavailable})` : result.error,
             result.code,
           );
         }
         assertActive();
-        return { kind: "completed" as const, result };
+        return { kind: "completed" as const, result, sessionKey: runtime.context.sessionKey };
       });
     } catch (error) {
-      // A refused or unavailable operator source is not a script failure; the caller owns it.
       if (isOperatorAuthorityUnavailable(error) || error instanceof CronOperatorSourceError) {
         throw error;
       }
@@ -726,7 +722,9 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
         maxToolCalls: toolBudget,
         label: "cron script payload",
       });
-      return outcome.kind === "completed" ? parseScriptPayloadResult(outcome.result) : outcome;
+      return outcome.kind === "completed"
+        ? parseScriptPayloadResult(outcome.result, outcome.sessionKey)
+        : outcome;
     },
   };
 }

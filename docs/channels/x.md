@@ -399,6 +399,10 @@ root directory, or selected skills. Maintainers keep their existing sessions,
 tools, and work-session replies. Guest replies may cite documentation URLs, but
 OpenClaw never appends a work-session link to a guest reply.
 
+Guest thread context keeps the triggering mention. Supplemental posts must have
+explicitly public author metadata and must not be withheld. This excludes
+supplemental posts from protected accounts the bot follows.
+
 ### Repository containment
 
 Tool names alone do not confine filesystem reads. Configure the X front-door

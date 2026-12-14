@@ -6,7 +6,6 @@ import { runGeminiEmbeddingBatches } from "./embedding-batch.js";
 import type { GeminiEmbeddingClient } from "./embedding-provider.js";
 import { geminiMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
 
-// Bounded reads need real Response bodies, not mocked stream objects.
 vi.mock("openclaw/plugin-sdk/memory-core-host-engine-embeddings", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-engine-embeddings")>();
@@ -152,7 +151,6 @@ describe("Google embedding-batch bounded JSON reads", () => {
   });
 
   it("keeps the first accepted id ahead of duplicate malformed coordinates", async () => {
-    // Leave another submitted id pending so the duplicate is actually parsed.
     const requests = ["r0", "r1", "r2"].map((id) => batchRequest(id, id));
     stubStage(
       "download",

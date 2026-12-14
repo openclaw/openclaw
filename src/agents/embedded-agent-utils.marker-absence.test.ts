@@ -13,8 +13,6 @@ import {
   sanitizeAssistantVisibleStreamText,
 } from "./embedded-agent-utils.js";
 
-// Observe canonical work across imports, including both code-range entry points:
-// findMarkdownCodeSpans calls its local region binding without crossing an export spy.
 const reasoning = vi.spyOn(reasoningSyntax, "reduceReasoningText");
 const ownership = vi.spyOn(markdownOwnership, "parseMarkdownOwnership");
 const regions = vi.spyOn(markdownCodeRegions, "findMarkdownCodeRegions");

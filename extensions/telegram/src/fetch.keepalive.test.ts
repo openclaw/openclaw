@@ -83,7 +83,6 @@ it("rich sends avoid the idle socket retired as a reply starts, without disablin
     async (apiRoot) => {
       await withApi(apiRoot, async (api) => {
         await api.getMe();
-        // Let Undici publish its idle pool state before racing the next request.
         await setImmediate();
         await api.getMe();
         await setImmediate();

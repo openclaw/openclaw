@@ -59,8 +59,6 @@ export async function finalizeStandaloneModules(options, result, build, parse, {
         ? node.quasis[0].value.cooked
         : undefined;
   const inputPath = (filename) => path.join(inputRoot, path.relative(options.outdir, filename));
-  // Only opaque import.meta.require edges need extra roots. Bun owns all output
-  // elimination; this walk never chooses which artifacts or exports to delete.
   while (pending.length) {
     const filename = pending.pop();
     if (visited.has(filename)) {
@@ -100,7 +98,6 @@ export async function finalizeStandaloneModules(options, result, build, parse, {
           }
         }
       }
-      // Recover file-loader edges so Bun rebases URLs when shared code moves.
       const literal = staticString(node);
       if (typeof literal === "string" && literal.startsWith(".")) {
         const target = path.resolve(path.dirname(filename), literal);
@@ -144,7 +141,6 @@ export async function finalizeStandaloneModules(options, result, build, parse, {
     ...options,
     root: inputRoot,
     entrypoints: [...roots].map(inputPath),
-    // Source transforms have already run; applying them to emitted JS changes ownership.
     plugins: [
       {
         name: "standalone-linked-assets",

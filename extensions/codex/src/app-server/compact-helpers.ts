@@ -17,7 +17,6 @@ import type {
 } from "./session-binding.js";
 import { isSameCodexAppServerThreadOwner } from "./thread-ownership.js";
 
-/** Settles the consumed subscription without returning stale ownership to the next turn. */
 export async function settleCodexCompactionSubscription(params: {
   client: CodexAppServerClient;
   bindingStore: CodexAppServerBindingStore;
@@ -31,15 +30,12 @@ export async function settleCodexCompactionSubscription(params: {
   let retained = false;
   try {
     if (params.compacted) {
-      // Incognito keeps a separately owned subscription. Revert its discarded refresh
-      // in place so the next turn redelivers the current instructions.
       await params.authority.withCurrent(() =>
         revertCodexAppServerLiveThreadInstructions(params.client, params.binding.threadId),
       );
     }
     const ownership = params.ownership;
     if (ownership) {
-      // Reset uses the same generation lease; publication also needs fresh lineage.
       retained = await params.bindingStore.withLease(
         params.identity,
         async () => {
@@ -54,14 +50,12 @@ export async function settleCodexCompactionSubscription(params: {
               ) {
                 return;
               }
-              // Publication is synchronous; idle eviction settles outside the read grant.
               pendingRetention = retainCodexAppServerLiveThread(
                 params.client,
                 params.binding.threadId,
                 ownership.release,
                 ownership.configFingerprint,
                 ownership.serviceTier,
-                // Native compaction restores creation-time instructions, not the injected refresh.
                 ownership.ephemeralPolicy && params.compacted
                   ? {
                       ...ownership.ephemeralPolicy,
@@ -72,8 +66,6 @@ export async function settleCodexCompactionSubscription(params: {
               );
             });
           } catch (error) {
-            // Reader release can fail after publication. Join eviction before cleanup;
-            // never replay publication or preserve a claim from a rejected authority scope.
             await pendingRetention;
             throw error;
           }
@@ -83,7 +75,6 @@ export async function settleCodexCompactionSubscription(params: {
       );
     }
   } catch (error) {
-    // A replaced generation may settle native work, but cannot republish its owner.
     if (!(error instanceof AgentHarnessSessionSupersededError)) {
       throw error;
     }
@@ -106,8 +97,6 @@ export async function clearContextEngineProjectionBeforeNativeCompaction(params:
   if (!contextEngineBinding?.projection) {
     return;
   }
-  // Native Codex compaction mutates the thread history outside the projection
-  // guard. Clear only the projection marker so the next turn reprojects context.
   await params.bindingStore.mutate(
     params.identity,
     {
@@ -148,11 +137,5 @@ export function isSameNativeCompactionBinding(
 }
 
 export function isCodexThreadNotFoundError(error: unknown): boolean {
-  // codex-rs exposes no dedicated error code for a missing compaction thread:
-  // thread/compact/start returns generic INVALID_REQUEST (-32600), and the
-  // app-server's own contract/test asserts the "thread not found" MESSAGE as
-  // the discriminator (thread_processor.rs load_thread → invalid_request;
-  // compaction.rs asserts message.contains("thread not found")). So the message
-  // gates recovery, not user-facing classification; the generic code is ambiguous.
   return coerceErrorMessage(error).toLowerCase().includes("thread not found");
 }

@@ -200,6 +200,11 @@ For traces, logs, OTLP push, and OpenTelemetry GenAI semantic attributes, see [O
 | `openclaw_heap_space_bytes`                               | gauge     | `space`, `stat`                                                                           |
 | `openclaw_worker_count`                                   | gauge     | none (aggregate), `script`                                                                |
 | `openclaw_worker_queue_depth`                             | gauge     | `kind`                                                                                    |
+| `openclaw_worker_pool_admitted_tasks`                     | gauge     | `kind`                                                                                    |
+| `openclaw_worker_pool_admitted_input_bytes`               | gauge     | `kind`                                                                                    |
+| `openclaw_session_actor_replica_entries`                  | gauge     | none                                                                                      |
+| `openclaw_session_actor_replica_estimated_bytes`          | gauge     | none                                                                                      |
+| `openclaw_sqlite_cached_statements`                       | gauge     | none                                                                                      |
 | `openclaw_worker_queue_wait_seconds`                      | histogram | `kind`, `request_class`                                                                   |
 | `openclaw_worker_request_seconds`                         | histogram | `kind`, `request_class`                                                                   |
 | `openclaw_sqlite_reader_operations_total`                 | counter   | `reader_operation`                                                                        |
@@ -660,6 +665,26 @@ by `openclaw.model_call.observation_unit="request"` and
 exporter does not expose the failure kind. An abort identifies how the request
 ended, not who stopped it.
 
+### Outbound HTTP bodies
+
+| Metric                                     | Type    | Labels   |
+| ------------------------------------------ | ------- | -------- |
+| `openclaw_outbound_http_requests_total`    | counter | `family` |
+| `openclaw_outbound_http_body_bytes_total`  | counter | `family` |
+| `openclaw_outbound_http_body_chunks_total` | counter | `family` |
+
+The exporter counts Undici requests in the Gateway process. Requests include
+redirect hops and attempts that fail after request creation. Body counters
+measure parser deliveries before content decoding, including bytes received
+before cancellation. Parser chunks can differ from SSE events or Web Stream
+chunks. HTTP proxy CONNECT tunnels are excluded.
+
+Guarded owners identify `provider`, `web-fetch`, `media`, and `mcp` requests.
+Remaining traffic uses `plugin` in a plugin execution scope and `other` outside
+it. Collection starts when the exporter runs with diagnostics enabled and
+covers requests created during collection. Other processes and transports that
+publish no Undici body events are outside these totals.
+
 ### HTTP cancellations
 
 `openclaw_gateway_http_cancelled_total` counts HTTP requests cancelled before
@@ -1049,6 +1074,36 @@ sum by (request_class, phase) (rate(openclaw_worker_request_phase_seconds_sum[5m
 sum by (request_class) (rate(openclaw_worker_request_seconds_count{kind="stateRead"}[5m]))
 ```
 
+### Turn object retention
+
+The Gateway tracks selected turn allocations by object kind and fixed harness,
+trigger, and outcome labels. The Prometheus exporter reads these process-local
+gauges on scrape. The census starts with the Gateway and uses no separate
+configuration.
+
+| Gauge                                | Meaning                                                      |
+| ------------------------------------ | ------------------------------------------------------------ |
+| `openclaw_turn_objects_created`      | Objects registered in the process.                           |
+| `openclaw_turn_objects_finalized`    | Registered objects reported collected by V8.                 |
+| `openclaw_turn_objects_live`         | Created minus finalized.                                     |
+| `openclaw_turn_objects_live_settled` | Live objects more than ten minutes past observed settlement. |
+
+The `kind` values cover attempt contexts, session managers, prepared tool sets,
+model runtime generations, turn async stores, Codex host capability snapshots,
+decoded session patch entries, subagent run records, and reply operations.
+`harness` is one of `embedded`, `codex`, `cli`, or `acp`. The `acp` label
+covers both ACP sessions and native ACP chat. `trigger` is one of
+`chat`, `subagent`, `announce`, `cron`, `heartbeat`, or `other`. `outcome` is
+one of `ok`, `error`, or `aborted`. Unknown harnesses and outcomes omit the
+corresponding label. In-flight counts can move to a classified series when the
+run settles. A CLI watchdog or ACP turn deadline counts as an aborted attempt.
+
+The JavaScript runtime delivers finalization asynchronously during normal
+garbage collection. Interpret a growing settled count over multiple collections.
+A shared model generation ages from its retirement, and the subagent
+registry may deliberately retain compact terminal records. The Gateway logs
+series with more than 50 aged objects on its 30-minute census check.
+
 ### Memory and process churn
 
 #### Heap headroom and a sustained-pressure alert
@@ -1118,6 +1173,27 @@ Grafana installation is a separate operator action.
 whole process. The unprefixed heap and native-buffer values cover the main
 isolate; `array_buffers` is included in `external`, so do not add them together.
 These values do not account for every native allocation or allocator arena.
+
+Compare the following main-isolate gauges with
+`openclaw_heap_old_generation_after_gc_bytes{thread="main"}`. They use the same
+memory heartbeat and read existing owner state without querying SQLite, walking
+the heap, or serializing payloads at scrape time:
+
+- `openclaw_worker_pool_admitted_tasks` and
+  `openclaw_worker_pool_admitted_input_bytes` sum the admission charges for live
+  pools by bounded worker request `kind`. They cover queued, preparing, and
+  running work while its admission charge is held, excluding point reads that
+  bypass admission caps. Bytes are caller-supplied charges, not the native
+  MessagePort queue size, actual transfer bytes, or unmeasured input. A kind
+  disappears when its last pool closes or is collected; an idle live pool emits zero.
+- `openclaw_session_actor_replica_entries` and
+  `openclaw_session_actor_replica_estimated_bytes` report the session actor
+  cache's existing resident-entry and byte-budget accounting. Entries include
+  cells holding session snapshots, entry facts, or transcript data; empty handle
+  cells do not count. This is a cache estimate, not retained heap size.
+- `openclaw_sqlite_cached_statements` counts prepared statements held by
+  main-isolate Kysely SQLite caches. It excludes statements prepared outside
+  those caches, temporarily leased uncached statements, and worker isolates.
 
 Worker totals sum completed native heap samples from live Workers created after
 the resource registry starts. On Node, this includes direct plugin Workers;
@@ -1328,8 +1404,11 @@ reported by Node.js for the main isolate and instrumented workers. `kind` is
 `scavenge` (minor), `mark_sweep_compact` (major), `incremental`, or
 `weak_processing`, taken from the native GC profile's collection type. `thread` is `main`
 or an allowlisted worker script basename; unknown worker scripts use `other`.
-Native sampling reports `reason="other"`: `GCProfiler` does not expose callback
-flags. SDK producers may still supply the bounded callback-flag labels `none`,
+On the main thread, `reason="all_external_memory"` identifies major collections
+with Node's external-memory callback flag. The observer matches Node's performance
+entries to native samples in the same collection window. Unmatched collections
+and native worker samples use `reason="other"`. SDK producers can supply the bounded
+callback-flag labels `none`,
 `forced`, `synchronous_phantom_processing`, `all_available_garbage`,
 `all_external_memory`, `schedule_idle`, or `construct_retained`. These flags are
 not V8's complete internal reason for starting a collection.
@@ -1362,13 +1441,15 @@ exports are suppressed in the meantime.
 
 The histogram is absent until the first observation, so absence does not prove
 zero GC. At startup, the exporter reserves four slots within the GC family's
-384-entry ceiling for native main-thread GC (`reason="other"`), so startup traffic cannot prevent
+384-entry ceiling for native main-thread GC (`reason="other"`) plus one for major
+collections with `reason="all_external_memory"`, so startup traffic cannot prevent
 these histograms from appearing later. Reservation does not add observations.
 Queue drops, the series cap for other GC labels, observation gaps and process restarts limit
 coverage. Diagnostics disable/re-enable preserves the exporter's existing
-counters; restarting the exporter resets them as usual. One shared native profiler
-per isolate drains on an unreferenced one-second timer instead of scheduling
-JavaScript after each GC. Sampling does not force GC or collect application payloads.
+counters. Restarting the exporter resets them as usual. One shared native profiler
+per isolate drains on an unreferenced one-second timer. The main isolate also observes
+Node performance entries for callback flags. Workers use only the timer to drain
+their profiler. Sampling never forces GC or collects application payloads.
 Worker GC batches
 reuse the memory telemetry port; port closure stops its observer. Workers without
 that port, nested workers outside this registry, and runtimes without native GC
@@ -1380,7 +1461,7 @@ isolate's used heap at the native `MarkSweepCompact` epilogue. Its companion
 the existing observer drains that sample, normally within one second of collection
 but later if the event loop is blocked. V8's profiler does not expose a
 per-collection timestamp. Scavenges and incremental collections update neither
-gauge. No extra collection, polling, heap read, or observer is added.
+gauge.
 
 Both gauges are absent until an observed major collection and retain their last
 sample until another major collection or exporter restart. Use the timestamp to
@@ -1567,8 +1648,8 @@ histogram_quantile(
   sum by (le, method) (rate(openclaw_gateway_rpc_queue_wait_seconds_bucket[5m]))
 )
 
-# Tokens per second, split by provider
-sum by (provider) (rate(openclaw_model_tokens_total[1m]))
+# Reported total tokens per second by provider (5-minute average, not engine throughput)
+sum by (provider) (rate(openclaw_model_tokens_total{token_type="total"}[5m]))
 
 # Spend (USD) over the last hour, by model
 sum by (model) (increase(openclaw_model_cost_usd_total[1h]))

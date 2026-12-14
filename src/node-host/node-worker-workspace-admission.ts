@@ -26,7 +26,6 @@ import {
 } from "./node-worker-workspace-identity.js";
 import type { NodeWorkerWorkspaceProcesses } from "./node-worker-workspace-processes.js";
 
-// Capture before node services start; worker subprocesses must not inherit the setting.
 const trustedWritableAncestors = captureNodeTrustedWritableAncestors();
 
 export function withNodeWorkerTempWorkspace<T>(
@@ -36,7 +35,6 @@ export function withNodeWorkerTempWorkspace<T>(
   return withTempWorkspace({ ...options, trustedWritableAncestors }, body);
 }
 
-/** Workspace custody and its admitted process environment share one release/currentness fence. */
 function createNodeWorkerManagedWorkspaceLease(params: {
   workspaceDir: string;
   homeDir?: string;
@@ -113,7 +111,6 @@ async function describeWritableAncestor(rootDir: string): Promise<string | undef
   }
   for (const directory of ancestry.toReversed()) {
     const stat = await fs.stat(directory);
-    // Diagnostic only: fs-safe remains the authority, including owner and sticky checks.
     if (
       (stat.mode & 0o022) !== 0 &&
       (stat.mode & 0o1000) === 0 &&
@@ -127,7 +124,6 @@ async function describeWritableAncestor(rootDir: string): Promise<string | undef
   return undefined;
 }
 
-/** Share startup and transfer admission without weakening fs-safe's mutation-time checks. */
 export async function createNodeWorkerTempWorkspace(options: TempWorkspaceOptions) {
   try {
     return await tempWorkspace({ ...options, trustedWritableAncestors });
@@ -142,7 +138,6 @@ export async function createNodeWorkerTempWorkspace(options: TempWorkspaceOption
   }
 }
 
-/** Admission shares the workspace runtime's retention owner rather than introducing another lease store. */
 export function createNodeWorkerWorkspaceAcquirer(params: {
   root: string;
   preparedRoot: string;
@@ -171,7 +166,6 @@ export function createNodeWorkerWorkspaceAcquirer(params: {
       }
       const release = params.retain(gatewayNamespace, generationKey);
       try {
-        // The generation owner collects only this private HOME, never the device folder.
         const homeDir = ensureContainedDirectory(
           ensureNodeWorkerWorkspaceSessionRoot(
             params.root,

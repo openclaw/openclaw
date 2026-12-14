@@ -76,7 +76,6 @@ function collectInspectionFindings(
   cfg: OpenClawConfig,
   inspection: DoctorDatabaseEngineInspection,
 ) {
-  // State mismatches retain their precise physical paths instead of a duplicate family warning.
   const observed = { ...inspection.observed, state: undefined };
   const sqlitePaths = (inspection.stores ?? []).flatMap((store) =>
     store.path &&

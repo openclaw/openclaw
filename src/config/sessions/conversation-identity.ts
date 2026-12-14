@@ -14,11 +14,14 @@ import {
 } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
+import {
+  canonicalTelegramGeneralTopicAddress,
+  isTelegramGroupDeliveryAddress,
+} from "./telegram-general-topic-identity.js";
 import type { SessionEntry } from "./types.js";
 
 export type ConversationKind = ChatType;
 
-/** Stable transport address independent from the local session holding model context. */
 export type ConversationIdentity = {
   conversationRef: string;
   channel: string;
@@ -43,6 +46,21 @@ function normalizeThreadId(value: unknown): string | undefined {
 
 function normalizeKind(value: unknown): ConversationKind {
   return normalizeChatType(typeof value === "string" ? value : undefined) ?? "direct";
+}
+
+export function resolveDeliveryConversationKind(
+  kind: ConversationKind,
+  channel: string | undefined,
+  target: string | undefined,
+): ConversationKind {
+  return kind === "direct" && isTelegramGroupDeliveryAddress(channel, target) ? "group" : kind;
+}
+
+export function isInheritedGroupAddress(
+  entry: SessionEntry,
+  identity: ConversationIdentity,
+): boolean {
+  return identity.kind === "group" && normalizeKind(entry.chatType) === "direct";
 }
 
 function resolvePairedOriginPeerId(params: {
@@ -74,7 +92,6 @@ function resolvePairedOriginPeerId(params: {
   return originFrom;
 }
 
-/** Builds one stable transport address from authoritative channel route facts. */
 export function buildConversationIdentity(params: {
   channel?: string;
   accountId?: string;
@@ -93,14 +110,12 @@ export function buildConversationIdentity(params: {
   if (!channel || !rawPeerId) {
     return null;
   }
-  const peerId = normalizeConversationPeerId(channel, rawPeerId);
-  if (!peerId) {
+  const routedPeerId = normalizeConversationPeerId(channel, rawPeerId);
+  if (!routedPeerId) {
     return null;
   }
-  // A normalized peer id identifies a conversation but is not necessarily a
-  // routable transport address. Exact-address tools require authoritative egress facts.
-  const deliveryTarget = normalizeText(params.deliveryTarget);
-  if (!deliveryTarget) {
+  const routedTarget = normalizeText(params.deliveryTarget);
+  if (!routedTarget) {
     return null;
   }
   const accountId = normalizeOptionalAccountId(params.accountId) ?? "default";
@@ -116,6 +131,16 @@ export function buildConversationIdentity(params: {
         })
     : undefined;
   const threadId = normalizeThreadId(params.threadId);
+  const general = canonicalTelegramGeneralTopicAddress({
+    channel,
+    kind: params.kind,
+    peerId: routedPeerId,
+    deliveryTarget: routedTarget,
+    threadId,
+    parentConversationRef,
+  });
+  const peerId = general?.peerId ?? routedPeerId;
+  const deliveryTarget = general?.deliveryTarget ?? routedTarget;
   const nativeChannelId = normalizeText(params.nativeChannelId);
   const nativeDirectUserId = normalizeText(params.nativeDirectUserId);
   const label = normalizeText(params.label);
@@ -142,21 +167,19 @@ export function buildConversationIdentity(params: {
   };
 }
 
-/** Derives a transport address from the canonical route snapshot persisted on a session. */
 export function conversationIdentityFromSessionEntry(
   entry: SessionEntry,
   routeContext?: ConversationRouteContext | null,
 ): ConversationIdentity | null {
   const deliveryContext = deliveryContextFromSession(entry);
   const origin = sessionDeliveryOrigin(entry);
-  const kind = normalizeKind(entry.chatType);
+  const sessionKind = normalizeKind(entry.chatType);
   const routeTarget = normalizeText(deliveryContext?.to);
   const deliveryTarget =
-    routeTarget ?? (kind === "direct" ? normalizeText(origin?.from) : undefined);
+    routeTarget ?? (sessionKind === "direct" ? normalizeText(origin?.from) : undefined);
   const routeOwnsTarget = Boolean(routeTarget);
   const channel = routeOwnsTarget ? deliveryContext?.channel : normalizeText(origin?.provider);
-  // Outbound routes can use an alias for delivery while `origin.from` carries
-  // the canonical peer. Trust it only when both snapshots are fully paired.
+  const kind = resolveDeliveryConversationKind(sessionKind, channel, deliveryTarget);
   const pairedOriginPeerId = routeTarget
     ? resolvePairedOriginPeerId({
         entry,
@@ -169,7 +192,6 @@ export function conversationIdentityFromSessionEntry(
     channel,
     accountId: routeOwnsTarget ? deliveryContext?.accountId : origin?.accountId,
     kind,
-    // Native ids remain descriptive metadata and cannot redirect a stored conversation ref.
     peerId: routeContext?.peerId ?? pairedOriginPeerId ?? deliveryTarget,
     deliveryTarget,
     threadId: routeOwnsTarget ? deliveryContext?.threadId : origin?.threadId,

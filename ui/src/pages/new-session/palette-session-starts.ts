@@ -6,16 +6,12 @@ import type { NewSessionRouteData } from "./location.ts";
 
 registerCommandPaletteEnglish();
 
-// Failed starts keep prompt bytes in memory for Try again; bound what survives dismissal.
 const MAX_FAILED_STARTS = 8;
 
-/** One launcher draft; callbacks bind to the slot before its draft exists. */
 export class PaletteDraftSlot {
   readonly draft: NewSessionDraft;
-  /** The Gateway created the session; its notice and destination own the outcome. */
   accepted = false;
   running = false;
-  /** Presentation owner at release; notices never cross to another account or Gateway. */
   scope: unknown;
 
   constructor(
@@ -26,10 +22,6 @@ export class PaletteDraftSlot {
   }
 }
 
-/**
- * Starts the launcher released at send. Each keeps its own draft until it
- * settles, so Cmd+K is free for the next prompt; a failed start stays for Try again.
- */
 export class PaletteReleasedStarts {
   private readonly starts = new Set<PaletteDraftSlot>();
 
@@ -41,7 +33,6 @@ export class PaletteReleasedStarts {
     this.starts.add(slot);
   }
 
-  /** Settle on each transition out of submitting, including reconnect resumptions. */
   observe(slot: PaletteDraftSlot) {
     if (!this.starts.has(slot)) {
       return;
@@ -104,7 +95,6 @@ export class PaletteReleasedStarts {
 
   private retire(slot: PaletteDraftSlot) {
     this.starts.delete(slot);
-    // Settlement publishes from inside the draft's own submission; disconnect after it returns.
     queueMicrotask(() => slot.draft.disconnect());
   }
 }

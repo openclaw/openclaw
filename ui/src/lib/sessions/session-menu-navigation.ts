@@ -2,6 +2,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { normalizeBasePath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { UI_COMMAND_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
@@ -24,7 +25,6 @@ export type SessionNavigationTarget<TRouteId extends string> = {
 
 const sessionSplitHosts = new Map<HTMLElement, () => boolean>();
 
-/** Chat publishes its mounted capability without exposing its DOM to menu callers. */
 export function registerSessionSplitHost(host: HTMLElement, available: () => boolean) {
   sessionSplitHosts.set(host, available);
   return () => {
@@ -93,7 +93,9 @@ export async function runSessionNavigationAction<TRouteId extends string>(
             gateway.snapshot.client === client &&
             gateway.snapshot.hello === hello,
         };
-        const { copySessionMarkdown } = await import("./session-menu-markdown.runtime.ts");
+        const { copySessionMarkdown } = await retryControlUiImport(
+          () => import("./session-menu-markdown.runtime.ts"),
+        );
         copied = await copySessionMarkdown(target);
       } else {
         copied = await copyToClipboard(params.session.sessionId ?? "");
@@ -109,10 +111,6 @@ export async function runSessionNavigationAction<TRouteId extends string>(
       resolveSessionPreferredFaceForKey(params.context, params.session.key, params.agentId);
     const gateway = params.context.gateway;
     const copyLink = kind === "copy-session-link" || kind === "copy-session-preview-link";
-    // Shared links belong to the Gateway; the UI document may be a local SSH
-    // tunnel or a dev server with a different mount path. New windows stay local.
-    // A direct link from a claw member stays on the claw's address; preview links are for
-    // anonymous readers and keep the public one.
     const linkBase = copyLink
       ? ((kind === "copy-session-link" ? gateway.snapshot.hello?.controlUiClawUrl : undefined) ??
         gateway.snapshot.hello?.controlUiUrl ??
@@ -140,8 +138,6 @@ export async function runSessionNavigationAction<TRouteId extends string>(
       });
       return;
     }
-    // Reserve an inert page so popup blocking remains observable, and detach
-    // its opener before loading the same-origin session route.
     const opened = reserveExternalWindowForDeferredNavigation({
       popup: kind === "open-new-window",
     });

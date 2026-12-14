@@ -60,7 +60,6 @@ function resolveCatalogTriggerStatus(
 
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
-  settingsInModelPicker?: boolean;
   initialDefaultsPending?: boolean;
 };
 
@@ -72,7 +71,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
   const catalogEntries = createMemo(() => props.modelCatalog);
   const catalogIndex = createMemo(() => prepareChatModelCatalog(catalogEntries()));
   const selectCatalog = createMemo(() => prepareChatModelSelectCatalog(catalogEntries()));
-  // Spread props change with the whole frame; only model facts rebuild the choices.
   const selectionInputs = createMemo(
     () => {
       const state = props.modelCatalogState;
@@ -102,12 +100,10 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         defaults?.model,
         defaults?.modelProvider,
         defaults?.agentRuntime?.id,
-        // Retained policy/override objects may change without replacement.
         state.modelSelectionPolicy?.restricted,
         state.modelSelectionPolicy?.defaultModel,
         overrides?.[props.sessionKey],
         overrides !== undefined && Object.hasOwn(overrides, props.sessionKey),
-        // Unrelated lazy catalogs must not rebuild every model choice.
         t("chat.modelControls.defaultWithModel"),
         t("chat.selectors.lockedSessionModel"),
       ] as const;
@@ -115,7 +111,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
   const selection = createMemo(() => {
-    // selectionInputs tracks the copy used here.
     const [
       policy,
       retired,
@@ -176,8 +171,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         : "";
     const runtimeSelectionLocked = sessionRuntimeLocked === true;
     const currentProviderHint = sessionProvider ?? "";
-    // This control owns the saved preference, not the model observed on a run.
-    // A running turn can report its old model (or fallback) after a new choice is saved.
     const defaultProviderHint = defaultsProvider ?? "";
     const defaultCatalogEntry = catalog.entry(defaultModel);
     const sessionModelValue = resolvePreferredServerChatModelValue(
@@ -187,8 +180,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     );
     const selectedValue = currentOverride || defaultModel;
     const selectedEntry = catalog.entry(selectedValue);
-    // Before the first scoped catalog, a live role-projected row can name the saved
-    // preference. It cannot admit options or name a different optimistic selection.
     const labelValue =
       uninitialized && !retired && sessionRowCurrent ? rawCurrentOverride : selectedValue;
     const rowLabel =
@@ -206,7 +197,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       const isDefault =
         option.value.trim().toLowerCase() === normalizedDefaultModel ||
         (catalogEntry !== undefined && catalogEntry === defaultCatalogEntry);
-      // Anthropic route labels need the resolved runtime even when it was not explicitly pinned.
       const agentRuntime = catalogEntry?.agentRuntime;
       const agentRuntimeId =
         agentRuntime &&
@@ -248,7 +238,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         pickerOption.agentRuntimeId = agentRuntimeId;
       }
       if (isDefault && sessionRuntimePinned && resolveModelRuntimeRoute(pickerOption.provider)) {
-        // Default clears the runtime pin; label the configured default route, not the one being left.
         pickerOption.agentRuntimeId = defaultsRuntimeId?.trim() || undefined;
       }
       const options = [pickerOption];
@@ -278,13 +267,8 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       }
       return options;
     });
-    // Only a pin recorded on the session row makes Default a reset target: New Session
-    // drafts have no row, and a local optimistic override is not yet a recorded pin.
     const sessionModelPinned =
       sessionOverrideSource === "user" || (!runtimeSelectionLocked && sessionRuntimePinned);
-    // That pin must stay clearable even when the configured default is absent from
-    // this catalog. Without it the row has no job (an agent-scoped catalog may
-    // legitimately omit the Gateway default), so nothing is synthesized.
     if (
       defaultModel &&
       (sessionModelPinned || policy?.restricted) &&
@@ -327,11 +311,9 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         provider: catalog.provider(currentOverride, currentProviderHint),
       });
     }
-    // A persisted pin can match a changed default; equality cannot establish inheritance.
     const selectedAgentRuntime =
       selectedRuntimeOverride ?? sessionRuntimeId ?? selectedEntry?.agentRuntime?.id;
     const defaultRuntime = defaultCatalogEntry?.agentRuntime?.id ?? defaultsRuntimeId;
-    // A default model can still have a runtime pin; only the configured model/runtime pair inherits Default.
     const pickerValue =
       modelOverrideSource === null &&
       (!selectedAgentRuntime || selectedAgentRuntime === defaultRuntime)
@@ -353,8 +335,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       .toLowerCase();
     const activeRuntimeMatches =
       Boolean(activeSessionRuntime) && activeSessionRuntime === activeOptionRuntime;
-    // Missing or mismatched current-selection provenance cannot bind the cached
-    // session window. Even matching provenance is useful only after the switch settles.
     if (
       !modelSwitching &&
       activeModelOption &&
@@ -365,10 +345,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     ) {
       activeModelOption.contextTokens = sessionContextTokens;
     }
-    // The preference label uses its selected runtime, not an executing fallback.
     const triggerRuntime = selectedAgentRuntime ?? defaultRuntime;
-    // A lock prevents model changes; the concrete selection still owns its label.
-    // Without a selection, neither the runtime nor the agent default identifies it.
     const committedModelLabel =
       modelSelectionLocked === true && !currentOverride && !(uninitialized && rowLabel)
         ? translate("chat.selectors.lockedSessionModel")
@@ -388,7 +365,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectionScopeLabel,
       currentOverride,
       defaultModel,
-      modelOverrideSource,
       modelOptions,
       activeModelOption,
       pickerValue,
@@ -402,7 +378,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       triggerRuntime,
     };
   });
-  // Capture fields so refreshed wrappers and unrelated frames do not rescan the catalog.
   const fastModeInputs = createMemo(
     () => {
       const target = props.fastModeTarget ?? props.selectedSession;
@@ -492,8 +467,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       sessionKey: props.sessionKey,
       sessionsResult: props.sessionsResult,
     });
-    // Reasoning/fast state still describes the previous model until the refreshed
-    // session row lands. Lock both so stale levels cannot be committed mid-switch.
     const currentFastMode = resolvedFastMode();
     const presentedFastMode = props.fastModeDisplay
       ? { ...currentFastMode, ...props.fastModeDisplay }
@@ -517,28 +490,28 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
             : resolveCatalogTriggerStatus(catalogState, modelOptions.length);
     const hasResolvableModel =
       catalogState.hasSnapshot &&
-      (catalogState.status === "ready" ||
-        catalogState.status === "error" ||
-        catalogState.status === "loading" ||
-        catalogState.status === "offline") &&
+      catalogState.status !== "idle" &&
       activeModelOption?.disabled !== true &&
       modelOptions.some((option) => !option.disabled);
+    const showPendingSessionEffort =
+      !catalogState.hasSnapshot &&
+      !retired &&
+      (catalogState.status === "loading" || catalogState.status === "idle") &&
+      props.sessionRowCurrent &&
+      !props.modelSwitching &&
+      props.selectedSession?.thinkingLevels?.length &&
+      thinking.selection.kind === "anchored";
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
     const commonDisabled = modelControlsDisabled || props.loading;
     const effortMutationDisabled = Boolean(props.effortMutationDisabledReason);
-    // Loading owns the menu contents, not the trigger. Keeping the trigger
-    // interactive lets the first gesture open the picker and observe that state.
     const modelDisabled = modelControlsDisabled || Boolean(props.modelMutationDisabledReason);
     const thinkingDisabled =
       commonDisabled ||
       effortMutationDisabled ||
       !catalogState.hasSnapshot ||
       (thinking.options.length === 0 && thinking.selection.source === "default");
-    // One owner supplies the whole tuple: mixing an override session's fields with
-    // the defaults row can render the default model's options for a session whose
-    // model declares none, then patch an invalid option id.
     const contextWindowOwner =
       props.contextWindowTarget ?? props.selectedSession ?? props.sessionsResult?.defaults;
     const contextWindows = contextWindowOwner?.contextWindows ?? [];
@@ -574,7 +547,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       !hasResolvableModel ||
       ((effortMutationDisabled || (thinking.options.length === 0 && fastMode.disabled)) &&
         (!showAccessProgram || accessProgramDisabled));
-    // An empty catalog must not expose fallback speed controls for an unavailable model.
     const confirmedEmptyCatalog =
       catalogState.hasSnapshot &&
       modelOptions.length === 0 &&
@@ -612,8 +584,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           : selectionScopeLabel
             ? t(selectionScopeLabel)
             : undefined,
-        // Missing sign-in is not missing configuration. Keep diagnosed catalog rows;
-        // only the undiagnosed inherited default is a phantom in an unconfigured chat.
         modelOptions:
           setupRequired && !sessionModelPinned
             ? modelOptions.filter((option) => !option.isDefault || option.unavailableReason)
@@ -671,7 +641,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           props.onFastModeSelect?.(next, targetSessionKey),
         onThinkingSelect: async (next, targetSessionKey) =>
           props.onThinkingSelect?.(next, targetSessionKey),
-        reserved: !hasResolvableModel,
+        reserved: !hasResolvableModel && !showPendingSessionEffort,
       },
     };
   });
@@ -679,7 +649,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
 
 export function ChatModelControls(props: ModelControlsViewProps) {
   const controls = createChatModelControls(props);
-  const showEffort = () => props.showEffort !== false && controls().showEffort;
   return (
     <div
       class="chat-controls__session chat-controls__model chat-controls__model-settings"
@@ -687,14 +656,8 @@ export function ChatModelControls(props: ModelControlsViewProps) {
         !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) || undefined
       }
     >
-      <ChatModelPicker
-        {...controls().model}
-        preserveComposerFocus={props.settingsInModelPicker}
-        sessionPreferences={
-          props.settingsInModelPicker && showEffort() ? controls().effort : undefined
-        }
-      />
-      {!props.settingsInModelPicker && showEffort() ? (
+      <ChatModelPicker {...controls().model} />
+      {props.showEffort !== false && controls().showEffort ? (
         <ChatEffortPicker {...controls().effort} />
       ) : undefined}
     </div>

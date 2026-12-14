@@ -1,21 +1,7 @@
-/**
- * The system prompt's section manifest. `buildAgentSystemPrompt` renders exactly these
- * sections, in this order; nothing else contributes core prompt text.
- *
- * - `region`: `stable` sections form the cached prefix shared across sessions (above
- *   `SYSTEM_PROMPT_CACHE_BOUNDARY`); `dynamic` sections are session facts below it, frozen
- *   per prompt series by the session prompt owner; `runtime` closes the prompt and may be
- *   relocated behind tools by providers.
- * - `includedWhen`: the capability or session fact that admits the section. Never a
- *   provider or model name.
- * - `budgetBytes`: the most UTF-8 bytes the section may render for the measured install shapes
- *   (system-prompt.inventory-snapshot.test.ts); content-bound sections carry their own caps.
- */
 export type SystemPromptSectionRegion = "stable" | "dynamic" | "runtime";
 
 export type SystemPromptSectionSpec = {
   readonly id: string;
-  /** File that owns the section text. */
   readonly owner: string;
   readonly region: SystemPromptSectionRegion;
   readonly includedWhen: string;
@@ -42,7 +28,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "system-prompt-policy-sections.ts",
     region: "stable",
     includedWhen: "full prompt, or a provider override",
-    budgetBytes: 650,
+    budgetBytes: 704,
   },
   {
     id: "promised_work",
@@ -78,13 +64,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "stable",
     includedWhen: "bootstrap pending or truncated bootstrap files",
     budgetBytes: 2_048,
-  },
-  {
-    id: "workspace_files",
-    owner: "system-prompt.ts",
-    region: "stable",
-    includedWhen: "always",
-    budgetBytes: 128,
   },
   {
     id: "reasoning_format",
@@ -127,21 +106,21 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "system-prompt-policy-sections.ts",
     region: "dynamic",
     includedWhen: "tool guidance, or a provider override",
-    budgetBytes: 480,
+    budgetBytes: 352,
   },
   {
     id: "care",
     owner: "system-prompt-policy-sections.ts",
     region: "dynamic",
     includedWhen: "always",
-    budgetBytes: 1_000,
+    budgetBytes: 928,
   },
   {
     id: "openclaw_control",
     owner: "system-prompt-control.ts",
     region: "dynamic",
     includedWhen: "openclaw, gateway, or exec tool",
-    budgetBytes: 2_000,
+    budgetBytes: 1_408,
   },
   {
     id: "skills",
@@ -214,25 +193,11 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 160,
   },
   {
-    id: "output_directives",
-    owner: "system-prompt-messaging.ts",
-    region: "dynamic",
-    includedWhen: "full prompt with a visible reply path",
-    budgetBytes: 512,
-  },
-  {
-    id: "silent_replies",
-    owner: "system-prompt.ts",
-    region: "dynamic",
-    includedWhen: "full prompt on a channel that allows silence",
-    budgetBytes: 420,
-  },
-  {
     id: "exec_approval",
     owner: "system-prompt-control.ts",
     region: "dynamic",
     includedWhen: "exec tool without a provider tool_call_style override",
-    budgetBytes: 400,
+    budgetBytes: 320,
   },
   {
     id: "authorized_senders",
@@ -249,13 +214,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 600,
   },
   {
-    id: "control_ui",
-    owner: "system-prompt.ts",
-    region: "dynamic",
-    includedWhen: "full prompt on the webchat channel",
-    budgetBytes: 1_536,
-  },
-  {
     id: "messaging",
     owner: "system-prompt-messaging.ts",
     region: "dynamic",
@@ -263,10 +221,38 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 1_600,
   },
   {
+    id: "output_directives",
+    owner: "system-prompt-messaging.ts",
+    region: "dynamic",
+    includedWhen: "full prompt with a visible reply path",
+    budgetBytes: 512,
+  },
+  {
+    id: "silent_replies",
+    owner: "system-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt on a channel that allows silence",
+    budgetBytes: 420,
+  },
+  {
     id: "collapsible_details",
     owner: "system-prompt.ts",
     region: "dynamic",
     includedWhen: "full prompt on a channel with markdownDetails",
+    budgetBytes: 240,
+  },
+  {
+    id: "control_ui",
+    owner: "system-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt on the webchat channel",
+    budgetBytes: 1_536,
+  },
+  {
+    id: "reactions",
+    owner: "system-prompt.ts",
+    region: "dynamic",
+    includedWhen: "channel reaction guidance",
     budgetBytes: 240,
   },
   {
@@ -282,13 +268,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "dynamic",
     includedWhen: "the caller supplies session instructions",
     budgetBytes: 65_536,
-  },
-  {
-    id: "reactions",
-    owner: "system-prompt.ts",
-    region: "dynamic",
-    includedWhen: "channel reaction guidance",
-    budgetBytes: 240,
   },
   {
     id: "provider_dynamic_suffix",
@@ -323,12 +302,9 @@ export type SystemPromptSectionId = (typeof SYSTEM_PROMPT_SECTIONS)[number]["id"
  * `{ name, description, parameters }`; deferred tools reach the model by name only.
  */
 export const PROMPT_BUDGET_BYTES = {
-  /** system-prompt.inventory-snapshot.test.ts: fresh-install renderer fixture (flat 12 KiB). */
-  freshInstallSystemPrompt: 12_288,
-  /** attempt-prompt-budget.test.ts: fresh Gateway WebChat turn. */
-  gatewayWebChatSystemPrompt: 14_336,
+  freshInstallSystemPrompt: 10_496,
+  gatewayWebChatSystemPrompt: 13_056,
   gatewayWebChatTools: 18_944,
-  /** attempt-prompt-budget.test.ts: configured Telegram agent with workspace files. */
-  configuredAgentSystemPrompt: 14_592,
+  configuredAgentSystemPrompt: 13_056,
   configuredAgentTools: 22_272,
 } as const;

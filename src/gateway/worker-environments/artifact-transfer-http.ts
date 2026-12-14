@@ -11,6 +11,7 @@ import { withSerializedRateLimitAttempt } from "../rate-limit-attempt-serializat
 import { prepareArtifactDelta } from "./artifact-transfer-delta.js";
 import {
   ArtifactTransferBusyError,
+  type ArtifactTransferProgress,
   type ArtifactTransferService,
 } from "./artifact-transfer-service.js";
 
@@ -152,6 +153,10 @@ export function createArtifactTransferHttpCallback(
       handle: async () => {
         let servedBytes = 0;
         let expectedBytes = capability.artifact.tarballBytes;
+        const progress: ArtifactTransferProgress = {
+          representation: "archive",
+          totalBytes: expectedBytes,
+        };
         let dispose: (() => Promise<void>) | undefined;
         let interruptionReason: string | undefined;
         const authoritySignal = service.authorizationSignal(authorization);
@@ -177,6 +182,7 @@ export function createArtifactTransferHttpCallback(
           }
           const representation = req.headers["x-openclaw-artifact"];
           if (representation === "manifest" || representation === "files") {
+            progress.representation = representation;
             let selection: Buffer | undefined;
             if (representation === "files") {
               const body = await readJsonBodyOrError(req, res, 64 * 1024);
@@ -189,7 +195,12 @@ export function createArtifactTransferHttpCallback(
               }
               selection = Buffer.from(body, "base64");
             }
-            const prepared = await prepareArtifactDelta(file, selection, signal);
+            const prepared = await prepareArtifactDelta(
+              file,
+              selection,
+              signal,
+              req.headers["x-openclaw-artifact-compression"] === "zstd" ? "zstd" : "gzip",
+            );
             dispose = prepared.dispose;
             await file.handle.close();
             fileHandle = prepared.handle;
@@ -199,6 +210,7 @@ export function createArtifactTransferHttpCallback(
             }
           }
           expectedBytes = file.bytes;
+          progress.totalBytes = expectedBytes;
           const range = req.headers.range;
           const start = range === undefined ? 0 : Number(/^bytes=(\d+)-$/u.exec(range)?.[1]);
           if (range !== undefined && (!Number.isSafeInteger(start) || start >= file.bytes)) {
@@ -206,7 +218,6 @@ export function createArtifactTransferHttpCallback(
             sendJson(res, 416, { error: "range_not_satisfiable" });
             return;
           }
-          // Observers see the client's delivered position, so a ranged serve starts at its offset.
           servedBytes = start;
           const checkAuthority = new Transform({
             transform(chunk: Buffer, _encoding, next) {
@@ -216,10 +227,8 @@ export function createArtifactTransferHttpCallback(
               }
               servedBytes += chunk.length;
               try {
-                capability.onProgress?.(servedBytes);
-              } catch {
-                // Progress observers cannot interrupt an authorized transfer.
-              }
+                capability.onProgress?.(servedBytes, progress);
+              } catch {}
               next(null, chunk);
             },
           });
@@ -232,8 +241,6 @@ export function createArtifactTransferHttpCallback(
               : { "content-range": `bytes ${start}-${file.bytes - 1}/${file.bytes}` }),
             "x-openclaw-content-sha256": file.sha256,
           });
-          // An extra EOF read can outlive the client's Content-Length-complete response
-          // and let owner revocation destroy its reused keep-alive socket.
           const stream = file.handle.createReadStream({
             start,
             end: file.bytes - 1,
@@ -263,10 +270,12 @@ export function createArtifactTransferHttpCallback(
           authoritySignal.removeEventListener("abort", recordAuthorityClosure);
           if (servedBytes !== expectedBytes || !res.writableFinished) {
             try {
-              capability.onInterrupted?.(servedBytes, interruptionReason ?? "stream error");
-            } catch {
-              // Interruption observers cannot prevent capability/descriptor cleanup.
-            }
+              capability.onInterrupted?.(
+                servedBytes,
+                interruptionReason ?? "stream error",
+                progress,
+              );
+            } catch {}
           }
           try {
             await fileHandle?.close();

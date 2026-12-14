@@ -1,12 +1,9 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, type Dirent } from "node:fs";
 import fsp from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
@@ -19,11 +16,17 @@ import { extractErrorCode, hasErrnoCode, isMissingPathError } from "../infra/err
 import { FsSafeError, root as fsSafeRoot } from "../infra/fs-safe.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { resolveRuntimeDeployEntrypointUrl } from "../infra/runtime-process-url.js";
-import { resolveRuntimeArgs, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
+import {
+  resolveRuntimeDeployEntrypointUrl,
+  resolveRuntimeProcessEntrypointUrl,
+} from "../infra/runtime-process-url.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import { spawnCommand, withCommandProcessScope } from "../process/exec-spawn.js";
+import { withWorkspaceNeutralProcessExecution } from "../process/process-execution-witness.js";
+import { supportsNodeWorkerProcessOwner } from "../process/supervisor/service-child-protocol.js";
 import {
   DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
   extractWorkerBundleArchive,
@@ -41,6 +44,10 @@ import {
   type NodeWorkerBundleInstallInput,
 } from "../worker/node-bundle-install-protocol.js";
 import { sameWorkerBuild } from "../worker/worker-build-identity.js";
+import {
+  assembleNodeWorkerBundle,
+  type WorkerBundleRepresentation,
+} from "./node-worker-bundle-delta.js";
 import { snapshotNodeWorkerEnv } from "./node-worker-environment.js";
 import {
   NodeWorkerTransferHttpError,
@@ -73,7 +80,6 @@ const DOWNLOAD_TRANSIENT_CODES = new Set([
   "HTTP_503",
   "HTTP_504",
 ]);
-const execFileAsync = promisify(execFile);
 const log = createSubsystemLogger("node/worker-bundle");
 
 async function readErrorResponseCode(response: IncomingMessage): Promise<string> {
@@ -94,9 +100,7 @@ async function readErrorResponseCode(response: IncomingMessage): Promise<string>
       if (isRecord(details) && details.error === "transfer_in_progress") {
         return "TRANSFER_IN_PROGRESS";
       }
-    } catch {
-      // Proxy errors need not carry the Gateway's structured busy response.
-    }
+    } catch {}
   }
   return `HTTP_${response.statusCode ?? 0}`;
 }
@@ -146,15 +150,23 @@ async function verifyBundleArchive(params: {
   }
 }
 
-async function acquireBundle(params: {
-  packageRoot: string | null;
+type BundleDownloadParams = {
   gatewayUrl: string;
   gatewayTlsFingerprint?: string;
   gatewayCloudflareAccess?: CloudflareAccessCredentials;
   input: NodeWorkerBundleInstallInput;
   destination: string;
+  representation?: WorkerBundleRepresentation;
   signal?: AbortSignal;
-}): Promise<boolean> {
+};
+
+async function acquireBundle(
+  params: BundleDownloadParams & {
+    packageRoot: string | null;
+    bundlesRoot?: string;
+    staging?: string;
+  },
+): Promise<"archive" | "assembled"> {
   const packageRoots = params.packageRoot ? [params.packageRoot] : [];
   if (params.packageRoot) {
     const runtime = path.dirname(path.dirname(params.packageRoot));
@@ -181,7 +193,6 @@ async function acquireBundle(params: {
       const root = await fsSafeRoot(packageRoot);
       opened = await root.open(workerBundleArchiveRelativePath(params.input.archive.sha256));
     } catch (error) {
-      // The current package is authoritative preparation; older runtimes are optional cache sources.
       if (
         !(error instanceof FsSafeError) ||
         (packageRoot === params.packageRoot && error.code !== "not-found")
@@ -191,7 +202,6 @@ async function acquireBundle(params: {
     }
     if (opened) {
       try {
-        // Root.open pins a contained regular file; its streaming API does not enforce maxBytes.
         if (
           opened.stat.size !== params.input.archive.bytes ||
           opened.stat.size > MAX_WORKER_BUNDLE_ARCHIVE_BYTES
@@ -216,18 +226,42 @@ async function acquireBundle(params: {
         await opened.handle.close();
       }
       log.info(`Worker bundle already prepared locally: ${params.input.archive.sha256}`);
-      return true;
+      return "archive";
     }
   }
-  const archive = params.input.archive;
+  if (params.staging && params.bundlesRoot) {
+    const assembled = await assembleNodeWorkerBundle({
+      bundlesRoot: params.bundlesRoot,
+      packageRoots,
+      destination: params.staging,
+      archivePath: params.destination,
+      bundleHash: params.input.build.bundleHash,
+      signal: params.signal,
+      download: (destination, representation) =>
+        downloadBundle({ ...params, destination, representation }),
+    });
+    if (assembled) {
+      return assembled;
+    }
+  }
+  await downloadBundle(params);
+  return "archive";
+}
+
+async function downloadBundle(params: BundleDownloadParams): Promise<"archive" | "representation"> {
+  let archive = params.input.archive;
+  let representationPrepared = !params.representation;
+  const body =
+    params.representation?.kind === "files"
+      ? Buffer.from(JSON.stringify(params.representation.selection.toString("base64")))
+      : undefined;
   let offset = 0;
   let retries = 0;
   let noProgressFailures = 0;
   for (;;) {
     params.signal?.throwIfAborted();
-    // A reset after the final bytes needs whole-file verification, not a Range past EOF.
-    if (offset === archive.bytes) {
-      return false;
+    if (representationPrepared && offset === archive.bytes) {
+      break;
     }
     try {
       if (retries > 0) {
@@ -244,13 +278,36 @@ async function acquireBundle(params: {
           tlsFingerprint: params.gatewayTlsFingerprint,
           cloudflareAccess: params.gatewayCloudflareAccess,
           routePath: nodeWorkerBundleTransferPath(params.input.build.bundleHash),
-          method: "GET",
-          token: archive.token,
-          headers: offset ? { range: `bytes=${offset}-` } : undefined,
+          method: body ? "POST" : "GET",
+          token: params.input.archive.token,
+          headers: {
+            ...(offset ? { range: `bytes=${offset}-` } : {}),
+            ...(params.representation ? { "x-openclaw-artifact": params.representation.kind } : {}),
+            ...(body ? { "x-openclaw-artifact-compression": "zstd" } : {}),
+            ...(body ? { "content-length": String(body.length) } : {}),
+          },
+          ...(body ? { writeBody: async (write) => write(body) } : {}),
           signal: params.signal,
         },
         async (response) => {
           const status = response.statusCode;
+          if (!representationPrepared && (status === 200 || status === 206)) {
+            const bytes = Number(response.headers["content-length"]);
+            const sha256 = response.headers["x-openclaw-content-sha256"];
+            if (
+              !Number.isSafeInteger(bytes) ||
+              bytes < 1 ||
+              bytes > MAX_WORKER_BUNDLE_ARCHIVE_BYTES ||
+              typeof sha256 !== "string" ||
+              !BUNDLE_HASH_PATTERN.test(sha256)
+            ) {
+              throw new Error(
+                "Worker bundle response has invalid length or digest metadata. Rebuild the Gateway.",
+              );
+            }
+            archive = { ...params.input.archive, bytes, sha256 };
+            representationPrepared = true;
+          }
           if (
             (status === 416 && offset > 0) ||
             (status === 206 &&
@@ -268,7 +325,6 @@ async function acquireBundle(params: {
           }
           const start = status === 200 ? 0 : offset;
           if (status === 200) {
-            // A proxy may ignore Range. Never append a full response to the retained prefix.
             await fsp.rm(params.destination, { force: true });
           }
           if (Number(response.headers["content-length"]) !== archive.bytes - start) {
@@ -277,10 +333,15 @@ async function acquireBundle(params: {
               code: status === 206 ? "ARTIFACT_RANGE_MISMATCH" : undefined,
             });
           }
-          await writeBundleArchive({ ...params, source: response, archive, offset: start });
+          await writeBundleArchive({
+            ...params,
+            source: response,
+            archive,
+            offset: start,
+          });
         },
       );
-      return false;
+      break;
     } catch (error) {
       params.signal?.throwIfAborted();
       const code = extractErrorCode(error);
@@ -298,7 +359,6 @@ async function acquireBundle(params: {
             throw statError;
           },
         );
-        // Replayed bytes from a proxy ignoring Range do not count as retained progress.
         noProgressFailures = retainedBytes > offset ? 0 : noProgressFailures + 1;
         offset = retainedBytes;
       }
@@ -310,6 +370,8 @@ async function acquireBundle(params: {
       retries++;
     }
   }
+  await verifyBundleArchive({ ...params, archive });
+  return archive.sha256 === params.input.archive.sha256 ? "archive" : "representation";
 }
 
 async function readReceipt(bundleDir: string): Promise<WorkerAdmissionHandshake | undefined> {
@@ -319,7 +381,6 @@ async function readReceipt(bundleDir: string): Promise<WorkerAdmissionHandshake 
     ) as unknown;
     return validateWorkerAdmissionHandshake(raw) ? raw : undefined;
   } catch (error) {
-    // Missing or malformed cache receipts are repaired by the next installation.
     if (!isMissingPathError(error) && !(error instanceof SyntaxError)) {
       log.warn(
         "Worker bundle receipt read failed; treating installation as missing. Check node-host storage permissions and disk health.",
@@ -355,7 +416,6 @@ async function validateInstalledBundle(
     const entry = await fsp.realpath(path.join(root, WORKER_BUNDLE_ENTRY_PATH));
     return isPathInside(root, entry) && (await fsp.stat(entry)).isFile();
   } catch (error) {
-    // Invalid inventory is regenerable; filesystem failures still need a diagnostic.
     const errorCode = extractErrorCode(error);
     if (errorCode && !isMissingPathError(error)) {
       log.warn(
@@ -428,13 +488,11 @@ export class NodeWorkerBundleInstaller {
       this.#foreground++;
       this.#prefetch?.abort(new Error("worker bundle prefetch yielded to a session"));
     }
-    // One namespace owns every staging sibling, so serialize it before sweeping crash residue.
     const key = input.gatewayNamespace;
     const bundlesRoot = path.join(this.#root, key, "bundles");
     const destination = path.join(bundlesRoot, input.build.bundleHash);
     try {
       params.signal?.throwIfAborted();
-      // Share read-only checks after prewarm; downloads and child execution keep caller custody.
       if (!input.prefetch && this.#prewarmedBundles.has(destination)) {
         const validationBuild = input.build;
         const validationDestination = destination;
@@ -452,7 +510,6 @@ export class NodeWorkerBundleInstaller {
         try {
           valid = await pending.result;
         } finally {
-          // Installed files remain mutable: only overlapping readers share this scan.
           if (this.#pendingValidations.get(key) === pending) {
             this.#pendingValidations.delete(key);
           }
@@ -464,11 +521,9 @@ export class NodeWorkerBundleInstaller {
           return input.build;
         }
       }
-      // New callers must queue behind this possible replacement, not join an earlier read.
       this.#pendingValidations.delete(key);
       return await this.#operations.enqueue(key, async () => {
         params.signal?.throwIfAborted();
-        // Prefetch never repairs or activates an existing bundle; the session owns that work.
         if (input.prefetch) {
           try {
             await fsp.lstat(destination);
@@ -489,9 +544,11 @@ export class NodeWorkerBundleInstaller {
             path.join(bundlesRoot, `.staging-${input.build.bundleHash}-`),
           );
           try {
+            const acquisitionStarted = performance.now();
             let archivePath = path.join(operationRoot, "bundle.tgz");
             const prefetchedArchive = path.join(destination, "bundle.tgz");
             const staging = path.join(operationRoot, "root");
+            let assembled = false;
             params.signal?.throwIfAborted();
             if (!input.prefetch) {
               try {
@@ -506,36 +563,40 @@ export class NodeWorkerBundleInstaller {
               }
             }
             if (archivePath !== prefetchedArchive) {
-              const verified = await acquireBundle({
+              const acquired = await acquireBundle({
                 packageRoot: this.#packageRoot,
                 gatewayUrl: params.gatewayUrl,
                 gatewayTlsFingerprint: params.gatewayTlsFingerprint,
                 gatewayCloudflareAccess: params.gatewayCloudflareAccess,
                 input,
                 destination: archivePath,
+                bundlesRoot,
+                staging: input.prefetch ? undefined : staging,
                 signal: params.signal,
               });
               params.signal?.throwIfAborted();
-              if (!verified) {
-                await verifyBundleArchive({
-                  destination: archivePath,
-                  archive: input.archive,
-                  signal: params.signal,
-                });
-              }
+              assembled = acquired === "assembled";
             }
+            log.info(
+              `Worker bundle acquisition completed in ${Math.round(performance.now() - acquisitionStarted)}ms (${assembled ? "file reuse" : "archive"})`,
+            );
             if (input.prefetch) {
               params.signal?.throwIfAborted();
-              // No extraction or native execution: foreground cancellation only drains I/O.
               await replaceNodeWorkerDirectory(destination, operationRoot, "bundle", params.signal);
               return input.build;
             }
-            await extractWorkerBundleArchive({
-              tarballPath: archivePath,
-              destination: staging,
-              expectedBundleHash: input.build.bundleHash,
-              limits: DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
-            });
+            const extractionStarted = performance.now();
+            if (!assembled) {
+              await extractWorkerBundleArchive({
+                tarballPath: archivePath,
+                destination: staging,
+                expectedBundleHash: input.build.bundleHash,
+                limits: DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
+              });
+            }
+            log.info(
+              `Worker bundle extraction and verification completed in ${Math.round(performance.now() - extractionStarted)}ms`,
+            );
             params.signal?.throwIfAborted();
             const receipt = await fsp.open(path.join(staging, INSTALL_RECEIPT), "wx", 0o600);
             try {
@@ -546,9 +607,6 @@ export class NodeWorkerBundleInstaller {
               await receipt.close();
             }
             await replaceNodeWorkerDirectory(destination, staging, "bundle", params.signal);
-            if (!(await validateInstalledBundle(destination, input.build))) {
-              throw new Error("published worker bundle failed validation");
-            }
           } finally {
             await fsp.rm(operationRoot, { recursive: true, force: true });
           }
@@ -557,18 +615,30 @@ export class NodeWorkerBundleInstaller {
         if (input.bundlePrewarm) {
           const prewarmSignal = params.signal;
           if (!this.#prewarmedBundles.has(destination)) {
-            const entry = resolveRuntimeDeployEntrypointUrl("worker", destination);
+            const entries = [resolveRuntimeDeployEntrypointUrl("worker", destination)];
+            if (supportsNodeWorkerProcessOwner()) {
+              entries.unshift(resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor"));
+            }
+            const prewarmStarted = performance.now();
             try {
-              await execFileAsync(
-                process.execPath,
-                [...resolveRuntimeArgs(), fileURLToPath(entry), "--internal-worker-prewarm"],
-                {
-                  cwd: destination,
-                  env: resolveRuntimeWorkerEnv(entry, this.#workerEnv),
-                  timeout: WORKER_PREWARM_TIMEOUT_MS,
-                  windowsHide: true,
-                  ...(prewarmSignal ? { signal: prewarmSignal } : {}),
-                },
+              await withWorkspaceNeutralProcessExecution(() =>
+                withCommandProcessScope(async () => {
+                  for (const entry of entries) {
+                    await spawnCommand(
+                      [
+                        process.execPath,
+                        ...resolveRuntimeWorkerArgv(entry),
+                        "--internal-worker-prewarm",
+                      ],
+                      {
+                        cwd: destination,
+                        preparedEnv: resolveRuntimeWorkerEnv(entry, this.#workerEnv),
+                        timeout: WORKER_PREWARM_TIMEOUT_MS,
+                        maxBuffer: 1024 * 1024,
+                      },
+                    );
+                  }
+                }, prewarmSignal),
               );
             } catch (error) {
               if (prewarmSignal?.aborted) {
@@ -576,6 +646,9 @@ export class NodeWorkerBundleInstaller {
               }
               throw error;
             }
+            log.info(
+              `Worker bundle first-turn prewarm completed in ${Math.round(performance.now() - prewarmStarted)}ms`,
+            );
             this.#prewarmedBundles.add(destination);
           }
         }

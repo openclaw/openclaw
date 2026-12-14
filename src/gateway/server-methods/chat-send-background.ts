@@ -82,8 +82,6 @@ export function scheduleChatDashboardSessionTitle(
     return;
   }
   void runWithGatewayIndependentRootWorkContinuation(async () => {
-    // Naming only patches metadata under the title writer's session identity check.
-    // It must not hold a turn admission while waiting on a model.
     await maybeGenerateDashboardSessionTitle({
       cfg: params.cfg,
       agentId: params.agentId,

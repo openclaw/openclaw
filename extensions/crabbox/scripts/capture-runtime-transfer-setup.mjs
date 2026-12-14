@@ -1,12 +1,3 @@
-/**
- * Capture the real guest installer from each source revision for the loopback transfer workload.
- * node --import ./scripts/tsx.mjs extensions/crabbox/scripts/capture-runtime-transfer-setup.mjs \
- *   --source-root /absolute/source-revision --older /absolute/builds/parent \
- *   --newer /absolute/builds/main --output /absolute/after.json --seed-output /absolute/seed.json
- * Run once against the original source and once against the candidate; output files must be new.
- * The artifacts stay identical between captures. Credentials and the loopback origin are synthetic;
- * scripts/perf/runtime-delta-transfer-measure.mjs supplies a fresh grant and origin per sample.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -20,6 +11,7 @@ const { values } = parseArgs({
     output: { type: "string" },
     "seed-output": { type: "string" },
     install: { type: "string", default: "bundle" },
+    "node-only": { type: "boolean", default: false },
   },
 });
 for (const key of ["older", "newer", "output"]) {
@@ -53,6 +45,15 @@ const nodeBootstrap = {
   install: values.install,
   enabledPluginIds: [],
 };
+if (values.install === "npm") {
+  const lock = await read(values.newer, "lock");
+  nodeBootstrap.installLock = {
+    url: "http://127.0.0.1:1/lock",
+    token: "synthetic-lock-token",
+    sha256: lock.tarballSha256,
+    bytes: lock.tarballBytes,
+  };
+}
 const workerBundle = {
   url: "http://127.0.0.1:1/worker",
   token: "synthetic-worker-token",
@@ -62,7 +63,7 @@ const workerBundle = {
 };
 const setup = createCrabboxNodeRuntimeSetup({
   nodeBootstrap,
-  workerBundle,
+  workerBundle: values["node-only"] ? undefined : workerBundle,
   leaseId: "cbx_synthetic_delta_measure",
   target,
 });

@@ -71,7 +71,6 @@ describe("worker turn trajectory authority", () => {
           recorder.recordEvent("session.started", { backend: "cloud-worker" });
           const options = toDatabaseOptions(resolveSqliteReadScope(source.sessionTarget));
           const pathname = resolveOpenClawAgentSqlitePath(options);
-          // Recording need not open a host handle; establish the fixture's eviction target.
           const cached = openOpenClawAgentDatabase(options);
           closeCachedOpenClawAgentDatabase(cached);
           expect(cached.db.isOpen).toBe(false);

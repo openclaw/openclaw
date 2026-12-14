@@ -496,6 +496,11 @@ Use `prepareSkillCommandsForAgents` and `prepareSkillCommandsForWorkspace` from
 existing command helpers. Await preparation before registering commands or
 publishing a menu so managed-library selection runs through its database worker.
 
+For a shared native menu, pass a `Set<string>` as `collectReservedNames` to
+`prepareSkillCommandsForAgents`. Pass that set as `reservedSecondaryNames` to
+`mergeNativeCommandSpecs` when adding plugin commands. This keeps a plugin
+from taking a shortcut that belongs to different skills on different agents.
+
 The synchronous `listSkillCommandsForAgents` and `listSkillCommandsForWorkspace`
 methods retain their array results until an announced later stable release. They are
 deprecated and warn once per plugin and capability family on use. Bundled

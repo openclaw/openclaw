@@ -1,4 +1,3 @@
-/** Tests live model switching behavior in active agent command sessions. */
 import path from "node:path";
 import { expectDefined, toStringifiedError } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -9,6 +8,7 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
@@ -19,6 +19,7 @@ import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-hel
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { startSessionControllerInterruption } from "../sessions/session-controller.lifecycle.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { createSqliteTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
@@ -41,6 +42,7 @@ import {
   withStoredAgentCommandRecoverySession,
 } from "./agent-command.restart-recovery.test-harness.js";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
+import { createAcpVisibleTextAccumulator } from "./command/attempt-execution.helpers.js";
 import type { AgentAttemptParams } from "./command/attempt-execution.types.js";
 import { FailoverError } from "./failover/error.js";
 import type { FailoverReason } from "./failover/signal.js";
@@ -76,7 +78,6 @@ const state = vi.hoisted(() => ({
   acpResolveSessionMock: vi.fn((..._args: unknown[]): unknown => null),
   acpRunTurnMock: vi.fn((..._args: unknown[]): unknown => undefined),
   buildAcpResultMock: vi.fn(),
-  createAcpVisibleTextAccumulatorMock: vi.fn(),
   emitAcpLifecycleStartMock: vi.fn(),
   emitAcpLifecycleEndMock: vi.fn(),
   emitAcpLifecycleErrorMock: vi.fn(),
@@ -97,7 +98,6 @@ const state = vi.hoisted(() => ({
       outcome: "skipped",
     }),
   ),
-  resolveAcpAgentPolicyErrorMock: vi.fn(),
   resolveAcpDispatchPolicyErrorMock: vi.fn(),
   resolveAcpExplicitTurnPolicyErrorMock: vi.fn(),
   runWithModelFallbackMock: vi.fn(),
@@ -105,7 +105,6 @@ const state = vi.hoisted(() => ({
   resolveAgentSkillsFilterMock: vi.fn(
     (_cfg?: unknown, _agentId?: string): string[] | undefined => undefined,
   ),
-  resolveEffectiveModelFallbacksMock: vi.fn().mockReturnValue(undefined),
   hasLegacyAutoFallbackWithoutOriginMock: vi.fn((_entry: unknown) => false),
   isModelSelectionLockedMock: vi.fn(
     (entry: unknown) =>
@@ -114,7 +113,6 @@ const state = vi.hoisted(() => ({
   applyModelOverrideToSessionEntryMock: vi.fn((_params: unknown) => ({ updated: false })),
   repairProviderWrappedModelOverrideMock: vi.fn((_params: unknown) => ({ updated: false })),
   resolveAutoFallbackPrimaryProbeMock: vi.fn((_params: unknown) => undefined as unknown),
-  resolveChannelModelOverrideMock: vi.fn((_params: unknown) => null as unknown),
   assertLifecycleCurrentMock: vi.fn(),
   emitAgentEventMock: vi.fn(),
   registerAgentRunContextMock: vi.fn(),
@@ -161,7 +159,6 @@ const state = vi.hoisted(() => ({
   sessionStoreMock: undefined as Record<string, SessionEntry> | undefined,
   storePathMock: undefined as string | undefined,
   resolvedSessionKeyMock: undefined as string | undefined,
-  trajectoryRecorderParamsMock: vi.fn(),
   enqueueExecutionIdentityContextAtAdmissionMock: vi.fn(),
 }));
 
@@ -190,6 +187,7 @@ vi.mock("../audit/execution-identity-admission.js", async (importOriginal) => {
   };
 });
 
+// mock-isolation: Keep provider execution and transcript writes under fixture control.
 vi.mock("./command/attempt-execution.runtime.js", () => ({
   buildAcpResult: (...args: unknown[]) => state.buildAcpResultMock(...args),
   createAcpToolLifecycleTracker: () => ({
@@ -197,7 +195,7 @@ vi.mock("./command/attempt-execution.runtime.js", () => ({
     terminalToolCallIds: new Set(),
     saturated: false,
   }),
-  createAcpVisibleTextAccumulator: () => state.createAcpVisibleTextAccumulatorMock(),
+  createAcpVisibleTextAccumulator,
   emitAcpAssistantDelta: vi.fn(),
   emitAcpLifecycleEnd: (...args: unknown[]) => state.emitAcpLifecycleEndMock(...args),
   emitAcpLifecycleError: (...args: unknown[]) => state.emitAcpLifecycleErrorMock(...args),
@@ -243,7 +241,6 @@ vi.mock("./command/cli-compaction.js", () => ({
 }));
 
 vi.mock("../auto-reply/reply/agent-runner-memory.js", () => ({
-  // Model-switch fixtures have no context pressure; required preflight preserves their session.
   runSessionCompactionIfNeeded: async (params: { sessionEntry?: SessionEntry }) =>
     params.sessionEntry,
   runMemoryFlushIfNeeded: (params: { sessionEntry?: SessionEntry }) =>
@@ -276,14 +273,14 @@ vi.mock("./runtime-plugins.js", async () => {
   return createTestRuntimePlugins(createEmptyPluginRegistry);
 });
 
-// Harness selection has dedicated coverage; this command suite registers no auto harnesses.
 vi.mock("./harness/support.js", () => ({
   resolveAutoAgentHarnessId: () => undefined,
 }));
 
+// mock-isolation: Exercise dispatch decisions independently of the installed ACP policy.
 vi.mock("../acp/policy.js", () => ({
   isAcpEnabledByPolicy: () => true,
-  resolveAcpAgentPolicyError: (...args: unknown[]) => state.resolveAcpAgentPolicyErrorMock(...args),
+  resolveAcpAgentPolicyError: () => null,
   resolveAcpDispatchPolicyError: (...args: unknown[]) =>
     state.resolveAcpDispatchPolicyErrorMock(...args),
   resolveAcpExplicitTurnPolicyError: (...args: unknown[]) =>
@@ -447,14 +444,10 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
 });
 
 afterAll(() => {
-  // This suite runs in a shared worker; do not leak its module-level logger
-  // mock into later files that verify real warning diagnostics.
   vi.doUnmock("../logging/subsystem.js");
 });
 
-vi.mock("../channels/model-overrides.js", () => ({
-  resolveChannelModelOverride: (params: unknown) => state.resolveChannelModelOverrideMock(params),
-}));
+vi.mock("../channels/model-overrides.js", { spy: true });
 
 vi.mock("../routing/session-key.js", async () => {
   const actual = await vi.importActual<typeof import("../routing/session-key.js")>(
@@ -501,7 +494,6 @@ vi.mock("../terminal/ansi.js", () => ({
 vi.mock("../trajectory/runtime.js", () => ({
   createTrajectoryRuntimeRecorder: async (params: unknown) => {
     state.createTrajectoryRuntimeRecorderMock(params);
-    state.trajectoryRecorderParamsMock(params);
     return {
       enabled: true,
       filePath: "/tmp/session.trajectory.jsonl",
@@ -525,12 +517,6 @@ vi.mock("../utils/message-channel.js", () => ({
 vi.mock("./agent-scope-config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-scope-config.js")>()),
   resolveSessionAgentIds: () => ({ defaultAgentId: "default", sessionAgentId: "default" }),
-}));
-
-vi.mock("./model-selection-config.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./model-selection-config.js")>()),
-  resolveEffectiveModelFallbacks: (...args: unknown[]) =>
-    state.resolveEffectiveModelFallbacksMock(...args),
 }));
 
 vi.mock("./agent-scope.js", async () => {
@@ -561,7 +547,6 @@ vi.mock("./auth-profiles/store-runtime.js", async () => {
 });
 
 vi.mock("./auth-profiles/store.js", async (importOriginal) => ({
-  // Native loader bootstrap still needs the real auth-store factory exports.
   ...(await importOriginal<typeof import("./auth-profiles/store.js")>()),
   getRuntimeAuthProfileStoreSnapshot: () => state.authProfileStoreMock,
   findPersistedAuthProfileCredential: ({ profileId }: { profileId: string }) =>
@@ -579,7 +564,6 @@ vi.mock("./defaults.js", () => ({
   DEFAULT_PROVIDER: "anthropic",
 }));
 
-// Exec eligibility is outside model-switch scope; avoid loading its policy graph.
 // mock-isolation: Model-switch tests isolate exec-policy storage and node discovery.
 vi.mock("./exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
@@ -594,7 +578,6 @@ vi.mock("./model-catalog.js", () => ({
 }));
 
 vi.mock("./model-catalog.runtime.js", () => ({
-  // The scoped thinking catalog hydrates from the same runtime snapshot the test controls.
   loadProviderScopedThinkingCatalog: async (params: unknown) => {
     const scoped = await state.loadProviderScopedThinkingCatalogMock(params);
     if (scoped !== undefined) {
@@ -688,7 +671,6 @@ vi.mock("../acp/control-plane/manager.js", () => ({
   }),
 }));
 
-/** Explicit store paths travel with session scope into database Workers. */
 function createCommandSessionPaths(root: string) {
   return {
     sessions: path.join(root, "visible", "agents", "default", "sessions", "sessions.json"),
@@ -965,16 +947,6 @@ function setupBareStoredSession(
   return { entry, store };
 }
 
-function expectFallbackOverrideCalls(first: boolean, second: boolean) {
-  expect(state.resolveEffectiveModelFallbacksMock).toHaveBeenCalledTimes(2);
-  expectRecordFields(mockCallArg(state.resolveEffectiveModelFallbacksMock, 0), {
-    hasSessionModelOverride: first,
-  });
-  expectRecordFields(mockCallArg(state.resolveEffectiveModelFallbacksMock, 1), {
-    hasSessionModelOverride: second,
-  });
-}
-
 function getAgentCommandRecoveryFixture() {
   return {
     state,
@@ -990,7 +962,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     commandPaths = createCommandSessionPaths(commandDirectories.make());
     vi.clearAllMocks();
     state.acpResolveSessionMock.mockReturnValue(null);
-    state.resolveAcpAgentPolicyErrorMock.mockReturnValue(null);
     state.resolveAcpDispatchPolicyErrorMock.mockReturnValue(null);
     state.resolveAcpExplicitTurnPolicyErrorMock.mockReturnValue(null);
     state.runtimeConfigMock = undefined;
@@ -1000,12 +971,10 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       ({ level }: { level?: string }) => level,
     );
     state.resolveThinkingDefaultMock.mockReturnValue("low");
-    state.resolveAgentSkillsFilterMock.mockReturnValue(undefined);
     state.loadManifestModelCatalogMock.mockReturnValue([]);
     manifestMetadataSnapshot = createPluginMetadataSnapshotFixture();
     state.resolvePluginMetadataSnapshotMock.mockReturnValue(manifestMetadataSnapshot);
     state.loadProviderScopedThinkingCatalogMock.mockReset().mockResolvedValue(undefined);
-    state.loadFullModelCatalogMock.mockClear();
     state.loadPreparedModelCatalogSnapshotMock.mockResolvedValue({
       entries: [],
       routeVariants: [],
@@ -1016,44 +985,11 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         (entry as { modelSelectionLocked?: boolean } | undefined)?.modelSelectionLocked === true,
     );
     state.applyModelOverrideToSessionEntryMock.mockReturnValue({ updated: false });
-    state.repairProviderWrappedModelOverrideMock.mockReturnValue({ updated: false });
     state.resolveAutoFallbackPrimaryProbeMock.mockReturnValue(undefined);
-    state.resolveChannelModelOverrideMock.mockImplementation((params: unknown) => {
-      const input = params as {
-        cfg?: { channels?: { modelByChannel?: Record<string, Record<string, string>> } };
-        channel?: string;
-        groupId?: string;
-        parentSessionKey?: string;
-      };
-      const channel = input.channel?.trim().toLowerCase();
-      const entries = channel ? input.cfg?.channels?.modelByChannel?.[channel] : undefined;
-      if (!entries) {
-        return null;
-      }
-      const direct = input.groupId ? entries[input.groupId] : undefined;
-      if (direct) {
-        return { channel, model: direct, matchKey: input.groupId };
-      }
-      const parentChannel = input.parentSessionKey?.match(/:channel:([^:]+)/u)?.[1];
-      const parent = parentChannel ? entries[parentChannel] : undefined;
-      return parent ? { channel, model: parent, matchKey: parentChannel } : null;
-    });
     state.acpRunTurnMock.mockImplementation(async (params: unknown) => {
       const onEvent = (params as { onEvent?: (event: unknown) => void }).onEvent;
       onEvent?.({ type: "text_delta", stream: "output", text: "done" });
       onEvent?.({ type: "done", stopReason: "end_turn" });
-    });
-    state.createAcpVisibleTextAccumulatorMock.mockImplementation(() => {
-      let text = "";
-      return {
-        consume(chunk: string) {
-          text += chunk;
-          return { text, delta: chunk };
-        },
-        finalizeRaw: () => text,
-        finalize: () => text,
-        finalizeReplySnapshot: () => ({ disposition: "visible" as const, text }),
-      };
     });
     state.buildAcpResultMock.mockImplementation((params: { payloadText?: string }) => ({
       payloads: params.payloadText ? [{ text: params.payloadText }] : [],
@@ -1108,12 +1044,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       }
       return current;
     });
-    state.buildWorkspaceSkillSnapshotMock.mockReturnValue({
-      prompt: "",
-      skills: [],
-      resolvedSkills: [],
-      version: 0,
-    });
     state.deliverAgentCommandResultMock.mockImplementation(
       async ({
         result,
@@ -1132,7 +1062,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     );
     state.resolveMessageChannelSelectionMock.mockRejectedValue(new Error("channel required"));
     await resetTestSessionReaders(state);
-    // Keep command metadata writes on the fixture's persistence owner, including native recovery cases.
     vi.spyOn(sessionEntryRuntime, "applySessionEntryOperation").mockImplementation(
       async (scope, operation, options) => {
         if (operation.kind !== "fields") {
@@ -1197,7 +1126,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       sessionEntry: { sessionId: "internal-session", updatedAt: 1 },
     });
     state.applySessionEntryLifecycleMutationMock.mockReset().mockResolvedValue(undefined);
-    // Keep tracking and deletion planning real; restore the storage fault boundary after each case.
     vi.spyOn(sessionAccessor, "applySessionEntryLifecycleMutation").mockImplementation((...args) =>
       state.applySessionEntryLifecycleMutationMock(...args),
     );
@@ -1225,7 +1153,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     {
       name: "runtime",
       switchOptions: { provider: "openai", model: "gpt-5.4", agentRuntimeOverride: "codex" },
-      expectedOverride: true,
+      expectedFallbacks: [],
     },
     {
       name: "auth",
@@ -1235,20 +1163,20 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         authProfileId: "profile-99",
         authProfileIdSource: "user",
       },
-      expectedOverride: false,
+      expectedFallbacks: undefined,
     },
     {
       name: "provider",
       switchOptions: { provider: "openai", model: "claude" },
-      expectedOverride: true,
+      expectedFallbacks: [],
     },
   ] satisfies Array<{
     name: string;
     switchOptions: ModelSwitchOptions;
-    expectedOverride: boolean;
+    expectedFallbacks: string[] | undefined;
   }>)(
     "retries a $name switch without ending the run before delivery",
-    async ({ name, switchOptions, expectedOverride }) => {
+    async ({ name, switchOptions, expectedFallbacks }) => {
       if (name === "runtime") {
         setupBareStoredSession({ agentRuntimeOverride: "openclaw" });
       }
@@ -1256,18 +1184,19 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       state.runAgentAttemptMock.mockResolvedValue(
         makeSuccessResult(switchOptions.provider, switchOptions.model),
       );
-      state.resolveEffectiveModelFallbacksMock.mockClear();
 
       await runBasicAgentCommand();
 
       expect(state.runWithModelFallbackMock).toHaveBeenCalledTimes(2);
+      const initial = mockCallArg(state.runWithModelFallbackMock) as FallbackRunnerParams;
+      expect(initial.fallbacksOverride).toBeUndefined();
       const retry = mockCallArg(state.runWithModelFallbackMock, 1) as FallbackRunnerParams;
       expectRecordFields(retry, {
         provider: switchOptions.provider,
         model: switchOptions.model,
         sessionId: "session-1",
       });
-      expectFallbackOverrideCalls(false, expectedOverride);
+      expect(retry.fallbacksOverride).toEqual(expectedFallbacks);
       if (name === "runtime") {
         expect(retry.resolveAgentHarnessRuntimeOverride?.("openai", "gpt-5.4")).toBe("codex");
         expectAttempt({
@@ -1341,8 +1270,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         defaults: { ...state.defaultRuntimeConfig.agents.defaults, cwd: "/tmp/task-repo" },
       },
     };
-    // Ordinary sessions resolve to a truthy { kind: "none" }; only a real ACP
-    // placement may keep the configured cwd away from the run.
     state.acpResolveSessionMock.mockReturnValue({ kind: "none" });
     setupAdmittedSuccessfulAttempt();
 
@@ -1410,6 +1337,27 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       );
     },
   );
+
+  it("uses the configured fallback account for the command attempt", async () => {
+    state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+      const provider = "anthropic";
+      const model = "claude";
+      const result = await params.run(provider, model, {
+        modelRoutingProvenance: {
+          requestedProvider: params.provider,
+          requestedModel: params.model,
+          stage: "fallback",
+        },
+        configuredFallbackProfileId: "anthropic:backup",
+      });
+      return { result, provider, model, attempts: [] };
+    });
+    mockSuccessfulModelAttempts();
+
+    await runBasicAgentCommand();
+
+    expectAttempt({ providerOverride: "anthropic", configuredAuthProfileId: "anthropic:backup" });
+  });
 
   it("rejects live model switches for locked sessions without retrying", async () => {
     setupModelSwitchRetry({
@@ -1516,7 +1464,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
 
     const fallbackParams = mockCallArg(state.runWithModelFallbackMock) as FallbackRunnerParams;
     expect(fallbackParams.fallbacksOverride).toEqual(fallbacks);
-    expect(state.resolveEffectiveModelFallbacksMock).not.toHaveBeenCalled();
+    expectFallbackModel("anthropic", "claude");
   });
 
   it.each(["live-switch", "flushed", "blocked", "internal"] as const)(
@@ -1791,7 +1739,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
   });
 
   it("passes explicit timeout overrides into agent attempts", async () => {
-    // Freeze preflight elapsed time to keep the forwarding assertions exact.
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now);
     vi.spyOn(performance, "now").mockReturnValue(0);
@@ -1926,7 +1873,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         });
       }
       if (source === "persisted") {
-        expect(mockCallArg(state.resolveChannelModelOverrideMock)).toMatchObject({
+        expect(vi.mocked(resolveChannelModelOverride).mock.calls[0]?.[0]).toMatchObject({
           channel: "discord",
           groupId: "channel-123",
         });
@@ -2490,7 +2437,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       `sqlite:default:internal-session:${commandPaths.internalStore}`,
     );
     expect(attemptCalls[0]?.sessionEntry).toStrictEqual(visibleEntry);
-    expect(state.trajectoryRecorderParamsMock).toHaveBeenCalledWith(
+    expect(state.createTrajectoryRuntimeRecorderMock).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionFile: `sqlite:default:internal-session:${commandPaths.internalStore}`,
       }),
@@ -3329,14 +3276,19 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     "starts ACP only after accepted input reaches the transcript (blocked=%s)",
     async (blocked) => {
       setupAcpSession();
-      const recorder = blocked
-        ? createUserTurnTranscriptRecorder({
-            input: { text: "accepted ACP input", idempotencyKey: "acp-input:user" },
-            target: () => undefined,
-          })
-        : undefined;
-      const onExecutionStarted = vi.fn();
-      const submitPrompt = vi.fn();
+      const target = blocked
+        ? undefined
+        : {
+            ...createSqliteTranscriptTarget({ dir: commandDirectories.make() }),
+            config: state.defaultRuntimeConfig,
+          };
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: "accepted ACP input", idempotencyKey: "acp-input:user" },
+        target: () => target,
+      });
+      const onExecutionStarted = vi.fn(() => {
+        expect(recorder.hasPersisted()).toBe(true);
+      });
       state.acpRunTurnMock.mockImplementationOnce(async (params: unknown) => {
         const callbacks = params as {
           onBeforePrompt?: () => Promise<void> | void;
@@ -3346,13 +3298,13 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         expect(onExecutionStarted).not.toHaveBeenCalled();
         await callbacks.onBeforePrompt?.();
         expect(onExecutionStarted).toHaveBeenCalledOnce();
-        submitPrompt();
         callbacks.onLifecycle?.({ type: "prompt_submitted", at: Date.now() });
+        callbacks.onEvent?.({ type: "text_delta", stream: "output", text: "done" });
         callbacks.onEvent?.({ type: "done", stopReason: "end_turn" });
       });
 
       const pending = agentCommand({
-        message: blocked ? "accepted ACP input" : "ACP execution boundary",
+        message: "accepted ACP input",
         sessionKey: "agent:main:main",
         userTurnTranscriptRecorder: recorder,
         onExecutionStarted,
@@ -3360,7 +3312,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       if (blocked) {
         await expect(pending).rejects.toThrow("ACP input could not enter the session transcript");
         expect(onExecutionStarted).not.toHaveBeenCalled();
-        expect(submitPrompt).not.toHaveBeenCalled();
         expect(state.persistAcpTurnTranscriptMock).not.toHaveBeenCalled();
       } else {
         await pending;

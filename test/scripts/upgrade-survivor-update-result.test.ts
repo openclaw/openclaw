@@ -231,9 +231,11 @@ it.each<{
       );
       const database = new DatabaseSync(join(state, "state", "openclaw.sqlite"));
       try {
-        database.exec("CREATE TABLE update_runs (run_id TEXT, phase TEXT, status TEXT)");
+        database.exec(
+          "CREATE TABLE update_runs (run_id TEXT, phase TEXT, status TEXT, reason TEXT)",
+        );
         database
-          .prepare("INSERT INTO update_runs VALUES (?, ?, ?)")
+          .prepare("INSERT INTO update_runs (run_id, phase, status) VALUES (?, ?, ?)")
           .run(receipt.runId, settlement === "running" ? "activating" : "finished", settlement);
       } finally {
         database.close();
