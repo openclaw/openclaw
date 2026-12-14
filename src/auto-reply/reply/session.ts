@@ -176,7 +176,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           await measureDiagnosticsTimelineSpan("reply.session.initialize", () =>
             initSessionStateAttemptLocked(params, attemptContext, lifecycleMutationIdentity),
           ),
-        { identities: writerIdentity ? [writerIdentity] : undefined },
+        { identities: writerIdentity ? [writerIdentity] : undefined, signal: params.signal },
       ),
     );
   let rollover = await runLockedAttempt(undefined, storeWriterIdentity);
