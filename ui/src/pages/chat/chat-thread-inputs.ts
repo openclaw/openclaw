@@ -2,7 +2,10 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import type { PendingInputDisplayOptions } from "./chat-pending-input-display.ts";
+import {
+  pendingInputSetupStatus,
+  type PendingInputDisplayOptions,
+} from "./chat-pending-input-display.ts";
 import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import {
@@ -11,6 +14,7 @@ import {
   insertChatItemsByTimestamp,
   isPendingSendMessage,
   queuedSendThreadMessage,
+  readPendingSendStatus,
 } from "./chat-thread-items.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
@@ -36,17 +40,28 @@ export type ChatInputPlacementProps = PendingInputDisplayOptions & {
 export function placeChatInputs(
   items: ChatItem[],
   history: readonly unknown[],
-  props: ChatInputPlacementProps & { messages: unknown[] },
+  props: ChatInputPlacementProps,
   orderState: ChatInputOrderState,
   currentRunId: string | null,
   hideSearchMiss: (message: unknown, key: string) => void,
 ) {
   const orderedQueue = (props.queue ?? []).toSorted(compareChatQueueOrder);
-  const { queue, pendingInputs } = selectChatInputDisplay(
-    history,
-    orderedQueue,
-    props.pendingInputs ?? [],
-  );
+  const inputs = props.pendingInputs ?? [];
+  const displayed = inputs.length
+    ? history.filter((message) => {
+        if (readPendingSendStatus(message)?.state !== "sending") {
+          return true;
+        }
+        const id = readSessionMessageIdentity(message)?.sendId;
+        return !inputs.some(
+          (input) =>
+            input.runId &&
+            input.runId === id &&
+            (input.steerNow || pendingInputSetupStatus(input, props)),
+        );
+      })
+    : history;
+  const { queue, pendingInputs } = selectChatInputDisplay(displayed, orderedQueue, inputs);
   const historicalKeys = new Set<string>();
   const pendingKeys = new Set<string>();
   const unstartedRunIds = new Set<string>();
@@ -71,7 +86,7 @@ export function placeChatInputs(
     }
     if (input.state === "queued") {
       blocks.push({ items: inputItems, runId: input.runId });
-      if (currentRunId ? input.runId === currentRunId : history.length === 0 && !activeInputKey) {
+      if (currentRunId ? input.runId === currentRunId : displayed.length === 0 && !activeInputKey) {
         activeInputKey = first.key;
       }
       continue;
@@ -83,20 +98,31 @@ export function placeChatInputs(
     }
     previousStoppedKey = inputItems.at(-1)!.key;
   }
-  if (unstartedRunIds.size > 0) {
-    for (let index = items.length - 1; index >= 0; index--) {
-      const item = items[index]!;
-      if (item.kind === "notice" && item.runError && unstartedRunIds.has(item.runError.runId)) {
-        items.splice(index, 1);
-      }
-    }
-  }
-
   const acceptedBlocks = new Map(
     blocks.flatMap((block) => (block.runId ? [[block.runId, block] as const] : [])),
   );
   const acceptedKeys = new Map(blocks.map((block) => [block.items[0]!.key, block]));
   const historyItems = new Map(items.map((item) => [item.key, item]));
+  if (unstartedRunIds.size || displayed.length !== history.length) {
+    let nextKey: string | undefined;
+    for (let index = items.length - 1; index >= 0; index--) {
+      const item = items[index]!;
+      const block = acceptedKeys.get(item.key);
+      if (block && item.kind === "message" && isPendingSendMessage(item.message)) {
+        block.beforeKey = nextKey;
+        items.splice(index, 1);
+      } else if (
+        item.kind === "notice" &&
+        item.runError &&
+        unstartedRunIds.has(item.runError.runId)
+      ) {
+        items.splice(index, 1);
+        historyItems.delete(item.key);
+      } else {
+        nextKey = item.key;
+      }
+    }
+  }
   const observedKeys = blocks.length ? new Set(orderState.keys) : undefined;
   const lastObservedHistory = observedKeys
     ? items.findLastIndex((item) => !historicalKeys.has(item.key) && observedKeys.has(item.key))
@@ -122,24 +148,20 @@ export function placeChatInputs(
         );
       })
     : undefined;
-  let retainedKeys: string[] | undefined;
   for (const block of blocks) {
     const key = block.items[0]!.key;
-    const observed = observedKeys?.has(key);
-    const keys = observed
-      ? orderState.keys
-      : (retainedKeys ??= buildMessageItems(props.messages.filter(isPendingSendMessage)).map(
-          (item) => item.key,
-        ));
-    const previousPosition = keys.indexOf(key);
+    if (historyItems.has(key)) {
+      continue;
+    }
+    const previousPosition = orderState.keys.indexOf(key);
     if (previousPosition >= 0) {
       block.beforeKey =
-        keys.slice(previousPosition + 1).find((candidate) => {
-          const item = historyItems.get(candidate);
+        orderState.keys.slice(previousPosition + 1).find((key) => {
+          const item = historyItems.get(key);
           return (
             item?.kind === "message" && readSessionMessageIdentity(item.message)?.role === "user"
           );
-        }) ?? (observed ? newInput?.key : undefined);
+        }) ?? newInput?.key;
     }
   }
   for (const queued of queue) {
