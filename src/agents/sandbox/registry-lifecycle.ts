@@ -6,7 +6,7 @@ import {
   GatewayRetainedWorkScope,
   isAsyncWorkScopeActiveHere,
 } from "../../shared/async-work-scope.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -29,7 +29,7 @@ type RuntimeSlot = {
   reservations: number;
   active: number;
   pruning?: Promise<void>;
-  idle?: ReturnType<typeof createDeferredCore>;
+  idle?: Deferred;
 };
 
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
@@ -160,9 +160,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       if (selected.some(({ slot }) => slot.reservations > 0 || slot.pruning !== undefined)) {
         const pending = waitForIdle
           ? selected.flatMap(({ slot }) => [
-              ...(slot.reservations > 0
-                ? [(slot.idle ??= createDeferredCore()).promise]
-                : []),
+              ...(slot.reservations > 0 ? [(slot.idle ??= createDeferredCore()).promise] : []),
               ...(slot.pruning ? [slot.pruning] : []),
             ])
           : [];

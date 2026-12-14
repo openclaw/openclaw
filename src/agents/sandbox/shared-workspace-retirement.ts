@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveStateDir } from "../../config/state-dir.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { BROWSER_BRIDGES } from "./browser-bridges.js";
@@ -22,6 +23,8 @@ import type {
   SharedWorkspaceRuntime,
 } from "./shared-workspace-migration.types.js";
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
+
+const log = createSubsystemLogger("sandbox");
 
 /** Admission selects scope; this operation owns one locally registered physical generation. */
 export async function retireLegacySharedWorkspaceRuntime(params: {
@@ -85,113 +88,130 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
     files: [],
   };
   let entered = false;
-  await withSandboxRuntimePrune(
-    runtime.entry,
-    async (assertPruneCurrent) => {
-      entered = true;
-      const assertCurrent = () => {
-        params.assertCurrent();
-        database.assertCurrent();
-        assertPruneCurrent();
-      };
-      assertCurrent();
-      if (hasActiveContainerUsage(runtime.entry)) {
-        throw new Error("Legacy sandbox still has admitted work; retry after it settles");
-      }
-      if (runtime.kind === "container" && runtime.entry.runtimeState === "pending") {
-        throw new Error(
-          "Legacy sandbox allocation is still pending; retry after its owner settles",
-        );
-      }
-      if (engine.id === "docker") {
-        const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
-        if (
-          await hasSandboxPersistentExecCustody({
-            containerName: runtime.entry.containerName,
-            containerId: params.id,
-          })
-        ) {
-          throw new Error("Legacy sandbox still has persistent work; retry after it settles");
-        }
-      }
-      assertCurrent();
-      migration = await writeSharedWorkspaceMigration(runtime, migration, guard, true);
-      const remove = async (selected: SharedWorkspaceRuntime) => {
-        const named = await containerState(engine, selected.entry.containerName, {
-          strict: true,
-          includePaused: true,
-        });
-        assertCurrent();
-        if (named.exists && named.id !== params.id) {
-          throw new Error("Legacy sandbox physical generation changed; recovery retained");
-        }
-        const record = async (next: SharedWorkspaceMigration) => {
-          migration = await writeSharedWorkspaceMigration(selected, next, guard);
+  let progressShown = false;
+  const progressTimer = setTimeout(() => {
+    progressShown = true;
+    log.info(
+      `Recovering legacy sandbox ${runtime.entry.containerName} before automatic recreation.`,
+    );
+  }, 1_000);
+  progressTimer.unref();
+  try {
+    await withSandboxRuntimePrune(
+      runtime.entry,
+      async (assertPruneCurrent) => {
+        entered = true;
+        const assertCurrent = () => {
+          params.assertCurrent();
+          database.assertCurrent();
+          assertPruneCurrent();
         };
-        await removeSandboxRuntimeGeneration({
-          runtime: selected,
-          database,
-          engine,
-          id: params.id,
-          bridges:
-            selected.kind === "browser"
-              ? [...BROWSER_BRIDGES].filter(
-                  ([, bridge]) => bridge.containerName === selected.entry.containerName,
-                )
-              : [],
-          assertCurrent,
-          assertGenerationCurrent: () =>
-            assertSandboxRegistryRetirementCurrent(selected.kind, selected.entry, database),
-          retainRegistry: true,
-          preserve: (removePhysicalGeneration) =>
-            preserveSharedWorkspaceRuntime({
-              engine,
-              migration,
-              assertCurrent,
-              recovered: record,
-              remove: removePhysicalGeneration,
-            }),
-        });
-      };
-      const complete = async (selected: SharedWorkspaceRuntime) => {
-        if (migration.phase !== "recovered") {
-          throw new Error("Legacy sandbox recovery is incomplete");
+        assertCurrent();
+        if (hasActiveContainerUsage(runtime.entry)) {
+          throw new Error("Legacy sandbox still has admitted work; retry after it settles");
         }
-        migration = await writeSharedWorkspaceMigration(
-          selected,
-          { ...migration, phase: "completed" },
-          guard,
-        );
-      };
-      if (runtime.kind === "container") {
-        await removeSandboxRegistryRuntime(
-          runtime.entry,
-          (entry) => remove({ kind: "container", entry }),
-          {
-            reserveRuntime: true,
-            preservePersistentExecs: true,
+        if (runtime.kind === "container" && runtime.entry.runtimeState === "pending") {
+          throw new Error(
+            "Legacy sandbox allocation is still pending; retry after its owner settles",
+          );
+        }
+        if (engine.id === "docker") {
+          const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
+          if (
+            await hasSandboxPersistentExecCustody({
+              containerName: runtime.entry.containerName,
+              containerId: params.id,
+            })
+          ) {
+            throw new Error("Legacy sandbox still has persistent work; retry after it settles");
+          }
+        }
+        assertCurrent();
+        migration = await writeSharedWorkspaceMigration(runtime, migration, guard, true);
+        const remove = async (selected: SharedWorkspaceRuntime) => {
+          const named = await containerState(engine, selected.entry.containerName, {
+            strict: true,
+            includePaused: true,
+          });
+          assertCurrent();
+          if (named.exists && named.id !== params.id) {
+            throw new Error("Legacy sandbox physical generation changed; recovery retained");
+          }
+          const record = async (next: SharedWorkspaceMigration) => {
+            migration = await writeSharedWorkspaceMigration(selected, next, guard);
+          };
+          await removeSandboxRuntimeGeneration({
+            runtime: selected,
+            database,
+            engine,
+            id: params.id,
+            bridges:
+              selected.kind === "browser"
+                ? [...BROWSER_BRIDGES].filter(
+                    ([, bridge]) => bridge.containerName === selected.entry.containerName,
+                  )
+                : [],
+            assertCurrent,
+            assertGenerationCurrent: () =>
+              assertSandboxRegistryRetirementCurrent(selected.kind, selected.entry, database),
+            retainRegistry: true,
+            preserve: (removePhysicalGeneration) =>
+              preserveSharedWorkspaceRuntime({
+                engine,
+                migration,
+                assertCurrent,
+                recovered: record,
+                remove: removePhysicalGeneration,
+              }),
+          });
+        };
+        const complete = async (selected: SharedWorkspaceRuntime) => {
+          if (migration.phase !== "recovered") {
+            throw new Error("Legacy sandbox recovery is incomplete");
+          }
+          migration = await writeSharedWorkspaceMigration(
+            selected,
+            { ...migration, phase: "completed" },
             guard,
-            finishRemoval: (entry) => complete({ kind: "container", entry }),
-          },
-        );
-      } else {
-        await withSandboxRegistryEntryLock(
-          runtime.entry,
-          async () => {
-            await remove(runtime);
-            await complete(runtime);
-          },
-          database.path,
-        );
-      }
-    },
-    context,
-    true,
-  );
+          );
+        };
+        if (runtime.kind === "container") {
+          await removeSandboxRegistryRuntime(
+            runtime.entry,
+            (entry) => remove({ kind: "container", entry }),
+            {
+              reserveRuntime: true,
+              preservePersistentExecs: true,
+              guard,
+              finishRemoval: (entry) => complete({ kind: "container", entry }),
+            },
+          );
+        } else {
+          await withSandboxRegistryEntryLock(
+            runtime.entry,
+            async () => {
+              await remove(runtime);
+              await complete(runtime);
+            },
+            database.path,
+          );
+        }
+      },
+      context,
+      true,
+    );
+  } finally {
+    clearTimeout(progressTimer);
+  }
   if (!entered) {
     throw new Error("Legacy sandbox still has admitted work; retry after it settles");
   }
   if (migration.phase !== "completed") {
     throw new Error("Legacy sandbox retirement did not settle; retry through its original owner");
+  }
+  if (progressShown) {
+    log.info(
+      `Recovered legacy sandbox ${runtime.entry.containerName}; continuing with an isolated workspace.`,
+    );
   }
 }

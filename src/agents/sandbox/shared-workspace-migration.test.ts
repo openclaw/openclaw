@@ -229,7 +229,9 @@ it("holds only the affected transition until its old writer is retired", async (
   vi.mocked(execContainer).mockClear();
   const pending = prepare();
   await vi.waitFor(() =>
-    expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "inspect")).toBe(true),
+    expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "inspect")).toBe(
+      true,
+    ),
   );
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
   await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
@@ -395,21 +397,21 @@ it("does not remove another state owner's physical container", async () => {
 it.each(["docker", "podman"] as const)(
   "finishes a recovered %s generation after removal interrupted receipt publication",
   async (backend) => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  await registerLegacy("shared", backend);
-  vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
-    async ({ migration, recovered, remove }) => {
-      await recovered({ ...migration, phase: "recovered", files: [] });
-      await remove();
-      throw new Error("interrupted after physical removal");
-    },
-  );
-  await expect(prepare()).rejects.toThrow("interrupted after physical removal");
-  expect(legacyExists).toBe(false);
-  expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("recovered");
-  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
-  expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
-  expect((await readRegistry()).entries).toEqual([]);
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    await registerLegacy("shared", backend);
+    vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
+      async ({ migration, recovered, remove }) => {
+        await recovered({ ...migration, phase: "recovered", files: [] });
+        await remove();
+        throw new Error("interrupted after physical removal");
+      },
+    );
+    await expect(prepare()).rejects.toThrow("interrupted after physical removal");
+    expect(legacyExists).toBe(false);
+    expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("recovered");
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+    expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
+    expect((await readRegistry()).entries).toEqual([]);
   },
 );

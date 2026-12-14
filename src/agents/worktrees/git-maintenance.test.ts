@@ -419,7 +419,9 @@ it("limits shared-scope writable-source eligibility to its managed sibling", asy
     },
   };
   expect(await isSandboxWritableWorktreeSource({ repoRoot: shared }, config, env)).toBe("writable");
-  expect(await isSandboxWritableWorktreeSource({ repoRoot: privateSource }, config, env)).toBe(false);
+  expect(await isSandboxWritableWorktreeSource({ repoRoot: privateSource }, config, env)).toBe(
+    false,
+  );
 });
 
 it("uses configured nested read-only mounts but not inherited Gateway binds for background eligibility", async () => {
