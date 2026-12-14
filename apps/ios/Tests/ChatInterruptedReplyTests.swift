@@ -158,6 +158,44 @@ final class ChatInterruptedReplyTests: XCTestCase {
         let interrupted = model.transcriptMessages.filter(\.isInterruptedReply)
         XCTAssertEqual(interrupted.map(\.rawText), ["Tail."])
         XCTAssertEqual(interrupted.first?.content.map(\.type), ["text", "canvas"])
+        let savedStop = try JSONDecoder().decode(OpenClawSessionMessageEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","message":{"role":"assistant","content":"Saved.\n\nTail.","__openclaw":{"runId":"r"},
+         "openclawAbort":{"aborted":true,"runId":"r"}}}
+        """#.utf8))
+        await model.handleTransportEvent(.sessionMessage(savedStop))?.value
+        self.assertSingleStoppedTail(in: model)
+    }
+
+    func testHistoryAdoptionKeepsTheStoppedReplyIntact() async throws {
+        let transport = Transport(history: #"""
+        {"sessionKey":"main","messages":[
+         {"role":"user","content":"Go","timestamp":1},
+         {"role":"assistant","stopReason":"toolUse","timestamp":2,"__openclaw":{"runId":"r","id":"h1"},
+          "content":[{"type":"text","text":"Saved."},{"type":"toolCall","id":"c1","name":"exec","arguments":{}}]},
+         {"role":"assistant","content":"Saved.\n\nTail.","timestamp":3,"__openclaw":{"runId":"r","id":"h2"},
+          "openclawAbort":{"aborted":true,"runId":"r"}}]}
+        """#)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("r")
+        let delta = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"delta","message":{"role":"assistant","content":"Tail."}}
+        """#.utf8))
+        model.handleTransportEvent(.chat(delta))
+        let abort = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"aborted",
+         "message":{"role":"assistant","content":[{"type":"text","text":"Saved.\n\nTail."},
+          {"type":"canvas","id":"w1"}]}}
+        """#.utf8))
+        await model.handleTransportEvent(.chat(abort))?.value
+        self.assertSingleStoppedTail(in: model)
+    }
+
+    private func assertSingleStoppedTail(in model: OpenClawChatViewModel, line: UInt = #line) {
+        XCTAssertEqual(model.transcriptMessages.filter { $0.rawText.contains("Saved.") }.count, 1, line: line)
+        let interrupted = model.transcriptMessages.filter(\.isInterruptedReply)
+        XCTAssertEqual(interrupted.map(\.rawText), ["Tail."], line: line)
+        XCTAssertEqual(interrupted.first?.content.compactMap(\.type), ["text", "canvas"], line: line)
     }
 
     func testLegacySessionStreamKeepsTheStopNotice() async throws {

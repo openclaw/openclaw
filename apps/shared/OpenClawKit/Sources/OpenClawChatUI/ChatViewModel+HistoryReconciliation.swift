@@ -431,9 +431,13 @@ extension OpenClawChatViewModel {
             }()
             guard let matchingIndex else { continue }
             claimedIncomingIndices.insert(matchingIndex)
-            reconciled[matchingIndex] = Self.adoptingCanonicalMessage(
-                reconciled[matchingIndex],
-                over: existing)
+            let incomingRow = reconciled[matchingIndex]
+            var adopted = Self.adoptingCanonicalMessage(incomingRow, over: existing)
+            #if os(iOS)
+            adopted = Self.adoptingSavedInterruption(
+                adopted, over: existing, among: reconciled, incomingID: incomingRow.id)
+            #endif
+            reconciled[matchingIndex] = adopted
         }
         return reconciled
     }
@@ -583,7 +587,11 @@ extension OpenClawChatViewModel {
         // The durable session.message arrives at its transcript position. A
         // steering row may have been delivered after chat.final, so append the
         // adopted row here while retaining the provisional UUID.
-        updated.append(Self.adoptingCanonicalMessage(incoming, over: existing))
+        var adopted = Self.adoptingCanonicalMessage(incoming, over: existing)
+        #if os(iOS)
+        adopted = Self.adoptingSavedInterruption(adopted, over: existing, among: updated, incomingID: incoming.id)
+        #endif
+        updated.append(adopted)
         self.provisionalFinalMessagesByID.removeValue(forKey: existing.id)
         if let runId = provisional?.runId {
             self.runMessageScopesByRunID.removeValue(forKey: runId)

@@ -779,7 +779,7 @@ extension OpenClawChatViewModel {
         let received = event?.message.flatMap { try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
         let eventWords = event.flatMap(OpenClawChatEventText.assistantText(from:))
         // The stop carries the run's whole text; rows already recorded for the run keep their part.
-        let tail = eventWords.flatMap { self.unrecordedText($0, run: run) }
+        let tail = eventWords.flatMap { Self.unrecordedText($0, run: run, in: self.messages) }
         let words = eventWords == nil
             ? (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
             : tail
@@ -818,6 +818,30 @@ extension OpenClawChatViewModel {
         self.appendTerminalReply(message, runId: run)
     }
 
+    /// A saved stop repeats text earlier rows of its run already show and may lack blocks the live stop carried.
+    static func adoptingSavedInterruption(
+        _ adopted: OpenClawChatMessage,
+        over existing: OpenClawChatMessage,
+        among messages: [OpenClawChatMessage],
+        incomingID: UUID) -> OpenClawChatMessage
+    {
+        guard existing.isInterruptedReply, let run = adopted.workRunID ?? existing.workRunID else { return adopted }
+        var result = adopted
+        let others = messages.filter { $0.id != existing.id && $0.id != incomingID }
+        let text = ChatPayloadDecoding.trimmedNonEmptyString(adopted.rawText)
+        let tail = text.flatMap { Self.unrecordedText($0, run: run, in: others) }
+        if tail != text {
+            result.content = Self.replacingText(in: adopted.content, with: tail)
+        }
+        for block in existing.content
+            where !ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant") &&
+            !result.content.contains(block)
+        {
+            result.content.append(block)
+        }
+        return result
+    }
+
     private static func replacingText(
         in content: [OpenClawChatMessageContent],
         with text: String?) -> [OpenClawChatMessageContent]
@@ -830,9 +854,9 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private func unrecordedText(_ text: String, run: String) -> String? {
+    private static func unrecordedText(_ text: String, run: String, in messages: [OpenClawChatMessage]) -> String? {
         var rest = Substring(text)
-        for message in self.messages where Self.isAssistantMessage(message) && message.workRunID == run &&
+        for message in messages where Self.isAssistantMessage(message) && message.workRunID == run &&
             !message.isInterruptedReply
         {
             let recorded = message.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
