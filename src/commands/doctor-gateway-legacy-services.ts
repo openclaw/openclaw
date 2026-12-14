@@ -6,6 +6,7 @@ import type { RuntimeEnv } from "../runtime.js";
 export function classifyLegacyServices(services: ExtraGatewayService[]) {
   const darwinUserServices: { label: string; plistPath: string }[] = [];
   const linuxUserServices: ExtraGatewayService[] = [];
+  const backups: string[] = [];
   const failed: string[] = [];
 
   for (const svc of services) {
@@ -21,16 +22,18 @@ export function classifyLegacyServices(services: ExtraGatewayService[]) {
         failed.push(`${svc.label} (missing plist path)`);
       }
     } else if (
-      LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)
+      !LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)
     ) {
-      linuxUserServices.push(svc);
-    } else {
       failed.push(`${svc.label} (legacy unit name not recognized)`);
+    } else if (svc.sourcePath?.endsWith(`/${svc.label}.bak`)) {
+      backups.push(svc.sourcePath);
+    } else {
+      linuxUserServices.push(svc);
     }
   }
 
   const names = [...darwinUserServices, ...linuxUserServices].map((service) => service.label);
-  return { darwinUserServices, linuxUserServices, names, failed };
+  return { darwinUserServices, linuxUserServices, names, backups, failed };
 }
 
 export async function cleanupLegacyLinuxUserServices(

@@ -245,6 +245,21 @@ it("names only removable LaunchAgents and defaults to keeping them", async () =>
   expect(mocks.execLaunchctl).not.toHaveBeenCalled();
 });
 
+it("removes only the orphaned backup without stopping a same-named unit", async () => {
+  mockProcessPlatform("linux");
+  const unit = fileService("linux", "clawdbot-gateway.service", "user", true);
+  const sourcePath = `${unit.sourcePath}.bak`;
+  inventory([{ ...unit, sourcePath }]);
+  const unlink = vi.spyOn(fs, "unlink").mockResolvedValue(undefined);
+  const prompts = makeDoctorPrompts();
+  await scan(false, undefined, prompts);
+  expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
+  expect(unlink).toHaveBeenCalledExactlyOnceWith(sourcePath);
+  expect(prompts.confirmRuntimeRepair).toHaveBeenCalledWith(
+    expect.objectContaining({ message: "Remove the backup file clawdbot-gateway.service.bak?" }),
+  );
+});
+
 it.each(["recognized", "unsupported", "external"])(
   "handles %s legacy Linux services without unrelated cleanup",
   async (kind) => {

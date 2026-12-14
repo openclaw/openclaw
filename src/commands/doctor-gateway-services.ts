@@ -674,17 +674,19 @@ export async function maybeScanExtraGatewayServices(
     "Other gateway-like services detected",
   );
 
-  const { darwinUserServices, linuxUserServices, names, failed } =
+  const { darwinUserServices, linuxUserServices, names, backups, failed } =
     classifyLegacyServices(extraServices);
-  if (names.length > 0) {
+  const targets = [...names, ...backups.map((file) => `the backup file ${path.basename(file)}`)];
+  if (targets.length > 0) {
     const policy = resolveServiceRepairPolicy();
+    const action = names.length > 0 ? "Stop and remove" : "Remove";
     if (isServiceRepairDeferred(policy)) {
       note(formatServiceRepairDeferredNote(policy), "Legacy gateway cleanup skipped");
     } else if (
       await confirmDoctorServiceRepair(
         prompter,
         {
-          message: terminalText`Stop and remove ${new Intl.ListFormat("en").format(names)}?`,
+          message: terminalText`${action} ${new Intl.ListFormat("en").format(targets)}?`,
           initialValue: false,
           requiresInteractiveConfirmation: true,
         },
@@ -705,6 +707,14 @@ export async function maybeScanExtraGatewayServices(
         const result = await cleanupLegacyLinuxUserServices(linuxUserServices, runtime);
         removed.push(...result.removed);
         failed.push(...result.failed);
+      }
+      for (const file of backups) {
+        try {
+          await fs.unlink(file);
+          removed.push(file);
+        } catch {
+          failed.push(`${file} (could not remove backup)`);
+        }
       }
       if (removed.length > 0) {
         note(removed.map((line) => `- ${line}`).join("\n"), "Legacy gateway removed");

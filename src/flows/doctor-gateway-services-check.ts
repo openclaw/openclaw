@@ -50,13 +50,21 @@ export const gatewayServicesExtraCheck: HealthCheck = {
   },
   async repair(ctx: HealthRepairContext & GatewayServicesContext) {
     const { services } = await inspectGatewayServices(ctx);
-    const { names } = classifyLegacyServices(services);
+    const { names, backups } = classifyLegacyServices(services);
     const effects: HealthRepairEffect[] = names.map((target) => ({
       kind: "service",
       action: "would-remove-legacy-gateway-service",
       target,
       dryRunSafe: false,
     }));
+    for (const target of backups) {
+      effects.push({
+        kind: "file",
+        action: "would-remove-legacy-gateway-backup",
+        target,
+        dryRunSafe: false,
+      });
+    }
     return ctx.dryRun === true
       ? { status: "repaired", changes: [], effects }
       : {

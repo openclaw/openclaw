@@ -10,6 +10,7 @@ import { isEnvAssignmentToken, resolveCarrierCommandArgv } from "../infra/comman
 import { hasErrnoCode } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { readPackageName } from "../infra/package-json.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
@@ -159,23 +160,31 @@ export async function detectLaunchdGatewayExecutionMarker(
   if (!command?.runsGateway) {
     return null;
   }
-  const script = command.args[command.entryIndex]!;
+  const raw = command.args[command.entryIndex]!;
+  const managed = normalizeLowercaseStringOrEmpty(raw).includes("openclaw");
+  const cwd = plist.WorkingDirectory;
+  const script = path.isAbsolute(raw)
+    ? await realpathOrResolve(raw)
+    : typeof cwd === "string" && path.isAbsolute(cwd)
+      ? await fs.realpath(path.resolve(cwd, raw)).catch(() => undefined)
+      : undefined;
+  if (!script) {
+    return managed ? "openclaw" : null;
+  }
   const entry = normalizeLowercaseStringOrEmpty(script);
-  if (path.isAbsolute(script) && /\/dist\/(?:entry|index)\.m?js$/u.test(entry)) {
-    const root = path.dirname(path.dirname(script));
+  const dist = /\/dist\/(?:entry|index)\.m?js$/u.test(entry);
+  const launcher = path.posix.basename(entry);
+  if (dist || launcher === "clawdbot" || launcher === "clawdbot.mjs") {
+    const root = dist ? path.dirname(path.dirname(script)) : path.dirname(script);
     const name = await readPackageName(root);
     if (name === "openclaw" || name === "clawdbot") {
       return name;
     }
-    if (!name && root.endsWith("/node_modules/clawdbot")) {
+    if (!name && (launcher === "clawdbot" || root.endsWith("/node_modules/clawdbot"))) {
       return "clawdbot";
     }
   }
-  const launcher = path.posix.basename(entry);
-  if (launcher === "clawdbot" || launcher === "clawdbot.mjs") {
-    return "clawdbot";
-  }
-  return entry.includes("openclaw") ? "openclaw" : null;
+  return managed || entry.includes("openclaw") ? "openclaw" : null;
 }
 
 export function isOpenClawGatewayTaskName(name: string): boolean {

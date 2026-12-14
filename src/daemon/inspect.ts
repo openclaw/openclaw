@@ -384,11 +384,21 @@ async function scanGatewayServices(
           }
           return null;
         });
-        if (backup !== null && (await fs.lstat(unitPath).then(() => false, isMissingPathError))) {
+        if (backup !== null) {
+          try {
+            await fs.lstat(unitPath);
+            continue;
+          } catch (error) {
+            if (!isMissingPathError(error)) {
+              errors.push({ source: unitPath, message: "Service path could not be inspected." });
+              continue;
+            }
+          }
           push({
             platform: "linux",
             label,
             detail: `unit backup: ${backupPath}`,
+            sourcePath: backupPath,
             scope: "user",
             marker: "clawdbot",
             legacy: true,
