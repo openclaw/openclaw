@@ -733,7 +733,9 @@ export async function runAcpHarnessAttempt(params: {
       handle = await runtime.ensureSession(target());
       assertActive();
     }
-    return { handle, status, lastRequestId, mcpServers };
+    const advertisesAntigravity = await runtime.advertisesAntigravity({ handle });
+    assertActive();
+    return { handle, status, lastRequestId, mcpServers, advertisesAntigravity };
   }
   try {
     assertActive();
@@ -766,8 +768,7 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     assertActive();
     const prepared = await retryStaleHandle(prepareSession, contained, closeLoopback);
-    antigravity = await runtime.advertisesAntigravity({ handle: prepared.handle });
-    assertActive();
+    antigravity = prepared.advertisesAntigravity;
     const { lastRequestId } = prepared;
     let previousIndex = -1;
     if (lastRequestId) {
@@ -1372,6 +1373,8 @@ export async function runAcpHarnessAttempt(params: {
         }
       },
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
+    let requestTextStart = 0;
+    let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
       const notice = antigravity ? AGY_NOTICE.exec(text) : null;
       const body = notice?.[1] ?? "";
@@ -1380,8 +1383,8 @@ export async function runAcpHarnessAttempt(params: {
         !notice ||
         (!backend &&
           (body !== AGY_VERIFICATION_REQUIRED ||
-            text.slice(0, notice.index).trim() ||
-            toolUpdates.size))
+            text.slice(requestTextStart, notice.index).trim() ||
+            toolUpdates.size > requestToolStart))
       ) {
         return undefined;
       }
@@ -1419,7 +1422,9 @@ export async function runAcpHarnessAttempt(params: {
       };
     };
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
-      turn.handle = (await prepareSession(contained, prepared)).handle;
+      const refreshed = await prepareSession(contained, prepared);
+      turn.handle = refreshed.handle;
+      antigravity = refreshed.advertisesAntigravity;
     });
     assertActive();
     finishSegment();
@@ -1431,6 +1436,8 @@ export async function runAcpHarnessAttempt(params: {
     ) {
       await sleepWithAbort(AGY_RETRY_BACKOFF_MS, signal);
       assertActive();
+      requestTextStart = text.length;
+      requestToolStart = toolUpdates.size;
       turn.text = AGY_RETRY_PROMPT;
       turn.requestId = retryRequestId(requestId);
       delete turn.attachments;

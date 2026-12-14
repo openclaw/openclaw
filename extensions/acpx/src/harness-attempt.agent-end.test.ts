@@ -2362,6 +2362,32 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.assistantTexts[0]).toContain("⚠ Verification Required");
   });
+
+  it("fails with account guidance when the continuation asks for verification", async () => {
+    let prompts = 0;
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        prompts += 1;
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text:
+            prompts === 1
+              ? "Checking.\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"
+              : "\n⚠ Verification Required\n",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+    expect(prompts).toBe(2);
+    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    expect((result.terminal as { error: Error }).error.cause).toBeInstanceOf(ProviderAuthFailure);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  }, 10_000);
 });
 
 describe("runAcpHarnessAttempt Antigravity backend errors", () => {
