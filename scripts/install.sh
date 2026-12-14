@@ -3137,7 +3137,7 @@ install_openclaw_from_git() {
             wrapper_node="$(type -P node)" || return 1
         fi
         capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "${wrapper_entry:-$repo_dir/openclaw.mjs}"
-        if ! gateway_before_install="$(inspect_macos_git_gateway "$wrapper_node" "$repo_dir" "$gateway_status_before")"; then
+        if ! inspect_macos_git_gateway "$wrapper_node" "$repo_dir" "$gateway_status_before"; then
             ui_error "Could not check the Gateway. Check the saved service and try again."
             return 1
         fi
@@ -4045,18 +4045,26 @@ macos_gateway_runtime_before_install() {
     gateway_service_status_json "$claw" | macos_gateway_runtime_from_status "${2:-node}"
 }
 
-inspect_macos_git_gateway() (
+inspect_macos_git_gateway() {
+    local probe_dir="$2"
     if [[ -s "$3" ]]; then
-        macos_gateway_runtime_from_status "$1" "$2" git < "$3"
+        gateway_before_install="$(macos_gateway_runtime_from_status "$1" "$2" git < "$3")"
         return
     fi
-    cd "$2" || return 1
-    "$1" --import tsx --input-type=module -e '
+    if [[ ! -d "$probe_dir/node_modules/tsx" ]]; then
+        probe_dir="$(mktemp -d)" || return 1
+        TMPFILES+=("$probe_dir")
+        git -C "$2" archive HEAD | tar -x -C "$probe_dir" || return 1
+        ensure_node "$probe_dir" || return 1
+        ensure_pnpm "$probe_dir" || return 1
+        CI=true run_quiet_step "Preparing to check the Gateway" run_pnpm -C "$probe_dir" install --frozen-lockfile --ignore-scripts || return 1
+    fi
+    (cd "$probe_dir" && "$1" --import tsx --input-type=module -e '
 import { hasInstalledLaunchAgentDefinition } from "./src/daemon/launchd-runtime.ts";
 if (await hasInstalledLaunchAgentDefinition({env: process.env, timeoutMs: Number(process.argv[1]) * 1000})) process.exit(1);
-console.log("absent");
-' "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"
-)
+' "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}") || return 1
+    gateway_before_install=absent
+}
 
 macos_gateway_runtime_from_status() {
     "$1" -e '

@@ -3355,8 +3355,14 @@ JS
       printf '#!/usr/bin/env bash\\nset -euo pipefail\\nexec %q %q "$@"\\n' "$HOME/pinned node" "$launcher" > "$HOME/.local/bin/openclaw"
       chmod +x "$HOME/.local/bin/openclaw"
       node() { echo "Node unavailable before selection" >&2; return 127; }
-      ensure_node() { unset -f node; }; run_pnpm() { :; }
-      ensure_pnpm() { mkdir -p "$repo/dist"; touch "$repo/dist/entry.js"; }
+      ensure_node() { unset -f node; }; ensure_pnpm() { :; }
+      run_pnpm() {
+        if [[ "$3" == build ]]; then
+          mkdir -p "$2/dist"; touch "$2/dist/entry.js"
+        elif [[ "$3" == install && "$2" != "$repo" ]]; then
+          ln -s "$PWD"/{node_modules,src,packages,tsconfig.json} "$2/"
+        fi
+      }
       OS=macos
       (
         checkout_git_openclaw_ref() { echo "Unexpected checkout $2"; exit 92; }
@@ -3390,12 +3396,12 @@ JS
       (
         printf '#!/usr/bin/env bash\\nset -euo pipefail\\nexec %q %q "$@"\\n' "$HOME/removed node" "$repo/dist/entry.js" > "$HOME/.local/bin/openclaw"
         echo 'console.log(JSON.stringify({service:{loaded:false}}))' > "$repo/dist/entry.js"
-        ensure_node() { :; }; ensure_pnpm() { :; }
+        ensure_node() { :; }
         gateway_before_install="" install_openclaw_from_git "$repo"
         "$HOME/.local/bin/openclaw" --version
       )
       (
-        rm "$repo/dist/entry.js"
+        rm "$repo/dist/entry.js" "$repo/node_modules"
         gateway_before_install="" install_openclaw_from_git "$repo"
         test -f "$repo/dist/entry.js"
       )
