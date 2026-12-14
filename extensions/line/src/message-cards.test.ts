@@ -161,7 +161,6 @@ describe("LINE message cards", () => {
     expect(card.size).toBe("mega");
     expect(card.body?.contents).toHaveLength(3);
   });
-  // The emoji straddles a naive 20-code-unit slice.
   const labelWithEmoji = "1234567890123456789😀";
 
   it("messageAction drops a half emoji instead of leaving a lone surrogate", () => {

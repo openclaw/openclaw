@@ -3,7 +3,6 @@ import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { createFinalizeArgs } from "./setup.finalize.fixtures.test-support.js";
 import { ensureGatewayServiceForOnboarding } from "./setup.finalize.js";
 
-// systemd reports a stopped, disabled unit as not loaded, but its definition remains.
 const service = vi.hoisted(() => ({
   isLoaded: vi.fn(async () => false),
   hasInstalledDefinition: vi.fn(async () => true),
@@ -33,8 +32,8 @@ describe("ensureGatewayServiceForOnboarding", () => {
     );
 
     expect(result.gateway).toEqual({ status: "ready", action: "reused" });
-    expect(prompter.select).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Gateway service already installed" }),
+    expect(vi.mocked(prompter.select).mock.calls[0]?.[0].options.map(({ value }) => value)).toEqual(
+      ["restart", "reinstall", "skip"],
     );
     expect(service.install).not.toHaveBeenCalled();
     expect(service.restart).not.toHaveBeenCalled();

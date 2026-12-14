@@ -18,7 +18,6 @@ import type { ProviderPlugin } from "./types.js";
 
 const log = createSubsystemLogger("plugins/provider-setup-availability");
 
-/** Import accepted choices under a short lease; retain their callbacks through every probe. */
 export async function probeSetupProviderChoices<T>(
   params: {
     config: OpenClawConfig;
@@ -26,10 +25,6 @@ export async function probeSetupProviderChoices<T>(
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     choices: readonly ProviderAuthChoiceMetadata[];
-    /**
-     * Inventory that selected `choices`. The fresh operation cache below owns only
-     * instance lifetime; without this, every call rediscovers all plugin packages.
-     */
     metadataSnapshot?: PluginMetadataSnapshot;
   },
   probe: (
@@ -63,7 +58,6 @@ export async function probeSetupProviderChoices<T>(
             env,
             mode: "setup",
             pluginMetadataSnapshot: params.metadataSnapshot,
-            // Cached registries bind their instances to this operation's retirement.
             cache: true,
             includeUntrustedWorkspacePlugins: false,
             onlyPluginIds: uniqueStrings(choices.map((choice) => choice.pluginId)),
@@ -95,7 +89,6 @@ export async function probeSetupProviderChoices<T>(
   );
 }
 
-/** Detect reachable provider-owned services for the classic setup picker. */
 export async function detectAvailableSetupProviderIds(params: {
   config: OpenClawConfig;
   workspaceDir?: string;

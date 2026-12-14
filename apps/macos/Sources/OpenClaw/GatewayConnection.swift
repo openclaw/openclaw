@@ -411,6 +411,7 @@ actor GatewayConnection: Observable {
         params: [String: AnyCodable]?,
         timeoutMs: Double? = nil,
         retryTransportFailures: Bool = true,
+        retryRejectedConnection: Bool = false,
         preflightRoute: Route? = nil) async throws -> Data
     {
         let shutdownGeneration = shutdownGeneration
@@ -428,11 +429,18 @@ actor GatewayConnection: Observable {
             generation: self.routeGeneration,
             activationBindingKey: self.configuredConnection?.activationBindingKey)
 
+        if retryRejectedConnection, await client.rejectedCredentialsAreFinal {
+            try await client.connect()
+            try self.requireCurrentShutdownGeneration(shutdownGeneration)
+        }
         do {
             return try await client.request(method: method, params: params, timeoutMs: timeoutMs)
         } catch {
             try Task.checkCancellation()
             if GatewayCompatibilityIssue(error: error) != nil { throw error }
+            // Rejected credentials are not a transport failure: retries and local recovery would
+            // resend them into the gateway's auth rate limit.
+            if await client.rejectedCredentialsAreFinal { throw error }
             if let tlsError = error as? GatewayTLSValidationError,
                let replacement = try await self.renewLearnedPin(
                    after: tlsError.failure, route: route, shutdownGeneration: shutdownGeneration)
@@ -588,10 +596,18 @@ actor GatewayConnection: Observable {
                 // Preserve the authoritative rejection before a later retry can
                 // replace update guidance with an unrelated transport failure.
                 if GatewayCompatibilityIssue(error: error) != nil { throw error }
+                if await self.configuredClientRejectedCredentials() { throw error }
                 lastError = error
             }
         }
         throw lastError
+    }
+
+    /// True while the configured channel holds a final token or password rejection. It clears
+    /// when new credentials replace the channel or an explicit connect succeeds.
+    func configuredClientRejectedCredentials() async -> Bool {
+        guard let client = self.configuredConnection?.client else { return false }
+        return await client.rejectedCredentialsAreFinal
     }
 
     /// Route-bound requests never reconfigure or retry on another endpoint.
@@ -788,8 +804,11 @@ extension GatewayConnection {
     /// socket. The read-only health preflight intentionally uses the ordinary
     /// recovery path so a fresh local Gateway can start and a remote tunnel can
     /// recover before onboarding freezes the successful physical connection.
-    func acquireServerLease() async throws -> ServerLease {
-        try await self.acquireServerLease(timeoutMs: 15000, retryTransportFailures: true)
+    func acquireServerLease(retryRejectedConnection: Bool = false) async throws -> ServerLease {
+        try await self.acquireServerLease(
+            timeoutMs: 15000,
+            retryTransportFailures: true,
+            retryRejectedConnection: retryRejectedConnection)
     }
 
     /// Captures the currently connected physical socket without probing or
@@ -811,6 +830,7 @@ extension GatewayConnection {
     func acquireServerLease(
         timeoutMs: Double,
         retryTransportFailures: Bool,
+        retryRejectedConnection: Bool = false,
         preflightRoute: Route? = nil) async throws -> ServerLease
     {
         let shutdownGeneration = self.shutdownGeneration
@@ -819,6 +839,7 @@ extension GatewayConnection {
             params: nil,
             timeoutMs: timeoutMs,
             retryTransportFailures: retryTransportFailures,
+            retryRejectedConnection: retryRejectedConnection,
             preflightRoute: preflightRoute)
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
         let endpoint = try await currentEndpoint()
@@ -1702,6 +1723,7 @@ extension GatewayConnection {
         useTalkSettings: Bool = false,
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil,
+        replyToId: String? = nil,
         ifCurrentRoute route: Route? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -1733,7 +1755,8 @@ extension GatewayConnection {
             attachments: attachments,
             useTalkSettings: supportsTalkSettings,
             runTimeoutMs: runTimeoutMs,
-            requestTimeoutMs: requestTimeoutMs)
+            requestTimeoutMs: requestTimeoutMs,
+            replyToId: replyToId)
 
         let data = try await self.request(
             request,

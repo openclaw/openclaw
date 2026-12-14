@@ -11,8 +11,6 @@ vi.mock("../media-generation-activity.js", async (importOriginal) => {
     listOperations: mediaActivityMocks.listOperations,
   });
 });
-// image_generate tool tests cover provider/model selection, edit inputs,
-// background task handling, media saving, and duplicate-generation guards.
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,7 +84,6 @@ function imageAsset(bytes: string, fileName: string, mimeType = "image/png") {
   return { buffer: Buffer.from(bytes), mimeType, fileName };
 }
 
-/** Incompressible RGB noise, so PNG output stays large like a detailed photograph. */
 function noisePng(width: number, height: number) {
   const rgba = Buffer.alloc(width * height * 4);
   let seed = 1;
@@ -346,8 +343,6 @@ function stubEditedImageFlow(params?: { width?: number; height?: number }) {
   const maxDimension = Math.max(params?.width ?? 0, params?.height ?? 0);
   const appliedResolution =
     maxDimension >= 3000 ? "4K" : maxDimension >= 1500 ? "2K" : maxDimension > 0 ? "1K" : undefined;
-  // Edit tests stub the whole media pipeline so assertions focus on tool input
-  // shaping, provider choice, and saved-media metadata.
   const generateImage = mockGeneratedImage({
     provider: "google",
     model: "gemini-3-pro-image-preview",
@@ -448,7 +443,6 @@ describe("createImageGenerateTool", () => {
   });
 
   beforeEach(() => {
-    // These fixtures cover routing and limits; the native suite proves actual resource ownership.
     vi.spyOn(
       mediaGenerationToolProviders,
       "acquireMediaGenerationToolProviders",
@@ -2060,8 +2054,13 @@ describe("createImageGenerateTool", () => {
     const text = resultText(result);
 
     expect(text).toContain("google (default gemini-3.1-flash-image-preview)");
-    expect(text).toContain("gemini-3.1-flash-image-preview");
-    expect(text).toContain("gemini-3-pro-image-preview");
+    expect(text).toContain(
+      "  examples: gemini-3.1-flash-image-preview, gemini-3-pro-image-preview",
+    );
+    expect(text).toContain(
+      "  not a full list: any model id google serves is accepted as google/<model id>",
+    );
+    expect(text).not.toMatch(/^\s+models:/m);
     expect(text).toContain("auth: set GEMINI_API_KEY / GOOGLE_API_KEY to use google/*");
     expect(text).toContain(
       "auth: set OPENAI_API_KEY or configure an OpenClaw Codex login OAuth profile (not SIWC) for openai/gpt-image-2",

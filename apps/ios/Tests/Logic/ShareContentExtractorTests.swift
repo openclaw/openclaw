@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import UniformTypeIdentifiers
 
@@ -65,6 +66,22 @@ struct ShareContentExtractorTests {
         #expect(extracted.payload.text == nil)
         #expect(ShareDraftComposer.compose(from: extracted.payload) == url.absoluteString)
         #expect(extracted.attachmentSummary == ShareAttachmentSummary())
+    }
+
+    @Test @MainActor func `each extraction loads a shared URL once`() async throws {
+        let url = try #require(URL(string: "https://example.com/article"))
+        let provider = NSItemProvider()
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        provider.registerItem(forTypeIdentifier: UTType.url.identifier) { @Sendable finish, _, _ in
+            reads.withLock { $0 += 1 }
+            finish?(url as NSURL, nil)
+        }
+        let item = self.extensionItem(providers: [provider])
+        for attempt in 1...2 {
+            let extracted = await ShareContentExtractor.extract(from: [item])
+            #expect(extracted.payload.url == url)
+            #expect(reads.withLock { $0 } == attempt)
+        }
     }
 
     @Test @MainActor func `mirrored URL yields to later provider summary`() async throws {

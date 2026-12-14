@@ -27,7 +27,6 @@ export function copyDefinedSessionInfo<K extends keyof SessionInfo>(
   }
 }
 
-/** Compare only session facts that change visible TUI behavior. */
 export function sessionInfoUiEquals(left: SessionInfo, right: SessionInfo): boolean {
   return (
     left.thinkingLevel === right.thinkingLevel &&

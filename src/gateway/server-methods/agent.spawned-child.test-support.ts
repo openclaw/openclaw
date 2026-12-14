@@ -155,7 +155,6 @@ function pluginInvoker(
     );
 }
 
-// Shared by spawned-child handler fixtures; real transcript reads stay in the fixture root.
 export function mockSpawnedChildSessionEntry(childSessionKey: string, root: string) {
   const mocks = getAgentTestMocks();
   mocks.userTurnStorePath = path.join(root, "agents", "main", "sessions", "sessions.json");
@@ -181,7 +180,6 @@ async function preparePluginChild(root: string, childSessionKey: string) {
   mockSpawnedChildSessionEntry(childSessionKey, root);
 }
 
-/** Join native registry completions before retiring temporary state and database owners. */
 export async function withPluginSubagentTestState(
   prefix: string,
   run: (state: Awaited<ReturnType<typeof createOpenClawTestState>>) => Promise<void>,
@@ -192,7 +190,6 @@ export async function withPluginSubagentTestState(
     await resetSubagentRegistryForTests({ persist: false });
     await run(state);
   } finally {
-    // Stop producers, then join admitted work before deleting storage. A failed join retains it.
     await resetSubagentRegistryForTests({ persist: false });
     await settleSubagentRegistryPersistenceWork(settleAgentSubagentWakeRoots);
     await resetSubagentRegistryForTests({ persist: false });
@@ -209,8 +206,6 @@ export function seedReleasedYieldedSubagentRun(params: {
   budget: number;
 }): void {
   const { previousRunId, childSessionKey, requesterSessionKey, storePath, budget } = params;
-  // Frozen v2026.9.6 (eb377ac59e6c) codec/normalizer output after sessions_yield.
-  // Seed the released bytes without passing through the candidate's serializer.
   runOpenClawStateWriteTransaction((database) =>
     writeSubagentRunValuesInDatabase(
       database,
@@ -419,9 +414,9 @@ export function registerPluginSubagentAdmissionTests() {
           cleanupCompletedAt: expect.any(Number),
           runId,
           childSessionKey,
-          controllerSessionKey: "agent:work:main",
-          requesterSessionKey: "agent:work:main",
-          requesterDisplayKey: "main",
+          controllerSessionKey: childSessionKey,
+          requesterSessionKey: childSessionKey,
+          requesterDisplayKey: childSessionKey,
           cleanup: "keep",
           spawnMode: "run",
           label: "plugin:memory-core",

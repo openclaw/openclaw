@@ -20,6 +20,7 @@ export type SessionInitResult = Required<
   sessionEntryHandle: ReplySessionEntryHandle;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   isNewSession: boolean;
   resetTriggered: boolean;
   storePath: string;

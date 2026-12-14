@@ -56,7 +56,6 @@ export function pruneDiagnosticSessionStates(now = Date.now(), force = false): v
   if (diagnosticSessionStates.size <= SESSION_STATE_MAX_ENTRIES) {
     return;
   }
-  // Insertions normally exceed the cap by one; equal ages keep Map order.
   if (oldest) {
     diagnosticSessionStates.delete(oldest[0]);
     return;
@@ -110,7 +109,6 @@ function mergeSessionState(target: SessionState, source: SessionState): void {
   }
   target.generation = Math.max(target.generation ?? 0, source.generation ?? 0);
   target.lastActivity = Math.max(target.lastActivity, source.lastActivity);
-  // Queue depth is additive when session id/key aliases collapse into one diagnostic entry.
   target.queueDepth += source.queueDepth;
   target.activeQueuedTurn ||= source.activeQueuedTurn;
   target.lastStuckWarnAgeMs =
@@ -141,7 +139,6 @@ function mergeSessionState(target: SessionState, source: SessionState): void {
   }
 }
 
-/** Gets or creates diagnostic state, merging aliases that share a session id. */
 export function getDiagnosticSessionState(ref: SessionRef): SessionState {
   pruneDiagnosticSessionStates();
   const key = resolveSessionKey(ref);
@@ -149,7 +146,6 @@ export function getDiagnosticSessionState(ref: SessionRef): SessionState {
   if (ref.sessionId && direct?.sessionId && direct.sessionId !== ref.sessionId) {
     direct.reasoningSuppressedModels = undefined;
   }
-  // This owner merges id aliases before assigning them; an exact direct hit is already canonical.
   const sessionIdEntry =
     ref.sessionId && direct?.sessionId !== ref.sessionId
       ? findStateEntryBySessionId(ref.sessionId)
@@ -157,7 +153,6 @@ export function getDiagnosticSessionState(ref: SessionRef): SessionState {
   const existing = direct ?? sessionIdEntry?.[1];
   if (existing) {
     if (direct && sessionIdEntry && sessionIdEntry[1] !== direct) {
-      // A run may learn its stable session key after an id-only state exists; merge instead of losing counters.
       mergeSessionState(direct, sessionIdEntry[1]);
       diagnosticSessionStates.delete(sessionIdEntry[0]);
     } else if (!direct && ref.sessionKey && sessionIdEntry) {
@@ -193,7 +188,6 @@ function formatModelReasoningWarning(subject: string): string {
   return `${subject} emitted reasoning while configured reasoning: false; reasoning was hidden. Set reasoning: true on the model in models.providers.<provider>.models, or choose a non-thinking model.`;
 }
 
-/** Records presence only, with the same lifetime and bounds as other session diagnostics. */
 export function recordReasoningSuppressedDiagnostic(
   ref: SessionRef,
   provider: string,
@@ -236,7 +230,6 @@ export function readModelReasoningWarning(includeSensitive = true): string | und
     : undefined;
 }
 
-/** Looks up diagnostic state without creating a new entry. */
 export function peekDiagnosticSessionState(ref: SessionRef): SessionState | undefined {
   const key = resolveSessionKey(ref);
   return (
@@ -245,7 +238,6 @@ export function peekDiagnosticSessionState(ref: SessionRef): SessionState | unde
   );
 }
 
-/** Classify optional output without admitting new diagnostic state. */
 export function resolveDiagnosticSessionKey(ref: SessionRef): string | undefined {
   return ref.sessionKey ?? peekDiagnosticSessionState(ref)?.sessionKey;
 }
@@ -257,7 +249,6 @@ export function isIncognitoDiagnosticSession(ref: SessionRef): boolean {
   );
 }
 
-/** Renews this observation and invalidates recovery captured before the progress. */
 export function touchDiagnosticSessionState(state: SessionState): void {
   state.lastActivity = Date.now();
   state.generation = (state.generation ?? 0) + 1;
@@ -265,7 +256,6 @@ export function touchDiagnosticSessionState(state: SessionState): void {
   state.lastLongRunningWarnAgeMs = undefined;
 }
 
-/** Retires collector observations without resetting independent tool-loop or poll policy. */
 export function retireDiagnosticSessionObservations(): void {
   for (const state of diagnosticSessionStates.values()) {
     state.generation = (state.generation ?? 0) + 1;

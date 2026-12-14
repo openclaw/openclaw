@@ -25,6 +25,7 @@ vi.mock("./registry-read.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./registry-read.js")>()),
   readRegistryWorktrees: async () => inventory.records,
   readLiveRegistryWorktreeIds: async () => inventory.records.map((item) => item.id),
+  readLiveWorktreeRunLeaseScopes: async () => [...inventory.live].map(worktreeRunLeaseScope),
   readWorktreeCleanupState: async () => ({
     records: inventory.records,
     leases: {
@@ -191,7 +192,6 @@ it("admits the first waiter before the next purge and shares the scan across ind
     record("second-idle", 3),
     record("extra-idle", 4),
   ];
-  // An unrelated producer owns a pending slot already. It keeps counting during this drain.
   inventory.pendingCount = 1;
   inventory.live.add("left-source");
   inventory.live.add("right-source");

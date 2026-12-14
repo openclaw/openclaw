@@ -59,8 +59,6 @@ const mocks = vi.hoisted(() => ({
   })),
 }));
 
-// This suite replaces the provider registry. Supply its official OpenAI route
-// preference so implicit and explicit health ownership remain distinct.
 vi.mock("../agents/openai-routing.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/openai-routing.js")>()),
   resolveOpenAIImplicitAgentRuntime: ({ provider }: { provider?: string }) =>

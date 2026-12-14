@@ -172,6 +172,38 @@ enum AutoRestoreBlocker: String, CaseIterable, Sendable {
 }
 
 extension ChatViewModelOutboxTests {
+    @Test @MainActor func `video replay checks exact receipt before sending`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: false)
+        let video = OpenClawChatOutboxAttachment(
+            type: "file", mimeType: "video/mp4", fileName: "clip.mp4", data: Data(repeating: 7, count: 12))
+        let command = queuedCommand(
+            id: "clip",
+            text: "original caption",
+            attachments: [video],
+            lastError: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+        try #require(await store.enqueueCommand(command))
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        let history = Data(#"""
+        {"sessionKey":"agent:main:main","messages":[],
+         "inputReceipts":[{"runId":"clip","state":"pending","cancelled":true}]}
+        """#.utf8)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.historyForRequestedInput = (command.id, history)
+        }
+        let messageID = try outboxMessageID(model, text: command.text)
+        await transport.goOnline()
+        try await waitForOutboxState { !model.messages.contains { $0.id == messageID } }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.historyForRequestedInput == nil)
+        #expect(await transport.state.sentAttachmentFileNames.isEmpty)
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        #expect(await store.loadCommands().isEmpty)
+    }
+
     @Test @MainActor func `discard receipt retires interrupted video before replay`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -358,6 +390,39 @@ extension ChatViewModelOutboxTests {
         editor.attachments.removeAll()
         await settleComposerDraft(editor)
         #expect(await store.loadComposerDraft(key: draftKey)?.attachments.isEmpty == true)
+    }
+
+    @Test(arguments: [true, false]) @MainActor
+    func `a rejected reply returns to the composer still linked to the original`(originalLoaded: Bool) async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: false)
+        await transport.state.update { $0.staleHistoryRows = [AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "1. Seed"]], "timestamp": 400.0,
+            "__openclaw": ["id": originalLoaded ? "a-1" : "a-2"],
+        ] as [String: Any])] }
+        let vm = try await loadedModel(store, transport: transport)
+        defer { vm.detachTransport() }
+        vm.setComposerPresentationActive(true)
+        vm.setReplyTarget(messageID: UUID(), text: "1. Seed", senderLabel: "main", sourceMessageID: "a-1")
+
+        _ = try await rejectOnEveryAttempt("I will start today.", in: vm, transport: transport)
+        try await waitForOutboxState { vm.input == "I will start today." }
+        await settleComposerDraft(vm)
+        #expect(vm.replyTarget?.sourceMessageID == "a-1")
+    }
+
+    @Test @MainActor func `a reply pill in the composer holds a queued message back`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        #expect(await store.enqueueCommand(queuedCommand(id: "queued", text: "queued text")))
+        let editor = try await loadedModel(store)
+        defer { editor.detachTransport() }
+        let messageID = try outboxMessageID(editor, text: "queued text")
+        editor.setReplyTarget(messageID: UUID(), text: "b", senderLabel: "Assistant", sourceMessageID: "b-1")
+        #expect(!editor.canEditOutboxMessage(messageID))
+        editor.clearReplyTarget()
+        #expect(editor.canEditOutboxMessage(messageID))
     }
 
     @Test @MainActor func `edit after canonical proof confirms and leaves the composer alone`() async throws {

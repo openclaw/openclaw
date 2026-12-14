@@ -1,4 +1,3 @@
-/** Reject replayed notes without editing either the saved bytes or the proposed delta. */
 export function assertNewMemoryFlushContent(existing: string, content: string): void {
   const previous = existing.replaceAll("\r\n", "\n").trim();
   if (!previous) {
@@ -6,8 +5,6 @@ export function assertNewMemoryFlushContent(existing: string, content: string): 
   }
   const proposed = content.replaceAll("\r\n", "\n").trim();
   const proposedBlocks = new Set(proposed.split(/\n[\t ]*\n+/));
-  // A read window can omit the file's prefix. Compare complete paragraphs too,
-  // but allow a reused heading when the facts beneath it are new.
   const repeatsBlock = [previous, ...previous.split(/\n[\t ]*\n+/)].some(
     (block) =>
       /[\p{L}\p{N}]/u.test(block) &&

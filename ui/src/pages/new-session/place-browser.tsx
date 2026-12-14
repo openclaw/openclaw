@@ -21,7 +21,6 @@ export function PlaceBrowser(props: {
   pathRef?: (node: HTMLInputElement) => void;
 }) {
   const options = new Map<string, HTMLButtonElement>();
-  // Keep receipt identity without asking this memo to consume its promise.
   const readCompletion = createMemo(() => ({ promise: props.params.browser.readCompletion }), {
     equals: (previous, next) => previous.promise === next.promise,
   });

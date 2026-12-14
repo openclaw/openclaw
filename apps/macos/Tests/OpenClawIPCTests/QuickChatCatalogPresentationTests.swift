@@ -137,6 +137,26 @@ struct QuickChatCatalogPresentationTests {
             }
             try await TestWait.observed("unknown model selection") { !model.isUpdatingModel }
             #expect(model.displayedModelSelectionID == "fixture/unknown")
+            #expect(model.thinkingOptions.isEmpty)
+            model.text = "Unsent fixture draft"
+            #expect(model.selectedThinkingLevel == "high")
+            #expect(!model.canSend)
+            effort = try await self.waitForEffort(in: panel, value: "high")
+            try #require(effort.accessibilityPerformPress?() == true)
+            let isEffortReset: (AnyObject) -> Bool = {
+                $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Use session default"
+            }
+            let emptyPopover = try await self.waitForEffortPopover(application: application, matching: isEffortReset)
+            let reset = try #require(emptyPopover.elements.first(where: isEffortReset))
+            try #require(reset.accessibilityPerformPress?() == true)
+            try await TestWait.observed("effort reset without catalog options") {
+                model.selectedThinkingLevel == nil && model.canSend
+            }
+            #expect(model.text == "Unsent fixture draft")
+            _ = try await self.waitForEffort(in: panel, value: "Inherited Default")
+            _ = try await AppKitTestSupport.waitForAccessibilityElement(
+                in: emptyPopover.window, description: "the session default remains visible after reset")
+            { $0.first(where: isEffortReset) }
             let patches = await fixture.patches
             #expect(patches == ["model=fixture/allowed", "fast=true", "fast=null", "model=fixture/unknown"])
             controller.stop()
@@ -277,14 +297,15 @@ struct QuickChatCatalogPresentationTests {
         }
     }
 
-    private func waitForEffortPopover(application: NSApplication) async throws
+    private func waitForEffortPopover(
+        application: NSApplication, matching predicate: (AnyObject) -> Bool = { $0.accessibilityRole?() == .slider }) async throws
         -> (window: NSWindow, elements: [AnyObject])
     {
         var popover: (window: NSWindow, elements: [AnyObject])?
-        try await TestWait.state("rendered effort popover slider") {
+        try await TestWait.state("rendered effort popover control") {
             for window in application.windows where window.isVisible {
                 let elements = try await AppKitTestSupport.accessibilityElements(in: window)
-                if elements.contains(where: { $0.accessibilityRole?() == .slider }) {
+                if elements.contains(where: predicate) {
                     popover = (window, elements)
                     return true
                 }

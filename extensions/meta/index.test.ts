@@ -156,7 +156,6 @@ describe("meta provider", () => {
       ],
       provider,
     );
-    // Shared discovery sorts IDs; it does not preserve Meta's newest-first wire order.
     expect(models.map((model) => model.id)).toEqual(["muse-spark-1.3", "muse-wonder-1.0"]);
     expect(models[1]).toMatchObject(wonder);
   });

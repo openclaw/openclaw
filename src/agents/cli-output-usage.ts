@@ -6,26 +6,48 @@ import {
   readCliUsage,
   supportsCliJsonlToolEvents,
 } from "./cli-output-records.js";
+import {
+  createUsageAccumulator,
+  mergeUsageIntoAccumulator,
+  toNormalizedUsage,
+} from "./embedded-agent-runner/usage-accumulator.js";
 import { deriveSessionTotalTokens } from "./usage.js";
 
-/** Keep context on the parent model call; a terminal result may bill many calls. */
 export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   const claudeStreamJson = isClaudeStreamJsonDialect(params);
   let parentStreamId: string | undefined;
   let refinedParentId: string | undefined;
   let measuredParentId: string | undefined;
-  return (
-    parsed: Record<string, unknown>,
-    previousUsage: CliUsage | undefined,
-    previousDiagnosticUsage: CliUsage | undefined,
-  ) => {
+  const resultTotals = createUsageAccumulator();
+  const queryCalls = new Map<string, CliUsage>();
+  let diagnosticUsage: CliUsage | undefined;
+  return (parsed: Record<string, unknown>, previousUsage: CliUsage | undefined) => {
     let usage = previousUsage;
     const nextUsage = readCliUsage(parsed);
-    const isClaudeTerminalResult = claudeStreamJson && parsed.type === "result";
-    const diagnosticUsage =
-      isClaudeTerminalResult && nextUsage && usage ? nextUsage : previousDiagnosticUsage;
-    if (nextUsage) {
-      params.onUsage?.(nextUsage, isClaudeTerminalResult);
+    let reportedUsage = nextUsage;
+    const isClaudeTerminalResult =
+      claudeStreamJson && parsed.type === "result" && !isClaudeSubagentRecord(parsed);
+    if (isClaudeTerminalResult && nextUsage) {
+      const continuation = resultTotals.total > 0;
+      mergeUsageIntoAccumulator(resultTotals, nextUsage);
+      if (continuation) {
+        diagnosticUsage = toNormalizedUsage(resultTotals);
+      } else if (usage) {
+        diagnosticUsage = nextUsage;
+      }
+      reportedUsage = diagnosticUsage ?? nextUsage;
+    } else if (isClaudeTerminalResult && parsed.openclaw_source_reply === true) {
+      for (const call of queryCalls.values()) {
+        mergeUsageIntoAccumulator(resultTotals, call);
+      }
+      diagnosticUsage = toNormalizedUsage(resultTotals);
+      reportedUsage = diagnosticUsage;
+    }
+    if (isClaudeTerminalResult) {
+      queryCalls.clear();
+    }
+    if (reportedUsage) {
+      params.onUsage?.(reportedUsage, isClaudeTerminalResult);
     }
     if (claudeStreamJson && !isClaudeSubagentRecord(parsed)) {
       const evt =
@@ -42,7 +64,6 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
         refinedParentId = undefined;
       }
       const delta = evt?.type === "message_delta" && parentStreamId !== undefined;
-      // Claude deltas refine the current call; null counters mean unchanged, not zero.
       const previous = delta && parentStreamId === measuredParentId ? usage : undefined;
       const patch = delta && isRecord(evt.usage) ? evt.usage : undefined;
       const measured = patch
@@ -68,6 +89,9 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       if (measured && tokens !== undefined) {
         usage = measured;
         measuredParentId = delta ? parentStreamId : id;
+        if (measuredParentId) {
+          queryCalls.set(measuredParentId, measured);
+        }
         if (delta) {
           refinedParentId = parentStreamId;
         }

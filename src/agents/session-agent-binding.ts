@@ -1,6 +1,3 @@
-/**
- * Derives the trusted active agent from explicit agent ids, agent session keys, or configured main-session aliases.
- */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -10,9 +7,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeMainKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
 
-/**
- * Resolve the trusted active agent bound to a host-owned session reference.
- */
 export function resolveBoundAgentIdForSession(params: {
   config?: OpenClawConfig;
   sessionKey?: string;

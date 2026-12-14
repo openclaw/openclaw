@@ -31,6 +31,8 @@ vi.mock("../../infra/exec-approvals-store.js", () => ({
 }));
 
 beforeEach(() => {
+  vi.stubEnv("BASH_ENV", undefined);
+  vi.stubEnv("ENV", undefined);
   approvalMocks.loadExecApprovalsReadOnly.mockReset().mockReturnValue({ version: 1, agents: {} });
 });
 
@@ -445,7 +447,6 @@ describe("native hook relay approval wait handling", () => {
           throw new Error("fixture shared approval signal missing");
         }
         signals.push(extra.signal);
-        // Ignore cancellation deliberately: late transport completion must be harmless.
         return await held[signals.length - 1]!.promise;
       }
       throw new Error(`unexpected gateway method: ${method}`);
@@ -532,7 +533,6 @@ describe("native hook relay approval wait handling", () => {
       return await held[requests++]!.promise;
     });
     const relay = registerRelay({ sessionId: "anonymous-calls", runId: "anonymous-calls" });
-    // Codex sends no tool_use_id with PermissionRequest, so two concurrent identical calls look alike.
     const invoke = () =>
       invokeNativeHookRelay({
         provider: "codex",

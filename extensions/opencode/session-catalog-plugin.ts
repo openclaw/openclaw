@@ -93,7 +93,6 @@ function createOpenCodeNodeHostBindings() {
     Boolean(
       resolveNodeHostExecutable("opencode", {
         env: { ...env, PATHEXT: env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM" },
-        // An explicit empty PATHEXT suffix also allowed bare executables before consolidation.
         includeExtensionless: env.PATHEXT?.split(";").includes("") ?? false,
         strategy: "direct",
       }),

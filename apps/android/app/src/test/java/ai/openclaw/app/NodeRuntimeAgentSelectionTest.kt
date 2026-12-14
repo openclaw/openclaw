@@ -19,7 +19,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -33,7 +32,6 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -48,11 +46,16 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.util.ReflectionHelpers
+import java.lang.management.ManagementFactory
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -1360,9 +1363,11 @@ class NodeRuntimeAgentSelectionTest {
     }
 
   @Test
+  @Config(shadows = [HeldChatSelectionPublication::class])
   fun currentSessionSelectionWinsAfterAgentLookupValidation() = assertCurrentSessionSelectionWinsAtPublication(catalogContinuation = false)
 
   @Test
+  @Config(shadows = [HeldChatSelectionPublication::class])
   fun currentSessionSelectionWinsAfterCatalogContinuationValidation() = assertCurrentSessionSelectionWinsAtPublication(catalogContinuation = true)
 
   @Test
@@ -1850,22 +1855,47 @@ class NodeRuntimeAgentSelectionTest {
     }
   }
 
+  @Implements(ChatController::class, isInAndroidSdk = false)
+  class HeldChatSelectionPublication {
+    @RealObject private lateinit var chat: ChatController
+
+    val entered = CompletableDeferred<Thread>()
+    val release = CountDownLatch(1)
+
+    @Implementation
+    protected fun switchSession(
+      sessionKey: String,
+      ownerAgentId: String?,
+      rememberSelection: Boolean,
+    ) {
+      if (sessionKey == "agent:main:old-destination") {
+        entered.complete(Thread.currentThread())
+        release.await()
+      }
+      Shadow.directlyOn<Unit, ChatController>(
+        chat,
+        ChatController::class.java,
+        "switchSession",
+        ReflectionHelpers.ClassParameter.from(String::class.java, sessionKey),
+        ReflectionHelpers.ClassParameter.from(String::class.java, ownerAgentId),
+        ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, rememberSelection),
+      )
+    }
+  }
+
   private fun assertCurrentSessionSelectionWinsAtPublication(catalogContinuation: Boolean) =
     runBlocking {
       val gateway = if (catalogContinuation) createGateway() else null
       val runtime = gateway?.runtime ?: createConnectedRuntime()
-      val dispatcher = if (catalogContinuation) Executors.newSingleThreadExecutor().asCoroutineDispatcher() else null
+      val publication = Shadow.extract<HeldChatSelectionPublication>(runtime.chat)
       var publicationJob: Job? = null
       val requestStarted = CompletableDeferred<Job>()
       val releaseResponse = CompletableDeferred<Unit>()
-      val destinationThread = AtomicReference<Thread?>()
       val selectionFinished = CompletableDeferred<Unit>()
       var selectionThread: Thread? = null
       try {
         if (catalogContinuation) {
           val wire = checkNotNull(gateway)
-          val clientDispatcher = checkNotNull(dispatcher)
-          withContext(clientDispatcher) { destinationThread.set(Thread.currentThread()) }
           wire.respond = { request ->
             if (request.method == "sessions.catalog.continue") {
               releaseResponse.await()
@@ -1875,7 +1905,7 @@ class NodeRuntimeAgentSelectionTest {
             }
           }
           val continuation =
-            async(clientDispatcher) {
+            async(Dispatchers.Default) {
               runtime.continueSessionCatalogEntry(
                 SessionCatalogEntry(
                   catalogId = "codex",
@@ -1895,15 +1925,17 @@ class NodeRuntimeAgentSelectionTest {
           stubAgentSessionLookup(runtime) {
             requestStarted.complete(currentCoroutineContext().job)
             releaseResponse.await()
-            destinationThread.set(Thread.currentThread())
             """{"sessions":[{"key":"agent:main:old-destination","updatedAt":20}]}"""
           }
           runtime.selectChatAgent("main")
         }
         val destinationJob = withTimeout(2_000) { requestStarted.await() }
         val selectedKey = runtime.chat.sessionKey.value
-        val chat = ReflectionHelpers.getField<ChatController>(runtime, "chat")
-        val publicationLock = ReflectionHelpers.getField<Any>(chat, "gatewayScopeApplyLock")
+        releaseResponse.complete(Unit)
+        val destinationThread = withTimeout(2_000) { publication.entered.await() }
+        assertEquals("The validated older destination must not yet be published", selectedKey, runtime.chat.sessionKey.value)
+        val selectionLock = ReflectionHelpers.getField<Any>(runtime, "gatewayDataScopeLock")
+        val threads = ManagementFactory.getThreadMXBean()
         val newerSelection =
           Thread {
             try {
@@ -1914,38 +1946,34 @@ class NodeRuntimeAgentSelectionTest {
             }
           }
         selectionThread = newerSelection
-        synchronized(publicationLock) {
-          releaseResponse.complete(Unit)
-          val destinationDeadline = System.nanoTime() + 2_000_000_000L
-          while (destinationThread.get()?.state != Thread.State.BLOCKED && System.nanoTime() < destinationDeadline) {
-            Thread.yield()
-          }
-          assertEquals(
-            "The older destination must wait at the chat publication lock",
-            Thread.State.BLOCKED,
-            destinationThread.get()?.state,
-          )
-          // Selecting the current session still retires older intent, even without a new history load.
-          newerSelection.start()
-          val selectionDeadline = System.nanoTime() + 2_000_000_000L
-          while (!selectionFinished.isCompleted && newerSelection.state != Thread.State.BLOCKED && System.nanoTime() < selectionDeadline) {
-            Thread.yield()
-          }
-          // A serialized owner may defer the newer selection until the older commit completes.
-          assertTrue(
-            "The newer selection must finish or wait for the in-flight destination commit",
-            selectionFinished.isCompleted || newerSelection.state == Thread.State.BLOCKED,
-          )
+
+        fun waitsForDestinationCommit(): Boolean {
+          val info = threads.getThreadInfo(newerSelection.threadId()) ?: return false
+          return info.threadState == Thread.State.BLOCKED &&
+            info.lockInfo?.identityHashCode == System.identityHashCode(selectionLock) &&
+            info.lockOwnerId == destinationThread.threadId()
         }
+
+        // Selecting the current session still retires older intent, even without a new history load.
+        newerSelection.start()
+        val selectionDeadline = System.nanoTime() + 2_000_000_000L
+        while (!selectionFinished.isCompleted && !waitsForDestinationCommit() && System.nanoTime() < selectionDeadline) {
+          Thread.yield()
+        }
+        assertTrue(
+          "The newer selection must finish or wait for the in-flight destination commit",
+          selectionFinished.isCompleted || waitsForDestinationCommit(),
+        )
+        publication.release.countDown()
         withTimeout(2_000) { destinationJob.join() }
         withTimeout(2_000) { selectionFinished.await() }
 
         assertEquals("The newer explicit session selection must win", selectedKey, runtime.chat.sessionKey.value)
       } finally {
         releaseResponse.complete(Unit)
+        publication.release.countDown()
         publicationJob?.cancelAndJoin()
         selectionThread?.join(2_000)
-        dispatcher?.close()
         if (gateway != null) gateway.close() else closeNodeRuntimeTestFixture(runtime)
       }
     }

@@ -43,7 +43,6 @@ function formatCompactionReason(reason?: string): string | undefined {
   if (!label) {
     return text;
   }
-  // Engines may explain a known outcome after a colon, e.g. "nothing to compact: <why>".
   const separator = text.indexOf(":");
   const detail = separator === -1 ? undefined : normalizeOptionalString(text.slice(separator + 1));
   return detail ? `${label} (${detail})` : label;
@@ -79,6 +78,15 @@ function resolveManualCompactContextModelId(params: { provider: string; model: s
   }
 
   return model;
+}
+
+function isPendingCompaction(details: unknown): boolean {
+  return (
+    typeof details === "object" &&
+    details !== null &&
+    "pending" in details &&
+    details.pending === true
+  );
 }
 
 export async function handleCompactCommand(
@@ -242,7 +250,6 @@ export async function handleCompactCommand(
           (operation) => !operation.result && runtime.isReplyOperationAbortable(operation),
         );
         if (abortable.length > 0) {
-          // The mutation fences successors while these captured producers receive their natural grace.
           const settled = await runtime.waitForSessionControllerSettlement(
             Promise.all(abortable.map((operation) => operation.ownerSettlement)).then(
               () => undefined,
@@ -281,7 +288,6 @@ export async function handleCompactCommand(
           return failure;
         }
         assertOwnerBeforeAcceptance();
-        // Prepare one current row at compaction dispatch; write receipts keep its guard live.
         const prepared = await prepareCurrentEntry();
         if (!prepared) {
           return compactionUnavailable("command session changed", interruptionNotice);
@@ -303,7 +309,6 @@ export async function handleCompactCommand(
           params.commandInvocationSignal?.throwIfAborted();
           currentRead?.assertCurrent();
         };
-        // Keep read-only preflight retryable; adopt before the first compaction effect.
         if (!ingressAdopted) {
           params.opts?.turnAdoptionLifecycle?.abortSignal?.throwIfAborted();
           await params.opts?.turnAdoptionLifecycle?.onAdopted();
@@ -347,9 +352,6 @@ export async function handleCompactCommand(
             workspaceDir: params.workspaceDir,
             agentDir: sessionAgentDir,
             config: params.cfg,
-            // Group session keys carry no account identity, so without this manual
-            // /compact resolves the root history limit while prompt preparation used the
-            // account limit.
             agentAccountId: params.ctx.AccountId,
             conversationRoutePeerId: params.ctx.ConversationRoutePeerId,
             chatType: normalizeChatType(params.ctx.ChatType),
@@ -385,7 +387,6 @@ export async function handleCompactCommand(
               compactionAccepted = true;
               currentRead?.release();
               currentRead = undefined;
-              // Update the expectation before identity observers run, not from public result metadata.
               expectedSession = accepted.entry;
               if (params.sessionStore) {
                 params.sessionStore[params.sessionKey] = accepted.entry;
@@ -404,8 +405,11 @@ export async function handleCompactCommand(
 
         const tokensAfterCompaction = result.result?.tokensAfter;
         const didCompact = result.ok && result.compacted;
-        let compactLabel =
-          result.ok || isBenignCompactionSkipResult(result)
+        const pending =
+          result.ok && !result.compacted && isPendingCompaction(result.result?.details);
+        let compactLabel = pending
+          ? "Compaction sent"
+          : result.ok || isBenignCompactionSkipResult(result)
             ? "Compaction skipped"
             : "Compaction failed";
         if (didCompact) {
@@ -413,7 +417,7 @@ export async function handleCompactCommand(
             tokensAfterCompaction === undefined
               ? "Compaction finished (resulting context unknown)"
               : result.result?.tokensBefore != null
-                ? `${result.compactionKind === "server-endpoint" ? "Server-side compaction" : "Compacted"} (${runtime.formatTokenCount(result.result.tokensBefore)} → ${runtime.formatTokenCount(tokensAfterCompaction)})`
+                ? `Compacted (${runtime.formatTokenCount(result.result.tokensBefore)} → ${runtime.formatTokenCount(tokensAfterCompaction)})`
                 : "Compacted";
           const compactionCount = await runtime.incrementCompactionCount({
             agentId: sessionAgentId,
@@ -437,7 +441,8 @@ export async function handleCompactCommand(
         }
         const totalTokens = didCompact
           ? tokensAfterCompaction
-          : runtime.resolveFreshSessionTotalTokens(targetSessionEntry);
+          : (pending && result.result?.tokensBefore) ||
+            runtime.resolveFreshSessionTotalTokens(targetSessionEntry);
         const contextSummary = runtime.formatContextUsageShort(
           totalTokens !== undefined && totalTokens > 0 ? totalTokens : null,
           contextTokenBudget ?? null,

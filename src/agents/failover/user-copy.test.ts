@@ -6,13 +6,35 @@ import {
   renderBillingReplyCopy as billingCopy,
   renderCliTimeoutReplyCopy,
   renderFailoverCodeUserCopy as codeCopy,
+  renderAuthProfileFailoverCopy,
   renderMissingApiKeyReplyCopy as missingKeyCopy,
   renderRateLimitOrOverloadedCopy,
   renderRateLimitReplyCopy,
+  renderRateLimitResetCopy,
   renderSanitizedUserFacingText as sanitizedCopy,
 } from "./user-copy.js";
 
 describe("failover user copy", () => {
+  it("names the provider instead of showing its id", () => {
+    const login = (provider: string) =>
+      renderAuthProfileFailoverCopy({ reason: "rate_limit", provider, allInCooldown: true });
+    expect(login("claude-cli")).toMatch(/^Claude CLI is asking us to slow down/);
+    expect(login("workstation")).toMatch(/^workstation is asking us to slow down/);
+    expect(billingCopy({ provider: "openrouter", model: "kimi-k3", authMode: "oauth" })).toMatch(
+      /^⚠️ OpenRouter \(kimi-k3\) returned a billing error/,
+    );
+    expect(
+      renderRateLimitResetCopy({
+        provider: "google",
+        model: "gemini-3.8-flash",
+        rateLimitResetAt: Date.UTC(2026, 10, 25),
+        nowMs: Date.UTC(2026, 10, 24),
+        locale: "en",
+        timeZone: "UTC",
+      }),
+    ).toMatch(/^⚠️ Google AI Studio \(gemini-3\.8-flash\) is rate-limited\./);
+  });
+
   const retryCopy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   const promptCopy =
     "⚠️ The provider rejected this request because the prompt exceeds its per-request limit. Shorten the prompt and try again, or choose a model with a larger limit.";
@@ -115,7 +137,6 @@ describe("failover user copy", () => {
 
   it("parses a complete bounded HTTP 400 JSON body in both failover and reply copy", () => {
     const raw = http400(700);
-    // 700 bytes of padding keeps this above the old 512-byte truncation boundary.
     expect([rate(raw), reply({ message: raw })]).toEqual([promptCopy, promptCopy]);
   });
 
@@ -233,7 +254,7 @@ describe("failover user copy", () => {
       timeZone: "UTC",
     });
     expect(copy).toMatch(
-      /^⚠️ openai\/gpt-fixture is overloaded\. The provider says to retry in 2 minutes/,
+      /^⚠️ OpenAI \(gpt-fixture\) is overloaded\. The provider says to retry in 2 minutes/,
     );
     expect(copy).not.toContain("in a moment");
   });

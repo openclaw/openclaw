@@ -42,6 +42,15 @@ run asynchronously so a blocked snapshot does not freeze the command.
 Channel connectivity and account warnings belong to `openclaw channels status`,
 not update inspection. A fresh profile does not need Gateway credentials to check updates.
 
+Status also reports policy drift in the Gateway service definition. The
+definition comparison covers only units at the managed user-unit path. For a
+unit selected elsewhere, such as a system unit under `/etc/systemd/system`,
+status, `openclaw gateway status`, and Doctor do not warn that the comparison was
+skipped. Installer repairs still leave such a unit unchanged. Other service
+configuration findings are still reported.
+When the service command cannot be read, for example when root inspects a system
+unit that runs as another account, status reports that once, under `inspectionErrors`.
+
 Status does not acquire the managed handoff file lock. A live holder of
 `managed-update-handoffs.sqlite.lock` therefore does not prevent read-only status.
 When an updater times out acquiring that lock, its error includes
@@ -144,6 +153,13 @@ completes. This check also works after a direct Git/source or package-manager up
 with no update run. Run `openclaw doctor --fix` after those upgrades; normal commands
 and Gateway startup do not inspect or apply deferred plugin migrations. If migration state cannot be read, `migrationWarningsError` reports
 that failure while availability and run history remain visible.
+
+Completed session imports that passed validation show skipped legacy entries and
+recorded historical findings as `Past session import` notices. JSON exposes them
+as `historicalMigrationNotices`, separately from `migrationWarnings`. This does not
+mean skipped history was recovered: original files and migration records remain
+protected. Failed or unverified imports and unresolved transcript findings remain
+warnings.
 
 The final update summary reconciles plugin migration warnings with the pending
 ledger after the last repair pass. Completed obligations leave the final summary
@@ -432,7 +448,7 @@ openclaw gateway call update.runs.list --params '{"limit":10}'
 openclaw gateway call update.runs.get --params '{"runId":"<run-id>"}'
 ```
 
-`update.runs.list` returns `{ runs }`; `limit` defaults to 20 and is capped at 100. `update.runs.get` returns `{ run }`, with `run: null` when the ID is unknown. `update.status` retains its existing
+`update.runs.list` returns `{ runs }`; `limit` defaults to 20 and is capped at 100. `update.runs.get` returns `{ run }`, with `run: null` when the ID is unknown. Pass `"debugReport": true` to also receive `debugReport`: a Markdown report of at most 8 KB with the run ID, trigger, versions, target, admission checks, OS and Node version, a step timing table, failure facts and the last 2 KB of stderr from each failed step. The Gateway removes tokens, URL credentials, private hosts, IP addresses and chat identifiers, and replaces home and state paths with `~` and `$OPENCLAW_STATE_DIR`. `update.status` retains its existing
 fields and adds optional `activeRun` and `lastRun` records. While a run is active,
 the Gateway broadcasts `update.run.changed` with `runId`, `phase`, `status`, and
 `updatedAtMs`. Reconnect and read the row to recover changes missed during restart.

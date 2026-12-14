@@ -21,10 +21,6 @@ import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
-import {
-  parsePackageOpenClawSchemaVersions,
-  type OpenClawSchemaVersions,
-} from "../state/openclaw-schema-versions.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -42,9 +38,32 @@ async function existingAncestor(file: string): Promise<string> {
   }
 }
 
+export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
+  const command = [npm, "--version"];
+  let detail: string;
+  try {
+    const result = await runCommandWithTimeout(command, {
+      baseEnv: { ...env, PATH: `${path.dirname(npm)}${path.delimiter}${env.PATH ?? ""}` },
+      timeoutMs,
+      killProcessTree: true,
+    });
+    if (result.code === 0) {
+      return null;
+    }
+    detail = `exit ${result.code ?? result.termination}`;
+  } catch (error) {
+    detail = formatErrorMessage(error);
+  }
+  return {
+    message: `The updater could not run npm at ${npm}. Install npm alongside the Node.js used by the Gateway, then retry.`,
+    detail: `${command.join(" ")}: ${detail}`,
+  };
+}
+
 export async function preflight(params: {
   target: UpdateTarget;
   runningRoot: string;
+  checkoutToCheck?: string;
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
@@ -71,7 +90,6 @@ export async function preflight(params: {
       );
     }
     if (process.platform === "linux") {
-      // Only a positive pin refuses: a missing manager or opaque launcher is not evidence.
       reason = "service-pins-release";
       const location = await readSystemdServiceCommandLocation(env).catch(
         ignoreNonCleanupCommandError,
@@ -91,23 +109,26 @@ export async function preflight(params: {
     }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
-    reason = "missing-tool";
-    // Git releases provision the target's pinned pnpm during preparation.
-    const tool = params.target.kind === "git" ? "git" : "npm";
-    const result = await runCommandWithTimeout(
-      tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
-      { env, timeoutMs: 10_000, killProcessTree: true },
-    );
-    if (result.code !== 0) {
-      return refuse(
-        reason,
-        `Required tool ${tool} is unavailable. Install it and retry the update.`,
+    const node = params.node ?? process.execPath;
+    const bun = isBunRuntime(node) || (node === process.execPath && process.versions.bun);
+    if (params.target.kind === "git" || bun) {
+      reason = "missing-tool";
+      const tool = params.target.kind === "git" ? "git" : "npm";
+      const result = await runCommandWithTimeout(
+        tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
+        { env, timeoutMs: 10_000, killProcessTree: true },
       );
+      if (result.code !== 0) {
+        return refuse(
+          reason,
+          `Required tool ${tool} is unavailable. Install it and retry the update.`,
+        );
+      }
     }
     if (params.target.kind === "git") {
-      // The release builds from the commit; local edits would silently stop running.
       reason = "dirty";
-      const status = await runCommandWithTimeout(gitCleanCheckArgs(params.runningRoot), {
+      const checkout = params.checkoutToCheck ?? params.runningRoot;
+      const status = await runCommandWithTimeout(gitCleanCheckArgs(checkout), {
         env,
         timeoutMs: 30_000,
         killProcessTree: true,
@@ -115,10 +136,8 @@ export async function preflight(params: {
       let changes = status.stdout.trim().split("\n").filter(Boolean);
       if (changes.includes("?? .openclaw-launcher")) {
         const marker = await fs
-          .readFile(path.join(params.runningRoot, ".openclaw-launcher"), "utf8")
+          .readFile(path.join(checkout, ".openclaw-launcher"), "utf8")
           .catch(ignoreMissingPath);
-        // A rolled-back linked source keeps the forwarding marker written by this owner.
-        // Never exempt a tracked edit or a marker naming another installation.
         if (marker === `${path.join(params.prefix, "openclaw-launcher.mjs")}\n`) {
           changes = changes.filter((line) => line !== "?? .openclaw-launcher");
         }
@@ -130,17 +149,11 @@ export async function preflight(params: {
         );
       }
     }
-    let engine: string | undefined;
-    let schemaVersions: OpenClawSchemaVersions | undefined =
-      params.target.kind === "package" ? params.target.schemaVersions : undefined;
-    if (params.target.kind === "package" && params.target.engines) {
-      engine = params.target.engines.node;
-    } else {
+    let engine = params.target.engines?.node;
+    if (params.target.kind === "package" && !params.target.engines) {
       reason = "target-metadata-unavailable";
       const metadata = await runCommandWithTimeout(
-        params.target.kind === "git"
-          ? ["git", "-C", params.target.checkout, "show", `${params.target.sha}:package.json`]
-          : resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
+        resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
         { env, timeoutMs: 30_000, killProcessTree: true },
       );
       if (metadata.code !== 0) {
@@ -149,16 +162,10 @@ export async function preflight(params: {
           metadata.stderr.slice(-8192) || "Could not read the target's Node requirements.",
         );
       }
-      const parsed: { engines?: { node?: string }; node?: string } = JSON.parse(
-        metadata.stdout || "{}",
-      );
-      engine = params.target.kind === "git" ? parsed.engines?.node : parsed.node;
-      if (params.target.kind === "git") {
-        schemaVersions = parsePackageOpenClawSchemaVersions(parsed);
-      }
+      const parsed: { node?: string } = JSON.parse(metadata.stdout || "{}");
+      engine = parsed.node;
     }
-    const node = params.node ?? process.execPath;
-    if (isBunRuntime(node) || (node === process.execPath && process.versions.bun)) {
+    if (bun) {
       reason = "bun-runtime-unsupported";
       const runtime = await resolveBunRuntimeInfo(node, env);
       if (runtime.status === "probe-failed") {
@@ -186,10 +193,12 @@ export async function preflight(params: {
         );
       }
     }
-    if (schemaVersions) {
+    if (params.target.schemaVersions) {
       reason = "database-schema-preflight";
       const context = await captureTargetDatabaseSchemaContext(env);
-      const schemas = await checkTargetDatabaseSchemasForContexts(schemaVersions, [context]);
+      const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
+        context,
+      ]);
       if (hasSchemaRefusal(schemas)) {
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
       }
@@ -204,17 +213,6 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
-    if (
-      reason === "missing-tool" &&
-      params.target.kind === "package" &&
-      hasErrnoCode(error, "ENOENT")
-    ) {
-      const bin = path.dirname(params.node ?? process.execPath);
-      return refuse(
-        reason,
-        `The updater could not start npm. Install npm alongside Node.js in ${bin} and retry the update. The Gateway service may have a different PATH than your shell.`,
-      );
-    }
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       (hasErrnoCode(error, "EACCES") ||
@@ -248,9 +246,7 @@ export async function preflight(params: {
           }
         }
         return refuse("prefix-not-writable", message);
-      } catch {
-        // Preserve the original permission failure if ownership cannot be inspected.
-      }
+      } catch {}
     }
     return refuse(reason, formatErrorMessage(error));
   }

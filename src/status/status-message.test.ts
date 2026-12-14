@@ -67,6 +67,7 @@ describe("buildStatusMessageParts presentation", () => {
       const parts = buildStatusMessageParts({
         modelRefs: statusModelRefs({ provider, model: "verbosity-model" }),
         agent: { model: `${provider}/verbosity-model` },
+        preparedTextVerbosity: provider === "openai" ? "low" : undefined,
         config: {
           agents: {
             defaults: {
@@ -141,7 +142,6 @@ describe("buildStatusMessageParts presentation", () => {
     expect(endpointRow("https://relay.example/private/route?token=private")).toBe(
       "https://relay.example/[path hidden] · cache key: not sent",
     );
-    // A suppressed endpoint stays "unknown"; the fixed note reveals nothing about it.
     const hidden = endpointRow("file:///private/relay");
     expect(hidden).toBe("unknown · cache key: not sent");
     expect(hidden).not.toContain("private");
@@ -364,8 +364,6 @@ describe("buildStatusMessage context window", () => {
   });
 
   it("flags a pending live model switch on the model line", () => {
-    // A /model switch issued during an active run stays pending until a turn
-    // applies it; /status must not imply the new selection is already running.
     const text = buildStatusMessage({
       ...displayParams,
       modelRefs: statusModelRefs({ provider: "openai", model: "gpt-5.5" }),

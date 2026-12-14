@@ -11,7 +11,6 @@ import type {
 export type DoctorConfigFlowPendingParams = {
   env: NodeJS.ProcessEnv;
   integrityCheck: "quick" | "full";
-  /** The database preflight's discovery, which the flow hands to its agent database pass. */
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
 };
 
@@ -25,11 +24,6 @@ type DetectionRead = {
 
 const decided = (work: boolean): DoctorMaintenancePending => (work ? "work" : "none");
 
-/**
- * The owners whose work `doctor.config-flow` runs inside the stop, in the order the flow
- * reaches them. Each check calls its owner's own predicate on a config snapshot read once
- * without observation; an input without a check has work.
- */
 function doctorConfigFlowPendingInputs(
   params: DoctorConfigFlowPendingParams,
 ): ReadonlyArray<DoctorConfigFlowPendingInput> {
@@ -39,12 +33,11 @@ function doctorConfigFlowPendingInputs(
     (snapshotRead ??= import("../config/io.factory.js").then(({ createConfigIO }) =>
       createConfigIO({ env, observe: false }).readConfigFileSnapshot({ observe: false }),
     ));
-  // The configs the preflight passes to its state migrations, or undefined when it cannot.
   const readMigrationInput = async () => {
     const snapshot = await readSnapshot();
     const { resolveStateMigrationConfigInput } =
       await import("./doctor/shared/legacy-config-state-migration-input.js");
-    const input = resolveStateMigrationConfigInput({
+    const input = await resolveStateMigrationConfigInput({
       snapshot,
       baseConfig: snapshot.sourceConfig ?? snapshot.config ?? {},
     });
@@ -55,7 +48,6 @@ function doctorConfigFlowPendingInputs(
   const agentDatabases = () =>
     params.agentDatabaseMigrationDiscovery?.discovery.targets.map((target) => target.realPath) ??
     [];
-  // Every SQLite read decides only while a connection holds each store it reads.
   const decideLive = async (
     stores: readonly string[],
     decide: () => DoctorMaintenancePending | Promise<DoctorMaintenancePending>,
@@ -63,8 +55,6 @@ function doctorConfigFlowPendingInputs(
     const { decideDoctorPendingFromLiveStores } = await import("./doctor-live-store-pending.js");
     return decideDoctorPendingFromLiveStores([await stateDatabase(), ...stores], decide);
   };
-  // Beside the agent stores a config's session scanners open; listing them reads the
-  // registry, so it runs inside the state database's guard.
   const decideWithAgentStores = (
     cfg: OpenClawConfig,
     stores: readonly string[],
@@ -90,11 +80,8 @@ function doctorConfigFlowPendingInputs(
     ) => Promise<DoctorMaintenancePending>,
   ) => {
     const input = await readMigrationInput();
-    // Config the state migrations cannot use takes the preflight's other paths.
     return input ? decide(input) : "undecidable";
   };
-  // The migration graph's detection, read once: its preview decides `legacy-state-detection`,
-  // and graph steps after it read the same detection, as the graph's writers do.
   let detectionRead: Promise<DetectionRead> | undefined;
   const readDetection = () =>
     (detectionRead ??= (async (): Promise<DetectionRead> => {
@@ -138,7 +125,6 @@ function doctorConfigFlowPendingInputs(
       });
       return read;
     })());
-  // A graph step decided from a detection that completed.
   const withDetection = async (
     decide: (
       detection: Required<DetectionRead>,
@@ -153,8 +139,6 @@ function doctorConfigFlowPendingInputs(
   };
   return [
     {
-      // The `r+` writability probe writes nothing; orphaned sidecars are quarantined and an
-      // existing database's modes are hardened.
       id: "state-write-admission",
       check: async () => {
         const [{ existsSync }, { hasOrphanedSqliteSidecars }, { hasOpenClawStatePermissionDrift }] =
@@ -179,8 +163,6 @@ function doctorConfigFlowPendingInputs(
       },
     },
     {
-      // The legacy file name, legacy or invalid shapes, and the automatic repair the
-      // preflight commits to `openclaw.json`.
       id: "legacy-config",
       check: async () => {
         const { hasDoctorConfigRecoveryWork, hasPendingLegacyDoctorConfigFile } =
@@ -204,7 +186,6 @@ function doctorConfigFlowPendingInputs(
           ) {
             return "work";
           }
-          // A suspicious valid config is restored from its backup before any other repair.
           return decided(await hasDoctorConfigRecoveryWork(snapshot));
         });
       },
@@ -237,7 +218,6 @@ function doctorConfigFlowPendingInputs(
         }),
     },
     {
-      // Package installs, repairs and payload checks run whenever the plan requires them.
       id: "plugin-convergence",
       check: async () => {
         const snapshot = await readSnapshot();
@@ -263,7 +243,6 @@ function doctorConfigFlowPendingInputs(
           await import("./doctor-config-preflight-plugin-migrations.js");
         return decideLive([], () =>
           checkDeferredPluginObligationsPending({
-            // Without a config file only the recorded obligations decide.
             cfg: snapshot.exists ? (snapshot.sourceConfig ?? {}) : undefined,
             env,
           }),
@@ -291,8 +270,6 @@ function doctorConfigFlowPendingInputs(
         }),
     },
     {
-      // The migration graph's own detection, including plugin `detectLegacyState` previews
-      // and the legacy exec approvals.
       id: "legacy-state-detection",
       check: async () => (await readDetection()).decision,
     },
@@ -319,10 +296,7 @@ function doctorConfigFlowPendingInputs(
         );
       },
     },
-    // Graph steps that run on every Doctor pass whatever the detection previews, in graph
-    // order. Each calls the predicate its writer reads first.
     {
-      // Runtime pins in the pin store, then retired machine-owned config fields.
       id: "legacy-state-steps.config-machine-state",
       check: () =>
         withMigrationConfig(async (input) => {
@@ -344,7 +318,6 @@ function doctorConfigFlowPendingInputs(
         }),
     },
     {
-      // Every discovered agent database: the graph repairs the subset its media pass prepared.
       id: "legacy-state-steps.transcript-directives",
       check: async () => {
         const discovery = params.agentDatabaseMigrationDiscovery;
@@ -380,7 +353,6 @@ function doctorConfigFlowPendingInputs(
         }),
     },
     {
-      // The writer acts only on the detection's own finding, which its preview reports.
       id: "legacy-state-steps.shared-auth-store",
       check: () =>
         withDetection(async ({ detected }) => decided(detected.sharedAuthStore.hasLegacy)),
@@ -398,8 +370,6 @@ function doctorConfigFlowPendingInputs(
       },
     },
     {
-      // A workspace path whose saved records belong to the folder it used to name. Like its
-      // writer, the inspection resolves workspaces from the process environment.
       id: "legacy-state-steps.workspace-aliases",
       check: () =>
         withMigrationConfig(async ({ cfg }) => {
@@ -408,7 +378,6 @@ function doctorConfigFlowPendingInputs(
               import("../config/paths.js"),
               import("./doctor-workspace-alias.js"),
             ]);
-          // The guarded stores are this environment's; another state root is not read here.
           if (resolveStateDir(env) !== resolveStateDir(process.env)) {
             return "undecidable";
           }
@@ -468,7 +437,6 @@ function doctorConfigFlowPendingInputs(
         }),
     },
     {
-      // Interrupted update reconciliation settles only the latest run its own gate admits.
       id: "update-history",
       check: async () => {
         const [{ existsSync }, { isStatePostgres }, { openNodeSqliteDatabase }, kernel, store] =
@@ -493,8 +461,6 @@ function doctorConfigFlowPendingInputs(
         });
       },
     },
-    // The config repair sequence, channel Doctor sequences and the system agent's workspace
-    // files have no read-only predicate yet.
     { id: "config-repairs" },
   ];
 }
@@ -507,11 +473,6 @@ function combinePending(answers: readonly DoctorMaintenancePending[]): DoctorMai
       : "none";
 }
 
-/**
- * Traces each input as `config-flow.<id>` (`check=default` without a check), then the step
- * from their answers: none only when every input answers none. `trace` is Doctor's
- * maintenance tracer.
- */
 export async function traceConfigFlowPendingInputs(
   trace: (step: string, check?: DoctorMaintenancePendingCheck) => Promise<boolean> | undefined,
   params: DoctorConfigFlowPendingParams,

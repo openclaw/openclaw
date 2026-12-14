@@ -135,7 +135,6 @@ export function runtimeManagedRun(input: SpawnInput, stdout = ""): ManagedRun {
   };
 }
 
-// Register under the caller's describe so the original approval fixtures and cleanup own these cases.
 export function registerGatewayApprovalEventCases({
   configurePlanBackedCommand,
   runGatewayAllowlist,

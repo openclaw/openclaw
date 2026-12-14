@@ -15,7 +15,6 @@ import {
 } from "../harness/host-private-capabilities.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
-/** Capture the original CLI caller before native tool availability replaces its tool cap. */
 function prepareCliReplyToolAuthority(
   params: RunCliAgentParams,
   workspace: { agentId: string; workspaceDir: string; cwd: string },
@@ -40,6 +39,7 @@ function prepareCliReplyToolAuthority(
         messageProvider: params.messageProvider,
         requesterOrigin: params.requesterOrigin,
         conversationId: params.conversationId,
+        messageThreadId: params.messageThreadId,
         conversationToolPolicy: params.conversationToolPolicy,
         senderIsOwner: params.senderIsOwner,
         gitContributorProfileId: params.gitContributorProfileId,
@@ -86,7 +86,6 @@ function prepareCliReplyToolAuthority(
   );
 }
 
-/** Keep creator facts together while backend preparation translates the run's tool policy. */
 export function captureCliRunToolAuthority(
   params: RunCliAgentParams,
   workspace: Parameters<typeof prepareCliReplyToolAuthority>[1],
@@ -142,7 +141,6 @@ export function captureCliRunToolAuthority(
       const fingerprint = operation
         ? await operation.bindToolAuthorityRouteAsync(route)
         : await snapshot?.fingerprintAsync(route);
-      // Each question retains its original operation even if a later bind transfers the snapshot.
       const boundOperation = operation;
       assertSourceCurrent?.();
       const bind = (questionSessionKey: string, assertActive: () => void) => {
@@ -150,6 +148,9 @@ export function captureCliRunToolAuthority(
         const authority = createAgentQuestionAnswerAuthority({
           sessionKey: questionSessionKey,
           requesterProfileId: source?.profileId,
+          questionAnswerPrincipalKey: boundOperation
+            ? boundOperation.questionAnswerPrincipalKey
+            : snapshot?.questionAnswerPrincipalKey,
           fingerprint,
           prepareCaller: async (caller) =>
             prepareReplyToolAuthorityCallerRead(
@@ -190,7 +191,6 @@ export function captureCliRunToolAuthority(
   };
 }
 
-/** Capture the original caller before CLI policy replaces its canonical tool allowlist. */
 function captureCliSessionEventSourcePolicy(
   params: RunCliAgentParams,
 ): NonNullable<PreparedCliRunContext["sessionEventSourcePolicy"]> {

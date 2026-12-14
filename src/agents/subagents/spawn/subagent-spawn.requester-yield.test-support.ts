@@ -1,4 +1,3 @@
-/** Cancellation, yield, and requester-continuation proofs through native owners. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
@@ -71,7 +70,6 @@ export function registerYieldedRequesterBatchCase(
         params: Parameters<typeof runtime.lifecycle.waitForAgent>[0],
         timeoutMs?: number,
       ): Promise<T> => {
-        // The registered parent has no dispatched turn until its children settle.
         if (params.runId === bound.parentRunId) {
           return waitForRegisteredParent<T>(params, timeoutMs);
         }
@@ -212,7 +210,6 @@ export function registerYieldedRequesterBatchCase(
             );
             expect(cancelled.details).toMatchObject({ found: true, killed: true });
             await settleSubagentRegistryPersistenceWork();
-            // The real cancellation owner confirms and retires its acknowledged kills.
             await vi.waitFor(() => {
               for (const cancelledChild of acceptedSpawns) {
                 expect(subagentRuns.has(cancelledChild.runId)).toBe(false);
@@ -234,7 +231,6 @@ export function registerYieldedRequesterBatchCase(
             requesterSessionKey: bound.parentSessionKey,
             requesterTurnRunId: bound.parentRunId,
             requesterYielded: true,
-            // A harness can retain pre-cancellation acceptance projections until turn end.
             acceptedSessionSpawns: mergeAcceptedSessionSpawnsForRun(
               bound.admission.operationalRunInstance,
               acceptedSpawns,

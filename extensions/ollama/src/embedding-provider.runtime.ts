@@ -29,6 +29,7 @@ import {
 import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { DEFAULT_OLLAMA_EMBEDDING_MODEL, OLLAMA_CLOUD_BASE_URL } from "./defaults.js";
+import { formatOllamaModelPullHint } from "./model-errors.js";
 import { normalizeOllamaWireModelId } from "./model-id.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 import { buildOllamaBaseUrlSsrFPolicy, resolveOllamaApiBase } from "./provider-models.js";
@@ -56,7 +57,6 @@ export type OllamaEmbeddingClient = Omit<RemoteEmbeddingClient, "fetchImpl"> & {
   outputDimensionality?: number;
   localServiceTarget?: Parameters<AcquireConfiguredProviderLocalService>[0];
   acquireLocalService?: AcquireConfiguredProviderLocalService;
-  /** Provider ownership permits the guard to check its narrow Podman origin exception. */
   allowPodmanHostGatewayLinkLocal?: boolean;
   embedBatch: (texts: string[]) => Promise<number[][]>;
 };
@@ -142,8 +142,6 @@ function resolveSourcedOllamaEmbeddingKey(params: {
   resolvedSecretRef?: boolean;
 }): OllamaEmbeddingSourceResolution {
   if (params.configString !== undefined) {
-    // Resolved SecretRefs are opaque credentials, even when their values happen
-    // to match an ambient env marker or the synthetic local-auth placeholder.
     if (params.resolvedSecretRef || !isNonSecretApiKeyMarker(params.configString)) {
       return { apiKey: params.configString };
     }
@@ -236,8 +234,6 @@ async function resolveOllamaEmbeddingClient(
   const providerOwnedHost = resolveOllamaApiBase(readProviderBaseUrl(providerConfig?.config));
   const baseUrl = remoteBaseUrl ? resolveOllamaApiBase(remoteBaseUrl) : providerOwnedHost;
   const model = normalizeEmbeddingModel(options.model, options.provider);
-  // Provider keys and headers belong to this origin only; a remote override
-  // must neither resolve nor inherit another host's configured credentials.
   const providerOwnsHost = !remoteBaseUrl || areOllamaHostsEquivalent(baseUrl, providerOwnedHost);
   const remoteHeaderNames = new Set(
     Object.keys(options.remote?.headers ?? {}).map((headerName) => headerName.toLowerCase()),
@@ -263,8 +259,6 @@ async function resolveOllamaEmbeddingClient(
     "Content-Type": "application/json",
     ...headerOverrides,
   };
-  // Explicit HTTP auth owns its request; resolving a competing bearer can leak
-  // another tenant's key or fail on a SecretRef that is already inactive.
   const hasAuthorizationHeader = Object.entries(headers).some(
     ([name, value]) => name.toLowerCase() === "authorization" && value.trim().length > 0,
   );
@@ -333,8 +327,6 @@ export async function createOllamaEmbeddingProvider(
             deadlineControl
               ? {
                   ...client.localServiceTarget,
-                  // The managed service's own readiness budget covers a cold start;
-                  // report the wait so the memory_search deadline does not consume it.
                   onReadinessWait: (waiting: boolean) =>
                     deadlineControl.report(waiting ? "pause" : "resume"),
                 }
@@ -359,8 +351,6 @@ export async function createOllamaEmbeddingProvider(
       });
       try {
         if (!response.ok) {
-          // Reflected provider text can include request credentials; force tool-payload
-          // redaction even when the operator disables general log redaction.
           const detail = await readProviderResponseErrorText(
             response,
             OLLAMA_EMBED_ERROR_BODY_LIMIT_BYTES,
@@ -368,7 +358,7 @@ export async function createOllamaEmbeddingProvider(
           ).catch(() => "unknown error");
           const recovery =
             response.status === 404 && /model.*not found/i.test(detail)
-              ? ` Run \`ollama pull ${client.model}\` on the configured Ollama host.`
+              ? ` ${formatOllamaModelPullHint(client.model)}`
               : "";
           throw new Error(`Ollama embed HTTP ${response.status}: ${detail}${recovery}`);
         }

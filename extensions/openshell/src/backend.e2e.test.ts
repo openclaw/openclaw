@@ -296,8 +296,6 @@ it
       throw new Error("OpenShell E2E requires an active local registered gateway");
     }
 
-    // macOS sockaddr_un cannot hold the test runner's nested temporary path, and the
-    // mirror socket under this root would exceed it.
     const rootDir = await fs.mkdtemp(path.join(await fs.realpath("/tmp"), "oc-osh-e2e-"));
     const env = openshellEnv(rootDir);
     const workspaceDir = path.join(rootDir, "workspace");
@@ -346,7 +344,7 @@ it
       agentWorkspaceDir = localDir,
       cfg: CreateSandboxBackendParams["cfg"] = sandboxCfg,
     ) =>
-      createOpenShellSandboxBackendFactory({ pluginConfig: config })({
+      createOpenShellSandboxBackendFactory({ config: {}, pluginConfig: config })({
         sessionKey: key,
         scopeKey: key,
         workspaceDir: localDir,
@@ -383,6 +381,7 @@ it
       for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"]) {
         vi.stubEnv(key, env[key]);
       }
+      vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", path.join(rootDir, "mirror-tmp"));
       hostPolicyServer = await startHostPolicyServer(gatewayName);
       for (const directory of [
         workspaceDir,
@@ -515,7 +514,6 @@ it
       expect(allowedGetResult.code).toBe(0);
       expect(allowedGetResult.stdout).toContain('"message":"hello-from-host"');
 
-      // v0.1.3 rejects unauthorized binaries at TCP admission, before any HTTP response.
       const blockedGetResult = await exec(backend, policyRequest, { allowFailure: true });
       expect(blockedGetResult.code).toBe(7);
       expect(blockedGetResult.stdout).not.toContain('"message":"hello-from-host"');
@@ -568,10 +566,13 @@ it
         }
       };
       await expectHostLinks();
-      await exec(
+      const conflict = await exec(
         mirrorBackend,
         "test ! -e host-link && test ! -L host-link && test ! -e links/nested/link && test ! -L links/nested/link && rm -rf links/removed links/conflict && printf remote-file > links/conflict && printf remote-write > links/hardlinked.txt && ln -s /etc/passwd links/remote-link",
-      );
+      ).catch((error: unknown) => error);
+      expect.assert(conflict instanceof Error);
+      expect(conflict.message).toContain('OpenShell mirror conflict at "links/conflict"');
+      const saved = /sandbox version was saved at (.+)\.$/u.exec(conflict.message)?.[1];
       await expectHostLinks();
       await expect(fs.readFile(hostLinkTarget, "utf8")).resolves.toBe("host-only-link-target\n");
       await expectFile(mirrorWorkspaceDir, "links/hardlinked.txt", "remote-write");
@@ -589,6 +590,9 @@ it
         exec(mirrorBackend, "ln -sf mirror-seed.txt config.json && test -L config.json"),
       ).rejects.toThrow('OpenShell mirror conflict at "config.json"');
       await expectFile(mirrorWorkspaceDir, "config.json", "host config");
+      await expect(
+        fs.readFile(expectDefined(saved, "sandbox recovery path"), "utf8"),
+      ).resolves.toBe("remote-file");
 
       const mirrorBridge = createBridge(mirrorBackend, mirrorWorkspaceDir);
       await mirrorBridge.writeFile({

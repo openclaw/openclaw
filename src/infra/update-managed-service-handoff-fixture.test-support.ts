@@ -68,7 +68,6 @@ export function useManagedServiceHandoffLifecycleFixture(
 
   beforeEach(() => {
     worker.real = realLeaseWorker;
-    // Helpers in one fixture share a coordinator without touching the operator's database.
     let coordinator = tempDirs.make("openclaw-handoff-coordinator-");
     if (nativeCoordinator) {
       process.env.TMPDIR = coordinator;
@@ -107,7 +106,6 @@ export function useManagedServiceHandoffLifecycleFixture(
       const { cancelManagedServiceUpdateHandoff: cancel } =
         await import("./update-managed-service-handoff.js");
       for (const [installRoot, handoffId] of handoffs) {
-        // Cancellation retires the exited owner only after verifying its lease was released.
         await expect(
           cancel({ kind: "managed-update-handoff", installRoot, handoffId }),
         ).resolves.toBe("restored-in-process");

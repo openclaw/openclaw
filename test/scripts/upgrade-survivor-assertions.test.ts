@@ -1,4 +1,3 @@
-// Upgrade Survivor Assertions tests cover upgrade survivor assertions script behavior.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,10 +26,82 @@ import {
 } from "./plugin-inspect.test-support.js";
 
 const testNodeExecPath = resolveTestNodeExecPath();
-// Extracted and sourced snippets do not execute the production Darwin Bash fallback.
 const testBashExecPath = process.platform === "darwin" ? "/bin/bash" : "bash";
 
 const ASSERTIONS_PATH = "scripts/e2e/lib/upgrade-survivor/assertions.mjs";
+
+it("requires durable legacy delivery recovery when the resident launcher bypasses the service shim", () => {
+  const root = mkdtempSync(join(tmpdir(), "openclaw-resident-delivery-"));
+  try {
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: root,
+      OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
+      OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
+    };
+    const run = (...args: string[]) =>
+      spawnSync(testNodeExecPath, [ASSERTIONS_PATH, ...args], { env, encoding: "utf8" });
+    const sessionId = "legacy-pending-delivery";
+    const sessionKey = "agent:ops:legacy-pending-delivery";
+    mkdirSync(join(root, "agents/ops/sessions"), { recursive: true });
+    const seed = run("seed-legacy-operator-pending-delivery");
+    expect(seed.status, seed.stderr).toBe(0);
+    const storePath = join(root, "agents/ops/sessions/sessions.json");
+    const archivePath = join(root, "archived-sessions.json");
+    writeFileSync(archivePath, readFileSync(storePath));
+    mkdirSync(join(root, "session-sqlite-migration-runs"));
+    writeFileSync(
+      join(root, "session-sqlite-migration-runs/completed.json"),
+      JSON.stringify({
+        completedAt: new Date().toISOString(),
+        targets: [
+          {
+            validationBeforeArchive: "passed",
+            completedMoves: [{ kind: "legacy-store", sourcePath: storePath, archivePath }],
+          },
+        ],
+      }),
+    );
+    const database = join(root, "agents/ops/agent/openclaw-agent.sqlite");
+    mkdirSync(join(database, ".."), { recursive: true });
+    using db = new DatabaseSync(database);
+    db.exec(
+      "CREATE TABLE session_nodes (session_key TEXT, current_session_id TEXT, entry_json TEXT); CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT)",
+    );
+    db.prepare("INSERT INTO session_nodes VALUES (?, ?, ?)").run(
+      sessionKey,
+      sessionId,
+      JSON.stringify({ sessionId }),
+    );
+    const output = join(root, "update.log");
+    writeFileSync(output, "");
+    const verify = (...route: string[]) =>
+      run("assert-legacy-operator-pending-delivery", output, output, ...route);
+
+    expect(verify("resident").stderr).toContain(
+      "without retaining its saved reply in recovery input",
+    );
+    db.prepare("INSERT INTO transcript_events VALUES (?, 1, ?)").run(
+      sessionId,
+      JSON.stringify({
+        message: {
+          role: "user",
+          content: 'The interrupted final reply was captured: "Saved July reply"',
+          provenance: {
+            kind: "internal_system",
+            sourceTool: "main_session_restart_recovery",
+            sourceSessionKey: sessionKey,
+          },
+        },
+      }),
+    );
+    const result = verify("resident");
+    expect(result.status, result.stderr).toBe(0);
+    expect(verify().stderr).toContain("legacy-operator-pending-delivery-before-start.json");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it.each(["(params) {", "(e) {", "(e){"])(
   "injects the upgrade deadline into a built plugin owner %s",
@@ -308,7 +379,6 @@ function missingCodexUpdateResult(source: "npm" | "clawhub" | "fallback") {
 }
 
 describe("upgrade recovery result assertions", () => {
-  // Scoped projection of the recovery receipt from Actions artifact 14890042643.
   const lifecycle = {
     runId: "00000000-0000-4000-8000-000000000000",
     phase: "finished",
@@ -319,6 +389,38 @@ describe("upgrade recovery result assertions", () => {
       { step: "notice:activating", status: "skipped" },
     ],
   };
+  it("accepts already-current but not a claimed activation without a trial", () => {
+    const root = mkdtempSync(join(tmpdir(), "qa-update-status-"));
+    try {
+      const build = { version: lifecycle.after.version, buildId: "selected" };
+      const candidate = join(root, "candidate.json");
+      const receipt = join(root, "update.json");
+      writeJson(candidate, build);
+      const verify = () =>
+        runJsonAssertion(
+          "assert-status-json",
+          { rpc: { ok: true, server: build } },
+          candidate,
+          join(root, ".trial"),
+          receipt,
+        );
+      writeJson(receipt, { ...lifecycle, status: "skipped", reason: "already-current" });
+      expect(verify().status).toBe(0);
+      writeJson(receipt, lifecycle);
+      expect(verify().stderr).toContain("without a launcher trial");
+      writeJson(receipt, { status: "ok", run: lifecycle });
+      expect(verify().stderr).toContain("without a launcher trial");
+      writeJson(receipt, {
+        status: "ok",
+        mode: "npm",
+        steps: [{ name: "global install swap", exitCode: 0 }],
+        run: lifecycle,
+      });
+      expect(verify().status).toBe(0);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
   it.each([
     { name: "terminal success", patch: {}, status: 0 },
     { name: "prepared activation", patch: { phase: "activating", status: "running" }, status: 1 },
@@ -834,7 +936,6 @@ function seedSessionSourceFixture(stateDir: string, scenario = "base", missingPa
     OPENCLAW_UPGRADE_SURVIVOR_MISSING_LOAD_PATH_SEEDED: "",
   };
   writeJson(env.OPENCLAW_CONFIG_PATH, { plugins: { allow: [], entries: {} } });
-  // Use the production shell seed boundary before the same assertions seed used by artifact-only.
   env.OPENCLAW_UPGRADE_SURVIVOR_MISSING_LOAD_PATH_SEEDED = execFileSync(
     testBashExecPath,
     [
@@ -1101,6 +1202,8 @@ function assertCompanionPluginRecords(
       const isolatedScripts = join(root, "production-assertion-runtime", "scripts");
       const isolatedLib = join(isolatedScripts, "e2e", "lib");
       cpSync("scripts/e2e/lib", isolatedLib, { recursive: true });
+      const updateOracle = "extensions/qa-lab/update-oracle.ts";
+      cpSync(updateOracle, join(isolatedScripts, "..", updateOracle));
       mkdirSync(join(isolatedScripts, "lib"), { recursive: true });
       for (const file of [
         "release-version.mjs",
@@ -1227,6 +1330,10 @@ publishDiagnostics(artifacts, destination, value => value, "passed");`,
                   /openclaw-upgrade-scenario\.[^/]+:\/app\/scripts\/e2e\/lib\/upgrade-survivor:ro$/u,
                 ),
                 "-v",
+                expect.stringContaining(
+                  "/extensions/qa-lab/update-oracle.ts:/tmp/openclaw-release-harness/extensions/qa-lab/update-oracle.ts:ro",
+                ),
+                "-v",
                 expect.stringMatching(
                   /npm-registry-server\.mjs:\/app\/scripts\/e2e\/lib\/plugins\/npm-registry-server\.mjs:ro$/u,
                 ),
@@ -1309,7 +1416,6 @@ publishDiagnostics(artifacts, destination, value => value, "passed");`,
             },
           },
         });
-        // An undeclared sibling file must not become a guessed declaration fallback.
         writeFileSync(
           join(packageRoot, "runtime-doctor.d.ts"),
           "export declare function createPluginStateSyncKeyedStore(): unknown;\n",
@@ -1743,7 +1849,7 @@ process.stdout.write(sessionDir + "\\n");
       mkdirSync(join(stateDir, "state"), { recursive: true });
       const db = new DatabaseSync(join(stateDir, "state", "openclaw.sqlite"));
       db.exec("CREATE TABLE cron_jobs(job_id TEXT PRIMARY KEY, job_json TEXT NOT NULL)");
-      for (let index = 0; index < 5; index++) {
+      for (let index = 0; index < 6; index++) {
         db.prepare("INSERT INTO cron_jobs VALUES (?, ?)").run(`cron-${index}`, "{}");
       }
       const baseline = run("assert-state");

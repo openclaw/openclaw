@@ -288,7 +288,6 @@ describe.skipIf(!connection)("database port command PostgreSQL conformance", () 
         });
         await doctorDatabasePort({ to: "sqlite" });
         expect(readBackupEngine(source)).toEqual({ engine: "sqlite" });
-        // The installation key survives: existing revision tokens must not rotate.
         const restored = await loadGatewayConfigRevisionProjector({ env: state.env });
         expect(restored.projectRawHash("retained-config")).toBe(
           projector.projectRawHash("retained-config"),
@@ -310,7 +309,6 @@ describe.skipIf(!connection)("database port command PostgreSQL conformance", () 
           await closeOpenClawStateDatabaseAsync();
           {
             using db = openNodeSqliteDatabase(source);
-            // Even a no-row INSERT leaves a zero sqlite_sequence watermark.
             db.exec(`INSERT INTO audit_events
           (sequence, event_id, source_id, source_sequence, occurred_at, kind, action, status, actor_type, actor_id)
           SELECT ${high}, 'deleted', 'test', 1, 1, 'test', 'test', 'ok', 'test', 'test'
@@ -444,7 +442,6 @@ describe.skipIf(!connection)("database port command PostgreSQL conformance", () 
   it("rolls back a preparing manifest including an external configured store before any target has been verified", async () => {
     await fixture(async ({ state, source }) => {
       const before = canonical(source);
-      // Discovery chooses the path; the registered provider still owns its family.
       const agentDir = state.path("external", "agent");
       const external = path.join(agentDir, "openclaw-agent.sqlite");
       await fsp.mkdir(agentDir, { recursive: true });
@@ -680,7 +677,6 @@ describe.skipIf(!connection)("database port command PostgreSQL conformance", () 
     120_000,
   );
 
-  // Green CI runs 39068774273/39071119824 measured p95 at 82s; retain more than 2× headroom.
   it.each([false, true])(
     "rolls back a reverse port with retained PostgreSQL writes (missing namespace: %s)",
     async (missingNamespace) => {

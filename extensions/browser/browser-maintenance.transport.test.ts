@@ -80,6 +80,7 @@ it("closes owned tabs over their transports and rechecks claims after runtime lo
         profileName: "remote",
         cdpUrl,
         nativeTargetId: "owned",
+        ssrfPolicy: { allowPrivateNetwork: true },
       });
       expect(ownership.status).toBe("durable");
       const tab = { ...tabDefaults, targetId: "owned", ownership };

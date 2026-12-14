@@ -1,4 +1,3 @@
-/** macOS Chrome-family cookie database decryption and Playwright mapping. */
 import crypto from "node:crypto";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import { openNodeSqliteDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
@@ -63,7 +62,6 @@ function isAsciiWhitespace(value: number): boolean {
   );
 }
 
-/** Read the browser Safe Storage secret. The OS consent prompt is intentional. */
 async function readKeychainSecret(entry: KeychainEntry, signal?: AbortSignal): Promise<Buffer> {
   signal?.throwIfAborted();
   let stdout: Buffer;
@@ -107,7 +105,6 @@ async function readKeychainSecret(entry: KeychainEntry, signal?: AbortSignal): P
   return secret;
 }
 
-/** Read and retain one Safe Storage secret for a long-running cookie sync session. */
 export async function cacheKeychainSecret(
   browser: SystemBrowser,
   signal?: AbortSignal,
@@ -119,12 +116,10 @@ export async function cacheKeychainSecret(
     if (requestedEntry.service !== entry.service || requestedEntry.account !== entry.account) {
       throw new Error("cached Keychain secret does not match the selected system browser");
     }
-    // The decryptor zeroes caller-owned secret buffers, so retain only this private copy.
     return Buffer.from(secret);
   };
 }
 
-/** Convert Chromium's Windows-epoch microseconds to Unix seconds. */
 function chromeFiletimeToUnixSeconds(value: number | bigint): number | undefined {
   if (typeof value === "bigint") {
     const seconds = value / 1_000_000n - BigInt(CHROME_EPOCH_OFFSET_SECONDS);
@@ -209,7 +204,6 @@ function matchesDomain(hostKey: string, domains: readonly string[] | undefined):
   });
 }
 
-/** Decrypt and map cookie rows without exposing any cookie values in the result metadata. */
 async function decryptChromeCookieRows(params: {
   browser: SystemBrowser;
   rows: readonly ChromeCookieRow[];
@@ -229,7 +223,6 @@ async function decryptChromeCookieRows(params: {
       return false;
     }
     if (row.top_frame_site_key.trim().length > 0) {
-      // Never weaken a partitioned cookie into an ordinary cross-site cookie.
       counts.skipped += 1;
       return false;
     }
@@ -269,7 +262,6 @@ async function decryptChromeCookieRows(params: {
   return { cookies, counts, domains: importedDomains };
 }
 
-/** Read cookies from a copied Chromium SQLite database and decrypt them. */
 export async function readChromeCookiesDatabase(params: {
   browser: SystemBrowser;
   databasePath: string;

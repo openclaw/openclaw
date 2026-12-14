@@ -55,7 +55,6 @@ describe("host-bound session read scope", () => {
         config,
         agentSessionKey: internal,
         sessionReadScopeKey: observed,
-        // The transport mock is generic, just like the Gateway caller contract.
         callGateway: callGateway as NonNullable<
           Parameters<typeof createSessionsHistoryTool>[0]
         >["callGateway"],
@@ -83,11 +82,11 @@ describe("host-bound session read scope", () => {
       }
       if (kind === "search") {
         callGateway.mockClear();
-        expect((await tool.execute("unscoped", { query: "evidence" })).details).toMatchObject({
+        const unscoped = await tool.execute("unscoped", { query: "evidence" });
+        expect(unscoped.details).toMatchObject({
           results: [{ sessionKey: observed }],
         });
-        // A bound read scope already identifies the only searchable session.
-        // Listing every active/archived session can exhaust Side chat’s deadline.
+        expect(unscoped.details).not.toHaveProperty("warning");
         expect(callGateway.mock.calls.map(([request]) => request.method)).not.toContain(
           "sessions.list",
         );
@@ -155,7 +154,6 @@ describe("host-bound session read scope", () => {
           : undefined,
       );
       try {
-        // The grant is valid for the discussion itself, even under self visibility.
         expect(
           (await create(false).execute("ordinary-grant", { ...args, sessionKey: attached }))
             .details,

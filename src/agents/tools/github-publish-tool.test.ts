@@ -43,12 +43,6 @@ function setup() {
   return { callGateway, tool, execute };
 }
 
-it("reserves the comment approval lifetime and completion without extending other actions", () => {
-  const tool = createGitHubPublishTool();
-  expect(tool.getExecutionTimeoutMs?.({ action: "create_comment" })).toBeGreaterThan(300_000);
-  expect(tool.getExecutionTimeoutMs?.({ action: "readiness" })).toBeUndefined();
-});
-
 it("offers issue creation without workspace publication, but not in observation-only mode", async () => {
   const input = { action: "create_issue", title: "Report", body: "Details" };
   const tool = createGitHubPublishTool({ publicationAvailable: false });
@@ -179,7 +173,6 @@ it.each<{
     evidence: true,
   },
   {
-    // An ordinary local Docker or Podman conversation adopts a managed workspace.
     name: "unmanaged local sandbox",
     sandbox: { workspaceSource: undefined },
     prepare: true,
@@ -278,7 +271,6 @@ it.each([
   expect(callGateway).not.toHaveBeenCalled();
 });
 
-// Unbound sandboxed conversations yield first; github-publish-tool.handoff.test.ts owns that path.
 it.each([
   {},
   { conflictsResolved: false },

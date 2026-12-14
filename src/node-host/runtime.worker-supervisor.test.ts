@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
   NODE_WORKER_PRIVATE_COMMANDS,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
@@ -101,7 +101,6 @@ it("keeps a claimed worker alive across invoke cancel and reconnect until runtim
     await capacityReady.promise;
     expect(capacitySnapshots).toEqual([0, 2].map((available) => ({ total: 2, available })));
     const launching = invoke("invoke-launch", "worker.launch.v1", input);
-    // Hold the completed launch response so cancellation exercises the admitted worker's lifetime.
     await launchResponseEntered.promise;
     expect((await store.get(input.launchId))?.state).toBe("running");
 
@@ -160,13 +159,13 @@ describe("dedicated worker provider identity transport", () => {
     resetSecretRedactionRegistryForTest();
   });
 
-  it.each([
+  it.for([
     { ephemeral: true, preparedHome: false },
     { ephemeral: true, preparedHome: true },
     { ephemeral: false, preparedHome: true },
   ])(
     "delivers node-local transport through workspace and supervisor with %j",
-    async ({ ephemeral, preparedHome }) => {
+    async ({ ephemeral, preparedHome }, { signal }) => {
       const fixture = worker.writeNodeWorkerFixture(tempDirs.make("worker-turn-provider-"));
       fs.mkdirSync(fixture.stateDir, { recursive: true, mode: 0o700 });
       fs.renameSync(fixture.bundleRoot, path.join(fixture.stateDir, "node-host"));
@@ -213,7 +212,15 @@ describe("dedicated worker provider identity transport", () => {
         }
       });
       resetSecretRedactionRegistryForTest();
-      const runtime = prepared.start({ client: { request } });
+      let capacityAvailable = createDeferred();
+      const runtime = prepared.start({
+        client: { request },
+        onRunnerCapacityChanged: ({ available, total }) => {
+          if (available === total) {
+            capacityAvailable.resolve();
+          }
+        },
+      });
       runtime.updateGatewayConnection({ url: "ws://127.0.0.1:18789" });
       const workspaceInput = {
         gatewayNamespace: "provider-fixture",
@@ -277,7 +284,6 @@ describe("dedicated worker provider identity transport", () => {
         expect(responses.at(-1)).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
         expect(requests).toHaveLength(ephemeral ? 1 : 0);
         if (preparedHome) {
-          // The workspace owner supplies HOME; the real supervisor still owns child launch.
           vi.spyOn(
             NodeWorkerWorkspaceRuntime.prototype,
             "acquirePreparedWorkspace",
@@ -288,15 +294,18 @@ describe("dedicated worker provider identity transport", () => {
             release: () => {},
           });
         }
+        await withinTest(capacityAvailable.promise, signal);
+        capacityAvailable = createDeferred();
         await runtime.invoke({
           id: "launch-identity-turn",
           nodeId: "node-1",
           command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
           paramsJSON: JSON.stringify(input),
         });
-        await vi.waitFor(async () => {
-          expect((await store.get(input.launchId))?.state).toBe("failed");
-        });
+        expect(responses.at(-1)).toMatchObject({ ok: true });
+        await withinTest(capacityAvailable.promise, signal);
+        const receipt = await store.get(input.launchId);
+        expect(receipt?.state).toBe("failed");
         expect(
           JSON.parse(
             fs.readFileSync(path.join(fixture.workspaceDir, "identity-turn.identity.json"), "utf8"),
@@ -315,7 +324,6 @@ describe("dedicated worker provider identity transport", () => {
             ? Array.from({ length: 2 }, () => ({ purposeMatches: true, headerMatches: true }))
             : [],
         );
-        const receipt = await store.get(input.launchId);
         expect(secretRegistry.isSecretValueRegisteredForRedaction(header)).toBe(false);
         expect(receipt?.errorText).toContain(ephemeral ? "[REDACTED]" : "transport-unavailable");
         expect(JSON.stringify([prepared.manifest, input, responses, receipt])).not.toContain(

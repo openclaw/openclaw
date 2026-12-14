@@ -565,6 +565,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                 thinking: thinking,
                 idempotencyKey: idempotencyKey,
                 attachments: attachments,
+                replyToId: sendTarget.replyToId,
                 ifCurrentRoute: route,
                 distinguishPreDispatchRouteChange: true)
         }
@@ -618,6 +619,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                         thinking: thinking,
                         idempotencyKey: id,
                         attachments: attachments,
+                        replyToId: target.replyToId,
                         ifCurrentRoute: route,
                         distinguishPreDispatchRouteChange: true)
                 }
@@ -656,7 +658,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         return await self.connection.loadSourceContext()
     }
 
-    func loadSourceFavicon(host: String) async -> Data? {
+    func loadSourceFavicon(host: String) async -> CGImage? {
         guard await self.currentOutboxGatewayMatchesConnection() else { return nil }
         return await self.connection.loadSourceFavicon(host: host)
     }

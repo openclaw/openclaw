@@ -1,4 +1,3 @@
-/** Assembles an agent session from the run owner's selected model and prepared resources. */
 import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
 import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
 import { setInternalToolRepeatPolicy } from "../../../packages/agent-core/src/internal-hooks.js";
@@ -32,20 +31,14 @@ export interface CreateAgentSessionOptions extends Omit<
   AgentSessionConfig,
   "agent" | "cwd" | "extensionRunnerRef" | "allowedToolNames"
 > {
-  /** Host repeat-guard policy from `tools.loopDetection`; omitted means enabled. */
   toolRepeatPolicy?: Parameters<typeof setInternalToolRepeatPolicy>[1];
-  /** Execution directory; defaults to the prepared session's directory. */
   cwd?: string;
 
-  /** Model already selected by the run owner. */
   model: Model;
-  /** Admitted thinking level, clamped to the selected model capabilities. */
   thinkingLevel: ThinkingLevel;
   thinkingExplicit?: boolean;
 
-  /** Runtime-owned allowlist; extensions cannot expand it. */
   tools: string[];
-  /** Hydrate an authorized tool deferred out of the current provider-visible tool set. */
   resolveDeferredTool?: AgentOptions["resolveDeferredTool"];
 }
 
@@ -80,7 +73,6 @@ function createSessionPrepareNextTurnWithContext(
     const sessionPromptChanged = firstTurnInRun || sessionPrompt !== lastSessionPrompt;
     const sessionToolsChanged = firstTurnInRun || !sameTools(sessionTools, lastSessionTools);
 
-    // Loop-only hook updates persist for the run; fresh session state wins only after it changes.
     effectiveModel =
       previousSnapshot?.model ?? (sessionModelChanged ? agent.state.model : effectiveModel);
     effectiveThinkingLevel =
@@ -150,7 +142,6 @@ export async function createAgentSession(
       thinkingLevel,
       tools: [],
     },
-    // Resolve dynamically so attempt-local image policy changes affect the next request.
     convertToLlm: (messages) =>
       convertToLlmWithBlockImages(messages, settingsManager.getBlockImages()),
     streamFn: createSessionStreamFn(modelRegistry, settingsManager, options.thinkingExplicit),
@@ -203,8 +194,6 @@ export async function createAgentSession(
 
   let metadataCommit: SessionMetadataCommit | undefined;
   const initializeMetadata = () => {
-    // Prepared history needs no write permit when its initial metadata already exists.
-    // Otherwise restoration waits behind unrelated writes, including reclamation.
     if (hasExistingSession && hasThinkingEntry) {
       return Promise.resolve();
     }
@@ -233,10 +222,11 @@ export async function createAgentSession(
           initializeMetadata,
         )
       : initializeMetadata());
-    // Cleanup can yield after the last append, before this factory exposes its session.
     assertInitialSessionCurrent();
     if (hasExistingSession) {
-      agent.state.messages = sanitizeCompactionReplayMessages(existingSession.messages);
+      agent.state.messages = sanitizeCompactionReplayMessages(existingSession.messages, {
+        preserveSignedThinking: options.preserveSignedThinkingBeforeCompaction,
+      });
     }
   } catch (cause) {
     if (cause instanceof SessionMetadataCommittedError || !metadataCommit) {

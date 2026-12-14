@@ -75,7 +75,6 @@ export function registerDoctorRestorationRollbackTests(
         throw new Error("Expected a retained package transaction");
       }
       const rollback = vi.spyOn(transaction, "rollback");
-      // The synthetic package omits workers; keep real schema inspection in source.
       const readSchemas = stateSchemas.readUpdateStateSchemaVersions;
       vi.spyOn(stateSchemas, "readUpdateStateSchemaVersions").mockImplementation((params) =>
         readSchemas(params.root === packageRoot ? { ...params, root: undefined } : params),

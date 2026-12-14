@@ -146,8 +146,12 @@ export const workerTurnTerminalReplyCases: Array<{
   { name: "empty final answer", content: [] },
 ];
 
-export const readLaunchToolNames: WorkerTurnTunnelHandle["readLaunchToolNames"] = async () =>
-  CORE_WORKER_LAUNCH_TOOL_NAMES;
+export const readLaunchCapabilities: WorkerTurnTunnelHandle["readLaunchCapabilities"] =
+  async () => ({
+    toolNames: CORE_WORKER_LAUNCH_TOOL_NAMES,
+    localMcp: false,
+    requesterProcessStop: true,
+  });
 
 export const measureLaunchTurn: WorkerTurnTunnelHandle["measureLaunchTurn"] = (plan, claim) =>
   measureNodeWorkerLaunchBytes("fixture-node", {
@@ -172,7 +176,7 @@ export function createWorkerTurnTunnel<
       resume: vi.fn(async () => {}),
     })),
     measureLaunchTurn,
-    readLaunchToolNames,
+    readLaunchCapabilities,
     syncWorkspace: vi.fn(async () => {
       throw new Error("unexpected workspace sync");
     }),
@@ -200,6 +204,13 @@ export const reconcileUnchangedLocalWorkspace: WorkerTurnTunnelHandle["reconcile
 export async function acknowledgeCompletedWorkerTurn(
   claim: WorkerSessionTurnClaim,
   transcriptLeafId: string | undefined,
+  evidence: {
+    cutoffOutcome?: "partial" | "summary";
+    status?: "failed";
+    reason?: "turn-failed";
+    toolFailure?: { toolName: string; executionStarted: boolean; validationErrorSummary?: string };
+    missingAnswer?: "missing" | "missing-after-side-effects" | "output-limit";
+  } = {},
 ): Promise<SpawnResult> {
   const leafId = expectDefined(transcriptLeafId, "persisted worker transcript leaf");
   await createWorkerSessionPlacementGate(placements).updateAckCursors({
@@ -212,6 +223,7 @@ export async function acknowledgeCompletedWorkerTurn(
       status: "completed",
       transcriptLeafId: leafId,
       transcriptNextSeq: (placements.get(SESSION_ID)?.lastTranscriptAckCursor ?? 0) + 1,
+      ...evidence,
     }),
   });
 }
@@ -244,7 +256,6 @@ export async function setupWorkerTurnLauncherTest(): Promise<void> {
     sessionId: SESSION_ID,
     updatedAt: Date.now(),
   };
-  // Placement fixtures do not own the automatic retention scheduler.
   await patchSessionEntryCore(sessionTarget, () => entry, {
     fallbackEntry: entry,
     skipMaintenance: true,
@@ -264,7 +275,6 @@ export async function cleanupWorkerTurnLauncherTest(
   cleanupAdmissionSink = undefined;
   clearRuntimeConfigSnapshot();
   if (options.reuseReadWorkers) {
-    // Retain reader execution only; this case's native handles and admission still close.
     await closeOpenClawStateDatabaseByPathAsync(database.path);
   } else {
     await closeOpenClawStateDatabaseAsync();
@@ -546,7 +556,6 @@ export function unusedEnvironments(): WorkerTurnEnvironmentService {
   return {
     get: vi.fn(() => undefined),
     ensureRetainedRunning: vi.fn(unexpectedAsync),
-    // Launcher-only fixtures assume a recognized lease; the service suite owns provider outcomes.
     inspectTurnLease: vi.fn(async () => {}),
     createGatewayTools: prepareGatewayTools,
     resolveSshIdentity: vi.fn(unexpectedAsync),
@@ -566,7 +575,6 @@ export function turn(
     ...(options.executionIdentity
       ? { logging: { audit: { enabled: true, executionIdentity: true } } }
       : {}),
-    // Launch the real model runtime without cold-loading unrelated bundled plugins.
     plugins: { allow: ["openai", ...(options.extraPlugins ?? [])], slots: { memory: "none" } },
     models: {
       providers: {

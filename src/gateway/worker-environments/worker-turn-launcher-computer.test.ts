@@ -201,10 +201,15 @@ describe("worker launch capabilities", () => {
       });
       const tunnel: WorkerTunnelHandle = fx.createWorkerTurnTunnel({
         launchTurn,
-        readLaunchToolNames: async () =>
-          (await fx.readLaunchToolNames()).filter(
-            (name) => supervisorAdmitsComputer || name !== "computer",
-          ),
+        readLaunchCapabilities: async () => {
+          const capabilities = await fx.readLaunchCapabilities();
+          return {
+            ...capabilities,
+            toolNames: capabilities.toolNames.filter(
+              (name) => supervisorAdmitsComputer || name !== "computer",
+            ),
+          };
+        },
         stageAttachments: vi.fn(async () => {}),
         syncWorkspace: vi.fn(),
         reconcileWorkspace: vi.fn(fx.reconcileUnchangedLocalWorkspace),

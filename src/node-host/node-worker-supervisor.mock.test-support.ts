@@ -70,9 +70,11 @@ vi.mock("./node-worker-container-lifecycle.js", () => ({
 vi.mock("./node-worker-workspace.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./node-worker-workspace.js")>();
   const { NodeWorkerWorkspaceProcesses } = await import("./node-worker-workspace-processes.js");
+  const { NodeWorkerGatewayUpstreams } = await import("./node-worker-gateway-proxy.js");
   return {
     ...actual,
     NodeWorkerWorkspaceRuntime: class {
+      gatewayUpstreams = new NodeWorkerGatewayUpstreams();
       acquirePreparedWorkspace = mocks.acquirePreparedWorkspace;
       applyRetainSnapshot = mocks.retain;
       quiescence = { hasActiveWork: () => false, close: mocks.quiescenceClose };
@@ -107,7 +109,6 @@ vi.mock("./node-worker-launch-transport.js", () => ({
   sendNodeWorkerInput: mocks.send,
 }));
 
-// Re-exports evaluate dependencies before Vitest installs these mocks.
 export const { NodeWorkerCapacity } = await import("./node-worker-capacity.js");
 export const { NodeWorkerContainerLifecycle } =
   await import("./node-worker-container-lifecycle.js");

@@ -1,9 +1,3 @@
-// Synthetic RPC history pages through the admitted worker and canonical writer.
-// Build once with --build --fixture <dir>; reuse it for baseline/candidate samples.
-// --owner-file selects the exact baseline input-visibility owner.
-// --mode reads clears the SQLite page cache; timing/allocation retain warm pages.
-// Compile scripts/perf/transcript-active-facts-vfs.c and pass --vfs-probe <library>.
-// Logical VFS page spans include repeats; OS cache and physical I/O are not controlled.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -18,7 +12,6 @@ import type { ChatHistoryPageCursor } from "../../src/config/sessions/session-hi
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
-// Exercise dispatch's worker reader with the same host-owned SQLite write receipts.
 if (isMainThread) {
   const { runPerfSqliteWorker } = await import("../lib/perf-sqlite-worker.ts");
   await runPerfSqliteWorker(new URL(import.meta.url), process.argv.slice(2));

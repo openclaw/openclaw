@@ -119,6 +119,7 @@ import { resolveTelegramToken } from "./token.js";
 import {
   parseTelegramTopicConversation,
   buildTelegramConversationId,
+  formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
   resolveTelegramTargetThread,
@@ -242,8 +243,6 @@ function resolveTelegramNativeTopicThreadId(
   if (nativeTopicId !== undefined) {
     return nativeTopicId;
   }
-  // Keep the chat-scoped canonical id inside OpenClaw state; translate it back
-  // only when returning Telegram route metadata used by send/typing paths.
   if (threadId === undefined) {
     return undefined;
   }
@@ -386,8 +385,6 @@ export const telegramPlugin = createChatChannelPlugin({
       resolveInboundConversation: ({ to, conversationId, threadId }) =>
         resolveTelegramInboundConversation({ to, conversationId, threadId }),
       resolveDeliveryTarget: resolveTelegramDeliveryTarget,
-      // Same function as the public session-key artifact so the pre-registry
-      // fast path cannot drift from plugin behavior (pinned by contract test).
       resolveSessionConversation: resolveTelegramSessionConversation,
       resolveSessionTarget: resolveTelegramSessionTarget,
       inferTargetChatType: ({ to }) => {
@@ -395,12 +392,15 @@ export const telegramPlugin = createChatChannelPlugin({
         return chatType === "unknown" ? undefined : chatType;
       },
       preserveHeartbeatThreadIdForGroupRoute: true,
-      formatTargetDisplay: ({ target, display, kind }) => {
+      formatTargetDisplay: ({ target, display, kind, threadId }) => {
         const formatted = display?.trim();
         if (formatted) {
           return formatted;
         }
-        const trimmedTarget = target.trim();
+        const trimmedTarget =
+          threadId === undefined
+            ? target.trim()
+            : formatTelegramDeliveryTarget(target.trim(), parseTelegramThreadId(threadId));
         if (!trimmedTarget) {
           return trimmedTarget;
         }
@@ -427,8 +427,6 @@ export const telegramPlugin = createChatChannelPlugin({
         const isGroup =
           parsed.chatType === "group" ||
           (parsed.chatType === "unknown" && resolvedKind !== undefined && resolvedKind !== "user");
-        // Telegram private chat ids are the sender's stable numeric user id, while
-        // group ids are negative. Usernames remain aliases and cannot key replies.
         const recipientSessionExact = /^-?\d+$/.test(chatId);
         const peerId = isGroup && resolvedThreadId ? conversationId : chatId;
         const peer: RoutePeer = {
@@ -449,7 +447,10 @@ export const telegramPlugin = createChatChannelPlugin({
             : resolvedThreadId
               ? `telegram:${conversationId}`
               : `telegram:${chatId}`,
-          to: `telegram:${conversationId}`,
+          to:
+            parsed.chatType === "group"
+              ? buildTelegramRoutingTarget(chatId, thread)
+              : `telegram:${conversationId}`,
           ...(isGroup && resolvedThreadId !== undefined ? { threadId: resolvedThreadId } : {}),
         });
         if (isGroup) {
@@ -465,8 +466,6 @@ export const telegramPlugin = createChatChannelPlugin({
           sessionKey: inboundBaseSessionKey,
           baseSessionKey: inboundBaseSessionKey,
         };
-        // Core session routing sees one canonical thread id. Telegram topic ids are
-        // chat-scoped, so direct-topic sessions include the chat id to avoid collisions.
         const canonicalThreadId =
           resolvedThreadId !== undefined
             ? topicScope === "direct-messages"
@@ -539,8 +538,6 @@ export const telegramPlugin = createChatChannelPlugin({
               const id = await lookupTelegramChatId({
                 token,
                 chatId: normalized,
-                // Runtime requests honor configured routing. Doctor intentionally omits these
-                // fields so repair does not send the bot token to config-controlled endpoints.
                 proxyUrl: account.config.proxy,
                 apiRoot: account.config.apiRoot,
                 network: account.config.network,
@@ -568,7 +565,6 @@ export const telegramPlugin = createChatChannelPlugin({
       onAccountConfigChanged: async ({ prevCfg, nextCfg, accountId }) => {
         const rotated = await releaseRotatedTelegramAccountThrottler(prevCfg, nextCfg, accountId);
         if (rotated) {
-          // Startup needs the previous identity to reset that bot's ingress before replacement.
           await deleteStartupBotInfoCache(accountId);
         }
       },

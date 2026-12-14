@@ -157,7 +157,11 @@ it("shows binding_superseded and clears after recovery", async () => {
   const current = { ...status, status: { state: "on" as const } };
   const h = setup(async () => current);
   await waitForFast(() =>
-    expect(store?.entries[0]).toMatchObject({ label: "Newer keys are in use for this claw" }),
+    expect(store?.entries[0]).toMatchObject({
+      label: "Newer keys are in use for this claw",
+      detail:
+        "Moving the Claw or restoring a backup can leave its keys out of sync with OpenClaw ID. If you didn’t move the keys, use your recovery kit to move to new keys on the computer running the Claw.",
+    }),
   );
   store?.refreshOpenClawId();
   await waitForFast(() =>
@@ -248,14 +252,14 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
         meta: { status: "2d left to decide" },
         action: {
           kind: "navigate",
-          routeId: "plugin",
-          search: "?plugin=openclaw-id-access&id=access&p.request=member%3Aada",
+          routeId: "access",
+          search: "?request=member%3Aada",
         },
       },
       {
         kind: "openClawIdRequest",
         label: "Mac mini asked to join as a node",
-        action: { search: "?plugin=openclaw-id-access&id=access&p.request=node%3Amini" },
+        action: { search: "?request=node%3Amini" },
       },
     ]),
   );
@@ -264,7 +268,6 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
 });
 
 it("prompts once per new request and clears when requests resolve or expire", async () => {
-  // Expiry and the countdown run on this clock; the test advances it explicitly.
   vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date", "setTimeout", "clearTimeout"] });
   const navigate = vi.fn();
   const ada = memberRequest("ada", "Ada");
@@ -287,24 +290,21 @@ it("prompts once per new request and clears when requests resolve or expire", as
   await waitForFast(() => expect(promptTitle()).toBe("Bo asked to join"));
   press("Review");
   await waitForFast(() =>
-    expect(navigate).toHaveBeenCalledWith("plugin", {
-      search: "?plugin=openclaw-id-access&id=access&p.request=member%3Abo",
+    expect(navigate).toHaveBeenCalledWith("access", {
+      search: "?request=member%3Abo",
     }),
   );
 
   h.requestsChanged({ invites: [memberRequest("cy", "Cy", Date.now() + 3_600_000), ada] });
   await waitForFast(() => expect(promptTitle()).toBe("Cy asked to join"));
-  // Cy's request expires without a Gateway event.
   vi.advanceTimersByTime(3_600_000);
   await waitForFast(() =>
     expect(store?.entries).toMatchObject([
       { label: "Ada asked to join", meta: { status: "2d left to decide" } },
     ]),
   );
-  // Ada was already shown to this profile, so the prompt closes rather than falling back to her.
   await waitForFast(() => expect(promptTitle()).toBeNull());
 
-  // Another owner profile on this browser has not been shown Ada.
   h.update({ selfUser: { id: "bob", name: "Bob" } });
   await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
   h.requestsChanged({ invites: [] });
@@ -321,9 +321,7 @@ it("schedules the next time-left change, not only the expiry", async () => {
     ),
   );
   const attention = await readSidebarOpenClawIdAttention(gateway);
-  // Days left: the Inbox re-renders hourly, so an idle row's time left stays current.
   expect(attention?.nextChangeAt(now)).toBe(now + 3_600_000);
-  // The last hour counts down every few seconds, then the row expires.
   const lastHour = now + 216_000_000 - 1_800_000;
   expect(attention?.nextChangeAt(lastHour)).toBe(lastHour + 5_000);
   expect(attention?.nextChangeAt(now + 216_000_000)).toBeUndefined();
@@ -403,8 +401,8 @@ it("shows each recovery use with a literal time and dismisses only that use acro
     meta: { status: expect.stringMatching(/2027/) },
     action: {
       kind: "navigate",
-      routeId: "plugin",
-      search: `?plugin=openclaw-id-access&id=access&${new URLSearchParams({ "p.member": recoveryUse.accountId, "p.device": recoveryUse.peerKey })}`,
+      routeId: "access",
+      search: `?${new URLSearchParams({ member: recoveryUse.accountId, device: recoveryUse.peerKey })}`,
     },
   });
   expect(entry.dismissal).toEqual({
@@ -416,7 +414,6 @@ it("shows each recovery use with a literal time and dismisses only that use acro
   h.requestsChanged({ recoveryUses: [recoveryUse, { ...recoveryUse, seq: 10 }] });
   await waitForFast(() => expect(store?.entries).toHaveLength(1));
   expect(store!.entries[0]!.dismissal?.signature).toBe(JSON.stringify(["test-claw", 10]));
-  // Reconnection starts other inventories before the owner-only history read completes.
   store!.dispose();
   const reloaded = setup(async () => tunnelOwner, uses);
   await waitForFast(() => expect(reloaded.request).toHaveBeenCalledWith("openclawId.people", {}));

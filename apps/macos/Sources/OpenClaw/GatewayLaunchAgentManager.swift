@@ -20,6 +20,10 @@ enum GatewayLaunchAgentManager {
         /// The resident launcher selects the release; its SQLite library stays fixed across releases.
         var selectsRelease = false
 
+        @MainActor var usesAppManagedCLI: Bool {
+            CLIInstallPrompter.launchAgentUsesManagedCLI(programArguments: self.prefix + ["gateway"])
+        }
+
         /// Flags remain exact invocation custody; bundle identity uses its concrete packaged files.
         func matchesBundledRuntime(_ runtime: BundledRuntime) -> Bool {
             let concrete = GatewayLaunchAgentManager.concreteServicePrefix(self.prefix)
@@ -154,7 +158,7 @@ enum GatewayLaunchAgentManager {
                     at: marker.deletingLastPathComponent(),
                     withIntermediateDirectories: true)
                 if !FileManager().fileExists(atPath: marker.path) {
-                    FileManager().createFile(atPath: marker.path, contents: nil)
+                    try Data().write(to: marker)
                 }
             } else if FileManager().fileExists(atPath: marker.path) {
                 try FileManager().removeItem(at: marker)

@@ -305,7 +305,6 @@ it.each([
   };
   const { overlay, query, text, step } = mountOverlay({ ...context, gateway });
   overlay.toggle();
-  // The bridge commit precedes the lazy content and its first sample.
   await overlay.updateComplete;
   await vi.dynamicImportSettled();
   await waitForSolid(() => expect(query(".gateway-vital--disk")?.samples).toHaveLength(1));

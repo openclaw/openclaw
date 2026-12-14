@@ -1,9 +1,8 @@
-// Gateway integration test module mocks.
-// Centralizes Vitest mock wiring for agent, channel, plugin, and runtime seams.
 import path from "node:path";
 import { vi } from "vitest";
 import { withReplyDispatcher } from "../auto-reply/dispatch-dispatcher.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
+import { captureEnv } from "../test-utils/env.js";
 import { getTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import {
   agentCommandMock,
@@ -102,7 +101,6 @@ function createDispatchInboundMessageMockExports(
       const [params] = args;
       const { dispatcherOptions, ...dispatchParams } = params;
       const dispatcher = createReplyDispatcher(dispatcherOptions);
-      // The override bypasses dispatchInboundMessage's dispatcher lifecycle ownership.
       return withReplyDispatcher({
         dispatcher,
         run: () =>
@@ -167,9 +165,6 @@ vi.mock("../agents/agent-model-discovery.js", async () => {
       }
     }
 
-    // Prepared model runtimes fork the lifecycle-owned template registry once per run
-    // (createStores in prepared-model-runtime.full-catalog.ts), so this stand-in has to
-    // offer fork too. The fork stays a mock so discovery keeps routing through the harness.
     fork(...args: RegistryForkArgs) {
       const published = args[1];
       return new MockModelRegistry(
@@ -183,7 +178,6 @@ vi.mock("../agents/agent-model-discovery.js", async () => {
     private getMockModels() {
       const models = agentDiscoveryMock.models as Array<{ provider?: string; id?: string }>;
       const published = this.publishedModels;
-      // Explicit publications replace providers; other fixtures remain live.
       return published
         ? [
             ...models.filter((model) => !published.has(model.provider ?? "")),
@@ -192,8 +186,6 @@ vi.mock("../agents/agent-model-discovery.js", async () => {
         : models;
     }
 
-    // resolveExplicitModelWithRegistry reads the metadata owners unconditionally, so a
-    // forked stand-in must answer even when discovery is routed through the harness.
     getProviderMetadataOwners() {
       return this.actualRegistry?.getProviderMetadataOwners();
     }
@@ -270,7 +262,6 @@ vi.mock("../config/config.js", async () => {
 
 vi.mock("../config/io.js", async () => {
   const actual = await vi.importActual<typeof import("../config/io.js")>("../config/io.js");
-  // The config facade re-exports IO; waiting for it here can deadlock a fresh module graph.
   const { createGatewayConfigOverrides } = await import("./test-helpers.config-runtime.js");
   const configMock = createGatewayConfigOverrides(actual);
   const createConfigIO = vi.fn(() => ({
@@ -395,5 +386,9 @@ vi.mock("../plugins/loader.js", async () => {
     loadOpenClawPlugins: () => getTestPluginRegistry(),
   };
 });
+export const gatewayEnvBeforeHelperStubs = captureEnv([
+  "OPENCLAW_SKIP_CHANNELS",
+  "OPENCLAW_SKIP_CRON",
+]);
 vi.stubEnv("OPENCLAW_SKIP_CHANNELS", "1");
 vi.stubEnv("OPENCLAW_SKIP_CRON", "1");

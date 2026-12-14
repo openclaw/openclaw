@@ -11,9 +11,9 @@ import {
 } from "../../../../src/shared/run-failure-notice.js";
 import { shellEscapeBackslash as shellQuote } from "../../../../src/shared/shell-quote.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
+import { ErrorDetails } from "../../components/config-error.tsx";
 import { handleCopyButton } from "../../components/copy-button-state.ts";
 import { formatWebUiIconErrorText } from "../../components/error-presentation.ts";
-import { ReportIssueLink } from "../../components/report-issue-link.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -26,7 +26,6 @@ import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
 import { openModelProviderSettings } from "../model-providers/navigation.ts";
-import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type { ChatComposerNoticesProps, ChatViewNoticesProps } from "./chat-view-notices.tsx";
 import { ChatGPTUsageLimit } from "./chatgpt-usage-limit.tsx";
@@ -289,7 +288,6 @@ function renderWorkerRuntimeInstallNotice(
   const body = installing
     ? t("chat.workerRuntimeInstall.installingBody")
     : t("chat.workerRuntimeInstall.transferringBody", progress);
-  // Topbar notices render as compact pills that hide the body, so the title carries progress.
   return (
     <StatusNotice
       class="chat-worker-runtime-install-notice"
@@ -305,8 +303,6 @@ function renderWorkerRuntimeInstallNotice(
   );
 }
 
-// Composer neighbors share the composer's quiet card frame instead of a
-// floating toast surface, whose shadow the scrolling context would clip.
 const COMPOSER_ERROR_CARD = "chat-composer-neighbor-card chat-composer-neighbor-card--danger";
 
 function ChatErrorNotice(props: {
@@ -315,41 +311,43 @@ function ChatErrorNotice(props: {
   detail?: unknown;
   action?: JSX.Element;
   displayError?: string;
-  reportIssue?: boolean;
   summary?: string;
   onDismiss?: () => void;
 }) {
-  const displayError = () =>
+  const displayError = createMemo(() =>
     props.detail === undefined
       ? (props.displayError ?? formatWebUiIconErrorText(props.error))
-      : formatUiErrorDetails(props.detail);
-  // Keep an expanded diagnostic stable across unrelated session refreshes.
-  const toast = createMemo(
-    () => {
-      const summary = props.detail === undefined ? displayError() : props.error;
-      const message = props.summary ?? (summary.trim().split(/\r?\n/u)[0]?.trim() || props.error);
-      // Offer details only when they add something beyond the visible message.
-      const diagnostic = displayError().trim();
-      return {
-        message,
-        detail:
-          diagnostic && diagnostic !== message.trim()
-            ? (props.detail ?? displayError())
-            : undefined,
-        severity: "error" as const,
-      };
-    },
-    {
-      equals: (previous, next) =>
-        previous.message === next.message && previous.detail === next.detail,
-    },
+      : formatUiErrorDetails(props.detail),
   );
-  // The toast reads its action for presence and rendering; retain one DOM slot.
+  const toast = createMemo(() => {
+    const summary = props.detail === undefined ? displayError() : props.error;
+    const message = props.summary ?? (summary.trim().split(/\r?\n/u)[0]?.trim() || props.error);
+    return { message, severity: "error" as const };
+  });
+  const detail = createMemo(() => {
+    const diagnostic = displayError().trim();
+    return diagnostic && diagnostic !== toast().message.trim()
+      ? (props.detail ?? displayError())
+      : undefined;
+  });
+  const details = (
+    <ErrorDetails
+      error={detail()}
+      action={
+        <CopyButton
+          text={formatUiErrorDetails(props.detail ?? props.error)}
+          idleLabel={t("chat.copyError")}
+          bare
+          iconFeedback
+        />
+      }
+      label={t("chat.errorDetails")}
+    />
+  );
   const actions = (
-    <div class="stack chat-error__actions">
-      {props.reportIssue !== false ? <ReportIssueLink /> : undefined}
-      {props.action}
-    </div>
+    <Show when={props.action}>
+      {(action) => <div class="stack chat-error__actions">{action()}</div>}
+    </Show>
   );
   return (
     <ToastNotice
@@ -358,15 +356,7 @@ function ChatErrorNotice(props: {
       action={actions}
       onDismiss={props.onDismiss}
       dismissLabel={t("chat.actions.dismissError")}
-      detailAction={
-        <CopyButton
-          text={formatUiErrorDetails(props.detail ?? props.error)}
-          idleLabel={t("chat.copyError")}
-          bare
-          iconFeedback
-        />
-      }
-      detailLabel={t("chat.errorDetails")}
+      bodyContent={detail() !== undefined && details}
     />
   );
 }
@@ -447,8 +437,7 @@ export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
         {(error) => (
           <ChatErrorNotice
             error={error()}
-            detail={props.errorDetail === EXPECTED_CHAT_REFUSAL ? undefined : props.errorDetail}
-            reportIssue={props.errorDetail !== EXPECTED_CHAT_REFUSAL}
+            detail={props.errorDetail}
             onDismiss={props.onDismissError}
           />
         )}
@@ -554,11 +543,7 @@ export function ChatPlacementStartupNotice(props: {
   onDiscard?: () => void;
 }) {
   const statusError = () => props.status?.error ?? t("newSession.createFailed");
-  const error = () => t("newSession.placementStartFailed", { error: statusError() });
-  const displayStatusError = () => formatWebUiIconErrorText(statusError());
-  const displayError = () => t("newSession.placementStartFailed", { error: displayStatusError() });
-  // History can own the bubble before startup observes its receipt. Keep the
-  // notice actions reachable when transcript deduplication hides the row.
+  const displayError = () => formatWebUiIconErrorText(statusError());
   const hasInlineTurn = () => {
     const initialTurn = props.status?.initialTurn;
     return initialTurn && !findChatSubmissionMessage(props.messages, initialTurn.sendRunId, true);
@@ -597,7 +582,7 @@ export function ChatPlacementStartupNotice(props: {
       <Show when={props.status?.phase === "failed"}>
         <ChatErrorNotice
           class={COMPOSER_ERROR_CARD}
-          error={error()}
+          error={statusError()}
           action={
             <Show
               when={props.status?.discardAndReload}

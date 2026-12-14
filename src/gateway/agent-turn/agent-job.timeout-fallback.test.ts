@@ -1,5 +1,3 @@
-// Focused wait-layer coverage for the outer-timer race.
-// Parent announce delivery is a separate contract and remains outside this test.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
@@ -56,7 +54,6 @@ async function resolveOuterTimeoutRace(data: Readonly<Record<string, unknown>>) 
     ...data,
   });
 
-  // Fire the outer wait before the 15-second terminal retry grace publishes.
   await vi.advanceTimersByTimeAsync(6_000);
   return await waitPromise;
 }
