@@ -688,9 +688,9 @@ export async function loadScribes(
             : manualAt <= outcomeAt;
         current = superseded ? result : answer.result;
       }
-      const snapshot: ScribeSnapshot = {
-        scribe,
-        ...(imported?.state ?? {
+      const snapshot: ScribeSnapshot = Object.assign(
+        { scribe, jobs: keyed, runs, lastRun: latest },
+        imported?.state ?? {
           status: deriveStatus({
             latest,
             session,
@@ -698,11 +698,8 @@ export async function loadScribes(
             result: current,
             setupSent: sentIndex >= 0,
           }),
-        }),
-        runs,
-        lastRun: latest,
-        jobs: keyed,
-      };
+        },
+      );
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (feature && verifiesSaves(result)) {
         const bounds = dedicated ? { since: latest?.runAtMs, until: latest?.ts } : turn;
