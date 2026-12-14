@@ -24,7 +24,6 @@ function readPluginsInventory(
   if (!inventory) {
     return client.request<PluginListResult>("plugins.list", {}, { signal });
   }
-  // A refresh retires publication through catalogTask; the route owns this transport.
   return inventory.result.then((result) => {
     signal.throwIfAborted();
     const generation = gateway.snapshot?.pluginCapabilities?.generation;
@@ -44,7 +43,6 @@ function readPluginsInventory(
 }
 
 export function takePluginsInventoryRead(data: PluginsRouteData, gateway: GatewayPageBinding) {
-  // Transfer the early read once; a cached route revisit needs fresh inventory.
   const inventory = data.inventory;
   data.inventory = undefined;
   return inventory && isPluginsInventoryReadCurrent(inventory, gateway) ? inventory : undefined;

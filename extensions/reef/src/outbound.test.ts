@@ -113,7 +113,6 @@ describe("reefOutboundAdapter", () => {
     } finally {
       replacementAuthority.release();
       firstAuthority.release();
-      // The held send must settle before the store teardown, even after an assertion fails.
       guardPaused.resolve();
       await stale;
     }

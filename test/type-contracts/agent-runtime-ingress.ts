@@ -10,8 +10,6 @@ type RuntimeIngressExecutionStarted = NonNullable<
 type RuntimeEmbeddedExecutionStarted = NonNullable<
   Parameters<PluginRuntime["agent"]["runEmbeddedAgent"]>[0]["onExecutionStarted"]
 >;
-// public agent ingress correlation contract
-// keeps runId optional and private execution recovery state unavailable
 const optionalRunIdCaller: PublicIngressOptions = {
   message: "hello",
   sessionKey: "agent:main:plugin-session",
@@ -24,7 +22,6 @@ const privateRecoveryCorrelationIsHidden: "executionIdentityAdmission" extends k
 void optionalRunIdCaller;
 void privateRecoveryCorrelationIsHidden;
 
-// accepts ignored synchronous and asynchronous execution-start returns
 const observed: string[] = [];
 const synchronous = () => observed.push("started");
 const asynchronous = async () => {

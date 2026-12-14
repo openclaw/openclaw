@@ -65,7 +65,6 @@ export function resolveBrowserLazySubcommand(argv: readonly string[]): string | 
   return resolveBrowserCommandPath(argv)[0] ?? null;
 }
 
-/** Browser inspection commands with JSON as their default presentation own machine stdout. */
 export function isBrowserMachineOutput(params: { argv: readonly string[] }): boolean {
   const path = resolveBrowserCommandPath(params.argv);
   return (

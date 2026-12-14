@@ -86,7 +86,6 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
   });
   afterEach(async () => {
     try {
-      // A refusal before native launch must not leave cleanup uncertified at close.
       await supervisor.shutdown();
     } finally {
       resetProcessRegistryForTests();
@@ -149,9 +148,6 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
       if (timing === "before") {
         await expect(pending).rejects.toThrow(/^exec approval changed before execution$/);
         if (route === "Gateway retained child") {
-          // The retained relay refuses at its launch frame; its anchor's startup-error
-          // receipt certifies cleanup, so the shutdown join in afterEach stays clean.
-          // Other routes reach the relay only where the host owns their process tree.
           expect(boundary.retainedLaunchAttempted).toBe(true);
         }
       } else {

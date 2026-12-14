@@ -1,4 +1,3 @@
-// Normalizes cron result and notification payloads before custody, TTS, or transport.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
@@ -105,11 +104,6 @@ export function normalizeDirectCronDeliveryPayloads(params: {
   return { kind: "deliver", payload: payloads };
 }
 
-/**
- * Heads the first text payload with the job's name (id when unnamed) so an announced
- * result says which automation produced it. A payload without text stays unlabeled:
- * a label alone must never count as the delivered report.
- */
 export function labelCronDeliveryPayloads(
   payloads: ReplyPayload[],
   job: { id: string; name?: string },
@@ -141,12 +135,6 @@ export function labelCronDeliveryPayloads(
   });
 }
 
-/**
- * Appends the Control UI run-inspection link to the last visible payload.
- * Callers invoke this only after silent-reply suppression so a link cannot turn
- * a silent or empty run into a visible announcement; the payload is replaced
- * rather than mutated because payload objects can be aliased by the caller.
- */
 export function appendCronRunInspectionLink(
   payloads: ReplyPayload[],
   inspectionUrl: string | undefined,
@@ -157,9 +145,6 @@ export function appendCronRunInspectionLink(
     return payloads;
   }
   const payload = payloads[index]!;
-  // These channels render Markdown links natively without replacing the reply
-  // with a card or competing with its existing interactive controls. Encode
-  // Markdown URL delimiters so configured origins/base paths stay one link.
   const link =
     channel === "telegram" || channel === "discord"
       ? `[Inspect run](${inspectionUrl.replace(/[()]/g, (char) => (char === "(" ? "%28" : "%29"))})`

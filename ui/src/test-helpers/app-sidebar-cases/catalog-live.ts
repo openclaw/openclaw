@@ -277,7 +277,6 @@ describe("AppSidebar session catalog pagination", () => {
     } as unknown as GatewayBrowserClient);
     const dom = domProbe(sidebar);
 
-    // Separate scroll-less sections flex-squeeze and paint over each other.
     expect(
       dom.query('.sidebar-recent-sessions [data-session-section="catalog:codex"]'),
     ).not.toBeNull();

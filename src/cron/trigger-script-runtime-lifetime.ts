@@ -44,7 +44,6 @@ export async function reuseCronTriggerRuntime<
   }
 }
 
-/** A cached runtime retires immediately but releases its workspace after its last evaluation. */
 export function createCronTriggerRuntimeLifetime() {
   let runtime: { [Symbol.dispose]?: () => void } | undefined;
   let users = 0;

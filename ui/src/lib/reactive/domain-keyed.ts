@@ -40,7 +40,6 @@ export function projectProgressCard(source: () => ProgressCardProjectionSource) 
     if (disposed || next === currentSource) {
       return;
     }
-    // A same-store handoff must not trigger idle teardown and discard cached cards.
     const release = next.store?.subscribe(() => {});
     try {
       projection.replaceSource(next);

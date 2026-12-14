@@ -1,8 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-prompt-snapshot.ts [arm] [profile]
- * Run this unchanged workload serially in baseline A1/A2 and candidate checkouts,
- * reversing order each round, for five rounds. Setup/imports are outside measurements.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -32,7 +27,6 @@ await withOpenClawTestState({ scenario: "minimal" }, async () => {
   );
   const now = Date.now();
   const rows = new Map<string, SubagentRunRecord>();
-  // 600 direct rows, including 60 suspended results, plus a 100-level requester tree.
   for (let index = 0; index < 700; index++) {
     const requester =
       index <= 600 ? controllerSessionKey : `agent:main:subagent:fixture-${index - 1}`;

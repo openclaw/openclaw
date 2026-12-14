@@ -12,7 +12,6 @@ export function temporaryAuthorizationFailureKind(code: unknown) {
   return code === "refresh_contention" ? ("refresh_contention" as const) : undefined;
 }
 
-/** A tool rejected model-authored arguments during prepareArguments, before execution. */
 export class ToolArgumentValidationError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);

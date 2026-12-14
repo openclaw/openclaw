@@ -50,12 +50,10 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
     "preserves the live %s project and executes its relocated candidate launcher",
     async (layout) =>
       withTestDir({ prefix: "native-package-stage-" }, async (base) => {
-        // pnpm 12.15+ quotes the shim base and its relative target separately.
         const pnpm12 = layout === "pnpm12" || layout === "pnpm12-quoted";
         const grouped = layout === "pnpm11" || pnpm12;
         const bun = layout.startsWith("bun");
         const manager = bun ? "bun" : "pnpm";
-        // An apostrophe in the stage path makes pnpm spell it `'\''` inside quoted words.
         const project = join(
           base,
           { "bun-launcher": "Bun ' install", "pnpm12-quoted": "team's base" }[layout as string] ??
@@ -116,7 +114,6 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
         expect((await fs.lstat(candidateStore)).isSymbolicLink()).toBe(false);
         expect(await fs.realpath(candidateStore)).toBe(candidateStore);
         expect(await output(process.execPath, [candidateEntry])).toBe("old");
-        // An aged pnpm install prunes the old payload before installing its replacement.
         await fs.rm(join(candidateStore, "old"), { recursive: true });
         expect(await liveOutput()).toBe("old");
         if (layout === "pnpm10") {
@@ -159,13 +156,10 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
           const target = relative(stage.binDir, candidateEntry);
           const basedir = pnpm12 ? "basedir_abs" : "basedir";
           const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-          // Current pnpm (seen from 11.28 and 12.21) quotes the base and target separately:
-          // exec node  "$basedir_abs"/'../global/v11/<group>/node_modules/openclaw/openclaw.mjs' "$@"
           const reference = (variable: string) =>
             layout === "pnpm12-quoted"
               ? `"$${variable}"/${quote(target)}`
               : `"$${variable}/${target}"`;
-          // Finalize refuses a launcher whose NODE_PATH still names the stage.
           const nodePath =
             layout === "pnpm12-quoted"
               ? `export NODE_PATH=${quote(join(dirname(candidateRoot), ".pnpm", "node_modules"))}\n`
@@ -241,7 +235,6 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
 
   it.each([
     ["openclaw", "refuses"],
-    // Another global package's shim is never published by this update.
     ["other-cli", "ignores"],
   ] as const)(
     "%s: %s a launcher relocation left pointing into the stage",
@@ -255,7 +248,6 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
           { manager: "pnpm", command: "pnpm", globalRoot, packageRoot },
           join(base, "bin"),
         );
-        // A launcher format the relocator does not recognize keeps its stage-relative target.
         const target = relative(
           stage.binDir,
           join(stage.projectRoot, "v11", "group", "openclaw.mjs"),
@@ -272,11 +264,9 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
           await expect(finalized).resolves.toBeTypeOf("function");
           return;
         }
-        // The refusal names the verified recovery route, since the CLI is still the old one.
         await expect(finalized).rejects.toThrow(
           "The staged openclaw launcher still points into the update stage after relocation; the installation was left unchanged. To install the update directly, run `pnpm add -g --allow-build=openclaw openclaw@<version>` as the account that owns this install, then `openclaw gateway install --force` and `openclaw gateway restart`. Run `openclaw triage` to diagnose the launcher.",
         );
-        // Refused before activation: the live project and bin directory are untouched.
         expect(await snapshot()).toEqual(before);
         expect(await fs.readdir(join(base, "bin"))).toEqual([]);
       });

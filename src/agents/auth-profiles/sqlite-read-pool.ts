@@ -60,7 +60,6 @@ export function closeAuthProfileReadDatabase(databasePath: string): void {
   entry.releaseSnapshot = undefined;
   clearTimeout(entry.idleTimer);
   entry.idleTimer = undefined;
-  // Failed closes remain owned so scoped disposal can retain the root and retry.
   authProfileReadDatabases.delete(pathname);
   if (authProfileReadDatabases.size === 0) {
     unregisterReadHandleExitClose?.();
@@ -68,7 +67,6 @@ export function closeAuthProfileReadDatabase(databasePath: string): void {
   }
 }
 
-/** Internal lifecycle close for scoped or all process-local pooled auth-profile readers. */
 export function closeAuthProfileReadPool(scope?: AuthProfileReadPoolCloseScope): void {
   if (scope?.kind === "database") {
     closeAuthProfileReadDatabase(scope.databasePath);
@@ -105,7 +103,6 @@ function armReadHandleIdleClose(pathname: string, entry: AuthProfileReadHandle):
       try {
         closeAuthProfileReadDatabase(pathname);
       } catch (error) {
-        // Retain native custody and retry at the same bounded idle interval.
         timer.refresh();
         process.emitWarning(`Failed to close idle auth profile reader: ${String(error)}`, {
           type: "AuthProfileReadPoolError",
@@ -168,8 +165,6 @@ export function acquireAuthProfileReadDatabase(
   if (cached) {
     closeAuthProfileReadDatabase(resolvedPath);
   }
-  // A failed candidate close must be retried before another handle is opened.
-  // This bounds custody to the pool plus one unadmitted candidate.
   for (const [pendingPath, entry] of inspection ? [] : authProfileReadDatabases) {
     if (!entry.ready) {
       closeAuthProfileReadDatabase(pendingPath);
@@ -186,7 +181,6 @@ export function acquireAuthProfileReadDatabase(
     releaseSnapshot?.();
     return isMissingDatabasePath(resolvedPath) ? { status: "missing" } : { status: "unreadable" };
   }
-  // The worker validates identity before transferring rows; native open also binds its own file.
   const candidate: AuthProfileReadHandle = {
     db,
     identity: expectedIdentity,
@@ -208,9 +202,7 @@ export function acquireAuthProfileReadDatabase(
       schema?.userVersion,
     );
     readable = true;
-  } catch {
-    // Invalid readers are disposed below, where native close failures propagate.
-  }
+  } catch {}
   const closeCandidate = () =>
     inspection ? db.close() : closeAuthProfileReadDatabase(resolvedPath);
   if (!readable) {

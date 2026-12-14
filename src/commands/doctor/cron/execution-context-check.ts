@@ -1,6 +1,3 @@
-// Doctor's read-only scheduled-run access review: reads stored automations and
-// the conversations they name, builds each one's execution context, and notes
-// what changes. It never writes state or sends anything.
 import { access } from "node:fs/promises";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { note } from "../../../../packages/terminal-core/src/note.js";
@@ -52,13 +49,11 @@ type CreatorProfile =
   | "missing"
   | "unreadable";
 
-/** One stored user profile's role facts, read from state without the resident catalog. */
 async function readCreatorProfile(
   env: NodeJS.ProcessEnv,
   profileId: string,
 ): Promise<CreatorProfile> {
   try {
-    // A merged profile's row names its canonical profile, whose role and login apply.
     let row = await readProfileRow(env, profileId);
     if (row?.merged_into) {
       row = await readProfileRow(env, row.merged_into);
@@ -67,12 +62,10 @@ async function readCreatorProfile(
       ? { assignedRole: row.role ?? null, githubLogin: row.githubLogin ?? null }
       : "missing";
   } catch {
-    // An older or damaged profile store cannot answer; the review says so instead of failing.
     return "unreadable";
   }
 }
 
-// One stored profile row (role, merge target, GitHub login) through the state-read worker.
 async function readProfileRow(env: NodeJS.ProcessEnv, profileId: string) {
   const reply = await executeExistingOpenClawStateRead(
     { env },
@@ -81,7 +74,6 @@ async function readProfileRow(env: NodeJS.ProcessEnv, profileId: string) {
   return reply?.profile;
 }
 
-// Admission's creator-role sandbox rule, evaluated on the profile read above.
 function creatorRoleSandbox(
   cfg: OpenClawConfig,
   job: CronStoredJob,
@@ -101,12 +93,6 @@ function creatorRoleSandbox(
   return policy?.sandbox === "required" ? "required" : "none";
 }
 
-/**
- * The requester's current owner status, read without the Gateway. Profile and
- * configured channel owners can be read from state and config; admin-role profiles,
- * linked channel operators and operator snapshots need the running Gateway's
- * admission, so they are reported as unverified and treated as non-owners.
- */
 function checkRequesterOwnerReadOnly(
   cfg: OpenClawConfig,
   requester: ScheduledRequesterRef,
@@ -131,7 +117,6 @@ function checkRequesterOwnerReadOnly(
         cfg,
         profile.githubLogin,
       );
-      // Only a role that grants operator.admin can be an owner; admission decides the rest.
       const admin = operatorScopeSatisfied("operator.admin", role?.scopes ?? []);
       return { owner: false, check: admin ? "unverified" : "checked" };
     }
@@ -140,7 +125,6 @@ function checkRequesterOwnerReadOnly(
       if (isConfiguredCommandOwner(cfg, { channel, accountId, senderId })) {
         return { owner: true, check: "checked" };
       }
-      // Without named-role enforcement or identity scopes no linked channel operator can be an owner.
       const linkable = Boolean(
         isNamedOperatorRoleEnforcementEnabled(cfg) || cfg.gateway?.auth?.identityScopes,
       );
@@ -152,7 +136,6 @@ function checkRequesterOwnerReadOnly(
   return { owner: false, check: "unverified" };
 }
 
-// The CLI backend an agent turn's model resolves to by config, or undefined for embedded runs.
 function resolveCliBackend(cfg: OpenClawConfig, agentId: string, job: CronStoredJob) {
   if (job.payload.kind !== "agentTurn") {
     return undefined;
@@ -200,10 +183,6 @@ const exists = (path: string) =>
     () => false,
   );
 
-/**
- * Builds one job's context the way occurrence admission does, from read-only
- * inputs, and adds its findings to the report.
- */
 async function reviewJob(
   report: ScheduledContextReport,
   cfg: OpenClawConfig,
@@ -214,11 +193,9 @@ async function reviewJob(
   if (!agentId) {
     return;
   }
-  // The creator's profile decides the role sandbox; a profile requester's owner check reads its own.
   const actor = job.createdActor;
   const profile =
     actor?.type === "human" && actor.id ? await readCreatorProfile(env, actor.id) : undefined;
-  // Read the parent row and requester for a job linked to its conversation, exactly or by key.
   const parent = scheduledParentOf(job, agentId);
   let entry: SessionEntry | undefined;
   let parentRow;
@@ -270,7 +247,6 @@ function withCliBackend(cliBackend: string | undefined) {
   return cliBackend ? { cliBackend } : {};
 }
 
-/** Reviews every valid stored automation; a job that cannot be read is listed, not fatal. */
 async function collectScheduledContextReport(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -279,7 +255,6 @@ async function collectScheduledContextReport(params: {
   const report = emptyScheduledContextReport();
   const inventory = await inspectCronJobsForDoctor({ env });
   for (const row of inventory.jobs) {
-    // Decode with the runtime's own row codec; malformed rows are reported by the cron store check.
     const job =
       row.invalidReason || !row.definition
         ? null
@@ -302,7 +277,6 @@ async function collectScheduledContextReport(params: {
   return report;
 }
 
-/** Notes the review under Cron when any automation changes. */
 export async function noteScheduledContextReport(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -311,7 +285,6 @@ export async function noteScheduledContextReport(params: {
   try {
     text = formatScheduledContextReport(await collectScheduledContextReport(params));
   } catch (error) {
-    // An advisory review never stops the rest of Doctor.
     text = `Scheduled-run access review could not read stored automations: ${formatErrorMessage(error)}`;
   }
   if (text) {

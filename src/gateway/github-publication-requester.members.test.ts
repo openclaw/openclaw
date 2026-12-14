@@ -1,4 +1,3 @@
-// Install transport fixtures before publication owners enter the module cache.
 // oxfmt-ignore
 import { installGitHubPublicationTestHarness } from "./github-publication.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -87,7 +86,6 @@ it("refuses unattested membership and member-attributed System publication snaps
 });
 
 it("keeps stored requester records from before participation byte-identical", () => {
-  // The 2026.11.8 encoder wrote only version/actor/scopes/grant; main later added origin.
   for (const stored of [
     '{"version":1,"actor":{"kind":"operator","profileId":"profile"},"scopes":["operator.write"],"grant":null}',
     '{"version":1,"actor":{"kind":"system"},"scopes":[],"grant":null}',
@@ -257,7 +255,6 @@ describe("member publication authority", () => {
         });
         await mergeCanonicalUserProfiles(linked.id, f.guestProfile);
         if (change === "member") {
-          // The canonical identity remains OCID-bound even with remote access off.
           setOpenClawIdTunnelPrincipalLookup(undefined);
         }
         const knownNonmember = await admitGitHubPublicationRequester(f.guestSource.session, {

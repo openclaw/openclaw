@@ -71,11 +71,9 @@ async function cloneRefsDirectory(
         assertBeforeMutation: options.assertCurrent,
       });
       options.assertCurrent();
-      // Let cancellation and allocation-lease renewal run between native file clones.
       await setImmediate();
     }
   }
-  // Populate writable directories before restoring their source permissions.
   options.assertCurrent();
   await fs.chmod(destination, stats.mode & 0o777);
 }
@@ -102,7 +100,6 @@ function readCloneWriteBytes(): number | undefined {
     const value = readFileSync("/proc/self/io", "utf8").match(/^write_bytes: (\d+)$/m)?.[1];
     return value === undefined ? undefined : Number(value);
   } catch {
-    // IO accounting is optional; missing procfs must not disable native cloning.
     return undefined;
   }
 }
@@ -112,8 +109,6 @@ function prepareOwnedDirectoryRemoval(directory: string): void {
   if (!stats.isDirectory()) {
     return;
   }
-  // Retired templates and captures have no writers. Repair their directories,
-  // including excluded outputs, without changing files or following symlinks.
   if ((stats.mode & 0o700) !== 0o700) {
     chmodSync(directory, (stats.mode & 0o7777) | 0o700);
   }
@@ -127,8 +122,6 @@ function prepareOwnedDirectoryRemoval(directory: string): void {
 normalizeFsSafeNativeEnv();
 
 if (parentPort) {
-  // This isolate uses the library's default and explicit operator environment.
-  // Shared worker plumbing may load Gateway defaults; keep those in the host.
   const nativeConfig = getFsSafeNativeConfig();
   const { assertSandboxStateOwnerPathCurrent } =
     await import("../agents/sandbox/state-owner-path.js");
@@ -265,7 +258,7 @@ if (parentPort) {
             const { executeWorkspaceFilesystemOperation } =
               await import("../agents/workspace-filesystem.worker.js");
             return withWorkerFsSafeNativeMode(command.nativeMode, () =>
-              executeWorkspaceFilesystemOperation(command, assertCurrent),
+              executeWorkspaceFilesystemOperation(command, assertCurrent, control.signal),
             );
           });
         }
@@ -387,7 +380,6 @@ if (parentPort) {
         break;
       }
       case "remove":
-        // Node's synchronous remover walks natively, outside the Gateway's JS heap.
         try {
           rmSync(command.destination, { recursive: true, force: true });
         } catch (error) {

@@ -376,7 +376,6 @@ export { sendReceipt };`,
       );
       try {
         const entered = path.join(peerDirectory, "session-new-entered");
-        // The peer records entry before replying; its receipt uses a separate pipe.
         await withinTest(Promise.race([receipts.waitFor(entered, ""), catalog]), signal);
         if (lifecycle === "disposed") {
           await harness.dispose?.();

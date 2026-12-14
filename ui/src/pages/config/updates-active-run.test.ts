@@ -130,11 +130,8 @@ describe("running update status", () => {
       expect(restartStep).toContain(
         {
           scheduled: "Waiting to restart",
-          // A fresh read on this connection: the phase is neutral, never offline.
           fresh: "so far",
-          // Republished from a dropped connection: no live time until it is read again.
           retained: "In progress",
-          // The step opened at scheduling, so its age would overstate the downtime.
           disconnected: "Gateway offline",
         }[state],
       );

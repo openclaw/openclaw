@@ -74,7 +74,6 @@ export async function detectSqliteWalSplitBrain(
     if (!isSqliteWalSidecarSplitBrain(descriptor, target)) {
       continue;
     }
-    // The async target lookup may outlive native close or reuse of this descriptor.
     const current = await readUnlessMissing(
       () => promisify(fs.fstat)(Number(descriptorName), { bigint: true }),
       true,
@@ -109,7 +108,6 @@ export function terminateForSqliteWalSplitBrain(
   databaseLabel: string | undefined,
 ): never {
   try {
-    // Worker stderr has no fd; write to the process sink before fatal containment.
     fs.writeSync(
       2,
       `${JSON.stringify({
@@ -121,11 +119,7 @@ export function terminateForSqliteWalSplitBrain(
         pid: process.pid,
       })}\n`,
     );
-  } catch {
-    // Containment must proceed even when the diagnostic sink is unavailable.
-  }
-  // SIGKILL bypasses Node exit hooks that close SQLite caches. process.exit()
-  // would re-enter the exact stale-handle cleanup this containment prevents.
+  } catch {}
   try {
     process.kill(process.pid, "SIGKILL");
   } finally {

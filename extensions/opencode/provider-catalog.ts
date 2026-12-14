@@ -51,7 +51,6 @@ const OPENCODE_ZEN_PROVIDER_ROUTE = {
 const opencodeZenCatalog = createUpstreamProviderCatalog({
   providerId: PROVIDER_ID,
   seed: OPENCODE_ZEN_SEED_CATALOG,
-  // Zen refreshes lifecycle entirely from upstream; Go retains omitted seed lifecycle.
   upstreamSeed: new Map(
     Array.from(OPENCODE_ZEN_SEED_CATALOG, ([id, { model }]) => [id, { model }]),
   ),
@@ -78,8 +77,6 @@ const opencodeZenCatalog = createUpstreamProviderCatalog({
   auditContext: "opencode-zen-model-discovery",
   starterModelAuditContext: "opencode-zen-onboarding-model-discovery",
   isStaticEntryActive: (entry) => entry?.status !== "deprecated",
-  // Zen accepts none/low/high/max, but its public K3 feed still lists only max.
-  // Preserve the verified seed contract so refresh cannot silently re-enable Off.
   decorateModel: (model) =>
     model.id === "kimi-k3"
       ? {

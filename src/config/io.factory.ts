@@ -64,7 +64,6 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
       readConfigFileSnapshotForWriteFromContext(context, readOptions),
     prepareConfigRecovery: (current: ConfigFileSnapshot) =>
       prepareConfigRecoveryFromContext(context, current),
-    /** True reports committed file work; health metadata remains best-effort. */
     promoteConfigSnapshotToLastKnownGood: async (
       snapshot: ConfigFileSnapshot,
     ): Promise<boolean> => {
@@ -173,7 +172,6 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
   };
 }
 
-/** Resolve the final config target without observing or opening its storage. */
 export async function readConfigSnapshotBeforeEngineSelection(
   env: NodeJS.ProcessEnv = process.env,
   options: Pick<ConfigSnapshotReadOptions, "isolateEnv" | "onSourceEnvApplied"> = {},
@@ -186,7 +184,6 @@ export async function readConfigSnapshotBeforeEngineSelection(
       pluginValidation: "core-only",
     }).readConfigFileSnapshot({ onSourceEnvApplied: options.onSourceEnvApplied });
   let snapshot = await read();
-  // One-shot config env may select another target before storage becomes process-stable.
   while (snapshot.path !== resolveConfigPath(readEnv)) {
     snapshot = await read();
   }

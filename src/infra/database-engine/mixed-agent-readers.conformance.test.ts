@@ -54,7 +54,6 @@ import {
 } from "./mixed-agent.conformance.test-support.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
 
-// These are owner/transport tests: both physical stores are real, including their worker opens.
 describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
   "state=$stateEngine agent=$agentEngine readers",
   ({ stateEngine, agentEngine }) => {
@@ -113,7 +112,6 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
           env: process.env,
         });
         try {
-          // Prewarm before the write; a retained transport must observe the committed update.
           expect((await reader.read()).store.status).toBe("missing");
           await updateAuthProfileStoreWithLock({
             agentDir: path.dirname(database.path),

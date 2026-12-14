@@ -409,7 +409,6 @@ describe("channel status issues", () => {
       channelAccounts: { telegram: [accounts[1]!] },
     };
     renderChannelView(ChannelsView, props, container);
-    // Only the one matching account is implicit; unrelated issues keep their IDs.
     expect(labels()).toEqual(["third", "fourth", "fifth", "absent"]);
   });
 
@@ -557,7 +556,6 @@ describe("channel config access", () => {
       props,
       container,
     );
-    // Without operator.admin, config.get carries no channel config: show no form of defaults.
     const inputs = [...container.querySelectorAll<HTMLInputElement>("input")];
     expect(inputs.length > 1).toBe(canAdmin);
     expect(inputs.every((input) => !input.disabled)).toBe(true);
@@ -664,7 +662,6 @@ describe("channel detail", () => {
       );
       expect(text(container, heading)).toContain(title);
       expect(text(container, ".channels-detail__status .settings-status")).toBe("Running");
-      // A fact with no value isn't shown, and a channel with none has no Details at all.
       expect(facts(container)).toEqual(extraFacts);
       expect(container.textContent).not.toContain("n/a");
       container.querySelector<HTMLButtonElement>(probeButton)!.click();

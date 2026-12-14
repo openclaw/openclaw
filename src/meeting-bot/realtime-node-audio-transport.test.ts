@@ -167,7 +167,6 @@ describe("node meeting realtime audio transport", () => {
       await transport.clearOutput();
       expectCommand(invoke, 2, { action: "clearAudio", bridgeId: "bridge-1", outputGeneration: 1 });
     } else {
-      // A queued legacy clear must remain blocked until the push settles.
       await setImmediate();
       expect(invoke).toHaveBeenCalledTimes(1);
       if (action === "clear") {

@@ -25,7 +25,6 @@ export async function flushNativeTranscript(
   onTestFinished(unsubscribe);
   try {
     send();
-    // Provider admission can yield before entering the lower voice-write queue.
     await committed.promise;
     await flushClientVoiceSessionWrites({ agentId: AGENT_ID, voiceSessionId });
   } finally {

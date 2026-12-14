@@ -31,7 +31,6 @@ export const capturedText = "Synthetic capture continues after the initiating tu
 export const lateText = "Synthetic late STT must not enter the stopped capture.";
 const source = { providerId: "discord-voice", ...captureTarget };
 
-/** Owns only external Discord/codec/STT edges; no routing, authorization or dispatch mocks. */
 export function createDiscordGatewayCaptureFixture(params: {
   cfg: OpenClawConfig;
   scheduler: PluginServiceSchedulerV1;
@@ -45,7 +44,6 @@ export function createDiscordGatewayCaptureFixture(params: {
   const sdk = sdkRuntime.loadDiscordVoiceSdk();
   const createTransport = () => {
     const speaking = Object.assign(new EventEmitter(), {
-      // Speech predates readiness: there is deliberately no initial native start event.
       users: new Map([[speakerId, Date.now()]]),
     });
     const streams: PassThrough[] = [];
@@ -73,7 +71,6 @@ export function createDiscordGatewayCaptureFixture(params: {
   let transport = createTransport();
   const transports = [transport];
   const firstTransport = transport;
-  // Canonical consumers retain initial spy bindings, so spies must outlive manager rotation.
   const sdkSpy = testVi.spyOn(sdkRuntime, "loadDiscordVoiceSdk").mockReturnValue({
     ...sdk,
     getVoiceConnection: () => undefined,
@@ -81,7 +78,6 @@ export function createDiscordGatewayCaptureFixture(params: {
     createAudioPlayer: testVi.fn(() => transport.player),
     entersState: testVi.fn(async (target) => target),
   } as unknown as ReturnType<typeof sdkRuntime.loadDiscordVoiceSdk>);
-  // The native plugin loader does not apply Vitest's hoisted module mocks.
   const workerSpy = testVi
     .spyOn(audioWorkerThread, "createDiscordAudioWorkerThread")
     .mockImplementation(
@@ -113,7 +109,6 @@ export function createDiscordGatewayCaptureFixture(params: {
       track(
         (async () => {
           for await (const packet of input) {
-            // One synthetic packet is 20 ms of stereo PCM. Preserve packet identity for receipts.
             const pcm = Buffer.alloc(960 * 2 * 2, packet[0]);
             await options.onChunk(pcm, packet);
           }
@@ -216,7 +211,6 @@ export function createDiscordGatewayCaptureFixture(params: {
 
   async function drain() {
     await Promise.all(decoding);
-    // Worker EOF precedes parent-side recording; join receive before sampling its queues.
     await Promise.all(receiving);
     await expect
       .poll(() =>
@@ -228,7 +222,6 @@ export function createDiscordGatewayCaptureFixture(params: {
         playbackQueue ? [processingQueue, playbackQueue] : [processingQueue],
       ),
     );
-    // Retired capture queues can release before their WAV owner finishes disposal.
     await Promise.all(wavCleanups);
   }
 
@@ -275,7 +268,6 @@ export function createDiscordGatewayCaptureFixture(params: {
       registerDiscordTranscriptSourceProvider(api);
     },
     bindPublishedRuntime() {
-      // Registration owns the runtime slot. Intercept only its external STT edge.
       const media = runtimeStore.getRuntime().mediaUnderstanding;
       if (!sttSpies.has(media)) {
         sttSpies.set(media, testVi.spyOn(media, "transcribeAudioFile").mockImplementation(stt));
@@ -293,7 +285,6 @@ export function createDiscordGatewayCaptureFixture(params: {
       expect(workerSpy).toHaveBeenCalledTimes(1);
       expect(media.transcribeAudioFile).toBe(sttSpies.get(media));
       await expect.poll(() => firstTransport.streams.length).toBe(1);
-      // Observe the actual typed session; never construct or mutate a session substitute.
       entry = manager["sessions"].get(captureTarget.guildId);
       if (entry) {
         entries.add(entry);

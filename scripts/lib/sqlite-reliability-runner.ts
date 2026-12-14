@@ -47,8 +47,6 @@ type TargetDatabase = ReturnType<typeof resolveTargetDatabase>;
 
 type CompactionProof = ReturnType<typeof assertCompactionProof>;
 
-// Keep 50% headroom above the 2 MiB staged-restore threshold without copying
-// an arbitrarily large payload through every repository and restore crash phase.
 const COMPACTION_BLOAT_ROWS = 12;
 const COMPACTION_BLOAT_PAYLOAD_BYTES = 256 * 1024;
 const VACUUM_BLOAT_ROWS = 64;
@@ -61,8 +59,6 @@ async function runProofsConcurrently<First, Second>(
   first: Promise<First>,
   second: Promise<Second>,
 ): Promise<[First, Second]> {
-  // Wait for both proofs to release their child processes before outer scratch
-  // cleanup starts, even when one proof fails.
   const [firstResult, secondResult] = await Promise.allSettled([first, second]);
   if (firstResult.status === "rejected") {
     throw firstResult.reason;
@@ -549,9 +545,7 @@ async function runMaintenanceRoundTrip(params: {
   } catch (error) {
     try {
       deleteCompactionBloat(params.target.path, COMPACTION_BLOAT_ROWS);
-    } catch {
-      // Preserve the proof failure; it is the actionable root cause.
-    }
+    } catch {}
     throw error;
   }
   deleteCompactionBloat(params.target.path);
@@ -679,9 +673,7 @@ export async function runReliabilityStress(options: CliOptions) {
         onLimitExceeded: () => {
           try {
             writer?.child.send?.({ kind: "stop" }, () => undefined);
-          } catch {
-            // The operation still fails on the recorded peak if the writer exited first.
-          }
+          } catch {}
         },
         operation: () =>
           runSnapshotRoundTrip({

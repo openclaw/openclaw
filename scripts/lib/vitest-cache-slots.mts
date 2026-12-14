@@ -26,7 +26,6 @@ export function resolveVitestCacheRoot(env: NodeJS.ProcessEnv, cwd = process.cwd
   );
 }
 
-/** Config identity precedes the writer slot so admission order cannot strand a seed. */
 export function resolveVitestCacheSlotPath(
   root: string,
   config: string,
@@ -36,7 +35,6 @@ export function resolveVitestCacheSlotPath(
   return path.join(root, "slots", configCacheKey(config, cwd), String(slot));
 }
 
-/** A slot remains borrowed through preflight and the process owner's final join. */
 export function createVitestCacheSlots(platform = process.platform) {
   const idleSlots = new Map<string, number[]>();
   const nextSlots = new Map<string, number>();
@@ -51,8 +49,6 @@ export function createVitestCacheSlots(platform = process.platform) {
     const cacheKey = path.join(path.resolve(spec.cacheAssignment.root), configKey);
     const available = idleSlots.get(cacheKey) ?? [];
     idleSlots.set(cacheKey, available);
-    // Counters span roots: different root spellings may alias one directory.
-    // Distinct configs have disjoint directories and each starts at its warm slot.
     let slot = available.pop();
     if (slot === undefined) {
       slot = nextSlots.get(configKey) ?? 0;
@@ -71,7 +67,6 @@ export function createVitestCacheSlots(platform = process.platform) {
         ),
       },
     });
-    // A rejection or child-only completion leaves this slot retired.
     if (result.groupJoined) {
       available.push(slot);
     }

@@ -1,4 +1,3 @@
-// File logs preserve raw values; diagnostic emission owns its redaction.
 import fs from "node:fs";
 import os from "node:os";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -159,7 +158,6 @@ it.each([{ aggregate: false }, { aggregate: true }])(
 );
 
 it("redacts sensitive structured fields before emitting diagnostic log records", async () => {
-  // afterEach owns diagnostic subscription cleanup, including this capture.
   const capture = createDiagnosticLogRecordCapture();
   getLogger().info(
     { password: "hunter2", token: "token-value-1234567890" },

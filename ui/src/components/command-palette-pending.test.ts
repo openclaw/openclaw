@@ -5,6 +5,7 @@ import type { SessionsSearchResult } from "../../../packages/gateway-protocol/sr
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import type { GatewayRequestHandler } from "../test-helpers/gateway-client.ts";
 import {
   createSessionResult,
   enterQuery,
@@ -105,7 +106,6 @@ describe("CommandPalette pending searches", () => {
       expectPalettePromptMode(palette);
       expect(input.value).toBe(prompt);
 
-      // An automatic Compose holds until the draft is emptied.
       setInputValue(input, "zzfixtureunique");
       await palette.updateComplete;
       expectPalettePromptMode(palette);
@@ -113,7 +113,6 @@ describe("CommandPalette pending searches", () => {
       setInputValue(input, "zzfixtureunique");
       await palette.updateComplete;
       expect(query('[inert][aria-hidden="true"]')).toBeNull();
-      // Emptying the draft settled the navigation list; no stale row may return.
       expect(palette.querySelector('[role="listbox"]')?.textContent).not.toContain("stale");
       expect(query(".cmd-palette__source-error")).toBeNull();
       expect(list).toHaveBeenCalledTimes(dispatched ? 1 : 0);
@@ -201,6 +200,14 @@ describe("CommandPalette pending searches", () => {
     },
   );
 
+  function emptyTranscriptSearch(request: GatewayRequestHandler) {
+    const roster = createSessionResult("agent:main:fixture", "Unused");
+    const list = vi.fn<ApplicationContext["sessions"]["list"]>(async (options) =>
+      options?.search ? { ...roster, sessions: [] } : roster,
+    );
+    return mountSearch({ methods: ["sessions.search"], request }, list);
+  }
+
   it.each([
     [
       "partial",
@@ -212,28 +219,18 @@ describe("CommandPalette pending searches", () => {
   ] as const)(
     "does not announce empty success for %s transcript results",
     async (name, result, notice) => {
-      const roster = createSessionResult("agent:main:fixture", "Unused");
-      const list = vi.fn<ApplicationContext["sessions"]["list"]>(async (options) =>
-        options?.search ? { ...roster, sessions: [] } : roster,
-      );
-      const { palette, query } = await mountSearch(
-        {
-          methods: ["sessions.search"],
-          request: (method) => {
-            if (method !== "sessions.search") {
-              if (name === "model failure") {
-                throw new Error("Model source unavailable");
-              }
-              return { models: [] };
-            }
-            if (name === "partial") {
-              throw new Error("Transcript source unavailable");
-            }
-            return { results: [], ...result };
-          },
-        },
-        list,
-      );
+      const { palette, query } = await emptyTranscriptSearch((method) => {
+        if (method !== "sessions.search") {
+          if (name === "model failure") {
+            throw new Error("Model source unavailable");
+          }
+          return { models: [] };
+        }
+        if (name === "partial") {
+          throw new Error("Transcript source unavailable");
+        }
+        return { results: [], ...result };
+      });
       await searchPalette(palette, "zzfixtureunique");
       expect(palette.textContent).toContain(notice);
       expect(query(".cmd-palette__no-results")).toBeNull();
@@ -241,19 +238,10 @@ describe("CommandPalette pending searches", () => {
   );
 
   it("shows the empty state when cold-stored transcripts were skipped", async () => {
-    const roster = createSessionResult("agent:main:fixture", "Unused");
-    const list = vi.fn<ApplicationContext["sessions"]["list"]>(async (options) =>
-      options?.search ? { ...roster, sessions: [] } : roster,
-    );
-    const { palette, query } = await mountSearch(
-      {
-        methods: ["sessions.search"],
-        request: (method) =>
-          method === "sessions.search"
-            ? { results: [], archivedTranscriptsExcluded: 2 }
-            : { models: [] },
-      },
-      list,
+    const { palette, query } = await emptyTranscriptSearch((method) =>
+      method === "sessions.search"
+        ? { results: [], archivedTranscriptsExcluded: 2 }
+        : { models: [] },
     );
     await searchPalette(palette, "zzfixtureunique");
     expect(query(".cmd-palette__no-results")?.textContent).toContain(

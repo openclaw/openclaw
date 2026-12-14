@@ -174,7 +174,6 @@ describe("embedded compaction recovery authority", () => {
         expect(preparation.value.latestUnresolvedUserRequest).toBe(request.content);
         return recoveryCompaction();
       });
-      // A successful model call between the two overflows re-arms the one recovery.
       fixture.recoveryState.overflowRecoveryAttempted = false;
       await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
     });
@@ -331,7 +330,6 @@ describe("embedded compaction recovery authority", () => {
         const successorId = randomUUID();
         fixture.compact.mockImplementationOnce(async ({ sessionTarget }) => {
           expect(checkpoint).toHaveBeenCalledOnce();
-          // Only the host transfers the durable row and its private writer facts.
           expect(sessionTarget).not.toHaveProperty("expectedWriterRunId");
           expect(fixture.loadEntry()?.sessionId).toBe(before?.sessionId);
           return recoveryCompaction({
@@ -455,12 +453,10 @@ describe("embedded compaction recovery authority", () => {
       const entryBefore = fixture.loadEntry();
       fixture.updates.mockClear();
 
-      // The default backend opens a portable SessionManager without a writer claim.
       const outcome = await fixture.recover();
 
       expect(fixture.compact).toHaveBeenCalledOnce();
       await expect.soft(fixture.compact.mock.results[0]?.value).rejects.toBeInstanceOf(Error);
-      // A rejected recovery compaction is a genuine failure, not a benign skip.
       expect.soft(outcome).toMatchObject({ action: "surface", kind: "compaction_failure" });
       expect.soft(await fixture.snapshot()).toEqual(before);
       expect.soft(fixture.loadEntry()).toEqual(entryBefore);
@@ -532,7 +528,6 @@ describe("embedded compaction recovery authority", () => {
           const retainedWriter = await fixture.openWriter();
           await fixture.invalidate(owner);
           if (owner === "writer-replaced") {
-            // Retained capabilities must not reopen an unfenced replacement.
             await expect(
               retainedWriter.appendMessageAsync(fixture.replacement.message),
             ).rejects.toThrow();

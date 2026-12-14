@@ -1,4 +1,3 @@
-// Keep the publication fixture installed before importing runtime consumers.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { createApiRegistry, createNodeLlmRuntime } from "@openclaw/ai";
@@ -26,14 +25,12 @@ const oldUrl = "http://127.0.0.1:21431/v1";
 const currentUrl = "http://127.0.0.1:21432/v1";
 const remoteUrl = "https://model.example/v1";
 const attempt = vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>();
-// Load the runtime during collection, before lifecycle hook deadlines start.
 
 installScriptedRunnerMocks({
   runEmbeddedAttempt: (params) => attempt(params),
   resolveModel: false,
   backoff: { computeBackoff: () => 0, sleepWithAbort: async () => {} },
 });
-// The transport and credentials must come from production preparation, not fixture answers.
 vi.doUnmock("./prepared-model-runtime.js");
 vi.doUnmock("./runtime-plan/prepare-auth.js");
 vi.doUnmock("./runtime-plan/materialize-model.js");
@@ -380,7 +377,6 @@ it.each<TransportCase>([
           terminal: assistantFailure
             ? { kind: "ok" }
             : failure(params.sessionId, serverError).terminal,
-          // The SDK can retain the connection class only in a diagnostic, without an error code.
           lastAssistant: assistantFailure
             ? buildEmbeddedRunnerAssistant({
                 api: "openai-completions",

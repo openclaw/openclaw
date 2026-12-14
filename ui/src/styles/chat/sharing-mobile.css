@@ -66,7 +66,6 @@
   color: var(--muted);
 }
 
-/* These bodies borrow the host's scrollport; they never constrain the roster height. */
 .chat-sharing-mobile {
   display: flex;
   flex-direction: column;

@@ -131,7 +131,6 @@ describeLive("progress refresh through the live embedded runtime", () => {
                 async () => {
                   await body?.catch(() => {});
                 },
-                // A pending connection can hand off its client while the body unwinds.
                 stopClients,
                 async () => {
                   if (barrierReady) {
@@ -263,7 +262,6 @@ describeLive("progress refresh through the live embedded runtime", () => {
             "READY",
           );
           await waitRun(warmupRunId);
-          // The previous completed turn must not fence steering of the next active parent.
           signal.throwIfAborted();
           const ready = receipts.waitFor("barrier", "ready").then(() => {
             barrierReady = true;

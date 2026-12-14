@@ -169,7 +169,6 @@ it("skips unchanged entry and snapshot writes while retaining current transcript
           ).entry,
         scope,
       );
-    // Settle the initial transcript observation before measuring unchanged rows.
     await patch({});
     const writeTables = new Map<string, "nodes" | "windows" | "snapshots">([
       ["session_nodes", "nodes"],
@@ -389,7 +388,6 @@ it.each(["entry", "target"] as const)(
           expect(sql.counts.windows).toBe(windowsBeforePatch);
           const { window: appendedWindow, transcriptWatermark: appendedWatermark } =
             appendedMutation.postimages?.get(key) ?? {};
-          // The session header precedes the first appended message.
           expect(appendedWatermark).toEqual({ generation: expect.any(String), maxSeq: 1 });
           const appendedPublication = publish(appendedMutation);
           expect(appendedPublication.projection?.get(key)?.activitySummaryWatermark).toEqual(

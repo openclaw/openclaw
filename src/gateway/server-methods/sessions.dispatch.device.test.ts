@@ -41,12 +41,10 @@ import {
 } from "./sessions-dispatch.test-support.js";
 import { registerNativeDeviceDispatchTests } from "./sessions.dispatch.native-device.suite.js";
 
-// Install session-store fixtures before environment handlers load their session accessors.
 const environmentMethods = await import("./environments.js");
 const dispatchTestMocks = getDispatchTestMocks();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
-    // Automatic session maintenance can retain shared-state readers after dispatch returns.
     await closeOpenClawAgentDatabasesAsync();
     await closeStateDatabaseForTest();
     cleanup();
@@ -400,13 +398,11 @@ describe("sessions.dispatch device targets", () => {
       async ({ afterAllocation, destroyFails, generation }) => {
         const root = tempDirs.make("openclaw-auto-device-retry-");
         if (afterAllocation) {
-          // Exercise maintenance against warm shared preferences, as in a running Gateway.
           openOpenClawStateDatabase();
         }
         const database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } });
         const placements = createWorkerSessionPlacementStore({ database, now: () => 1_000 });
         const first = await createHarness(database, placements, { destroyFails });
-        // Pre-allocation failure advances twice; allocated teardown adds another generation.
         const second = await createHarness(database, placements, {
           environmentGeneration: generation,
         });
@@ -455,7 +451,6 @@ describe("sessions.dispatch device targets", () => {
               sharedHost: true,
             };
           });
-          // Attachment resets the synthetic environment; preserve its paired-device binding.
           const attach = vi.mocked(harness.environments.attachSession).getMockImplementation()!;
           vi.mocked(harness.environments.attachSession).mockImplementation(async (...args) => {
             const credential = await attach(...args);

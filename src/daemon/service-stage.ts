@@ -1,4 +1,3 @@
-/** Native writer facts are evidence, never serialized lifecycle authority. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { readRegularFile, sameFileIdentity } from "@openclaw/fs-safe/advanced";
@@ -8,7 +7,6 @@ import { z } from "zod";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 
-// Numbers retain legacy provenance; only newly observed IDs become exact strings.
 const identityField = z.union([
   z.string().regex(/^(0|-?[1-9][0-9]*)$/),
   z.number().nonnegative().refine(Number.isInteger),
@@ -56,7 +54,6 @@ export type GatewayServiceDefinitionTransactionHooks = {
 };
 type GatewayServiceFileState = z.infer<typeof fileState>;
 
-/** Publishing can settle timestamps; the staged inode, mode and payload identify it. */
 export function matchesServiceFilePublication(
   current: GatewayServiceFileState | null,
   prepared: GatewayServiceFileState,
@@ -66,9 +63,6 @@ export function matchesServiceFilePublication(
     (["dev", "ino"] as const).every((key) => {
       const retained = prepared[key];
       const observed = current[key];
-      // Numeric stats exposed unsigned IDs; Node's bigint stats can be signed.
-      // Legacy writers lost these bits: a same-double replacement is undetectable
-      // until a successful observation/publication upgrades the receipt.
       return typeof retained === "number"
         ? (typeof observed === "number"
             ? observed
@@ -90,7 +84,6 @@ export function matchesServiceFileState(
         current.ctimeMs === retained.ctimeMs;
 }
 
-/** Keep the live file runnable until a complete replacement is ready. */
 export async function publishServiceFile(params: {
   filePath: string;
   contents: string | Uint8Array;
@@ -110,7 +103,6 @@ export async function publishServiceFile(params: {
     tempPrefix: `.${path.basename(params.filePath)}.openclaw`,
     syncTempFile: true,
     syncParentDir: true,
-    // Windows sharing violations must preserve the old launcher, never copy over it.
     copyFallbackOnPermissionError: false,
     fileSystem: {
       promises: {
@@ -130,7 +122,6 @@ export async function publishServiceFile(params: {
   await hooks?.fileWritten(params.filePath, params.contents);
 }
 
-/** Read one regular file; publication owners compare it to retained write facts. */
 export async function readServiceFileState(file: string): Promise<GatewayServiceFileState | null> {
   const before = await fs
     .lstat(file, { bigint: true })

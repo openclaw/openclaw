@@ -11,7 +11,6 @@ import {
 import { AuthProfileStoreUnreadableError } from "./store-unreadable-error.js";
 import type { SharedAuthStoreOwnership } from "./types.js";
 
-/** Inspect copied state without pinning a runtime owner or changing SQLite artifacts. */
 export function inspectSharedAuthStoreOwnership(
   env: NodeJS.ProcessEnv = process.env,
   mapReadError?: (error: unknown) => Error,
@@ -33,7 +32,6 @@ export function inspectSharedAuthStoreDatabaseTarget(env: NodeJS.ProcessEnv) {
   return sharedAuthStoreTarget(ownership, env);
 }
 
-/** Doctor, offline CLI and the deprecated synchronous auth SDK prepare their native owner. */
 export function prepareSharedAuthStoreOwnershipForNative(
   env: NodeJS.ProcessEnv = process.env,
 ): SharedAuthStoreOwnership {

@@ -128,7 +128,6 @@ describe.skipIf(!connection)("offline CLI on PostgreSQL", () => {
         expect(preview.join("\n")).toContain("remove the stale override");
         expect((await maybeRepairStaleConfiguredAuthOrders(params)).config.auth?.order).toEqual({});
 
-        // The anchor and previously admitted owner stay the same; only the server row changes.
         using anchor = openNodeSqliteDatabase(databasePath, { readOnly: true });
         const row = anchor.prepare("SELECT schema FROM openclaw_engine_anchor").get();
         const schema = String(row?.schema).replaceAll('"', '""');

@@ -60,7 +60,6 @@ async function issueGatewayConnectDeviceTokens(params: {
   scopes: string[];
   person?: DeviceAuthToken["person"];
   hasApprovedDeviceBaseline: boolean;
-  /** Opt-in: a non-browser operator UI (the TUI) behind the trusted proxy keeps a device token. */
   issueToTrustedProxyCliUi: boolean;
   isIssuanceCurrent: () => boolean;
   onTokensRetired: NonNullable<Parameters<typeof ensureDeviceToken>[0]["onTokensRetired"]>;
@@ -87,7 +86,6 @@ async function issueGatewayConnectDeviceTokens(params: {
         }
       : undefined;
   const nodePrincipal = role === "node" ? state.authResult.openclawId : undefined;
-  // Manual re-pairing stays manual, but its issued role still belongs to this live listing.
   const trustedProxyCliUi = params.issueToTrustedProxyCliUi && !isBrowserOperatorUi && !isWebchat;
   const issuedDeviceGrant =
     (!trustedProxyAuthOk || trustedProxyCliUi || params.person) &&
@@ -128,9 +126,6 @@ async function issueGatewayConnectDeviceTokens(params: {
       if (bootstrapDeviceTokens.some((entry) => entry.role === bootstrapRole)) {
         continue;
       }
-      // Extra hello-ok handoff tokens are only emitted for the approved
-      // setup-code profile. Operator scopes are filtered through the closed
-      // mobile allowlist selected when the setup code was issued.
       const bootstrapRoleScopes =
         bootstrapRole === "operator"
           ? resolveBootstrapProfileScopesForRole(
@@ -165,7 +160,6 @@ async function issueGatewayConnectDeviceTokens(params: {
   };
 }
 
-/** Complete person-bound token policy only after canonical profile preparation. */
 export function createGatewayConnectDeviceTokenPreparation(
   context: DeviceTokenContext,
   state: DeviceTokenInputs,
@@ -187,8 +181,6 @@ export function createGatewayConnectDeviceTokenPreparation(
   const onTokensRetired: NonNullable<Parameters<typeof ensureDeviceToken>[0]["onTokensRetired"]> = (
     tokens,
   ) => retireSupersededDeviceTokenClients(context.handler.clients, tokens);
-  // Ingress authenticates exclusively from its live principal grant and signed
-  // device proof. Never mint a reusable credential that can outlive that grant.
   return async (
     subject: OperatorRoleSubject,
     isSubjectCurrent: () => boolean = () => true,
@@ -244,7 +236,6 @@ export function createGatewayConnectDeviceTokenPreparation(
             onTokensRetired,
           });
 
-    // A token issued over the OpenClaw ID tunnel belongs to the device key that obtained it.
     const issuedPeerKey = openclawIdPeerKeyOf(context.handler.ingressAttribution);
     if (issuedPeerKey && state.device) {
       for (const issued of [deviceToken, ...bootstrapDeviceTokens]) {
@@ -257,10 +248,6 @@ export function createGatewayConnectDeviceTokenPreparation(
         }
       }
       if (role === "operator" && !deviceToken && state.isControlUi) {
-        // Lanes that issue no token still mark the browser as managed on the Access page.
-        // Approval may have persisted a token this lane never delivers; binding it keeps that
-        // token on the membership lifecycle. Browser device keys are per origin, so a token
-        // issued to this key on ordinary ingress needs the same origin there too (accepted).
         const current = await getPairedDevice(state.device.id);
         if (current?.clientId === GATEWAY_CLIENT_IDS.CONTROL_UI) {
           await recordTokenlessOpenClawIdOperator(state.device.id, issuedPeerKey);

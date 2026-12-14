@@ -1,4 +1,3 @@
-// Telegram plugin module implements bot.media harness behavior.
 import path from "node:path";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
@@ -263,7 +262,6 @@ export const telegramBotDepsForTest: TelegramBotFixtureMocks = {
 
 vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-outbound")>()),
-  // This harness proves the direct-delivery fallback, not durable owner admission.
   deliverStructuredInboundReplyWithMessageSendContext: async () => ({
     status: "unsupported",
     reason: "missing_outbound_handler",
@@ -324,8 +322,6 @@ vi.mock("./sent-message-cache.js", async (importOriginal) => ({
 
 beforeEach(() => {
   clearRuntimeConfigSnapshot();
-  // Gateway starts the bot after registering this hook; direct harness construction must
-  // preserve that boundary so topic routing does not bootstrap bundled plugins mid-turn.
   setActivePluginRegistry(
     createTestRegistry([
       {
@@ -334,6 +330,7 @@ beforeEach(() => {
         plugin: {
           id: "telegram",
           meta: { aliases: [] },
+          capabilities: { chatTypes: ["direct", "group", "channel", "thread"] },
           messaging: { resolveSessionConversation: resolveTelegramSessionConversation },
         },
       },
@@ -355,7 +352,6 @@ afterEach(async () => {
   const caseRoot = mediaHarnessStoreRoot;
   mediaHarnessStoreRoot = undefined;
   resetPluginRuntimeStateForTest();
-  // Album timing is wall-clock sensitive; retire this case's Workers before the next case.
   if (caseRoot) {
     await closeOpenClawAgentDatabasesAsync(caseRoot);
   }

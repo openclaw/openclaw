@@ -95,7 +95,6 @@ function generatedHistory(promptId: string) {
 }
 
 function installRealComfyFetchGuard(options: RealComfyFetchOptions) {
-  // Keep injected DNS authoritative and avoid ambient proxy capture.
   vi.stubEnv("OPENCLAW_PROXY_ACTIVE", undefined);
   vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", undefined);
 
@@ -301,7 +300,6 @@ it.each([
 );
 
 it("caps oversized local workflow timeouts", async () => {
-  // Advance from fetch, not clock-call counts: provider init also reads this clock.
   let monotonicNow = 0;
   vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
   fetchWithSsrFGuardMock.mockImplementation(async () => {

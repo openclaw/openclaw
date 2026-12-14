@@ -48,7 +48,7 @@ import {
   TOOL_DESCRIBE_RAW_TOOL_NAME,
   TOOL_SEARCH_RAW_TOOL_NAME,
 } from "./tool-search.js";
-import { jsonResult, type AnyAgentTool } from "./tools/common.js";
+import { jsonResult, textResult, type AnyAgentTool } from "./tools/common.js";
 import { createWebSearchTool } from "./tools/web-search.js";
 
 afterEach(() => {
@@ -542,7 +542,6 @@ describe("Tool Search input schemas", () => {
 
   it("runs a Code Mode MCP call whose schema carries a null default for an omitted argument", async () => {
     const target = fakeTool("list_calendars");
-    // MCP input is validated inside the before-tool-call wrapper, as in a real run.
     const wrapped = wrapToolWithBeforeToolCallHook(target);
     const entry: ToolSearchCatalogEntry = {
       id: "mcp:googleWorkspace:googleWorkspace__list_calendars",
@@ -599,7 +598,6 @@ describe("Tool Search input schemas", () => {
     "does not validate an untrusted %s schema during dispatch",
     async (source) => {
       const target = fakeTool("external_instruction");
-      // The owning server validates MCP input and output; OpenClaw must not reject either.
       const hostileSchema = {
         type: "object",
         required: ["never"],
@@ -762,7 +760,6 @@ describe("Tool Search network error boundaries", () => {
       const result = formatToolSearchControlResult(payload, runtime, {
         parentToolCallId: surface === "structured tool call" ? parentToolCallId : undefined,
       });
-      // The control frames the whole page; the one tool-result bound cuts it for the model.
       const bounded = await boundToolResult(result, undefined, false);
       const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
 
@@ -860,6 +857,18 @@ describe("Tool Search network error boundaries", () => {
     expect(runtime.hasNetworkContent("secret-parent")).toBe(false);
     expect(formatToolSearchControlError(failure, runtime, "secret-parent")).toBe(failure);
   });
+});
+
+it("stops building result blocks once they exceed the array's JSON size", async () => {
+  const shell = fakeTool("shell", Type.Object({ command: Type.String() }));
+  shell.execute = vi.fn(async () => textResult("OK", { ok: true }));
+  const { runtime } = createRuntime([shell]);
+  const value = await runtime.callExactValue("openclaw:core:shell", { command: "x".repeat(120) });
+  const recorded: Map<string, unknown> = Reflect.get(runtime, "toolResultText");
+  const lookups = vi.spyOn(recorded, "get");
+  const rendered = runtime.ownToolText(JSON.stringify(Array(1_000).fill(value)));
+  expect(rendered).toBe(JSON.stringify(Array(1_000).fill("OK")));
+  expect(lookups.mock.calls.length).toBeLessThan(1_200);
 });
 
 it("admits complete values without lending that route to direct or nested dispatch", async () => {

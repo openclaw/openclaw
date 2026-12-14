@@ -46,19 +46,15 @@ import {
 } from "./transport-utils.js";
 
 const ANTHROPIC_MESSAGES_ERROR_BODY_MAX_CHARS = 400;
-// Mirror the fetch sanitizer cap here because compatible routes such as Kimi
-// bypass that layer; without a parser-local guard, partial frames grow forever.
 const ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS = 16 * 1024 * 1024;
 type AnthropicTransportModel = Model<"anthropic-messages">;
 
 const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 
-/** Resolve the effective Anthropic API base URL from model or environment. */
 function resolveAnthropicBaseUrl(baseUrl?: string): string {
   return baseUrl?.trim() || process.env.ANTHROPIC_BASE_URL?.trim() || DEFAULT_ANTHROPIC_BASE_URL;
 }
 
-/** Resolve the Anthropic Messages endpoint URL for the effective base URL. */
 export function resolveAnthropicMessagesUrl(baseUrl?: string): string {
   const normalized = resolveAnthropicBaseUrl(baseUrl).replace(/\/+$/, "");
   return normalized.endsWith("/v1") ? `${normalized}/messages` : `${normalized}/v1/messages`;
@@ -127,7 +123,6 @@ async function* parseAnthropicSseBody(
     if (!completed) {
       const cancellation = reader.cancel(signal?.reason).catch(() => undefined);
       if (signal?.aborted) {
-        // The read continuation retains the original owner even when abort fires elsewhere.
         getAiTransportHost().observePendingProviderWork?.(cancellation);
       } else {
         await cancellation;
@@ -141,7 +136,6 @@ async function readAnthropicMessagesErrorBody(response: Response): Promise<unkno
   try {
     const text = (await readProviderErrorSnippet(response, "Anthropic Messages")) ?? "";
     try {
-      // Keep complete JSON for structured redaction; clipping first erases useful errors.
       return JSON.parse(text);
     } catch {
       const redacted = redactDiagnosticText(text.replace(/\s+/g, " "));
@@ -160,7 +154,6 @@ async function readAnthropicMessagesErrorBody(response: Response): Promise<unkno
   }
 }
 
-/** Create the stream function used by Anthropic Messages transport models. */
 export function createAnthropicMessagesTransportStreamFn(): StreamFn {
   return (rawModel, context, rawOptions) => {
     const model = withEffectiveAnthropicBaseUrl(rawModel as AnthropicTransportModel);
@@ -181,8 +174,6 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
         const optionHeaders = resolveOpencodeSessionHeaders(model, transportOptions);
         const needsInterleavedBeta =
           (transportOptions.interleavedThinking ?? true) && !supportsClaudeAdaptiveThinking(model);
-        // Kimi's Anthropic thinking SSE is already well-formed for this parser, but
-        // the OpenAI SDK compatibility sanitizer can stall before the text block.
         const fetch = withModelRequestBodyBytes(
           options,
           /^kimi(?:-|$)/.test(normalizeLowercaseStringOrEmpty(model.provider ?? "")) &&
@@ -243,7 +234,6 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
               },
               model.headers,
               optionHeaders,
-              // Attribution policy headers override config and caller headers, as on OpenAI transports.
               getAiTransportHost().resolveProviderRequestHeaders({
                 provider: model.provider,
                 api: model.api,
@@ -251,7 +241,6 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
                 model,
               }),
             );
-            // Binding controls are verified only on direct API-key requests, not OAuth or proxies.
             directApiKeyBetaHeader = isDirectAnthropicModel(model)
               ? (new Headers(omitNullRequestHeaders(defaultHeaders)).get("anthropic-beta") ?? "")
               : undefined;

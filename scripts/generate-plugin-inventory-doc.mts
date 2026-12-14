@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Generates plugin inventory, reference pages, and capability provider tables.
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -50,13 +49,10 @@ const MANUAL_SECTION_START = "<!-- openclaw-plugin-reference:manual-start -->";
 const MANUAL_SECTION_END = "<!-- openclaw-plugin-reference:manual-end -->";
 const GENERATED_NOTICE = `<!-- Generated file. Do not edit by hand.
 Run \`pnpm plugins:inventory:gen\` to rebuild it. -->`;
-// Keep the marker names in this notice unbracketed. A bracketed copy would make
-// extractManualReferenceSections match the notice instead of the real marker.
 const GENERATED_REFERENCE_NOTICE = `<!-- Generated file. Do not edit by hand.
 Run \`pnpm plugins:inventory:gen\` to rebuild it. Hand-written text survives only
 between the openclaw-plugin-reference:manual-start and
 openclaw-plugin-reference:manual-end comment markers. -->`;
-// Generated link labels are user-visible product names and translation source.
 const RELATED_DOC_PRODUCT_IDS = new Set([
   "chutes",
   "discord",
@@ -365,7 +361,6 @@ function resolveInstallRoute(packageJson: PluginPackageJson, status: PluginStatu
     return "source checkout only";
   }
   if (status === "core") {
-    // Explicit bundle ownership describes the current install surface; release flags may stage future publication.
     if (packageJson.openclaw?.build?.bundledDist === true) {
       return "included in OpenClaw";
     }
@@ -442,8 +437,6 @@ function extractManualReferenceSections(rawContent: string) {
     }
   }
 
-  // The surface block is a list, so consume every non-blank line under the heading.
-  // A single-line pattern here would treat later surface bullets as manual text.
   const surfaceMatch = /\n## Surface\n\n(?:[^\n]+\n)*/u.exec(content);
   if (!surfaceMatch?.index) {
     return "";
@@ -473,8 +466,6 @@ ${manualSections}
 ${MANUAL_SECTION_END}`;
 }
 
-// Generated reference titles carry a "reference" suffix so they never collide with a
-// hand-written plugin guide title such as "Beam plugin" in docs/plugins/<id>.md.
 function referencePageTitle(record: PluginRecord) {
   return `${record.name} plugin reference`;
 }

@@ -1,9 +1,6 @@
-// Gateway config snapshot test helpers.
-// Builds config snapshots for mocked config module state.
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
 
-/** Builds a fully-populated config snapshot for config-module mocks. */
 export function buildTestConfigSnapshot(params: {
   path: string;
   exists: boolean;

@@ -22,7 +22,11 @@ import {
   isProviderRefusalNoticeText,
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "../shared/assistant-error-format.js";
-import { HARNESS_UPDATE_REQUIRED_CODE, readRunFailureCause } from "../shared/run-failure-notice.js";
+import {
+  HARNESS_UPDATE_REQUIRED_CODE,
+  readRunFailureCause,
+  RUN_FAILURE_FALLBACK_SUMMARY,
+} from "../shared/run-failure-notice.js";
 import { isSkillReadRecoveryMessage } from "../skills/skill-read-error.js";
 import { sanitizeSessionRunError, truncateSessionRunError } from "./session-run-error-format.js";
 import {
@@ -38,12 +42,9 @@ type GatewaySessionRunFailure = {
   error: unknown;
   errorKind?: "state_contention";
   suppressErrorNotice?: boolean;
-  /** Host-authored copy already shown to the requester; wins over error-derived copy. */
   notice?: string;
   summaryAsTitle?: true;
-  /** Desktop-only presentation metadata; never replaces shared content. */
   desktopNotice?: string;
-  /** Provider error observation; only its bounded cause is kept. */
   errorObservation?: unknown;
   assertCommitAllowed?: () => void;
   sessionEntryCurrent?: SessionEntryCurrentCheck;
@@ -75,7 +76,6 @@ export async function recordGatewaySessionRunFailure(
         renderAssistantRequestFailureCopy({ storageFailure }) ??
         renderManagedWorktreeFailureCopy(sanitized) ??
         cyberPolicyNotice ??
-        // A host-created update error's message is the instruction the user needs.
         (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
         renderCodexAppServerFailureCopy(sanitized) ??
         (isProviderRefusalNoticeText(sanitized)
@@ -93,7 +93,7 @@ export async function recordGatewaySessionRunFailure(
           },
           { includeRawFormatDetails: false },
         ) ??
-        "Your request couldn't be completed.");
+        RUN_FAILURE_FALLBACK_SUMMARY);
   if (content === authNotice && cause?.failoverReason === "auth") {
     delete cause.failoverReason;
   }

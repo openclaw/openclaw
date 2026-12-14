@@ -19,7 +19,6 @@ function isDefaultAgentDatabasePath(pathname: string, stateDir: string): boolean
   );
 }
 
-/** Report retained stores without turning roster absence into deletion authority. */
 export function collectRetainedUnconfiguredAgentDatabaseWarnings(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

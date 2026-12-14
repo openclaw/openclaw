@@ -169,7 +169,6 @@ it.each(["checkpointed", "newer-frames", "deleted-rows", "recovery-during-handof
         recover();
       }
     });
-    // Settle schema and initial allocation before measuring steady-state traffic.
     write.run(Buffer.from("committed-init"), -1);
     expect(database.walMaintenance.checkpoint()).toBe(true);
     warn.mockClear();
@@ -335,7 +334,6 @@ it.each(["transaction", "iterator"] as const)(
         }),
       ]);
       assert(blocked?.checkpoint);
-      // A delayed worker fact remains older even when its wall clock was ahead.
       publishSqliteWalCheckpointObservation(database.path, {
         ...previouslyCompleted,
         health: {
@@ -363,7 +361,6 @@ it.each(["transaction", "iterator"] as const)(
       });
       release();
       if (kind === "iterator") {
-        // Native autocheckpoints and other workers need not publish a host observation.
         database.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
         expect(fs.statSync(`${database.path}-wal`).size).toBe(0);
         await kick(Date.now() + 4 * 3600_000, true);
@@ -487,7 +484,6 @@ it("reclaims newly freed pages after rewriting a protected current transcript", 
   expect(database.walMaintenance.checkpoint()).toBe(true);
   const { enforce, inspect, kick } = budget(storePath);
   await expect(enforce()).resolves.toMatchObject(noWork);
-  // Settle any initial allocation; this pass records protected pressure with no work left.
   await expect(enforce()).resolves.toMatchObject({ freedBytes: 0 });
   const before = (await fs.promises.stat(database.path)).size;
   const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: "large-answer" });
@@ -502,7 +498,6 @@ it("reclaims newly freed pages after rewriting a protected current transcript", 
   expect(
     Number(database.db.prepare("PRAGMA freelist_count").get()?.freelist_count),
   ).toBeGreaterThan(0);
-  // Manual preview continues to report definite logical reclamation only.
   await expect(inspect()).resolves.toMatchObject({ wouldMutate: false });
   const now = Date.now() + 31 * 60_000;
   vi.spyOn(Date, "now").mockReturnValue(now);

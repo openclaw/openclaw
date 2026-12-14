@@ -124,7 +124,6 @@ export function resolveExistingKey(
 
 export function hasExistingKey(config: OpenClawConfig, provider: SearchProvider): boolean {
   const entry = resolveSearchProviderEntry(config, provider);
-  // Fallback credentials stay at their owner; setup must not copy them into search config.
   return (
     hasConfiguredSecretInput(entry?.getConfiguredCredentialValue?.(config)) ||
     hasConfiguredSecretInput(entry?.getConfiguredCredentialFallback?.(config)?.value)
@@ -329,17 +328,6 @@ export async function runSearchSetupFlow(
     if (codexRecommended) {
       return CODEX_HOSTED_SEARCH_PROVIDER_ID;
     }
-    // Mirror runtime auto-detect only when it has a concrete configured signal.
-    // Keyless providers are selectable, but never preselected; pressing through
-    // setup should not opt the user into a third-party search destination.
-    // Resolve over the providers actually shown in setup (`providerOptions`) so
-    // the default can't pick an option that isn't listed or force-load runtime
-    // code for an install-catalog-only provider.
-    // Clear any existing provider id before auto-detecting: the valid-existing
-    // case already returned above, so a leftover value here is stale/invalid/
-    // disabled and would otherwise make the resolver short-circuit to that
-    // invalid selection. Keep the rest of the search config so configured
-    // credentials are still detected.
     const searchForAutoDetect = {
       ...config.tools?.web?.search,
       provider: undefined,
@@ -370,9 +358,7 @@ export async function runSearchSetupFlow(
         : providerIsReady(config, authStore, entry)
           ? t("wizard.search.configured")
           : entry.credentialLabel
-            ? // Some providers need a non-key credential (e.g. SearXNG's base
-              // URL); a generic "API key required" suffix contradicts the hint.
-              t("wizard.search.credentialRequired", { label: entry.credentialLabel })
+            ? t("wizard.search.credentialRequired", { label: entry.credentialLabel })
             : t("wizard.search.apiKeyRequired");
     const hint = normalizeOptionalString(
       [normalizeOptionalString(entry.hint), credentialHint].filter(Boolean).join(" · "),
