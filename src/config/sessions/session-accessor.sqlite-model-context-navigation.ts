@@ -20,6 +20,7 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
   MODEL_CONTEXT_PAGE_SIZE,
   type ModelContextNavigationRow,
@@ -156,6 +157,9 @@ export function readCompactedModelContextNavigation(
         for (const identity of identities) {
           const entry = rows.get(identity.event_seq)?.entry;
           if (!entry || entry.id !== identity.event_id || entry.type !== identity.event_type) {
+            return undefined;
+          }
+          if (entry.id === keepId && !isIndexedSessionEntry(entry)) {
             return undefined;
           }
           let placement: BackgroundResultPlacement | undefined;

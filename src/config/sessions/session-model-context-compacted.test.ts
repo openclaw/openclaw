@@ -96,6 +96,7 @@ const cases = [
   "excluded-prefix",
   "stale",
   "prefix-model",
+  "opaque-keep",
   "fence",
   "anchor",
   "no-boundary",
@@ -235,9 +236,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               }
             }
             if (kind !== "no-boundary") {
+              let firstKeptEntryId = kind === "prefix-model" ? "boundary" : "user-78";
+              if (kind === "opaque-keep") {
+                message("kept", { role: "user", content: "Keep this question", timestamp: 90 });
+                add("metadata", { type: "session_info", name: 42 });
+                firstKeptEntryId = "metadata";
+              }
               add("boundary", {
                 type: kind === "reset" ? "reset" : "compaction",
-                firstKeptEntryId: kind === "prefix-model" ? "boundary" : "user-78",
+                firstKeptEntryId,
                 summary: "Earlier conversation",
                 reason: "new",
                 tokensBefore: 10000,
@@ -287,7 +294,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
-    if (kind === "placed" || kind === "prefix-model") {
+    if (kind === "placed" || kind === "prefix-model" || kind === "opaque-keep") {
       requests.push({ mode: "messages" });
     }
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
