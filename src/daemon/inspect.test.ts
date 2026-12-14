@@ -530,15 +530,19 @@ it("identifies old LaunchAgents by the Gateway they run, not the label or filena
   );
   await write(path.join(home, "openclaw.mjs"), "");
   await fs.symlink("openclaw.mjs", path.join(home, "clawdbot.mjs"));
+  const cwd = `<key>WorkingDirectory</key><string>${home}</string>`;
   await write(
     path.join(userDir, "alias.plist"),
-    plist(
-      "ai.openclaw.alias",
-      ["node", "./clawdbot.mjs", "gateway"],
-      "",
-      `<key>WorkingDirectory</key><string>${home}</string>`,
-    ),
+    plist("ai.openclaw.alias", ["node", "./clawdbot.mjs", "gateway"], "", cwd),
   );
+  await write(path.join(home, "clawdbot"), "");
+  await write(path.join(userDir, "bare.plist"), plist("bare", ["clawdbot", "gateway"], "", cwd));
+  const other = path.join(home, "openclaw", "other");
+  await write(path.join(other, "package.json"), '{"name":"other"}');
+  await write(path.join(other, "dist", "entry.js"), "");
+  const tool = path.join(home, "tool");
+  await fs.symlink(path.join(other, "dist", "entry.js"), tool);
+  await write(path.join(userDir, "tool.plist"), plist("tool", ["node", tool, "gateway"]));
   const managed = await listManagedOpenClawGatewayServices({ HOME: home });
   expect(managed.services).toMatchObject([
     { label, legacy: false },

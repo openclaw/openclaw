@@ -162,7 +162,7 @@ export async function detectLaunchdGatewayExecutionMarker(
   }
   const raw = command.args[command.entryIndex]!;
   const managed = normalizeLowercaseStringOrEmpty(raw).includes("openclaw");
-  const cwd = plist.WorkingDirectory;
+  const cwd = command.entryIndex > 0 || raw.includes("/") ? plist.WorkingDirectory : undefined;
   const script = path.isAbsolute(raw)
     ? await realpathOrResolve(raw)
     : typeof cwd === "string" && path.isAbsolute(cwd)
@@ -177,10 +177,10 @@ export async function detectLaunchdGatewayExecutionMarker(
   if (dist || launcher === "clawdbot" || launcher === "clawdbot.mjs") {
     const root = dist ? path.dirname(path.dirname(script)) : path.dirname(script);
     const name = await readPackageName(root);
-    if (name === "openclaw" || name === "clawdbot") {
-      return name;
+    if (name) {
+      return name === "openclaw" || name === "clawdbot" ? name : null;
     }
-    if (!name && (launcher === "clawdbot" || root.endsWith("/node_modules/clawdbot"))) {
+    if (launcher === "clawdbot" || root.endsWith("/node_modules/clawdbot")) {
       return "clawdbot";
     }
   }
