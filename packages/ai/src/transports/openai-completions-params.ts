@@ -297,10 +297,16 @@ export function buildOpenAICompletionsRequest(
       !compat.cacheControlSystemOnly,
   });
   applyCompletionsReplay(convertedMessages, context, model, compat);
-  const trailing = convertedMessages.length - 1;
-  if (options?.cachePrewarm && convertedMessages[trailing]?.role === "user") {
-    // The prewarm's placeholder is never cached: the checkpoint stays where the next turn reads.
-    cacheOptOutIndexes.add(trailing);
+  if (options?.cachePrewarm) {
+    // The prewarm's placeholder is the last cacheable user message (runtime-context carriers
+    // after it are already opted out). It is never cached: the checkpoint stays where the
+    // next turn reads.
+    const placeholder = convertedMessages.findLastIndex(
+      (message, index) => message.role === "user" && !cacheOptOutIndexes.has(index),
+    );
+    if (placeholder >= 0) {
+      cacheOptOutIndexes.add(placeholder);
+    }
   }
   let messages: unknown[] = convertedMessages;
   if (managedCompat) {

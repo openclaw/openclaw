@@ -813,7 +813,7 @@ routes use the following layout.
 
 - The last tool definition is marked when the route supports tool markers; tools remain sorted by name.
 - The stable system/developer block is marked, with the volatile suffix in a separate unmarked block.
-- On an opening OpenRouter Anthropic turn, producer-delimited session-shared guidance gets a second system checkpoint before Runtime facts. Later turns omit it to reserve the four-marker budget for conversation history.
+- On an opening OpenRouter Anthropic turn, producer-delimited session-shared guidance gets a second system checkpoint before Runtime facts. Later turns keep the same system blocks, because a cached prefix includes block boundaries, but drop that marker to reserve the four-marker budget for conversation history.
 - The latest eligible user text or tool result is marked, advancing through tool loops and new turns while skipping transient runtime-context carriers.
 
 The layout normally uses three markers; the opening OpenRouter Anthropic turn can

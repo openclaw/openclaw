@@ -152,7 +152,7 @@ export function applyCompletionsAnthropicCacheControl(
         }
         const raw = block.text;
         const wireText = stripSystemPromptRelocatableBoundary(raw);
-        const seam = openingTurn ? splitSystemPromptRelocatableBoundary(raw) : undefined;
+        const seam = splitSystemPromptRelocatableBoundary(raw);
         const start = raw.indexOf(SYSTEM_PROMPT_RELOCATABLE_BOUNDARY);
         if (!seam?.relocatable || start < 0) {
           block.text = wireText;
@@ -160,10 +160,19 @@ export function applyCompletionsAnthropicCacheControl(
         }
         const sharedText = raw.slice(0, start);
         const runtimeText = wireText.slice(sharedText.length);
+        // Every turn keeps the same block layout: a cached prefix spans block boundaries, so
+        // merging the blocks on later turns would miss the opening turn's whole history write.
+        // Only the opening turn spends a marker on the shared block.
         system.content.splice(
           i,
           1,
-          ...(sharedText ? [{ type: "text", text: sharedText, cache_control: cacheControl }] : []),
+          ...(sharedText
+            ? [
+                openingTurn
+                  ? { type: "text", text: sharedText, cache_control: cacheControl }
+                  : { type: "text", text: sharedText },
+              ]
+            : []),
           ...(runtimeText ? [{ type: "text", text: runtimeText }] : []),
         );
         break;

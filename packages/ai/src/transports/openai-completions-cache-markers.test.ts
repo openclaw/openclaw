@@ -138,7 +138,15 @@ describe("Completions cache markers", () => {
       },
       undefined,
     );
-    expect(later.messages[0]).toEqual(systemMessage("Shared guidance\nRuntime: alpha"));
+    // Same blocks as the opening turn, so its cached prefix still matches; only the marker goes.
+    expect(later.messages[0]).toEqual({
+      role: "system",
+      content: [
+        ...marked("STABLE"),
+        { type: "text", text: "\nShared guidance" },
+        { type: "text", text: "\nRuntime: alpha" },
+      ],
+    });
     expect(markers(later)).toHaveLength(3);
 
     const deepInfra = buildOpenAICompletionsParams(

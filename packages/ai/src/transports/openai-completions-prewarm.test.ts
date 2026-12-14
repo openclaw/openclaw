@@ -144,4 +144,23 @@ it("keeps the cache checkpoint off the prewarm's placeholder, where the next tur
     "cache_control",
   );
   expect(JSON.stringify((prewarm.request.messages as unknown[]).at(1))).toContain("cache_control");
+
+  // The ping's runtime-context carrier follows the placeholder; the placeholder still opts out.
+  const withCarrier = await send({ cachePrewarm: true }, readUsage, "stop", anthropicCompat, {
+    ...context,
+    messages: [
+      ...context.messages,
+      {
+        role: "user",
+        content: "OpenClaw runtime context",
+        runtimeContextCarrier: true,
+        cacheCheckpoint: false,
+        timestamp: 3,
+      },
+    ],
+  } as Context);
+  const sent = withCarrier.request.messages as unknown[];
+  expect(JSON.stringify(sent.at(-1))).not.toContain("cache_control");
+  expect(JSON.stringify(sent.at(-2))).not.toContain("cache_control");
+  expect(JSON.stringify(sent.at(1))).toContain("cache_control");
 });
