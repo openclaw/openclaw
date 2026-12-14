@@ -456,3 +456,35 @@ it.skipIf(process.platform === "win32")(
       expect(changed.files[0]?.patch).toBeUndefined();
     }),
 );
+
+it("overlaps base resolution with tracked and untracked collection for uncommitted summary diffs", () =>
+  withCheckout("openclaw-uncommitted-summary-diff-", async ({ git, root, write }) => {
+    await seedRepository(root, { "tracked.txt": "line1\n" });
+    await git("checkout", "-b", "feature");
+    await write("tracked.txt", "line1\nline2\n");
+    await write("new.txt", "alpha\nbeta\n");
+
+    const originalRun = execRunner.runCommandBuffersWithTimeout;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.spyOn(execRunner, "runCommandBuffersWithTimeout").mockImplementation(async (...args) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        return await originalRun(...args);
+      } finally {
+        inFlight--;
+      }
+    });
+    const diff = await loadCheckoutDiff({
+      cwd: root,
+      scope: "uncommitted",
+      summaryOnly: true,
+    });
+    expect(diff.baseRef).toBe("main");
+    expect(diff.files).toEqual([
+      { path: "new.txt", status: "added", additions: 2, deletions: 0, untracked: true },
+      { path: "tracked.txt", status: "modified", additions: 1, deletions: 0 },
+    ]);
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+  }));
