@@ -167,7 +167,7 @@ describe("applyMistralModelCompat", () => {
 
   it("derives the effort map from a catalog row thinkingLevelMap", () => {
     const normalized = normalizedModel({
-      id: "zai-glm-5-4",
+      id: "mistral-future-reasoner",
       reasoning: true,
       thinkingLevelMap: { low: "low", high: "high", max: "max" },
     });
@@ -178,9 +178,22 @@ describe("applyMistralModelCompat", () => {
     });
   });
 
+  it("keeps bundled efforts for levels a configured map leaves out", () => {
+    const normalized = normalizedModel({
+      id: "zai-glm-5-3-flash",
+      reasoning: true,
+      thinkingLevelMap: { low: "low", high: "high", max: "max" },
+      compat: { supportsReasoningEffort: true },
+    });
+    expect(normalized.compat).toMatchObject({
+      supportsReasoningEffort: true,
+      reasoningEffortMap: { off: "low", medium: "high", low: "low", high: "high", max: "max" },
+    });
+  });
+
   it("adds the adaptive level to a row that opts into adaptive thinking", () => {
     const normalized = normalizedModel({
-      id: "mistral-small-latest",
+      id: "mistral-future-reasoner",
       reasoning: true,
       compat: { adaptiveThinking: true },
       thinkingLevelMap: { off: "none", high: "high" },

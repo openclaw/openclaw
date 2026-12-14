@@ -67,16 +67,19 @@ export function resolveMistralReasoningCompat(
   if (authored) {
     return { supportsReasoningEffort: true, reasoningEffortMap: authored };
   }
+  const bundled = model.id === undefined ? undefined : BUNDLED_REASONING_EFFORT_MAPS.get(model.id);
   const rowLevels = readEffortMap(model.thinkingLevelMap);
   if (rowLevels) {
-    const levels =
-      compat?.adaptiveThinking === true ? { ...rowLevels, adaptive: ADAPTIVE_EFFORT } : rowLevels;
-    return { supportsReasoningEffort: true, reasoningEffortMap: levels };
+    const levels = { ...bundled, ...rowLevels };
+    return {
+      supportsReasoningEffort: true,
+      reasoningEffortMap:
+        compat?.adaptiveThinking === true ? { ...levels, adaptive: ADAPTIVE_EFFORT } : levels,
+    };
   }
   if (readSupportedReasoningEfforts(compat)) {
     return { supportsReasoningEffort: true };
   }
-  const bundled = model.id === undefined ? undefined : BUNDLED_REASONING_EFFORT_MAPS.get(model.id);
   if (bundled) {
     return { supportsReasoningEffort: true, reasoningEffortMap: bundled };
   }
