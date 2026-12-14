@@ -1045,14 +1045,22 @@ export async function runAcpHarnessAttempt(params: {
       let noticeIndex = historyIndex;
       if (serializedReplay) {
         const wholeTurns = (text: string | undefined) => {
+          if (text === undefined) {
+            return 0;
+          }
           let kept = 0;
-          let suffix = "";
-          for (const turn of serializedReplay.turns.toReversed()) {
-            suffix = suffix ? `${turn.text}${PART_SEPARATOR}${suffix}` : turn.text;
-            if (!text?.endsWith(suffix)) {
+          let end = text.length;
+          for (let index = serializedReplay.turns.length - 1; index >= 0; index -= 1) {
+            const turnText = serializedReplay.turns[index]?.text ?? "";
+            const start = end - turnText.length;
+            if (start < 0 || !text.startsWith(turnText, start)) {
               break;
             }
             kept += 1;
+            if (start > 0 && !text.startsWith(PART_SEPARATOR, start - PART_SEPARATOR.length)) {
+              break;
+            }
+            end = start - PART_SEPARATOR.length;
           }
           return kept;
         };
@@ -1069,14 +1077,14 @@ export async function runAcpHarnessAttempt(params: {
             ),
           replayCost + remainingTokens + reservedTokens,
         );
+        const gained =
+          reclaimed?.priority === priority ? wholeTurns(reclaimed.text) - wholeTurns(replay) : 0;
         if (
           reclaimed !== undefined &&
           (reclaimed.priority > priority ||
             (reclaimed.priority === priority &&
-              (wholeTurns(reclaimed.text) > wholeTurns(replay) ||
-                (!noticeWanted &&
-                  wholeTurns(reclaimed.text) === wholeTurns(replay) &&
-                  Buffer.byteLength(reclaimed.text) > replaySize))))
+              (gained > 0 ||
+                (!noticeWanted && gained === 0 && Buffer.byteLength(reclaimed.text) > replaySize))))
         ) {
           promptParts.splice(
             replay === undefined ? historyIndex : historyIndex - 1,
