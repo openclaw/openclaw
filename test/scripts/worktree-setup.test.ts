@@ -10,8 +10,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
-// Seed the entrypoint and its lazy runtime helpers; copy their eager source closure.
-// Cold subprocesses still run original bytes without a loader or node_modules.
 const COLD_SCRIPT_INPUTS = collectRuntimeImportClosure(repoRoot, [
   "scripts/worktree-setup.mjs",
   "scripts/bundled-plugin-assets.mts",
@@ -37,7 +35,6 @@ function makePreparationFixture() {
   };
   const json = (relative: string, value: unknown) => write(relative, JSON.stringify(value));
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_NO_LAZY_FETCH: "1" };
-  // Cold execution must not inherit a loader or package path from the test runner.
   for (const key of [
     "NODE_OPTIONS",
     "NODE_PATH",
@@ -77,7 +74,6 @@ function makePreparationFixture() {
   });
   json("extensions/isolated/openclaw.plugin.json", { id: "isolated" });
   write("extensions/isolated/index.ts", "export {};\n");
-  // No manifest or entrypoint: these owners exist only in the asset inventory.
   for (const phase of ["build", "copy"]) {
     json("extensions/asset-" + phase + "/package.json", {
       name: "@example/asset-" + phase,
@@ -88,7 +84,6 @@ function makePreparationFixture() {
   write("src/gateway/input.ts", "export {};\n");
   write("apps/android/build.gradle.kts", "// Omitted by the synthetic gateway cone.\n");
 
-  // Preparation validates these inputs but no retained case may reach a build.
   write("scripts/tsx.mjs", "export {};\n");
   write("scripts/build-all.mts", 'throw new Error("unexpected fixture build");\n');
   git("init", "--quiet");
@@ -124,7 +119,6 @@ function makePreparationFixture() {
     "}",
   ].join("\n");
   fs.writeFileSync(pnpmPath, recorder);
-  // Trap fallback resolution as well; no test may invoke the host's real pnpm.
   fs.writeFileSync(path.join(controls, "pnpm"), "#!/usr/bin/env node\n" + recorder, {
     mode: 0o755,
   });
@@ -193,9 +187,6 @@ it.skipIf(process.platform === "win32")("keeps the actual Claude startup hook so
     .flatMap((entry) => entry.hooks)
     .filter((hook) => hook.type === "command");
   expect(hooks.length).toBeGreaterThan(0);
-  // Source startup must work even when the cone cannot prepare the gateway.
-  // Keep only scripts: the missing tracked plugin would fail input validation
-  // if startup accidentally inferred gateway preparation from sparse state.
   for (const state of ["full", "sparse"]) {
     if (state === "sparse") {
       fixture.git("sparse-checkout", "set", "--cone", "scripts");

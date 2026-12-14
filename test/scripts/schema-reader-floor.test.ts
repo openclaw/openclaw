@@ -23,7 +23,6 @@ beforeAll(async () => {
   current = await readHeadFloorSides();
 });
 
-// One existing table and an unreferenced nullable column per store.
 const FIXTURE = {
   agent: { table: "session_windows", column: "  previous_session_id TEXT,\n" },
   state: { table: "cron_jobs", column: "  declaration_key TEXT,\n" },
@@ -68,7 +67,6 @@ function evaluate(
     ...(family === "agent"
       ? {
           freshPostgresFloor: change.freshPostgresFloor ?? before.freshPostgresFloor,
-          // A real bump answers its own version from the canonical SQL and keeps released ones.
           migrationSchema:
             change.migrationSchema ??
             ((target: number) => (target === version ? sql : before.migrationSchema!(target))),
@@ -149,7 +147,6 @@ it("keeps the per-agent floor for a nullable column step and fails the shared-st
   expect(message).toContain("CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS");
 });
 
-/** The maximum floor retained by the base's PostgreSQL publishers. */
 function baseFloor(family: SchemaFamily): number {
   return Math.max(...current[family].postgresSteps.map((step) => step.minReader ?? step.version));
 }
@@ -349,7 +346,6 @@ it("requires the port descriptor to publish floors through the guarded owner", a
 }, 60_000);
 
 it("reads the base catalog from the base SQL, not the head's generated catalogs", () => {
-  // Regenerated head catalogs drop the base SQL hash; the base keeps a column the head assets lack.
   const baseSql = addColumn(current.agent.sql, "session_windows", "floor_base TEXT");
   const sides = (sql: string) => ({
     agent: {
@@ -412,19 +408,13 @@ it("retains the stored PostgreSQL floor when the newest step declares a lower fl
     head: { ...current, agent: head },
     changedGuardFiles: [],
   });
-  // The strict-floor violation is still red, but 44 does not raise the stored floor of 44.
   expect(messages).toHaveLength(1);
   expect(messages[0]).toContain("not AGENT_STRICT_READER_FLOOR");
 });
 
-/**
- * Run the simulation the way CI does: a plain Node process owns its maintenance lease and the
- * real head admission path. `policy` replaces the base reader-floor constants.
- */
 function simulate(policy?: { strict: number; fresh: number }): string[] {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const check = pathToFileURL(path.join(root, "scripts/check-schema-reader-floor.mts")).href;
-  // A separate process: the tooling test worker has no shared-state host broker for the lease.
   const result = childProcess.spawnSync(
     process.execPath,
     [
@@ -453,7 +443,6 @@ it("migrates every SQLite seed through real head admission to the base policy's 
 
 it("fails when fresh and pre-43 stores publish a floor other than the base policy's", () => {
   const { strict, fresh } = current.agent.agentReaderFloors!;
-  // Change only the fresh floor, keeping it within the range a reader can actually publish.
   const findings = simulate({ strict, fresh: fresh === strict ? current.agent.version : strict });
   expect(findings.filter((message) => message.includes("(fresh)"))).toHaveLength(1);
   expect(findings.filter((message) => message.includes("(pre-strict)"))).toHaveLength(1);
@@ -472,16 +461,13 @@ it("reads every runtime file that stores, declares or computes a reader floor", 
       ),
   );
   const sources = new Map(files.map((file) => [file, fs.readFileSync(file, "utf8")]));
-  // Stores a floor: writes the min_reader column (an assigned value, `= ?`, or the column DDL).
   const stores = /\bmin_reader\b[ \t]*(?::[ \t]*(?!number\b)|=[ \t]*\?|INTEGER|BIGINT)/u;
-  // Declares a PostgreSQL step floor: a `minReader` getter or a `get...MinReader` helper.
   const declares =
     /\bget minReader\(\)|export function (?:get\w*MinReader|agentReaderFloor)\(|\bminReader\s*:\s*AGENT_STRICT_READER_FLOOR/u;
   const writers = files.filter((file) => {
     const source = sources.get(file)!;
     return stores.test(source) || declares.test(source) || /\bagentReaderFloor\(/u.test(source);
   });
-  // Top-level comma-separated items between the parenthesis at `open` and its match.
   const items = (source: string, open: number) => {
     const found: string[] = [];
     let depth = 0;
@@ -503,7 +489,6 @@ it("reads every runtime file that stores, declares or computes a reader floor", 
     }
     return found.filter((item) => item.trim() !== "");
   };
-  // Computes the floor it stores: passes the floor argument to a writer's export.
   const writerFunctions = writers.flatMap((file) => {
     const source = sources.get(file)!;
     return [...source.matchAll(/export function (\w+)\(/gu)].flatMap((match) => {

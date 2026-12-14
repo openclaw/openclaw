@@ -87,14 +87,12 @@ function commit(root: string, message: string): string {
 function fixturePolicy(): { policy: AuthorizedBetaFocusedPolicy; root: string } {
   const seed = (fixtureSeed ??= buildFixturePolicy(seedDirs.make("authorized-beta-focused-seed-")));
   const root = tempDirs.make("authorized-beta-focused-");
-  // Copy the complete Git state so each case owns its refs, hooks, index, and objects.
   cpSync(seed.root, root, { recursive: true, mode: 0 });
   return { root, policy: structuredClone(seed.policy) };
 }
 
 function buildFixturePolicy(root: string): { policy: AuthorizedBetaFocusedPolicy; root: string } {
   execFileSync("git", ["init", "-q"], { cwd: root });
-  // Detached maintenance can outlive a commit and race the next copy of the seed.
   git(root, ["config", "maintenance.auto", "false"]);
   git(root, ["config", "gc.auto", "0"]);
   execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
