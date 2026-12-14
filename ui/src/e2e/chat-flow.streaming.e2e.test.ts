@@ -245,6 +245,10 @@ suite.define(() => {
       expect(await chatTranscript(page).getByText(`Error: ${gatewayErrorText}`).count()).toBe(0);
       expect(await alert.getByRole("button", { name: "Dismiss error" }).count()).toBe(1);
       expect(await alert.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
+      if (label === "mobile") {
+        await alert.getByRole("button", { name: "Dismiss error" }).click();
+        await alert.waitFor({ state: "detached" });
+      }
       await gateway.emitGatewayEvent(
         "chat",
         chatEvent(runId, "main", "error", {
@@ -253,7 +257,7 @@ suite.define(() => {
         }),
       );
       await gateway.waitForRequest("chat.history", { after: historyReads });
-      expect(await alert.count()).toBe(1);
+      expect(await alert.count()).toBe(label === "mobile" ? 0 : 1);
       await expectRequestCountStable(gateway, "chat.send", 1);
       await sendMessage(page, "retry after error");
       await waitForRequests(gateway, "chat.send", 2);

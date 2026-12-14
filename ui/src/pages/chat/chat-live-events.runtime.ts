@@ -208,18 +208,18 @@ function applyPageGatewayEvent(
           }
           let shouldRecoverMissingTerminal = false;
           if (recoveryRunId && recoveryScope) {
+            const run = getChatSessionProjection(state, recoveryScope).runs[recoveryRunId];
             if (payload?.state === "error") {
-              shouldRecoverMissingTerminal = state.chatRunError?.runId === recoveryRunId;
-            } else {
-              const run = getChatSessionProjection(state, recoveryScope).runs[recoveryRunId];
-              if (run?.status === "completed") {
-                const message = asNullableRecord(payload?.message);
-                const display = message && projectAssistantDisplayContent(message);
-                const accepted =
-                  display === run.message && run.acceptedFinalMessageIdentities?.length;
-                shouldRecoverMissingTerminal =
-                  !display || (!accepted && !readSessionProjectionFinalMessageIdentity(display));
-              }
+              shouldRecoverMissingTerminal =
+                !payload.suppressErrorNotice &&
+                (run?.status === "error" || run?.status === "timeout");
+            } else if (run?.status === "completed") {
+              const message = asNullableRecord(payload?.message);
+              const display = message && projectAssistantDisplayContent(message);
+              const accepted =
+                display === run.message && run.acceptedFinalMessageIdentities?.length;
+              shouldRecoverMissingTerminal =
+                !display || (!accepted && !readSessionProjectionFinalMessageIdentity(display));
             }
           }
           if (
