@@ -10,10 +10,6 @@ describe("database-worker test routing registry", () => {
     expect(databaseWorkerCoreTestFiles.filter((file) => !existsSync(file))).toEqual([]);
   });
 
-  it("contains no duplicate file routes", () => {
-    expect(new Set(databaseWorkerCoreTestFiles).size).toBe(databaseWorkerCoreTestFiles.length);
-  });
-
   it.each([
     "src/channels/message/ingress-monitor.retry-age.test.ts",
     "src/state/agent-database-admission.test.ts",

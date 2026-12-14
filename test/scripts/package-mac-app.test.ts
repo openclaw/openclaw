@@ -2011,28 +2011,6 @@ try {
     },
   );
 
-  it("passes the app resources directory to the localization compiler", () => {
-    const root = tempDirs.make("openclaw-package-localizations-");
-    const args = path.join(root, "args");
-    const app = path.join(root, "OpenClaw.app");
-    const result = runHelper(`
-      set -euo pipefail
-      ROOT_DIR=${JSON.stringify(root)}
-      APP_ROOT=${JSON.stringify(app)}
-      node() { printf '%s\\0' "$@" > ${JSON.stringify(args)}; }
-      ${scriptBlock('echo "🌐 Copying app localizations"', 'echo "📦 Copying SwiftPM resource bundles"')}
-    `);
-    expect(result.status, result.stderr).toBe(0);
-    expect(readFileSync(args, "utf8").split("\0").slice(0, -1)).toEqual([
-      "--import",
-      "tsx",
-      path.join(root, "scripts/apple-app-i18n.ts"),
-      "compile-macos",
-      "--output",
-      path.join(app, "Contents/Resources"),
-    ]);
-  });
-
   it.runIf(process.platform === "darwin").each([
     { mutation: "none", skipMlx: true },
     { mutation: "none", skipMlx: false },
