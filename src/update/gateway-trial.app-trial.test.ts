@@ -42,7 +42,7 @@ it("settles an app-published trial that has no update run", async () => {
     outcome: { status: "succeeded", at: Date.now() },
   };
   await writeTrial(trial);
-  await expect(announceReady(null)).resolves.toBeUndefined();
+  await expect(announceReady(null)).resolves.toEqual(trial);
   expect(recordVerification).not.toHaveBeenCalled();
   expect(await readTrial()).toEqual(trial);
 });

@@ -669,7 +669,7 @@ it("keeps the launcher's restart window when an earlier trial settles hours late
   });
 });
 
-it.each(["acknowledgement", "disconnect", "rollback", "superseded"] as const)(
+it.each(["acknowledgement", "disconnect", "rollback", "superseded", "mismatched build"] as const)(
   "sends core readiness before startup finish and guards temporary metadata during launcher %s",
   async (event) => {
     const stateDir = await useState("openclaw-trial-ipc-");
@@ -681,6 +681,7 @@ it.each(["acknowledgement", "disconnect", "rollback", "superseded"] as const)(
       target: "releases/new/openclaw",
       previous: "releases/old/openclaw",
       version: VERSION,
+      ...(event === "mismatched build" ? { buildId: "another-build" } : {}),
     });
     await writeTrial({ ...trial, phase: "trial" });
     const connected = Object.getOwnPropertyDescriptor(process, "connected");
@@ -750,12 +751,19 @@ it.each(["acknowledgement", "disconnect", "rollback", "superseded"] as const)(
         phase: "committed",
         outcome: { status: "succeeded", downtimeMs: 26_000, at: Date.now() },
       };
-      if (event === "rollback" || event === "superseded") {
-        await writeTrial(
-          event === "rollback"
-            ? { ...trial, phase: "rolled-back", outcome: { status: "rolled-back", at: Date.now() } }
-            : { ...committed, runId: "another-run" },
-        );
+      if (event !== "acknowledgement" && event !== "disconnect") {
+        if (event === "rollback") {
+          await writeTrial({
+            ...trial,
+            phase: "rolled-back",
+            outcome: { status: "rolled-back", at: Date.now() },
+          });
+        } else {
+          await writeTrial({
+            ...committed,
+            runId: event === "superseded" ? "another-run" : trial.runId,
+          });
+        }
         process.emit("disconnect");
         await ready;
         await monitor.waitForIdle();

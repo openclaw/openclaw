@@ -212,13 +212,7 @@ export async function captureGatewayInstallationTrial(
     if (process.env.OPENCLAW_LAUNCHER_IPC === "1" && !observer.pendingTrial) {
       const { readTrial } = await import("../update/store.js");
       const trial = await readTrial();
-      if (
-        installationState.observer === observer &&
-        trial?.v === 2 &&
-        trial.phase === "trial" &&
-        trial.version === observer.running.version &&
-        (!trial.buildId || trial.buildId === observer.running.buildId)
-      ) {
+      if (installationState.observer === observer && trial?.v === 2 && trial.phase === "trial") {
         observer.pendingTrial = { trial, admission: beginGatewayInstallationTrial() };
       }
     }
@@ -289,7 +283,10 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
           settled.runId !== trial.runId ||
           settled.target !== trial.target ||
           settled.version !== trial.version ||
-          settled.buildId !== trial.buildId
+          settled.buildId !== trial.buildId ||
+          settled.version !== observer.running.version ||
+          (settled.buildId && settled.buildId !== observer.running.buildId) ||
+          (settled.outcome.buildId && settled.outcome.buildId !== observer.running.buildId)
         ) {
           return;
         }

@@ -521,8 +521,8 @@ it.each([
     const delivered = createDeferredCore<string | undefined>();
     try {
       const reservation = reserveSteerCandidate(key, run, policy, async (turn) => {
-        consumePendingGroupHistory(turn);
-        delivered.resolve(turn.currentInboundContext?.text);
+        const context = consumePendingGroupHistory(turn) ?? turn.currentInboundContext;
+        delivered.resolve(context?.text);
       })!;
       await expect(reservation.admit()).resolves.toBe("steer");
       const options = { target: run.controllerInput!.mailbox.owner.target, policy };
