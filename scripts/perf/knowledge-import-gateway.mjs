@@ -14,15 +14,14 @@ const { values } = parseArgs({
     base: { type: "string" },
     candidate: { type: "string" },
     source: { type: "string" },
+    "base-head": { type: "string" },
+    "candidate-head": { type: "string" },
+    "source-head": { type: "string" },
     "state-dir": { type: "string" },
     expect: { type: "string" },
     samples: { type: "string", default: "5" },
   },
 });
-const pinnedMain = "5d68548adff082d1c1a8833293754bdfa3bc9b7f";
-const pinnedCandidate = "0cc35b0ab85ba9cb2bf97f544a4579b4088c202c";
-const mainTree = "0153c66b8076b002806ead4b035d86c95ddf52b3";
-const candidateTree = "305f8a167e38dcdde94a6e3f6803fe45e7415c86";
 const script = fileURLToPath(import.meta.url);
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const git = (root, ref) =>
@@ -49,14 +48,18 @@ if (values.base || values.candidate) {
     candidate = path.resolve(values.candidate);
   const samples = Number(values.samples);
   assert(Number.isSafeInteger(samples) && samples >= 5);
-  assert.equal(git(base, "HEAD^{tree}"), mainTree);
-  assert.equal(git(candidate, "HEAD^{tree}"), candidateTree);
+  const pinnedMain = values["base-head"],
+    pinnedCandidate = values["candidate-head"];
+  assert.match(pinnedMain ?? "", /^[a-f0-9]{40}$/);
+  assert.match(pinnedCandidate ?? "", /^[a-f0-9]{40}$/);
+  assert.equal(git(base, "HEAD"), pinnedMain);
+  assert.equal(git(candidate, "HEAD"), pinnedCandidate);
   const { summarizeNumbers } = await load(candidate, "scripts/lib/gateway-bench-runtime.ts");
   const reports = [];
   for (let sample = 0; sample < samples; sample++) {
-    for (const [name, source, expected] of [
-      ["base", base, "fails"],
-      ["candidate", candidate, "passes"],
+    for (const [name, source, expected, head] of [
+      ["base", base, "fails", pinnedMain],
+      ["candidate", candidate, "passes", pinnedCandidate],
     ]) {
       const output = path.join(directory, `${sample}-${name}`);
       const child = spawn(
@@ -67,6 +70,8 @@ if (values.base || values.candidate) {
           script,
           "--source",
           source,
+          "--source-head",
+          head,
           "--state-dir",
           output,
           "--expect",
@@ -118,7 +123,17 @@ if (values.base || values.candidate) {
 }
 
 async function run(source) {
-  assert.equal(git(source, "HEAD^{tree}"), values.expect === "fails" ? mainTree : candidateTree);
+  assert.match(values["source-head"] ?? "", /^[a-f0-9]{40}$/);
+  assert.equal(git(source, "HEAD"), values["source-head"]);
+  assert.equal(
+    execFileSync("git", ["status", "--porcelain=v1", "--untracked-files=no"], {
+      cwd: source,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim(),
+    "",
+    "Selected source must be clean",
+  );
   const setupStarted = performance.now(),
     setupCpu = process.cpuUsage();
   const { getFreePort } = await load(source, "scripts/lib/gateway-bench-probes.ts");
