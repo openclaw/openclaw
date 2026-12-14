@@ -250,7 +250,7 @@ it("selects current work before pagination and represents an isolated cron run o
   });
 });
 
-it("lists only the moved run in its continuation’s working panel", async () => {
+it("lists the selected workflow while running and after settlement", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const config: OpenClawConfig = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(config);
@@ -273,8 +273,25 @@ it("lists only the moved run in its continuation’s working panel", async () =>
       );
       await sourceRegistrar(config)(runId, sessionKey, sessionKey);
     }
+    for (const lastRunId of ["completed", "replaced"]) {
+      const sessionKey = "agent:main:dashboard:" + lastRunId;
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: sessionKey,
+          updatedAt: Date.now(),
+          spawnedBy: parent,
+          visibility: "shared",
+          status: "done",
+          lastRunId,
+          $backgroundTurn: { runId: "completed", endedAt: Date.now() },
+        },
+      );
+    }
     const working = await list({ spawnedBy: parent, subagentView: "working" });
     expect(working.sessions).toMatchObject([{ key: source, activeRunIds: ["moved"] }]);
+    const finished = await list({ spawnedBy: parent, subagentView: "finished" });
+    expect(finished.sessions).toMatchObject([{ key: "agent:main:dashboard:completed" }]);
   });
 });
 

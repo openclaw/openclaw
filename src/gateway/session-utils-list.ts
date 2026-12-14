@@ -650,8 +650,15 @@ export function prepareProjectedSessionList(params: {
             if (!moved || !opts.spawnedBy || target.entry.spawnedBy !== opts.spawnedBy) {
               return undefined;
             }
-            const ids = presentation.active(target)?.runIds;
-            if (!ids?.some((id) => matchesPersistedClientRunId(moved.runId, id))) {
+            const run = presentation.active(target);
+            if (!run?.active) {
+              const last = target.entry.lastRunId;
+              const settled = moved.endedAt !== undefined && last;
+              return settled && matchesPersistedClientRunId(moved.runId, last)
+                ? { view: "finished", expiresAt: Infinity }
+                : undefined;
+            }
+            if (!run.runIds?.some((id) => matchesPersistedClientRunId(moved.runId, id))) {
               return undefined;
             }
           }
