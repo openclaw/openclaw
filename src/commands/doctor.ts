@@ -1,5 +1,5 @@
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
-import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
+import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import type { DoctorDatabasePreflight } from "./doctor-database-preflight.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
@@ -23,9 +23,15 @@ async function resolveExplicitSessionSqliteMaintenancePaths(
     import("../config/sessions/session-sqlite-target.js"),
     import("../infra/sqlite-files.js"),
   ]);
-  const requestedAgentId = normalizeAgentId(options.sessionSqliteAgent ?? LEGACY_IMPLICIT_AGENT_ID);
+  const syntheticEntries = (() => {
+    if (options.sessionSqliteAgent === undefined) {
+      return { [LEGACY_IMPLICIT_AGENT_ID]: {} };
+    }
+    const normalized = normalizeAgentIdStrict(options.sessionSqliteAgent);
+    return normalized.ok ? { [normalized.value]: {} } : {};
+  })();
   const targets = resolveSessionStoreTargets(
-    { agents: { entries: { [requestedAgentId]: {} } } },
+    { agents: { entries: syntheticEntries } },
     {
       store: options.sessionSqliteStore,
       ...(options.sessionSqliteAgent ? { agent: options.sessionSqliteAgent } : {}),
