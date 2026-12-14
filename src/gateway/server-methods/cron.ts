@@ -35,6 +35,7 @@ import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-au
 import type { CronDeliveryPreview, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import {
   getCronManagementAuthority,
@@ -575,6 +576,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
+      if (isOperatorAuthorityUnavailable(err)) {
+        throw err;
+      }
       respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
       return;
     }

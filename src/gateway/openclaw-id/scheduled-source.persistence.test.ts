@@ -17,6 +17,7 @@ import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-to
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronSchedule } from "../../cron/types.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
@@ -103,6 +104,7 @@ it.each(["resume", "reschedule", "rename"])("narrows %s to the editor's access",
       const { original, editor, peers, context, a, b, scheduler, cron } =
         await ownerDevices(stateDir);
       for (const { client } of [a, b]) {
+        client.connId = `${action}-${client.internal?.openclawIdPrincipal?.peerKey}`;
         client.internal = {
           ...client.internal,
           authenticatedControlUi: true,
@@ -180,7 +182,17 @@ it.each(["resume", "reschedule", "rename"])("narrows %s to the editor's access",
         await update({ payload, description: "New notes" }, resolveCronJobConfigRevision(saved));
         const noted = await read();
         expect(noted.operatorSource).toEqual(saved.operatorSource);
-        await update({ payload }, resolveCronJobConfigRevision(noted));
+        const review = () => update({ payload }, resolveCronJobConfigRevision(noted));
+        setOpenClawIdTunnelPrincipalLookup((key) => {
+          if (key === original.peerKey) {
+            throw new Error("Original device lookup unavailable");
+          }
+          return peers.get(key);
+        });
+        await expect(review()).rejects.toBeInstanceOf(GatewayOperatorAccessUnavailableError);
+        expect(await read()).toEqual(noted);
+        setOpenClawIdTunnelPrincipalLookup((key) => peers.get(key));
+        await review();
         await update({ enabled: true });
         const resumed = await read();
         expect(resumed.enabled).toBe(true);
