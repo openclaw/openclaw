@@ -48,8 +48,11 @@ import {
   createStubTool,
 } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { findToolSearchCatalogEntry } from "../../tool-search-catalog-lookup.js";
 import {
   createToolSearchTools,
+  createToolSearchCatalogRef,
+  clearToolSearchCatalog,
   applyToolSearchCatalog,
   resolveToolSearchConfig,
 } from "../../tool-search.js";
@@ -593,7 +596,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       expect(refreshedPublication?.parameters).toEqual(refreshed.publicationSchema);
     },
   );
-  it("rejects a direct client claiming an offline MCP name from an empty listing", async () => {
+  it("protects an offline MCP name from direct and deferred clients with an empty listing", async () => {
     const { input, prepare, appendCustomEntryAsync } = createHistoryFixture();
     const alias = "weather__probe";
     await appendCustomEntryAsync("openclaw.system-prompt", {
@@ -607,6 +610,20 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(() => prepareEmbeddedAttemptClientTools({ ...clientToolPreparation, attempt })).toThrow(
       `client tool name conflict: ${alias}`,
     );
+    const config = { tools: { toolSearch: { enabled: true, mode: "tools" as const } } };
+    const catalogRef = createToolSearchCatalogRef();
+    onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
+    const tools = createToolSearchTools({ config, runtimeConfig: config, catalogRef });
+    applyToolSearchCatalog({ tools, config, catalogRef });
+    prepareEmbeddedAttemptClientTools({
+      ...clientToolPreparation,
+      attempt,
+      toolSearchCatalogRef: catalogRef,
+      toolSearchConfig: resolveToolSearchConfig(config),
+    });
+    const catalog = expectDefined(catalogRef.current, "client catalog");
+    expect(() => findToolSearchCatalogEntry(catalog, alias)).toThrow("Ambiguous tool name");
+    expect(findToolSearchCatalogEntry(catalog, `client:client:${alias}`).source).toBe("client");
   });
 
   it("keeps a client function callable when a legacy MCP name needs a new suffix", async () => {

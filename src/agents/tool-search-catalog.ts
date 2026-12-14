@@ -751,6 +751,7 @@ export function applyToolCatalogCompaction(
 
 export function addClientToolsToToolCatalog(params: {
   tools: ToolDefinition[];
+  reservedMcpNames?: readonly string[];
   enabled: boolean;
   catalogRef?: ToolSearchCatalogRef;
   selection?: ToolSearchSelection;
@@ -781,6 +782,14 @@ export function addClientToolsToToolCatalog(params: {
     !catalogMetadata.get(catalogRef.current)?.directClientTools?.length
   ) {
     return { tools: params.tools, compacted: false, catalogToolCount: 0, catalogReused: false };
+  }
+  const metadata = catalogMetadata.get(catalogRef.current);
+  if (metadata && params.reservedMcpNames?.length && entries.length) {
+    const reserved = new Set(params.reservedMcpNames);
+    const collisions = entries.map((entry) => entry.name).filter((name) => reserved.has(name));
+    if (collisions.length) {
+      metadata.pinnedMcpAliases = new Set([...(metadata.pinnedMcpAliases ?? []), ...collisions]);
+    }
   }
   const catalogReused = registerToolSearchCatalog({
     catalogRef,

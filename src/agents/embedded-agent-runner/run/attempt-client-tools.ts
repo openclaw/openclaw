@@ -164,7 +164,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
           ),
       },
     );
+    const reservedMcpNames = clientToolDefs.length ? params.readReservedMcpNames?.() : undefined;
     const clientToolSearch = addClientToolsToToolCatalog({
+      reservedMcpNames,
       tools: clientToolDefs,
       enabled:
         params.codeModeControlsEnabledForRun || (search.enabled && search.mode !== "directory"),
@@ -188,7 +190,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
           directClientNames.has((tool.function?.name ?? "").trim()),
         ),
         existingToolNames: [
-          ...(params.readReservedMcpNames?.() ?? []),
+          ...(reservedMcpNames ?? []),
           ...effectiveTools
             .filter(
               (tool) => !getPluginToolMeta(tool) || classifyAgentToolSource(tool).source === "mcp",
