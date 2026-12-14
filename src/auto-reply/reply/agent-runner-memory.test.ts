@@ -732,4 +732,48 @@ describe("runMemoryFlushIfNeeded", () => {
       }
     },
   );
+
+  it.each([
+    { key: "anthropic", existing: false, expectedOutcome: "skipped" },
+    { key: "anthropic", existing: true, expectedOutcome: "skipped" },
+    { key: "anthropic/claude", existing: false, expectedOutcome: "skipped" },
+    { key: "openai", existing: false, expectedOutcome: "completed" },
+  ])(
+    "gates the daily note on the selected provider's write policy ($key, existing=$existing -> $expectedOutcome)",
+    async ({ key, existing, expectedOutcome }) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry();
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      const targetPath = path.join(rootDir, "memory/2023-11-14.md");
+      if (existing) {
+        await fs.mkdir(path.dirname(targetPath), { recursive: true });
+        await fs.writeFile(targetPath, "existing note\n");
+      }
+
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        cfg: {
+          ...compactionConfig({ memoryFlush: {} }),
+          tools: { byProvider: { [key]: { deny: ["write"] } } },
+        },
+        followupRun: createTestFollowupRun({ workspaceDir: rootDir }),
+        sessionStore: { main: sessionEntry },
+        storePath,
+      });
+
+      expect(result.outcome).toBe(expectedOutcome);
+      if (expectedOutcome === "skipped") {
+        expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+        if (existing) {
+          await expect(fs.readFile(targetPath, "utf8")).resolves.toBe("existing note\n");
+        } else {
+          await expect(fs.stat(path.dirname(targetPath))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+        }
+      } else {
+        await expect(fs.stat(targetPath)).resolves.toBeDefined();
+        expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      }
+    },
+  );
 });

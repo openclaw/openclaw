@@ -83,6 +83,8 @@ export async function prepareMemoryFlushAttempt(params: {
     ...context,
     config: params.cfg,
     sessionKey: sourcePolicySessionKey,
+    modelProvider: selection.provider,
+    modelId: selection.model,
     sandboxToolPolicy: params.sandboxToolPolicy,
     operatorAuthority: followupRun.operatorAuthority,
     pluginExecutionAuthority: followupRun.operatorAuthority,
