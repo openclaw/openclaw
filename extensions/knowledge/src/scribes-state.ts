@@ -10,6 +10,7 @@ import {
   scribeById,
   scribeDeclarationKey,
   scribeLabel,
+  setupIdempotencyKey,
   type RunMessageCheck,
   type ScribeDefinition,
   type ScribePlugin,
@@ -18,6 +19,9 @@ import {
 export type ScribeStatus =
   | "available"
   | "starting"
+  | "importing"
+  | "waiting"
+  | "stopped"
   | "on"
   | "attention"
   | "paused"
@@ -28,6 +32,9 @@ export type ScribeStatus =
 type ScribeSession = {
   key: string;
   sessionId?: string;
+  activeRunIds?: string[];
+  lastRunId?: string;
+  startedAt?: number;
   displayName?: string;
   agentId?: string;
   archived?: boolean;
@@ -91,6 +98,7 @@ type ScribeResult = {
 export type ScribeSnapshot = {
   scribe: ScribeDefinition;
   status: ScribeStatus;
+  importRunId?: string;
   session?: ScribeSession;
   job?: ScribeJob;
   jobs: ScribeJob[];
@@ -154,33 +162,92 @@ export function statusFromText(text: string): ScribeResult | undefined {
   return undefined;
 }
 
-function parseScribeResult(messages: readonly unknown[], answers?: (sent: string) => boolean) {
+function parseScribeResult(
+  messages: readonly unknown[],
+  answers?: (sent: unknown, reply: unknown) => boolean,
+) {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     const result =
       isRecord(message) && message.role === "assistant"
         ? statusFromText(messageText(message))
         : undefined;
-    if (
-      result &&
-      (!answers || answers(messageText(messages[lastSent(messages.slice(0, index))])))
-    ) {
-      return { result, index };
+    if (result) {
+      const prompt = messages[lastSent(messages.slice(0, index))];
+      if (!answers || answers(prompt, message)) {
+        return { result, index, prompt, reply: message };
+      }
     }
   }
-  return { result: undefined, index: -1 };
+  return { result: undefined, index: -1, prompt: undefined, reply: undefined };
 }
 
-const isRunMessage = (sent: string) =>
-  /^(?:\[cron:[^\]]*\]\s*)?Scheduled run of the Knowledge scribe/.test(sent.trimStart());
+const isRunMessage = (sent: unknown) =>
+  /^(?:\[cron:[^\]]*\]\s*)?Scheduled run of the Knowledge scribe/.test(
+    messageText(sent).trimStart(),
+  );
 
-const lastSent = (messages: readonly unknown[]) =>
-  messages.findLastIndex((message) => isRecord(message) && message.role === "user");
+const isUser = (message: unknown) => isRecord(message) && message.role === "user";
+const lastSent = (messages: readonly unknown[]) => messages.findLastIndex(isUser);
+
+type ScribeHistory = {
+  olderCursor?: string;
+  messages?: unknown[];
+  pendingInputs?: {
+    items: { runId?: string; state: string; endCause?: string; acceptedAt: number }[];
+  };
+  inFlightRun?: { runId: string; startedAt?: number };
+};
+
+export const isOn = (status: ScribeStatus) => status !== "available" && status !== "done";
+
+function memoryImportState(
+  session: ScribeSession,
+  history: ScribeHistory,
+  result?: ScribeResult,
+  fromThisTurn = false,
+): Pick<ScribeSnapshot, "status" | "importRunId"> {
+  const key = setupIdempotencyKey("memory", session.key, "");
+  const runs = session.activeRunIds?.filter((id) => id.startsWith(key));
+  const live = history.inFlightRun;
+  const running = live && runs?.includes(live.runId) ? live : undefined;
+  const importRunId = running?.runId ?? (runs?.length === 1 ? runs[0] : undefined);
+  if (importRunId) {
+    const lastMessage = history.messages?.at(-1);
+    const at = messageTime(lastMessage);
+    const timedOut =
+      running?.startedAt !== undefined &&
+      at !== undefined &&
+      at >= running.startedAt &&
+      isRecord(lastMessage) &&
+      lastMessage.role === "assistant" &&
+      lastMessage.stopReason === "aborted" &&
+      typeof lastMessage.errorMessage === "string" &&
+      lastMessage.errorMessage.includes("(first-event timeout)");
+    return { status: timedOut ? "waiting" : "importing", importRunId };
+  }
+  if (runs?.length) {
+    return { status: "importing" };
+  }
+  const lastWasImport = session.lastRunId?.startsWith(key);
+  const setupSent = lastSent(history.messages ?? []) >= 0;
+  if (
+    lastWasImport &&
+    (!result || !fromThisTurn) &&
+    session.status &&
+    ENDED_WITHOUT_RESULT.has(session.status)
+  ) {
+    return { status: session.status === "killed" ? "stopped" : "failing" };
+  }
+  if (!result && (session.activeRunIds?.length || lastWasImport === false)) {
+    return { status: "available" };
+  }
+  return { status: deriveStatus({ session, result, setupSent }) };
+}
 
 const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeout"]);
 
 function deriveStatus(input: {
-  scribe: ScribeDefinition;
   session?: ScribeSession;
   job?: ScribeJob;
   result?: ScribeResult;
@@ -325,15 +392,149 @@ async function findJobs(host: ScribeReader, agentId: string) {
   return jobs;
 }
 
-async function readMessages(host: ScribeReader, session: ScribeSession, agentId: string) {
-  const history = await host
-    .request<{ messages?: unknown[] }>("chat.history", {
+function readHistory(host: ScribeReader, session: ScribeSession, agentId: string, cursor?: string) {
+  return host
+    .request<ScribeHistory>("chat.history", {
       sessionKey: session.key,
       agentId,
       limit: 100,
+      ...(cursor ? { cursor } : {}),
     })
     .catch(() => undefined);
-  return history?.messages ?? [];
+}
+
+const verifiesSaves = (result?: ScribeResult) => result?.state === "done" || result?.state === "on";
+
+async function memoryReport(
+  host: ScribeReader,
+  session: ScribeSession,
+  agentId: string,
+  history: ScribeHistory,
+  visible: boolean,
+) {
+  const first = selectMemoryReport(session, history, visible, Boolean(history.olderCursor));
+  if (!first.needsOlder || !history.olderCursor) {
+    return first;
+  }
+  const older = await readHistory(host, session, agentId, history.olderCursor);
+  if (!older) {
+    return selectMemoryReport(session, history, visible, false);
+  }
+  return selectMemoryReport(
+    session,
+    {
+      ...history,
+      olderCursor: older.olderCursor,
+      messages: [...(older.messages ?? []), ...(history.messages ?? [])],
+    },
+    visible,
+    false,
+  );
+}
+
+function selectMemoryReport(
+  session: ScribeSession,
+  history: ScribeHistory,
+  visible: boolean,
+  canReadOlder: boolean,
+) {
+  const key = setupIdempotencyKey("memory", session.key, "");
+  const messages = history.messages ?? [];
+  const turnKey = (message: unknown) => {
+    if (!isRecord(message)) {
+      return undefined;
+    }
+    const meta = message["__openclaw"];
+    const id = isRecord(meta)
+      ? (meta.runId ?? meta.idempotencyKey ?? message.idempotencyKey)
+      : message.idempotencyKey;
+    return typeof id === "string" ? id.replace(/:user$/, "") : undefined;
+  };
+  const isImport = (message: unknown) => turnKey(message)?.startsWith(key);
+  const lastPrompt = messages[lastSent(messages)];
+  const lastRun = session.activeRunIds?.length ? undefined : session.lastRunId;
+  const inLastRun = (at?: number) =>
+    at !== undefined && session.startedAt !== undefined ? at >= session.startedAt : undefined;
+  const isPrompt = (sent: unknown, at?: number) => {
+    const tagged = isImport(sent);
+    if (tagged !== undefined || sent === undefined) {
+      return tagged;
+    }
+    if (lastRun && sent === lastPrompt && inLastRun(at) !== false) {
+      return lastRun.startsWith(key);
+    }
+    const text = messageText(sent).trim();
+    if (
+      /^Run the Knowledge scribe "Learn from Memory" once, in this conversation\. [^\n]+\n\n/.test(
+        text,
+      )
+    ) {
+      return true;
+    }
+    return !history.olderCursor && sent === messages.find(isUser) && text === "Import from Memory"
+      ? true
+      : undefined;
+  };
+  const reportOwner = (reply: unknown) =>
+    turnKey(reply) ??
+    (!canReadOlder && lastPrompt === undefined && inLastRun(messageTime(reply)) === true
+      ? lastRun
+      : undefined);
+  let unconfirmed = false;
+  const answer = parseScribeResult(messages, (sent, reply) => {
+    const belongs =
+      reportOwner(reply)?.startsWith(key) ??
+      (sent === undefined ? canReadOlder : isPrompt(sent, messageTime(reply)));
+    unconfirmed ||= belongs === undefined;
+    return belongs === true;
+  });
+  const { index, result } = answer;
+  if (!result) {
+    return {
+      ...answer,
+      state: memoryImportState(session, history),
+      needsOlder: canReadOlder && (visible || !unconfirmed),
+    };
+  }
+  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
+  const at = messageTime(messages[index]);
+  const stoppedRetry = history.pendingInputs?.items.some(
+    (item) =>
+      item.state === "cancelled" &&
+      (!item.endCause || item.endCause === "user-stop") &&
+      item.runId?.startsWith(key) &&
+      at !== undefined &&
+      item.acceptedAt > at,
+  );
+  const current = index > latest && !stoppedRetry && !unconfirmed ? result : undefined;
+  const inWindow = inLastRun(at);
+  const owner = reportOwner(answer.reply);
+  const prompt = isPrompt(answer.prompt, at) ? answer.prompt : undefined;
+  if (!owner && !prompt) {
+    const state = memoryImportState(session, history);
+    const matched = memoryImportState(session, history, current, inWindow ?? true);
+    const mayHideReport = state.status === "available" && !lastRun?.startsWith(key);
+    const needsOlder =
+      canReadOlder && (visible || mayHideReport || isOn(matched.status) !== isOn(state.status));
+    return { ...answer, result: undefined, state, needsOlder };
+  }
+  const needsOlder =
+    canReadOlder &&
+    answer.prompt === undefined &&
+    visible &&
+    Boolean(session.sessionId) &&
+    at !== undefined &&
+    verifiesSaves(result);
+  const sent = turnKey(prompt);
+  const source = owner ?? sent;
+  const fromThisTurn = inWindow ?? (source ? source === lastRun : prompt !== undefined);
+  const state = memoryImportState(session, history, current, fromThisTurn);
+  return {
+    ...answer,
+    prompt: owner && sent && owner !== sent ? undefined : prompt,
+    state,
+    needsOlder,
+  };
 }
 
 const messageTime = (message: unknown) =>
@@ -397,7 +598,8 @@ async function findSavedRecords(
 export async function loadScribes(
   host: ScribeReader,
   agentId: string,
-  feature?: Page["feature"],
+  view?: Pick<Page, "s" | "feature">,
+  previous?: readonly ScribeSnapshot[],
   supplied: readonly ScribeDefinition[] = [],
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
@@ -405,14 +607,23 @@ export async function loadScribes(
   return Promise.all(
     [...scribes, ...unavailableScribes(jobs, scribes)].map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
+      const unchanged = !keyed.length && previous?.find((row) => row.scribe === scribe && !row.job);
+      if (unchanged) {
+        return unchanged;
+      }
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
-      const messages = session ? await readMessages(host, session, agentId) : [];
-      const { result: said, index: resultIndex } = parseScribeResult(messages);
+      const chat = session ? await readHistory(host, session, agentId) : undefined;
+      const messages = chat?.messages ?? [];
+      const feature =
+        view && (!view.s.scribe || view.s.scribe === scribe.id) ? view.feature : undefined;
+      const imported =
+        scribe.id === "memory" && session && !session.archived && !job
+          ? await memoryReport(host, session, agentId, chat ?? {}, Boolean(feature))
+          : undefined;
+      const latest = imported ?? parseScribeResult(messages);
       const sentIndex = lastSent(messages);
-      let current = resultIndex > sentIndex ? said : undefined;
-      const answer = job
-        ? parseScribeResult(messages, isRunMessage)
-        : { result: said, index: resultIndex };
+      let current = latest.index > sentIndex ? latest.result : undefined;
+      const answer = job ? parseScribeResult(messages, isRunMessage) : latest;
       let result = answer.result;
       const run =
         job && session ? await latestRunResult(host, job, session.key, agentId) : undefined;
@@ -425,19 +636,20 @@ export async function loadScribes(
       }
       const snapshot: ScribeSnapshot = {
         scribe,
-        status: deriveStatus({ scribe, session, job, result: current, setupSent: sentIndex >= 0 }),
+        ...(imported?.state ?? {
+          status: deriveStatus({ session, job, result: current, setupSent: sentIndex >= 0 }),
+        }),
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
-      if (feature && (result?.state === "done" || result?.state === "on")) {
+      if (feature && verifiesSaves(result)) {
         const history = run?.run;
-        const beforeAnswer = messages.slice(0, answer.index);
         snapshot.savedRecords = await findSavedRecords(
           feature,
           history ? history.sessionKey : session?.key,
           history ? history.sessionId : session?.sessionId,
-          history ? history.runAtMs : messageTime(beforeAnswer[lastSent(beforeAnswer)]),
-          history ? history.ts : messageTime(messages[answer.index]),
+          history ? history.runAtMs : messageTime(answer.prompt),
+          history ? history.ts : messageTime(answer.reply),
         );
       }
       if (job?.payload?.message !== undefined && !scribe.unavailable) {
