@@ -135,6 +135,9 @@ struct ChatProTab: View {
                 }
             }
             .environment(\.openClawChatUsesFloatingComposer, true)
+            .environment(
+                \.openClawForwardedSession,
+                self.selectLinkedSession == nil ? nil : { self.linkedSession = $0 })
             .environment(\.openURL, OpenURLAction { url in
                 if self.selectLinkedSession != nil, let link = self.appModel.transcriptSessionLink(url) {
                     self.linkedSession = link
@@ -212,6 +215,7 @@ struct ChatProTab: View {
                 self.showsShare = true
             }
             .onChange(of: self.viewModel?.currentSessionTarget) { _, _ in
+                self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
             }
@@ -316,7 +320,7 @@ struct ChatProTab: View {
                     // Over the identity's frame, so the main chat's agent stays centered.
                     .overlay(alignment: .topTrailing) { if self.isMainChat { self.peoplePill } }
                 if !self.isMainChat { self.peoplePill }
-                self.chatActionsMenu
+                if self.offersChatActions { self.chatActionsMenu }
             }
             .padding(.horizontal, OpenClawProMetric.pagePadding)
             .padding(.vertical, 4)
@@ -340,11 +344,13 @@ struct ChatProTab: View {
             }
             .sharedBackgroundVisibility(.hidden)
         }
-        ToolbarItem(placement: .topBarTrailing) {
-            self.chatActionsMenu
+        if self.offersChatActions {
+            ToolbarItem(placement: .topBarTrailing) {
+                self.chatActionsMenu
+            }
+            .axisBehavior(.verticalPreferred)
+            .sharedBackgroundVisibility(.hidden)
         }
-        .axisBehavior(.verticalPreferred)
-        .sharedBackgroundVisibility(.hidden)
     }
 
     @ViewBuilder
@@ -751,6 +757,10 @@ struct ChatProTab: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(Text("Shows everyone in this chat"))
         }
+    }
+
+    private var offersChatActions: Bool {
+        self.viewModel?.isNewChatDraft != true
     }
 
     private var chatActionsMenu: some View {

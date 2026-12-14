@@ -107,7 +107,6 @@ describe("agent harness workspace readiness and boundaries", () => {
       const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
       const retained = host.capabilities.prepareContinuationRetryCount;
       expect(retained).toBeTypeOf("function");
-      // The host captures the receiver before the plugin can mutate its input.
       attempt.prepareContinuationRetryCount = vi.fn();
       retained?.({ cwd: "/attempt/worktree" });
       expect(prepare).toHaveBeenCalledExactlyOnceWith({ cwd: "/attempt/worktree" });

@@ -8221,9 +8221,9 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
     }
 
-    @Test(arguments: [false, true])
+    @Test(arguments: ["history", "legacy", "removal", "side", "side-error"])
     @MainActor func `Watch reconnect resumes accepted readback after the old observer exits`(
-        retiredDuringRemoval: Bool) async throws
+        scenario: String) async throws
     {
         try await withWatchDeliveryFixture { fixture in
             let receipts = AsyncStream<OpenClawWatchChatDeliveryReceipt>
@@ -8237,7 +8237,13 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 fixture.messaging.sendChatDeliveryReceiptHandler = nil
                 receipts.continuation.finish()
             }
-            let command = fixture.command()
+            let side = scenario.hasPrefix("side")
+            let command = side ? fixture.command(body: .chat(text: "/btw question")) : fixture.command()
+            let expected: OpenClawWatchChatDeliveryOutcome = switch scenario {
+            case "side": .reply(text: "Side answer")
+            case "side-error": .failed(code: "gateway_run_failed", message: "Side failure")
+            default: .reply(text: "Recovered after reconnect")
+            }
             let owner = OpenClawWatchMessageOwner(context: command.context)
             _ = try await fixture.journal.admit(command, nowMs: WatchMessagingPayloadCodec.nowMs())
             let claim = try #require(try await fixture.journal.claim(
@@ -8258,14 +8264,37 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                     let method = try #require(frame["method"] as? String)
                     if method == "connect" { return }
-                    _ = await requests.holdFirstSend(commandID: method)
+                    let attempt = await requests.holdFirstSend(commandID: method)
                     let payload: [String: Any]
                     switch method {
+                    case "agent.wait" where ["side", "legacy"].contains(scenario) && attempt == 2:
+                        payload = ["status": "timeout", "runId": command.commandId]
                     case "agent.wait":
-                        payload = ["status": "ok"]
+                        var reply: [String: Any] = ["text": "Ordinary output"]
+                        if side {
+                            reply["btw"] = ["question": "question"]
+                            reply["text"] = scenario == "side" ? "Side answer" : "Side failure"
+                            reply["isError"] = scenario == "side-error"
+                        }
+                        payload = [
+                            "status": "ok", "runId": holdingHistory ? "another-run" : command.commandId,
+                            "payloads": [reply],
+                        ]
                     case "chat.history":
                         if holdingHistory {
                             _ = await historyGate.holdFirstSend(commandID: command.commandId)
+                        } else if scenario == "legacy",
+                                  (frame["params"] as? [String: Any])?["inputRunIds"] != nil
+                        {
+                            let message = "invalid chat.history params: at root: unexpected property 'inputRunIds'"
+                            try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                                id: #require(frame["id"] as? String),
+                                code: "INVALID_REQUEST",
+                                message: message,
+                                details: [:])))
+                            return
+                        }
+                        if holdingHistory || side {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": []]
                         } else {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": [[
@@ -8310,7 +8339,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             try #require(try await historyGate.waitForFirstSend() == command.commandId)
             #expect(historyGate.commandIDs == [command.commandId])
             await fixture.gateway.disconnect()
-            if retiredDuringRemoval {
+            if scenario == "removal" {
                 try fixture.databases.stageGatewayRemoval(gatewayID: owner.gatewayStableID)
                 fixture.coordinator.retire(gatewayStableID: owner.gatewayStableID)
                 try fixture.databases.cancelGatewayRemoval(gatewayID: owner.gatewayStableID)
@@ -8325,17 +8354,20 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 onTimeout: { URLError(.timedOut) })
             {
                 for await receipt in receipts.stream
-                    where receipt.commandId == command.commandId && receipt.terminal?
-                    .outcome == .reply(text: "Recovered after reconnect")
+                    where receipt.commandId == command.commandId && receipt.isFinal
                 {
-                    return true
+                    return receipt.outcome == expected
                 }
                 return false
             }
             #expect(recovered)
+            if scenario == "legacy" {
+                #expect(Array(requests.commandIDs.suffix(2)) == ["chat.history", "chat.history"])
+            }
             #expect(!requests.commandIDs.contains("chat.send"))
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
-            #expect(stored.receipt?.terminal?.outcome == .reply(text: "Recovered after reconnect"))
+            #expect(stored.receipt?.terminal?.outcome == expected)
+            #expect(stored.receipt?.terminal?.isSideAnswer == (scenario == "side"))
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }
@@ -9468,6 +9500,34 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
 
         UserDefaults.standard.set(false, forKey: NotificationServingPreference.storageKey)
         #expect(await appModel.canPublishAPNsRegistration() == false)
+    }
+
+    @Test @MainActor func `apple token arriving after a retry moves notification setup past waiting for Apple`() async {
+        let key = "push.apns.deviceTokenHex"
+        let saved = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.removeObject(forKey: key)
+        defer {
+            if let saved {
+                UserDefaults.standard.set(saved, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        let (_, appModel) = makeNotificationModel(status: .authorized)
+        func state() -> NotificationDeliveryState {
+            NotificationDeliveryState.resolve(
+                choiceOn: true,
+                inputs: NotificationDeliveryInputs(
+                    gatewayConnected: true,
+                    hasDeviceToken: appModel.hasAPNsDeviceToken,
+                    registrationSubmitted: false))
+        }
+        #expect(state() == .waitingForApple)
+        await appModel.retryNotificationRegistration(shouldContinue: { true })
+        #expect(state() == .waitingForApple)
+        appModel.updateAPNsDeviceToken(Data(repeating: 0xAB, count: 32))
+        #expect(appModel.hasAPNsDeviceToken)
+        #expect(state() == .notReady)
     }
 
     @Test @MainActor func `chat push without speech returns unavailable when notifications off`() async throws {

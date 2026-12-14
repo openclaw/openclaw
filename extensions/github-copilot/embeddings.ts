@@ -44,8 +44,6 @@ function normalizeCopilotEmbeddingModel(model: string): string {
   const normalized = model.trim();
   const prefix = `${COPILOT_EMBEDDING_PROVIDER_ID}/`;
   const stripped = normalized.startsWith(prefix) ? normalized.slice(prefix.length) : normalized;
-  // Keep invalid selections explicit and normalization idempotent across
-  // cold memory options and direct provider creation.
   return stripped && stripped === stripped.trim() && !stripped.startsWith(prefix)
     ? stripped
     : normalized;
@@ -148,8 +146,6 @@ export const githubCopilotMemoryEmbeddingProviderAdapter: MemoryEmbeddingProvide
       explicit: profileAuth?.githubDomain,
       config: options.config,
     });
-    // A custom endpoint owns its own explicit credential. Never resolve a
-    // durable GitHub token and then forward it to an operator-supplied host.
     const runtimeAuth =
       customRuntimeAuth ??
       (await resolveCopilotRuntimeAuth({
@@ -164,9 +160,6 @@ export const githubCopilotMemoryEmbeddingProviderAdapter: MemoryEmbeddingProvide
       headers: { "Content-Type": "application/json", ...options.remote?.headers },
     });
 
-    // Always discover models even when the user pins one: this validates
-    // the Copilot token and confirms the plan supports embeddings before
-    // we attempt any embedding requests.
     const copilotToken = runtimeAuth.apiKey;
     const discoverEmbeddingModels = async (): Promise<string[]> => {
       const url = `${baseUrl.replace(/\/$/, "")}/models`;
@@ -180,8 +173,6 @@ export const githubCopilotMemoryEmbeddingProviderAdapter: MemoryEmbeddingProvide
       });
       try {
         if (!response.ok) {
-          // Copilot requests carry a bearer token, so reflected upstream text must
-          // be sanitized independently of the operator's log-redaction setting.
           const detail = redactProviderResponseErrorText(
             await readResponseTextLimited(response, COPILOT_ERROR_BODY_LIMIT_BYTES),
             discoveryHeaders,
@@ -192,10 +183,6 @@ export const githubCopilotMemoryEmbeddingProviderAdapter: MemoryEmbeddingProvide
         const allModels = Array.isArray((payload as { data?: unknown })?.data)
           ? ((payload as { data: CopilotModelEntry[] }).data ?? [])
           : [];
-        // Filter for embedding models. The Copilot API may list embedding models
-        // with an explicit /v1/embeddings endpoint, or with an empty
-        // supported_endpoints array. Match both: endpoint-declared embedding
-        // models and models whose ID indicates embedding capability.
         return allModels.flatMap((entry) => {
           const id = typeof entry.id === "string" ? entry.id.trim() : "";
           if (!id) {

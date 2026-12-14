@@ -32,7 +32,7 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
-  groupHistoryOwner,
+  groupHistoryScope,
   isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
@@ -109,15 +109,9 @@ export async function processMessage(params: {
   ackAlreadySent?: boolean;
   ackReaction?: AckReactionHandle | null;
   statusReactionController?: StatusReactionController | null;
-  /** Pre-computed audio transcript from a caller-level preflight, used to avoid
-   * re-transcribing the same voice note once per broadcast agent.
-   * - string  → transcript obtained; use it directly, skip internal STT
-   * - null    → preflight was attempted but failed / returned nothing; skip internal STT
-   * - undefined (omitted) → caller did not attempt preflight; run internal STT as normal */
   preflightAudioTranscript?: string | null;
   buildContext: typeof buildChannelInboundEventContext;
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
-  /** Called once the agent has handled a direct message; observed or failed turns never call it. */
   onDirectDispatch?: () => void;
 }) {
   const admission = params.msg.admission;
@@ -144,7 +138,6 @@ export async function processMessage(params: {
       agentId: params.route.agentId,
       sessionKey: params.route.sessionKey,
     });
-  // A caller's null result is a completed preflight, so broadcast agents must not retry it.
   let audioTranscript: string | undefined = params.preflightAudioTranscript ?? undefined;
   if (
     params.preflightAudioTranscript === undefined &&
@@ -154,14 +147,12 @@ export async function processMessage(params: {
     try {
       audioTranscript = await transcribeWhatsAppAudioMessage(params.cfg, params.msg, params.route);
     } catch {
-      // Transcription failure is non-fatal: keep the empty caption and structured audio fact.
       if (shouldLogVerbose()) {
         logVerbose("whatsapp: audio preflight transcription failed, keeping structured audio");
       }
     }
   }
 
-  // Commands retain the original body; media facts and the transcript prevent duplicate STT.
   const msgForAgent: AdmittedWebInboundMessage =
     audioTranscript !== undefined
       ? {
@@ -252,9 +243,6 @@ export async function processMessage(params: {
     }
   }
 
-  // When statusReactions.enabled, a StatusReactionController takes over lifecycle
-  // signaling (queued → thinking → tool → done/error). The plain ackReaction is
-  // skipped so the same message slot isn't used for two competing systems.
   const statusReactionController =
     params.statusReactionController ??
     (params.cfg.messages?.statusReactions?.enabled === true && !params.ackAlreadySent
@@ -271,10 +259,6 @@ export async function processMessage(params: {
     void statusReactionController.setQueued();
   }
 
-  // Send ack reaction immediately upon message receipt (post-gating). Callers
-  // that do preflight work before processMessage can send it first and set
-  // ackAlreadySent so slow STT does not delay user-visible receipt feedback.
-  // Skip if the status reaction controller is handling lifecycle signaling.
   if (!statusReactionController && !params.ackReaction && params.ackAlreadySent !== true) {
     await maybeSendAckReaction({
       cfg: params.cfg,
@@ -440,8 +424,6 @@ export async function processMessage(params: {
       ingest: () => turnInput,
       preflight: () => ({ admission: turnAdmission }),
       onFinalize: (result) => {
-        // The shared history option also clears during failure cleanup. WhatsApp keeps pending
-        // context when dispatch fails so a later message can retry it.
         if (
           historySnapshot &&
           result.dispatched &&
@@ -503,16 +485,15 @@ export async function processMessage(params: {
             ...(visibleRows && turnAdmission.kind === "dispatch" && historyLimit > 0
               ? {
                   pendingGroupHistory: {
-                    owner: groupHistoryOwner(params.groupHistories),
-                    key: JSON.stringify([params.groupHistoryKey, historyVisibility.authDir]),
+                    ...groupHistoryScope(
+                      params.groupHistories,
+                      params.groupHistoryKey,
+                      historyVisibility.authDir,
+                      inbound.message.inboundHistory ?? [],
+                      visibleRows,
+                    ),
                     limit: historyLimit,
                     rowCount: visibleRows.length,
-                    senders: new WeakMap(
-                      (inbound.message.inboundHistory ?? []).map((entry, i) => [
-                        entry,
-                        visibleRows[i]!.senderIds,
-                      ]),
-                    ),
                     includesSender: isWhatsAppGroupHistorySenderVisible.bind(
                       null,
                       historyVisibility,

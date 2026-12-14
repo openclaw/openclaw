@@ -208,7 +208,6 @@ describe("resolveBranchLanding", () => {
       await git("checkout", "main");
       await commitFile("a.txt", "two\n", "squash land", true);
       const mergeCommit = await sha("HEAD");
-      // A reset of main can land the same head without incorporating the older merge.
       let otherMerge = mergeCommit;
       if (scenario === "distinct") {
         const tree = (await git("write-tree")).stdout.trim();
@@ -227,7 +226,6 @@ describe("resolveBranchLanding", () => {
 
       const landing = await land([landedHead, { ...landedHead, mergeCommitSha: otherMerge }]);
 
-      // The first squash remains the baseline even when another landing is missing.
       expect(landing).toMatchObject({
         provenNewPushedWork: scenario !== "distinct",
         statsBase: mergeCommit,
@@ -245,7 +243,6 @@ describe("resolveBranchLanding", () => {
   );
 
   it("selects the newest of three related baselines via the batched path", async () => {
-    // Linear chain: merge base -> head1 -> head2 -> HEAD.
     const base = await sha("HEAD");
     await git("checkout", "-b", "feature");
     await commitFile("a.txt", "two\n", "pr1 work", true);

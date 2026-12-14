@@ -24,12 +24,16 @@ session's owner or another participant cannot replace it. A revoked or unavailab
 source fails recovery rather than falling back to another person. Older markers
 without a captured source record a visible refusal and require a new message.
 
+If the Gateway stops while an agent is processing a subagent result, the agent
+can continue from the result already saved in its chat history.
+
 During startup, the Gateway logs an outcome for each recovery candidate under
 `restart-resume`. The summary counts resumed, skipped, and parked sessions after
-the Gateway has processed their restart markers. A resumed outcome means the
-continuation input was accepted. A parked outcome identifies a surviving yield
-wake. Queued inputs from before the restart can still be replaying when the
-summary appears.
+the Gateway processes their restart markers and attempts to restore retained
+queued inputs. A resumed outcome means the continuation input was accepted. A
+parked outcome identifies a surviving yield wake. Skipped outcomes distinguish
+a completed run, a superseded marker, and an interrupted run outside the legacy
+recovery rules.
 
 If the session store read fails during startup recovery, the Gateway retries
 with a short backoff. If it still cannot read the store, it logs the failure
@@ -109,10 +113,12 @@ source adoption therefore uses root-session recovery, not queued-input replay.
 Recovery rechecks current authority; if admission fails, it records a visible
 failure in the conversation instead of silently dropping the turn.
 
-Unmarked crash recovery has no requester source captured by graceful shutdown.
-A running sub-agent uses the requester source its run record saved at spawn. Without
-an exact recorded source, recovery records a visible refusal. It does not
-reconstruct authority from the session owner or queued-input provenance.
+When you start Import from Memory in the dashboard, the Gateway records your
+sign-in and the Memory sources you selected. After a crash, it checks your
+current access before continuing the import in the same chat.
+A running sub-agent uses the requester its run record saved at spawn. Other
+unmarked root runs have no saved requester. If the original sign-in is missing
+or access has ended, the conversation shows a refusal.
 After saving the refusal in the conversation, the Gateway ends any remaining run
 and clears its recovery marker. Later startups leave the saved notice in place.
 If writing the refusal fails, the Gateway keeps the marker and tries again at the
@@ -302,9 +308,10 @@ consumes each eligible persisted run identity once; retrying a retained interval
 cannot resume that same run again.
 
 Startup opens external input after recovery discovery installs each session's
-admission wait. Recovery admission continues in the background: a fresh turn for
-a recovering session waits until its resume input and retained FIFO inputs own
-their ordinary queue slots. Other sessions in the same agent can proceed.
+admission wait. A fresh turn for a recovering session moves that session ahead
+of background recovery. It waits until its resume input and retained FIFO inputs
+own their ordinary queue slots. Sessions without retained inputs can proceed
+while recovery runs.
 Incoming session events wait before reserving their FIFO position, so they cannot
 block the recovery input that must precede them. A shutdown marker still resumes
 the interrupted work when shutdown left the session marked as killed, even when
@@ -352,6 +359,11 @@ cron finalizers that settle after their grace warning still proceed through data
 retirement; the warning does not permanently abandon the close operation. Resume
 markers do not replace pending transcript or cron outcome writes. Embedded hosts
 also join those resources before reusing the runtime.
+
+After ten seconds, the Gateway logs each pending maintenance child. It groups
+pending session effects by producer, awaited operation, and active callback count.
+The report includes totals for effects that are settling or have a release request
+and omits session keys and content.
 
 Plugin-origin finalizers retain shared-state admission through this drain so
 worktree run leases and subagent settle records can persist before SDK retirement.
@@ -407,9 +419,17 @@ names and executable strings are bounded to 255 characters and JSON escaped. On 
 which supervisors count as a clean stop. A non-zero status, which can be a
 supervisor restart instruction, and Windows keep the report only. A recorded
 cleanup rejection with status `1` and no retained work uses `SIGUSR2` after one second,
-so supervisors observe failure; logs and any stability bundle preserve the reason. Pending persistence or
-retained resources still keep the hard deadline. A duplicate `SIGTERM` during shutdown is
-logged once and ignored. That signal exit is accepted, and the supervisor starts
+so supervisors observe failure; logs and any stability bundle preserve the reason. A cleanup
+step that overran its grace stops holding the process once it settles. Pending state
+persistence keeps the hard deadline and logs
+`state custody release is waiting for restart.close.persistence`; the Gateway waits for
+pending writes before it releases state custody or exits, with the request's hard deadline as
+the final fallback. Once state custody is released and no update handoff can
+still need this process, the native hard-exit watchdog is rearmed for 15 seconds, enough for
+the final drain. A planned restart first writes its boot outcome. Unsettled cleanup, a
+blocked main thread, or a hung exit then ends with `SIGKILL`, and stderr names the close
+steps still pending when the watchdog was armed. A duplicate `SIGTERM` during shutdown is logged once and
+ignored. That signal exit is accepted, and the supervisor starts
 a fresh Gateway.
 
 A previously recorded supervisor cleanup failure is reported as retained resources

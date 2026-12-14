@@ -99,7 +99,6 @@ export function createAgentMemory(
     getGateway: () => context.gateway,
     invalidateRequests: ({ identityChanged }) => {
       retireDiaryPresentation();
-      // Retain published data in a new owner; retired reads can only mutate the old state.
       dreaming = {
         ...dreaming,
         resourceReads: {},
@@ -170,7 +169,6 @@ export function createAgentMemory(
     }
     const retired = diaryPresentationLifetime.promise;
     const pending = Promise.race([context.runtimeConfig.openFile(), retired]);
-    // The runtime owner publishes admission before the presentation action starts.
     await Promise.resolve();
     await presentConfigOpen(scope, pending);
   };
@@ -183,7 +181,6 @@ export function createAgentMemory(
       }
       yield pending;
     } catch (error) {
-      // Expected failures already use the runtime owner's toast contract.
       if (isTaskScopeCurrent(scope)) {
         showToast({ severity: "error", message: formatUiError(error) });
       }
@@ -278,7 +275,6 @@ export function createAgentMemory(
       (current) => runDreamDiaryAction(current, method, () => isTaskScopeCurrent(scope)),
       scope,
     );
-    // Publish owner admission before joining its operation to the presentation action.
     await Promise.resolve();
     await presentDiaryAction(scope, pending, retired);
   }
@@ -349,7 +345,6 @@ export function createAgentMemory(
   }
 
   function retireToggle() {
-    // A retired transport may never settle; release its pending presentation now.
     toggleRequest?.resolve();
     toggleRequest = undefined;
   }
@@ -371,7 +366,6 @@ export function createAgentMemory(
     toggleRequest = request;
     dreaming.dreamingStatusError = null;
     clearSettledDreamingRead(dreaming, "dreamingStatus");
-    // The dialog can disappear before it consumes a terminal rejection.
     void request.promise.catch(() => undefined);
     void updateToggle(scope, enabled)
       .then(request.resolve, request.reject)
@@ -459,10 +453,7 @@ export function createAgentMemory(
     const configObject = currentConfigObject(configState);
     const configuredDreaming = resolveConfiguredDreaming(configObject);
     const agentId = dreaming.selectedAgentId;
-    // The status RPC can complete after config switches the engine Off. Keep the
-    // cached payload for a future refresh, but never present it as current runtime state.
     const dreamingStatus = configuredDreaming.engineOff ? null : dreaming.dreamingStatus;
-    // Defaults apply to an accepted config, not an unavailable or stale snapshot.
     const dreamingOn =
       dreamingStatus?.enabled ?? (configObject !== null && configuredDreaming.enabled);
     const loading =
@@ -615,7 +606,6 @@ export function createAgentMemory(
     const operation = { request };
     pendingWikiRead = operation;
     request.source = { read: issued.promise };
-    // A closed/retired preview can lose its last reader before the request fails.
     void issued.promise.catch(() => undefined);
     notify();
     const isCurrent = () =>
@@ -623,7 +613,6 @@ export function createAgentMemory(
     try {
       const page = await openWikiPage(request.page.path);
       if (!isCurrent()) {
-        // Keep the displayed read pending until reconnect replaces it.
         return;
       }
       if (page) {
@@ -644,7 +633,6 @@ export function createAgentMemory(
     }
   }
   const projection = projectMutableSource(context, read);
-  // Keep the action affordance outside the held owner snapshot and retire it on scope changes.
   const diaryActionBusy = () => {
     projection.revision();
     return diaryRequest() === dreaming && diarySaving();
@@ -680,7 +668,6 @@ export function createAgentMemory(
           : { value: readValue(current) };
       };
       const value = readValue(current);
-      // A new scope suspends its first read; same-agent reconnects retain accepted data.
       return value === null
         ? createDeferred(load)
         : createDeferred(load, { loadingValue: { value } });
@@ -705,7 +692,6 @@ export function createAgentMemory(
       .engineOff
       ? { value: null }
       : resourceReads.dreamingStatus();
-    // Retain accepted status after refresh failures, not invented empty lists after a first failure.
     const status = result.value ?? readResource(result);
     return {
       shortTermCount: status?.shortTermCount ?? 0,
@@ -726,7 +712,6 @@ export function createAgentMemory(
   onSettled(() => {
     const agentTarget = getInitialAgentTarget();
     const syncAgent = () => setAgentId(agentTarget.read() ?? "");
-    // Agent receipts invalidate prior requests and replace their resource state synchronously.
     const stopAgent = agentTarget.subscribe(syncAgent);
     syncAgent();
     active = true;

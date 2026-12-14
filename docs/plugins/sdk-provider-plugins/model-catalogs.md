@@ -473,7 +473,8 @@ provider, when the key matches more than one vendor, and for models no bundled
 vendor publishes; keep a conservative default for those. The row describes the
 model at its vendor; translate it into your own wire contract (field names,
 effort names, endpoint limits) before using it. The lookup is synchronous; the
-bundled catalog index is built on the first call and shared by the process.
+bundled catalog index is built on the first call and shared by lookups in the same
+metadata scope and generation.
 
 The subpath is new in this release. A plugin that imports it must raise its
 `openclaw.compat.pluginApi` floor to the first host version that ships it.

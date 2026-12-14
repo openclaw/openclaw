@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import { vi } from "vitest";
+import { createGatewayMetadataObserver } from "../../../app/gateway-observers.ts";
 import type {
   AutomationCreationCardPlan,
   AutomationCreationRow,
@@ -34,6 +35,16 @@ export function mountPlan(
       hello: gatewayHelloForMethods(["cron.get", "cron.update"], scopes),
     }),
   );
+  const metadata = createGatewayMetadataObserver(
+    (snapshot) => snapshot === source.gateway.snapshot,
+  );
+  let previous = source.gateway.snapshot;
+  metadata.synchronize(previous, previous);
+  source.gateway.subscribe((next) => {
+    metadata.synchronize(previous, next);
+    previous = next;
+  });
+  source.gateway.subscribeEvents((event) => metadata.receive(event, source.gateway.snapshot));
   const context = createContext(source.gateway);
   const wrapper = createSolidApplicationContextProvider(context).wrapper;
   const render = () => mountSolid(() => <ChatCreatedAutomations plan={plan()} />, { wrapper });

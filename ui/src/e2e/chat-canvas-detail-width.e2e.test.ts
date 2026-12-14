@@ -20,8 +20,6 @@ suite.define(() => {
   it("fills the Canvas reader through expand and shrink without changing its frame contract", async () => {
     const sessionKey = "agent:main:canvas-reader";
     const docId = "canvas-reader-checklist";
-    // The reader is opened from a tool disclosure, not the suppressed receipt
-    // of a routine inline show_widget. Use the generic Canvas result contract.
     const toolName = "render_canvas";
     const entryUrl = "/__openclaw__/canvas/documents/" + docId + "/index.html";
     const rawText = JSON.stringify({

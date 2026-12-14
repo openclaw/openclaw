@@ -12,7 +12,6 @@ import {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Keep authored API assertions independent of ambient plugin build artifacts.
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
   clearPluginMetadataLifecycleCaches();

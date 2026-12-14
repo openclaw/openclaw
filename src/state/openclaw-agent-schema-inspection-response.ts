@@ -16,7 +16,6 @@ import {
 
 type InspectionError = NativeErrorResponse & { stateError?: OpenClawStateWorkerErrorPayload };
 
-/** Private IPC between the bundled inspection child and its scheduler. */
 export type AgentSchemaInspectionResponse =
   | { requestId: number; ok: false; error: InspectionError }
   | {

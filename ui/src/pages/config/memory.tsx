@@ -35,11 +35,6 @@ registerEnglishCatalog(registerPluginManagementEnglish);
 
 registerEnglishCatalog(registerMemoryImportEnglish);
 
-/**
- * Enablement as the page actually knows it, shared by the engine row and the
- * add-on rows. `loading` and `unknown` exist so a catalog that was never read
- * cannot render as a definite "Disabled"; only a successful read decides.
- */
 export type MemoryPluginState = "enabled" | "disabled" | "loading" | "unknown";
 
 export type MemoryCatalogState =
@@ -107,7 +102,6 @@ export function findMemoryCatalogPlugin(catalog: MemoryCatalogState, pluginId: s
     : undefined;
 }
 
-/** Additive memory plugin: no `kind`, so it layers on top of whichever engine wins the slot. */
 type MemoryAddonRow = ReturnType<typeof buildMemoryAddonRows>[number];
 
 function buildMemoryAddonRows(
@@ -148,14 +142,12 @@ type MemoryViewProps = {
   catalog: MemoryCatalogState;
   catalogScope?: object | null;
   addonOutcomes: Parameters<typeof buildMemoryAddonRows>[1];
-  /** Read optimistic state at the control, outside held catalog and parent snapshots. */
   readAddonExpected: (id: string) => boolean | undefined;
   readAddonBusy: (id: string) => boolean;
   engineSelection: MemoryEngineSelection;
   enginePending?: boolean;
   engineDisabled: boolean;
   engineSaving: boolean;
-  /** Distinguishes a rejected write from a committed write with a failed refresh. */
   engineOutcome: MemoryEngineOutcome | null;
   onEngineChange: (engineId: string | null) => void;
   canToggleAddons: boolean;
@@ -166,9 +158,7 @@ type MemoryViewProps = {
   overview: JSX.Element;
   memories: JSX.Element;
   dreams: JSX.Element;
-  /** One embedded editor for every `memory.*` schema field. */
   editor: JSX.Element;
-  /** Global dreaming controls, sharing runtimeConfig with the editor above. */
   dreamingSettings: JSX.Element;
 };
 
@@ -178,18 +168,19 @@ const MEMORY_DOCS_URL = "https://docs.openclaw.ai/concepts/memory";
 
 const MEMORY_ENGINE_OFF = "";
 
-/** Row to a page in Settings; a link so it keeps open-in-new-tab, drawn like the other nav rows. */
 function SettingsLinkRow(props: {
   setting: SettingIdentifier;
   title: string;
   description?: string;
   href: string;
+  appRoute?: boolean;
 }) {
   return (
     <a
       id={props.setting}
       class="settings-row settings-row--nav memory-page__nav-row"
       href={props.href}
+      data-app-route={props.appRoute ? "" : undefined}
     >
       <span class="settings-row__text">
         <span class="settings-row__title">{props.title}</span>
@@ -207,9 +198,6 @@ function SettingsLinkRow(props: {
 }
 
 function EngineSection(props: MemoryViewProps) {
-  // The slot is exclusive (resolveMemorySlotDecisionShared): only one memory-kind
-  // plugin loads. Plugins can add any number of engines with long names, so this
-  // is a select; the section's description states the exclusivity up front.
   const engineId = () => selectedEngineId(props.engineSelection);
   const value = () => engineId() ?? MEMORY_ENGINE_OFF;
   const engineOptions = createMemo(() =>
@@ -256,7 +244,6 @@ function EngineSection(props: MemoryViewProps) {
                 disabled={blocked()}
                 onChange={(event) => {
                   if (props.engineSaving) {
-                    // A busy select keeps focus, so put back what the write is still applying.
                     event.currentTarget.value = value();
                     return;
                   }
@@ -293,11 +280,6 @@ function EngineSection(props: MemoryViewProps) {
   );
 }
 
-/**
- * The select shows the slot owner, which stays selected even when
- * that plugin is disabled — so re-picking it fires no change event and there
- * would be no way back. This row is the only path that re-enables the owner.
- */
 function DisabledEngineRow(props: MemoryViewProps) {
   const engineId = () => selectedEngineId(props.engineSelection);
   const state = () =>
@@ -324,8 +306,6 @@ function DisabledEngineRow(props: MemoryViewProps) {
   );
 }
 
-// Only `enabled` is a positive claim; the other three are deliberately muted so
-// an unread catalog never looks like a decided "off".
 function AddonStatus(props: { state: MemoryPluginState }) {
   return (
     <SettingsStatus
@@ -340,8 +320,6 @@ function AddonStatus(props: { state: MemoryPluginState }) {
 }
 
 function AddonRow(props: { addon: MemoryAddonRow; owner: MemoryViewProps }) {
-  // Read optimistic affordances at the control, outside the held catalog row snapshot.
-  // A retry dismisses the old error ahead of its action's held catalog update.
   const error = () => (props.owner.readAddonBusy(props.addon.id) ? null : props.addon.error);
   return (
     <>
@@ -444,6 +422,7 @@ function SettingsTab(props: MemoryViewProps) {
               title={t("tabs.memoryImport")}
               description={t("subtitles.memoryImport")}
               href={props.memoryImportHref}
+              appRoute
             />
           ) : (
             <SettingsRow

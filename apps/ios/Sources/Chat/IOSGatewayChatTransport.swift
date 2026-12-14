@@ -6,7 +6,7 @@ import OpenClawProtocol
 import OSLog
 
 struct IOSGatewayChatTransport: OpenClawChatGatewayTransport, OpenClawChatGoalTransport, OpenClawChildStopTransport,
-ChatPRReaderTransport {
+OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
     func prepareChildStop(_ target: OpenClawChildStopTarget) async -> OpenClawChildStopAction? {
         guard let route = await self.currentSessionMutationRoute(),
               let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route),
@@ -16,6 +16,27 @@ ChatPRReaderTransport {
         return OpenClawChildStopAction(target: target) {
             try await self.requestSessionMutation(target.request, ifCurrentRoute: route)
         }
+    }
+
+    func prepareComposerReplacement(_ row: OpenClawChatSessionEntry) async -> OpenClawComposerReplacementAccess {
+        let none = OpenClawComposerReplacementAccess(canUnarchive: false, restore: nil)
+        guard let route = await self.currentSessionMutationRoute(),
+              let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route)
+        else { return none }
+        let patchAdvertised = await self.gateway.supportsServerMethod("sessions.patch", ifCurrentRoute: route) == true
+        let canUnarchive = row.isArchived && patchAdvertised &&
+            OpenClawComposerReplacementAccess.allowsUnarchive(row, scopes: scopes)
+        guard let target = OpenClawWorktreeRestoreTarget(row),
+              target.allows(scopes: scopes),
+              await self.gateway.supportsServerMethod(
+                  OpenClawWorktreeRestoreTarget.method,
+                  ifCurrentRoute: route) == true
+        else { return OpenClawComposerReplacementAccess(canUnarchive: canUnarchive, restore: nil) }
+        return OpenClawComposerReplacementAccess(
+            canUnarchive: canUnarchive,
+            restore: OpenClawWorktreeRestoreAction(target: target) {
+                try await self.requestSessionMutation(target.request, ifCurrentRoute: route)
+            })
     }
 
     func canReadPullRequest(url: String) async -> Bool {
@@ -757,6 +778,8 @@ ChatPRReaderTransport {
             userID: facts.userID,
             connectionID: facts.connectionID,
             hasMultiplePeople: gateway.hasMultipleSessionSharingIdentities(ifCurrentRoute: route),
+            hasOperatorWriteAccess: facts.role == "operator" &&
+                (facts.scopes?.contains("operator.write") == true || facts.scopes?.contains("operator.admin") == true),
             isCurrent: { await gateway.currentRoute() == route },
             send: { request in try await gateway.request(request, ifCurrentRoute: route) })
     }
@@ -834,6 +857,20 @@ ChatPRReaderTransport {
     {
         // A user's upload is not an artifact; history names it `media://inbound/<id>`. The transcript
         // reads its thumbnail; `.native` asks for the bytes as uploaded, for the viewer.
+        if kind == .file, let source = OpenClawChatInboundMedia.canonicalSource(artifactId) {
+            guard let route = await gateway.currentRoute() else { return nil }
+            let target = self.sessionTarget(for: sessionKey)
+            return try await self.sourceResourceLoader?.inboundMedia(
+                source,
+                kind: .file,
+                original: true,
+                compactThumbnail: false,
+                sessionKey: target.sessionKey,
+                agentID: target.agentID,
+                ifNoneMatch: nil,
+                ifCurrentRoute: route)
+                .map(OpenClawChatLoadedMedia.data)
+        }
         if kind == .image, let source = OpenClawChatInboundMedia.canonicalSource(artifactId) {
             guard let route = await gateway.currentRoute() else { return nil }
             let target = self.sessionTarget(for: sessionKey)
@@ -945,30 +982,33 @@ ChatPRReaderTransport {
         timeoutMs: Int) async -> OpenClawChatRunObservation
     {
         let route = await gateway.currentRoute()
-        return await self.waitForRunCompletion(
+        return await self.waitForRunResult(
             runId: rawRunId,
             timeoutMs: timeoutMs,
-            ifCurrentRoute: route)
+            ifCurrentRoute: route)?.observation ?? .unavailable
     }
 
-    func waitForRunCompletion(
+    func waitForRunResult(
         runId rawRunId: String,
         timeoutMs: Int,
-        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async -> OpenClawChatRunObservation
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async
+        -> OpenClawChatGatewayPayloadCodec.AgentWaitResponse?
     {
         let runId = rawRunId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !runId.isEmpty, let expectedRoute else { return .unavailable }
+        guard !runId.isEmpty, let expectedRoute else { return nil }
 
         do {
             let request = OpenClawChatGatewayRequests.agentWait(runID: runId, timeoutMs: timeoutMs)
-            let res = try await gateway.request(
-                request,
-                ifCurrentRoute: expectedRoute)
-            return try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(res)
+            return try await self.gateway.request(
+                method: request.method,
+                params: request.params,
+                timeoutMs: request.timeoutMs,
+                ifCurrentRoute: expectedRoute,
+                as: OpenClawChatGatewayPayloadCodec.AgentWaitResponse.self)
         } catch {
             Self.logger.warning("agent.wait failed \(error.localizedDescription, privacy: .public)")
             GatewayDiagnostics.log("agent.wait failed runId=\(runId) error=\(error.localizedDescription)")
-            return .unavailable
+            return nil
         }
     }
 

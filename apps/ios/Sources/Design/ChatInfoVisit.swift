@@ -17,7 +17,7 @@ final class ChatInfoCatalog {
     let scope: Scope
     let id = UUID()
     var media: ChatInfoRead<[ArtifactSummary]> = .loading
-    var automations: ChatInfoRead<[ChatInfoAutomation]> = .loading
+    var automations: ChatInfoRead<ChatInfoAutomationPage> = .loading
     var usage: OpenClawChatContextUsage?
 
     init(scope: Scope) {

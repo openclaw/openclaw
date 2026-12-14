@@ -114,7 +114,6 @@ function diagnosticFailure(
 ): z.infer<typeof diagnosticError> {
   const code = isJsonRecord(error) ? error.code : undefined;
   const status = isJsonRecord(error) ? error.status : undefined;
-  // Classify locally, but never retain command text, URLs, stderr, or stack traces.
   const message = error instanceof Error ? error.message : "";
   const failureClass =
     stage === "evidence" || stage === "binding"
@@ -155,9 +154,7 @@ class PostpublishDiagnostics {
       toolingSha = runReleaseVerifierCommand("git", ["rev-parse", "HEAD"], {
         cwd: TRUSTED_TOOLING_ROOT,
       });
-    } catch {
-      // A diagnostic never substitutes a supplied workflow SHA for unread tooling.
-    }
+    } catch {}
     const env = process.env;
     const emptyStage = (): z.infer<typeof diagnosticStage> => ({
       state: "unattempted",
@@ -372,7 +369,6 @@ class PostpublishDiagnostics {
     this.packageName = undefined;
     this.data.currentStage = stage;
     this.data.stages[stage].state = "started";
-    // Collecting later observations must not erase an already observed failure.
     if (
       !["evidence", "binding", "assets"].includes(stage) &&
       this.data.verification !== "failure"
@@ -454,8 +450,6 @@ class PostpublishDiagnostics {
   }
 }
 
-// Called only by the existing publish helper. This records local observations;
-// it cannot invoke a registry, GitHub mutation, retry, or publication command.
 function recordReleasePublishDiagnostics(event: string): void {
   try {
     const env = process.env;
@@ -503,7 +497,6 @@ function recordReleasePublishDiagnostics(event: string): void {
         diagnosticValue(diagnosticOutcome, env.PUBLISH_JOB_STATUS) ?? "unknown";
       const stage = diagnostic.data.currentStage;
       if (stage && diagnostic.data.stages[stage].state === "started") {
-        // A failed parent cannot prove a registry check or publication failed.
         if (
           (stage === "binding" || stage === "assets") &&
           diagnostic.data.stepOutcomes.completion === "failure"
@@ -856,8 +849,6 @@ export async function fetchJsonWithRetry(
     await cancelResponseBody(reply);
     throw new Error(`${url} returned HTTP ${reply.status}. Retry readback, not publication.`);
   }
-  // Parsing belongs after transport recovery: a complete invalid document is
-  // terminal, not a reason to repeat publication or hide unaccepted evidence.
   return parseJson(text ?? "", url);
 }
 
@@ -887,7 +878,6 @@ async function readNpmBetaFloorError(
   if (!isJsonRecord(tags)) {
     throw new Error(`${packageName}: npm dist-tags returned an unsupported JSON shape.`);
   }
-  // A package published only to beta has no stable floor yet.
   if (tags.latest === undefined) {
     return undefined;
   }
@@ -1083,7 +1073,6 @@ function verifyWorkflowRun(params: {
   });
   const blockingFailedJobs = failedJobs.filter((job) => {
     const jobConclusion = normalizeOptionalString(job.conclusion);
-    // Job-level continue-on-error preserves raw failure conclusions in the API.
     if (
       workflowName === "OpenClaw NPM Release" &&
       job.name === "Notify Windows of published Gateway packages" &&
@@ -1775,7 +1764,6 @@ export async function verifyBetaRelease(
     const openclawNpm = await verifyNpmPackage("openclaw", args.version, args.distTag);
     diagnostic.observeNpmPublication({ stage: "coreNpm" });
     const corePackages = collectPublishableCorePackages(rootDir);
-    // Core versions can be reused without retagging; only enforce their beta floor.
     for (const name of ["openclaw", ...corePackages.map((pkg) => pkg.name)]) {
       const error = await readNpmBetaFloorError(name, args.version);
       if (error !== undefined) {
@@ -1816,8 +1804,6 @@ export async function verifyBetaRelease(
     for (const plugin of npmPlugins) {
       diagnostic.package("pluginNpm", plugin.packageName, "started");
       let deferredAuth = false;
-      // Full publication owns tarball readback, including prior-parent publishes.
-      // Only standalone health checks retain metadata verification.
       if (options.pluginNpmReadback) {
         const readback = await options.pluginNpmReadback.verify(
           plugin.packageName,
@@ -1848,7 +1834,6 @@ export async function verifyBetaRelease(
     }
     const firstBetaFloorError = betaFloorErrors[0];
     if (firstBetaFloorError) {
-      // The final catch must not overwrite the last healthy package or stage.
       betaFloorFailureScope = firstBetaFloorError.scope;
       throw createNpmBetaFloorError(betaFloorErrors.map(({ message }) => message));
     }

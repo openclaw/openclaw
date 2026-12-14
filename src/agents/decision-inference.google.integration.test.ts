@@ -61,6 +61,7 @@ it("routes the selected Gemini Decision model through the registered Google plug
             preferBuiltPluginArtifacts: false,
             pluginSdkResolution: "src",
           });
+          await harness.warmRegisteredDecisionProvider(registry, "google");
           await using prepared = await harness.prepareDecisionRuntime(
             config,
             "google",
@@ -109,7 +110,6 @@ it("routes the selected Gemini Decision model through the registered Google plug
           expect(events).toMatchObject([
             { provider: "google", model: "gemini-decision-1", usage: { input: 21, output: 0 } },
           ]);
-          // Google's published Decision rate: $0.10 per million input tokens, no output charge.
           expect(events[0]?.costUsd).toBeCloseTo((21 * 0.1) / 1_000_000, 12);
           expect(registry.decisionProviders[0]?.host.inspect(config).activeRequests).toBe(0);
         });

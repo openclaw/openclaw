@@ -2,7 +2,6 @@ import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 
-/** Bind delayed session notices and their actions to the submitting Gateway owner. */
 export function captureSessionNoticeOwner(context: ApplicationContext): () => boolean {
   const { gateway } = context;
   const client = gateway.snapshot.client;
@@ -15,8 +14,6 @@ export function captureSessionNoticeOwner(context: ApplicationContext): () => bo
     gateway.connection.gatewayUrl === gatewayUrl &&
     gateway.connectionRevision === revision &&
     gateway.snapshot.hello?.auth?.recoveryScope === recoveryScope &&
-    // A transport reconnect preserves an authenticated owner. Unscoped actions
-    // remain bound to the original connection.
     (Boolean(recoveryScope) || gateway.snapshot.client === client);
 }
 

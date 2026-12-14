@@ -50,7 +50,6 @@ it.each([
   "sessions.abort keeps $mode acknowledgement behind its $outcome writer outcome",
   async ({ mode, outcome }) => {
     await withOpenClawTestState({ label: "abort-durability" }, async (state) => {
-      // Subscriptions and session writers share the serving Gateway's state custody.
       const stateOwner = acquireGatewayStateOwner({
         databasePath: resolveOpenClawStateSqlitePath(state.env),
         payload: gatewayOwnerPayload(state, readGatewayLockProcessNamespace),
@@ -66,7 +65,6 @@ it.each([
         sessionKey: "agent:main:abort-durability",
       };
       const sessionId = "abort-durability-session";
-      // A serving Gateway has initialized shared state before its subscriptions start.
       await replaceSessionEntry(target, { sessionId, updatedAt: 1_000 });
       const runId = "abort-durability-run";
       const identity = { sessionKey: target.sessionKey, sessionId, agentId: target.agentId };

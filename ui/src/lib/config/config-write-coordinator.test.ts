@@ -84,7 +84,6 @@ describe("config write coordinator", () => {
   it("drains the whole autosave chain before an explicit apply", async () => {
     const { submissions, applySubmissions, firstSet, runtimeConfig } = await pendingAutoSave();
 
-    // Apply must use the trailing save's acknowledged CAS base.
     runtimeConfig.patchForm(["count"], 3);
     const applyPromise = runtimeConfig.apply();
     firstSet.resolve({});
@@ -102,7 +101,6 @@ describe("config write coordinator", () => {
   it("skips the teardown flush when the pending save fails", async () => {
     const { submissions, firstSet, runtimeConfig } = await pendingAutoSave();
 
-    // A failed flight cannot supply the teardown flush's CAS base.
     runtimeConfig.patchForm(["count"], 3);
     runtimeConfig.dispose();
     firstSet.reject(new Error("write unavailable"));
@@ -362,7 +360,6 @@ describe("config write coordinator", () => {
   it("serializes explicit ops queued behind the same in-flight write", async () => {
     const { submissions, applySubmissions, firstSet, runtimeConfig } = await pendingAutoSave();
 
-    // Each queued operation must use its predecessor's acknowledged base.
     const savePromise = runtimeConfig.save();
     const applyPromise = runtimeConfig.apply();
     firstSet.resolve({});
@@ -387,7 +384,6 @@ describe("config write coordinator", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(submissions).toHaveLength(1);
 
-    // Newer edits must neither race the pending save nor be lost to its ack.
     runtimeConfig.patchForm(["count"], 3);
     await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
     expect(submissions).toHaveLength(1);
@@ -419,7 +415,6 @@ describe("config write coordinator", () => {
       expect(state.configFormDirty).toBe(reloadOnly);
       expect(request.mock.calls.filter(([method]) => method === "config.get")).toHaveLength(1);
 
-      // A disconnected write's late acknowledgement cannot replace either result.
       firstSet.resolve({});
       await vi.advanceTimersByTimeAsync(0);
       expect(submissions).toHaveLength(1);
@@ -484,7 +479,6 @@ describe("config write coordinator", () => {
     const applyPromise = runtimeConfig.apply();
     await vi.advanceTimersByTimeAsync(0);
 
-    // Apply can hot-reload without disconnecting this client.
     runtimeConfig.patchForm(["count"], 3);
     runtimeConfig.dispose();
     firstApply.resolve({});

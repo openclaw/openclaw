@@ -30,7 +30,6 @@ registerEnglishCatalog(registerChatComposerEnglish);
 registerEnglishCatalog(registerFilePreviewEnglish);
 registerEnglishCatalog(registerBoardEnglish);
 
-/** Prepare display bytes without serializing the author's document or changing its base URL. */
 function prepareHtmlPreviewLinks(source: string, allowScripts: boolean): string {
   if (!source.includes("#") && !source.includes("&")) {
     return source;
@@ -47,7 +46,6 @@ function prepareHtmlPreviewLinks(source: string, allowScripts: boolean): string 
     if (!defaultTreeAdapter.isElementNode(node)) {
       continue;
     }
-    // Template contents are inert and are not in childNodes. Foreign links keep their own semantics.
     if (node.namespaceURI === html.NS.HTML) {
       if (node.tagName === "base") {
         if (node.attrs.some((attribute) => attribute.name === "href")) {
@@ -62,7 +60,6 @@ function prepareHtmlPreviewLinks(source: string, allowScripts: boolean): string 
   }
   const replacements: HtmlPreviewEdit[] = [];
   for (const link of links) {
-    // URL parsing ignores leading C0 controls and space, but not other Unicode whitespace.
     const authoredHref = link.attrs.find((attribute) => attribute.name === "href")?.value ?? "";
     let fragmentStart = 0;
     while (fragmentStart < authoredHref.length && authoredHref.charCodeAt(fragmentStart) <= 0x20) {
@@ -119,7 +116,6 @@ type PreviewView = {
   release: () => void;
 };
 
-/** Only transfers document bytes. Ordinary files never receive widget host APIs. */
 export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
   "openclaw-chat-html-preview",
   (props, host) => {
@@ -196,7 +192,6 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
       </div>
     );
 
-    // The keyed branches pass plain identity values and own all transport presentation state.
     const renderFrame = (preview: PreviewView, mode: EmbedSandboxMode) => {
       const [frameError, setFrameError] = createSignal("");
       const [unreachable, setUnreachable] = createSignal(false);
@@ -276,7 +271,6 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
             }
           },
           onError: fail,
-          // A failed frame stays terminal until Retry or a mode change.
           onReadyTimeout: () => {
             fail(new Error(t("board.widget.sandboxUnavailable")));
             setUnreachable(
@@ -292,7 +286,6 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
           if (!(event instanceof MessageEvent) || event.source !== frame.contentWindow) {
             return;
           }
-          // Close this frame's unsupported ports without interfering with sibling widgets.
           for (const port of event.ports) {
             port.close();
           }
@@ -362,15 +355,12 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
             const id = previewId;
             previewId = undefined;
             if (id && current.sessionFileSource) {
-              // The original connection/source own this grant, even after replacement.
               void client
                 .request("sessions.files.preview.release", {
                   ...current.sessionFileSource,
                   previewId: id,
                 })
-                .catch(() => {
-                  // Connection teardown and grant expiry retain the server-side fallback.
-                });
+                .catch(() => {});
             }
           };
           onCleanup(() => {
@@ -380,7 +370,6 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
             }
           });
           try {
-            // Native bridge bindings settle in the render flush; discard superseded defaults.
             await Promise.resolve();
             if (!isCurrent(current)) {
               return undefined;

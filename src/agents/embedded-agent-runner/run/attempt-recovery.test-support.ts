@@ -107,8 +107,6 @@ export const disabledCompactionRuntime = {
   },
 };
 
-// Live shape: a code-mode exec batch settled, then the ChatGPT Responses stream
-// died while the model was still reasoning, so the errored turn is thinking-only.
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
   const toolName = scenario.replaySafe ? "read" : "exec";
   const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
@@ -252,7 +250,6 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
-          // This fixture owns no durable session, including under a frozen retry clock.
           sessionPersistence: "detached",
           runId: "run:transport-drop",
           onAgentEvent,
@@ -306,6 +303,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runtimePlan: { auth: {} },
       sessionPromptState: {
         sessionFile: "/tmp/session.jsonl",
+        activePrompt: { internal: false },
         withSessionWriterContext: (run: () => Promise<unknown>) => run(),
         recordOutputLimitNotice: vi.fn(async () => {}),
         settleOwnedTranscriptProjection: vi.fn(async () => {}),
@@ -395,9 +393,7 @@ export function handleAssistantFailureAfterRecovery(
     previousRetryFailoverReason,
     traceAttempts: [],
     suspensionSessionId: "session:transport-drop",
-    transcriptContinuationFallback:
-      fixture.recovery.action === "proceed"
-        ? fixture.recovery.transcriptContinuationFallback
-        : undefined,
+    settledToolContinuation:
+      fixture.recovery.action === "proceed" ? fixture.recovery.settledToolContinuation : undefined,
   });
 }

@@ -174,7 +174,6 @@ async function main() {
         .object({ total_count: z.number().int().nonnegative(), jobs: z.array(jobSchema) })
         .parse(
           JSON.parse(
-            // Smaller pages avoid GitHub 502s on large release job inventories.
             await api(`actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=50&page=${page}`),
           ),
         );

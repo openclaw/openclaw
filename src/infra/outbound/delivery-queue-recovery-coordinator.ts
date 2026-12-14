@@ -5,7 +5,6 @@ import { createDeliveryRecoveryCoordinator } from "../delivery-recovery.shared.j
 import type { QueuedDelivery } from "./delivery-queue-types.js";
 import { buildChannelAccountKey } from "./session-binding-normalization.js";
 
-// Live claims and every background scan must share this one queue owner.
 export const recoveryCoordinator = createDeliveryRecoveryCoordinator<QueuedDelivery>({
   maxConcurrentLanes: 4,
 });

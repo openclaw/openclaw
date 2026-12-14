@@ -126,6 +126,16 @@ it("routes a node-only LaunchAgent install to its package installer", async () =
 
 describe("LaunchAgent plist", () => {
   beforeEach(mockPlutil);
+  it("limits each plist conversion to the remaining service budget", async () => {
+    const remaining = vi.fn().mockReturnValueOnce(100).mockReturnValue(35);
+    await decodeLaunchdPlistMetadata(Buffer.from(buildPlist()), 5000, remaining);
+    const timeouts = vi.mocked(exec.runExec).mock.calls.map((call) => {
+      const options = call[2];
+      return typeof options === "object" ? options.timeoutMs : options;
+    });
+    expect(timeouts).toEqual([100, 35]);
+  });
+
   it.each([undefined, "/runtime/bun", "/runtime/node", null])(
     "observes Program=%s without rewriting saved argv",
     async (Program) => {
@@ -246,7 +256,6 @@ console.log("service-path-import-ok");`,
   });
 });
 
-// Binary plist containing only a synthetic label, command, and inline environment value.
 const binaryPlist = Buffer.from(
   "YnBsaXN0MDDVAQIDBAUGBwkMDFVMYWJlbF8QEFByb2dyYW1Bcmd1bWVudHNfEBRFbnZpcm9ubWVudFZhcmlhYmxlc1lSdW5BdExvYWRZS2VlcEFsaXZlXxAZYWkub3BlbmNsYXcucm9sbGJhY2stdGVzdKEIXS91c3IvYmluL3RydWXRCgtfEBBTWU5USEVUSUNfSU5MSU5FXxAVcHJpdmF0ZSBmaXh0dXJlIHZhbHVlCQgTGSxDTVdzdYOGmbEAAAAAAAABAQAAAAAAAAANAAAAAAAAAAAAAAAAAAAAsg==",
   "base64",

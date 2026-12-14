@@ -26,10 +26,17 @@ private struct OpenClawSendableCameraImage: @unchecked Sendable {
 struct OpenClawChatAttachmentCaptureOwner {
     let viewModel: OpenClawChatViewModel
     let session: OpenClawChatViewModel.SessionSnapshot
+}
 
+extension OpenClawChatAttachmentCaptureOwner {
     init(viewModel: OpenClawChatViewModel) {
-        self.viewModel = viewModel
-        self.session = viewModel.currentSessionSnapshot()
+        self.init(viewModel: viewModel, session: viewModel.currentSessionSnapshot())
+    }
+
+    func setReload(_ id: UUID?, _ load: @escaping @MainActor (Self) async -> Void) {
+        self.viewModel.setAttachmentPreparationReload(id) { [session] model in
+            await load(Self(viewModel: model, session: session))
+        }
     }
 
     func addAttachments(urls: [URL]) {
@@ -120,6 +127,7 @@ struct OpenClawChatComposer: View {
     #if os(iOS)
     /// UIKit owns first responder; its bridge needs stored state, not an unbound SwiftUI FocusState.
     @State var isFocused = false
+    @State private var focusedEditor: UITextView?
     @Environment(\.isEnabled) var interactionEnabled
     @Environment(\.openClawChatComposerPanels) var composerPanels
     @State var showsPermissionsSheet = false
@@ -915,8 +923,9 @@ struct OpenClawChatComposer: View {
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.
                 minHeight: self.composerChrome == .clean ? 0 : self.textMinHeight,
                 maxHeight: self.textMaxHeight,
-                onFocusChange: { focused in
-                    self.isFocused = focused
+                onFocusChange: { editor in
+                    self.focusedEditor = editor
+                    self.isFocused = editor != nil
                 },
                 onHistoryUp: {
                     !self.isSlashPopoverPresented && self.inputModel?.recallPreviousInput(caretOnFirstLine: $0) == true
@@ -1334,10 +1343,10 @@ extension OpenClawChatComposer {
                         } label: {
                             switch mode {
                             case .steer:
-                                Label("Steer now", systemImage: "arrow.turn.up.right")
+                                Label("Steer Now", systemImage: "arrow.turn.up.right")
                                     .font(OpenClawChatTypography.body)
                             case .followup:
-                                Label("Queue next", systemImage: "clock")
+                                Label("Queue Next", systemImage: "clock")
                                     .font(OpenClawChatTypography.body)
                             }
                         }
@@ -1678,9 +1687,7 @@ extension OpenClawChatComposer {
                 fileName: "\(baseName).\(metadata.fileExtension)",
                 mimeType: metadata.mimeType)
             let pick = OpenClawPhotosPick(item: item, type: type, baseName: baseName, preparation: preparation)
-            viewModel.setAttachmentPreparationReload(preparation) {
-                await pick.load(owner: owner)
-            }
+            owner.setReload(preparation, pick.load)
             return pick
         }
         viewModel.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
@@ -1697,6 +1704,12 @@ extension OpenClawChatComposer {
     func sendDraftIfEnabled(queueMode: OpenClawChatQueueMode? = nil) {
         guard self.canSendMessage else { return }
         ChatBehaviorProbe.mark("send")
+        #if os(iOS)
+        self.inputModel?.send(queueMode: queueMode) { [weak editor = self.focusedEditor] in
+            editor?.resignFirstResponder()
+        }
+        #else
         self.inputModel?.send(queueMode: queueMode)
+        #endif
     }
 }

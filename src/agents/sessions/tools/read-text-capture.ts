@@ -1,6 +1,5 @@
 import { createWindowsTextFileDecoder } from "../../../infra/windows-encoding.js";
 
-/** Keep UTF-8 bytes until the line scanner selects the requested range. */
 export function decodeReadTextBuffer(params: {
   buffer: Buffer;
   platform?: NodeJS.Platform;
@@ -25,7 +24,6 @@ export type ReadTextCapture = {
   totalBytes?: number;
 };
 
-/** Retain one page; callers that stop before EOF must not claim complete totals. */
 export function createReadTextCapture(params: {
   offset: number;
   cursor: number;
@@ -103,7 +101,6 @@ export function createReadTextCapture(params: {
     write(input: string | Buffer) {
       let text = input;
       if (typeof text !== "string") {
-        // Byte inputs are complete UTF-8 files; streaming callers supply decoded chunks.
         const buffer =
           text[0] === 0xef && text[1] === 0xbb && text[2] === 0xbf ? text.subarray(3) : text;
         if (params.limit !== undefined) {
@@ -127,7 +124,6 @@ export function createReadTextCapture(params: {
           lineLength = 0;
           return true;
         }
-        // Unbounded selections need complete text totals; one native decode is cheaper.
         text = buffer.toString("utf8");
       }
       let normalized = pendingCr + text;
@@ -151,7 +147,6 @@ export function createReadTextCapture(params: {
         ),
       );
       let content = parts.join("");
-      // A limited range excludes its final separator unless that separator is EOF.
       if (
         selectedLineCount > 0 &&
         (totalLines === undefined

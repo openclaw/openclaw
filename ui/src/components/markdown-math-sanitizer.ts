@@ -1,4 +1,3 @@
-// Only generated KaTeX output receives this allowlist; authored HTML stays escaped.
 const markdownMathTags = [
   "math",
   "annotation",
@@ -37,7 +36,6 @@ const markdownMathAttrs = [
   "aria-hidden",
   "aria-level",
   "xmlns",
-  // KaTeX MathML carries semantic variants and barless binomial fractions.
   "mathvariant",
   "linethickness",
   "fence",

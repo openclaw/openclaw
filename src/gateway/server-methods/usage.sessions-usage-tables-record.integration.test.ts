@@ -25,14 +25,12 @@ beforeEach(() => {
   const reader = createResidentSessionRowReader();
   sessionRows = reader;
   onTestFinished(() => reader.dispose());
-  // Every read reaches the handler's SQL overview, never a cached snapshot.
   const uncached = vi
     .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
     .mockImplementation((snapshot) => snapshot.load());
   onTestFinished(() => uncached.mockRestore());
 });
 
-/** One numeric column of a SQLite row. */
 function numberOf(row: unknown, column: string): number {
   const value = isRecord(row) ? row[column] : undefined;
   if (typeof value !== "number") {
@@ -67,11 +65,8 @@ async function overviewTotals() {
 
 type Scenario = {
   db: OpenClawAgentDatabase["db"];
-  /** Rewrites the transcript without its last `count` events; the generation rotates. */
   dropLastEvents: (count: number) => void;
-  /** Appends one assistant turn and adds its tokens to the expected total. */
   turn: (tokens: number, cost?: number) => Promise<void>;
-  /** Tokens of every event the transcript holds: the event-level truth. */
   expected: () => number;
   sourceId: () => number;
   quiesce: () => Promise<unknown>;
@@ -92,9 +87,7 @@ async function withScenario(label: string, run: (scenario: Scenario) => Promise<
       let at = Date.now() - 3_600_000;
       await upsertSessionEntryCore(scope, { sessionId, updatedAt: at });
       const { db } = openOpenClawAgentDatabase({ agentId: "main" });
-      // A live store: an earlier usage refresh has already created the usage tables.
       ensureSessionUsageTables(db);
-      // The truth re-parses every committed event, independent of the usage tables.
       const expected = () =>
         readTranscriptEventRows({ db }, sessionId).reduce((sum, row) => {
           const event: unknown = JSON.parse(row.eventJson);
@@ -137,7 +130,6 @@ async function withScenario(label: string, run: (scenario: Scenario) => Promise<
   });
 }
 
-/** Rows and `applied_seq` of a source, to restore later as if a build without the write-through appended since. */
 function snapshotSource(db: Scenario["db"], sourceId: number) {
   db.exec(`DROP TABLE IF EXISTS temp.snap_quarters; DROP TABLE IF EXISTS temp.snap_models;
     DROP TABLE IF EXISTS temp.snap_tools; DROP TABLE IF EXISTS temp.snap_source;
@@ -170,7 +162,6 @@ it("never marks a session's earlier history as counted when its source is missin
   await withScenario("tables-history", async ({ db, turn, expected, sourceId, quiesce }) => {
     await turn(100);
     await turn(200);
-    // History without a source: what an upgraded store holds before its first refresh.
     db.prepare("DELETE FROM session_usage_sources WHERE source_id = ?").run(sourceId());
     await turn(400);
     const applied = numberOf(
@@ -199,7 +190,6 @@ it("repairs a tail an older build appended without counting it", async () => {
     await turn(200);
     await turn(300);
     restore();
-    // The older build's events are missing from the rows; stored rows still count.
     expect((await overviewTotals()).totalTokens).toBe(100);
     await quiesce();
     expect((await overviewTotals()).totalTokens).toBe(expected());
@@ -229,7 +219,6 @@ it("recounts a rewritten transcript once", async () => {
     await turn(200);
     dropLastEvents(1);
     await turn(40);
-    // The stored rows still hold the dropped turn: the reply must not read fresh.
     expect((await overviewReply()).cacheStatus?.status).not.toBe("fresh");
     await quiesce();
     expect((await overviewTotals()).totalTokens).toBe(expected());
@@ -243,12 +232,10 @@ it("chains appends that race a tail repair, and never counts an event twice", as
     const restore = snapshotSource(db, sourceId());
     await turn(200);
     restore();
-    // An append while the chain is broken commits without its usage.
     await turn(300);
     expect((await overviewTotals()).totalTokens).toBe(100);
     repairTranscriptUsageTailInTransaction(db, sourceId());
     expect((await overviewTotals()).totalTokens).toBe(600);
-    // The next append chains onto the repaired source.
     await turn(400);
     expect((await overviewTotals()).totalTokens).toBe(expected());
     expect(expected()).toBe(1000);
@@ -262,7 +249,6 @@ it("retries a tail repair after a timeout without double counting", async () => 
     await turn(200);
     await turn(300);
     restore();
-    // A worker timeout ends the transaction after the repair counted the tail.
     expect(() =>
       runSqliteImmediateTransactionSync(db, () => {
         repairTranscriptUsageTailInTransaction(db, sourceId());

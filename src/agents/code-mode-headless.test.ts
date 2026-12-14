@@ -451,7 +451,6 @@ describe("headless Code Mode", () => {
   it.each([false, true])("enforces the wall deadline with abortable tool=%s", async (abortable) => {
     const fixture = deadlineFixture(abortable ? 30_000 : null, 15_000, abortable);
 
-    // Advance the shared deadline only after the real worker reaches the tool leg.
     await fixture.started.promise;
     await vi.advanceTimersByTimeAsync(15_000);
     const result = expectFailed(await fixture.result);

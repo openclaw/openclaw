@@ -63,9 +63,6 @@ export function resolveVercelAiGatewayThinkingProfile(
   const anthropicModelId = stripTrustedUpstreamPrefix(modelId, UPSTREAM_ANTHROPIC_PREFIX);
   if (anthropicModelId) {
     const profile = resolveClaudeThinkingProfile(anthropicModelId);
-    // Returning a base-only provider profile would hide catalog compat metadata
-    // from generic thinking resolution. Only take over when Claude has an
-    // upstream-specific default or elevated level set.
     return profile.defaultLevel ||
       profile.levels.some(
         (level) => level.id === "adaptive" || level.id === "xhigh" || level.id === "max",

@@ -8,7 +8,6 @@ import type { DoctorDatabasePreflight } from "./doctor-database-preflight.js";
 import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
 import { preparePostgresClientCredentials } from "./startup-client-credentials.js";
 
-/** Runs under Doctor's maintenance owner; startup never grants this identity change. */
 export async function prepareDoctorClientCredentials(params: {
   runtime: RuntimeEnv;
   options: DoctorOptions;
@@ -19,7 +18,6 @@ export async function prepareDoctorClientCredentials(params: {
   if (!isStatePostgres() || !fs.existsSync(resolveOpenClawStateSqlitePath())) {
     return true;
   }
-  // A missing local store before cutover is an identity-preserving migration.
   if (
     params.schemas.pendingMigrations?.some(
       (entry) =>

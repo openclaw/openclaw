@@ -104,7 +104,6 @@ it.each(["list", "warm metadata", "cold metadata"])(
         vi.setSystemTime(Date.now() - (metadata ? 0 : 60_000));
         vi.advanceTimersByTime(91_000);
         if (metadata) {
-          // Task-PR reads can cache a failed detail request before the branch list succeeds.
           await expect(
             readSessionPullRequestMetadata(
               { owner: "openclaw", repo: "openclaw", number },

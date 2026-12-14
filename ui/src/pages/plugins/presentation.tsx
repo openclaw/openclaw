@@ -22,10 +22,6 @@ export function resolvePluginCatalogIconUrl(
   );
 }
 
-/**
- * Deterministic two-stop gradients for plugins without package icons so every
- * tile keeps a distinct identity instead of an empty box.
- */
 const FALLBACK_GRADIENTS: ReadonlyArray<readonly [string, string]> = [
   ["#f59e0b", "#ea580c"],
   ["#38bdf8", "#1d4ed8"],
@@ -71,7 +67,6 @@ type ArtTileProps = {
   loading?: boolean;
   class?: string;
   whiteBackground?: boolean;
-  /** Plugin catalog rows and the plugin page show a quiet plug glyph instead of a monogram. */
   neutralFallback?: boolean;
 };
 
@@ -119,7 +114,6 @@ export function PluginArtTile(props: ArtTileProps): JSX.Element {
     currentImage().state.status === "failed" ? undefined : currentImage().state.source;
   const pending = () =>
     source() ? currentImage().state.status === "loading" : Boolean(props.loading);
-  // Compact prompt icons keep their CSS surface; full art tiles own their gradient.
   const className = () => props.class ?? "plugins-tile";
   const settle = (url: string, status: "ready" | "failed") => {
     const image = currentImage();

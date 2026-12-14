@@ -1,4 +1,3 @@
-// Synthetic, offline Doctor phase. Run with node --import ./scripts/tsx.mjs.
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";

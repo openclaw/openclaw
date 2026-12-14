@@ -17,7 +17,6 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveUserPath, safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ResolvedOpenShellPluginConfig } from "./config.js";
 
-// OpenShell stores this at creation. Its sandbox principal cannot update metadata.
 const CREATION_SOURCE_ANNOTATION = "openclaw.ai/creation-source";
 
 export function hasTrustedOpenShellCreationSource(stdout: string): boolean {

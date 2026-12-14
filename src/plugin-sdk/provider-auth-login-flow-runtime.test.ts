@@ -139,7 +139,6 @@ describe("provider channel login runtime", () => {
     await expect(runProviderChannelLoginFlow(loginParams)).rejects.toThrow(
       "Open Models in the OpenClaw app",
     );
-    // The failure renderer owns the one message; the prompter sends none.
     expect(loginParams.sendMessage).not.toHaveBeenCalled();
   });
 

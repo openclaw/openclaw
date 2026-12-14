@@ -96,6 +96,7 @@ struct ChatActivityDock: View {
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
                 : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap)
             .chatColumn(self.column)
+            .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
             .onChange(of: self.viewModel.sessionKey) { _, _ in
                 self.viewModel.statusStrip.chatDidChange()
                 self.knownPullRequestStates = [:]
@@ -135,7 +136,7 @@ struct ChatActivityDock: View {
                     case .approvalWaiting: break
                     }
                 })
-                .chatColumn(self.column)
+                .chatColumn(margin: self.column.composerMargin)
                 .padding(.top, ChatActivityPillMetrics.dockTop)
                 // The card has no top inset; only the composer supplies its own spacing.
                 .padding(

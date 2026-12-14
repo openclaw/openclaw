@@ -1,6 +1,7 @@
 import type { MessagePort } from "node:worker_threads";
 import type { VaultAccess } from "./access.js";
 import { catalogFacts } from "./catalog.js";
+import { SqliteIdentityStore } from "./identity-store.js";
 import { inspectRecord, inspectOntology } from "./inspection.js";
 import { LiveState } from "./live-state.js";
 import { mergeCandidates as findMergeCandidates } from "./merge.js";
@@ -15,11 +16,9 @@ import { KnowledgeStorage } from "./storage.js";
 
 type Storage = KnowledgeStorage;
 type Access = VaultAccess;
-// Structured-clone boundary: operation inputs arrive as plain JSON values.
 type In<T> = T extends (input: infer I, ...rest: never[]) => unknown ? I : never;
 
 const revision = (r: Pick<LoadedRecord, "revision" | "hash">) => `${r.revision}:${r.hash}`;
-// Operations that write page prose return a page-budget rejection as their receipt.
 const budgeted = async (work: Promise<Receipt>) => {
   try {
     return await work;
@@ -33,8 +32,6 @@ const budgeted = async (work: Promise<Receipt>) => {
 const attribution = (origin?: string, who?: string) =>
   `Origin: ${origin || "not recorded"}; attribution: ${who || "not recorded"}.`;
 
-/** Every storage operation the main thread may request, by name. Each runs
- * entirely in the worker; `access.assertCurrent` calls back to the main thread. */
 export const operations = {
   sessionActivity: (s: Storage, a: Access, input: import("./session-activity.js").ActivityInput) =>
     s.sessionActivity(input, a),
@@ -89,8 +86,21 @@ export const operations = {
   remember: (
     s: Storage,
     a: Access,
-    input: { value: In<Storage["remember"]>; legacyFlushRequestId?: string },
-  ) => s.remember(input.value, a, "agent", input.legacyFlushRequestId),
+    input: {
+      value: In<Storage["remember"]>;
+      legacyFlushRequestId?: string;
+      authoredExcerpt?: string | null;
+      workspace?: string;
+    },
+  ) =>
+    s.remember(
+      input.value,
+      a,
+      "agent",
+      input.legacyFlushRequestId,
+      input.authoredExcerpt,
+      input.workspace,
+    ),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),
   partitions: (s: Storage) => s.partitions(),
   maintenanceRelink: (s: Storage, a: Access, input: In<Storage["relink"]>) =>
@@ -154,7 +164,6 @@ export const operations = {
         ...(mergeCandidates.length ? { mergeCandidates } : {}),
       };
     }),
-  // Catalog facts for the status operation; service-level fields stay on the main thread.
   catalog: (s: Storage, a: Access) => s.run(a, async (vault) => catalogFacts(await vault.scan())),
   memoryGet: (
     s: Storage,
@@ -183,7 +192,6 @@ export const operations = {
         lines: chunk.length,
         total: all.length,
       };
-      // Line counts alone cannot bound a single very large paragraph. Never skip its tail.
       while (!withinBudget(result) && result.evidence.length) {
         result.evidence.pop();
       }
@@ -221,19 +229,17 @@ export const operations = {
 };
 export type StorageOperations = typeof operations;
 
-/** Serve storage calls one at a time. Authority checks block this worker on a
- * shared flag while the main thread re-evaluates the caller's live authority. */
 export function serve(
   port: MessagePort,
   init: { config: StoreConfig; signal: SharedArrayBuffer; watch?: boolean },
 ) {
-  const storage = new KnowledgeStorage(init.config),
+  const store = new SqliteIdentityStore(init.config.statePath, { keepOpenMs: 60_000 }),
+    storage = new KnowledgeStorage(init.config, store),
     live = new LiveState(init.config.root, () =>
       port.postMessage({ type: "changed" } satisfies WorkerMessage),
     ),
     signal = new Int32Array(init.signal);
-  // Linux recursive fs.watch synchronously traverses the tree. Keep setup and
-  // recovery beside the store's filesystem work, never on the Gateway thread.
+  port.on("close", () => store.close());
   if (init.watch) {
     live.start();
   }

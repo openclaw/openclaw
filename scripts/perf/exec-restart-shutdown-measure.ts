@@ -1,18 +1,3 @@
-/**
- * Real request-owned exec cancellation, finalizer write, and native database seal.
- * node --import ./scripts/tsx.mjs scripts/perf/exec-restart-shutdown-measure.ts \
- *   --state-dir /absolute/new-fixture [--source /saved/exec-request-context.ts]
- *
- * Run at least five interleaved baseline/candidate pairs and identical A/A pairs.
- * Accept earlier SIGTERM and lower median/p95 shutdown with every finalizer write
- * and written receipt intact. --allocation samples separately from timing;
- * --control uses a direct Stop (unchanged cancellation) for an A/A control.
- * --drain-ms models other already-accepted work after restart cancellation.
- * The command ignores SIGTERM and exercises the existing 5s child escalation.
- * No Gateway is killed. This is owner proof, not a whole Gateway or 35GiB proof:
- * the fixture deliberately retains a native database borrow for its real exec
- * finalizer; it does not assert that production commands directly own DB leases.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
@@ -65,7 +50,6 @@ const hooks = registerHooks({
     return nextLoad(url, context);
   },
 });
-// Keep the native anchor free of source-loader compiler children.
 const nativeDirectory = path.join(root, "native");
 await mkdir(nativeDirectory);
 const nativeEntry = path.join(nativeDirectory, "service-child-group-anchor.mjs");
@@ -176,7 +160,6 @@ process.stdout.write('durable-command-output\\n');
     });
     started.resolve(execution);
     await interrupted.promise;
-    // Independent accepted request work; it does not control child exit.
     await delay(drainMs);
   }).then(() => {
     requestMs = performance.now() - start;
@@ -255,7 +238,6 @@ process.stdout.write('durable-command-output\\n');
 } finally {
   controller.abort(createAgentRunDirectAbortError("rpc"));
   interrupted.resolve();
-  // Failed setup must still join physical cleanup and accepted finalizer writes.
   await Promise.allSettled([shutdownProcessSupervisor(), request]);
   await Promise.allSettled([execution?.promise]);
   borrowed.release();

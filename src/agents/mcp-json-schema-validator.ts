@@ -39,16 +39,13 @@ function formatTypeBoxErrors(errors: Array<{ instancePath?: string; message?: st
   );
 }
 
-/** MCP SDK validator with draft-2020-12 support for external tool schemas. */
 export function createMcpJsonSchemaValidator(): jsonSchemaValidator {
-  // Preserve the legacy draft-07 default and the workspace URI resolver; the SDK bundles its own.
   const ajv = new Ajv({
     strict: false,
     validateFormats: true,
     validateSchema: false,
     allErrors: true,
     uriResolver: fastUri,
-    // Unknown vendor formats are annotations, so their notices belong at debug level.
     logger: { log: console.log, warn: logDebug, error: console.error },
   });
   addFormats(ajv);
@@ -127,7 +124,6 @@ function createFormatRefinement(
       if (validate instanceof RegExp) {
         return validate.test(value);
       }
-      // Ajv's optional format type does not discriminate its callback union.
       const accepted: unknown = Reflect.apply(validate, undefined, [value]);
       return accepted === true;
     },
@@ -149,7 +145,6 @@ function createFormatRefinements(formats: McpFormats): ReadonlyMap<string, JsonS
   return refinements;
 }
 
-/** Code-generation-free MCP validation with the existing draft and format policies. */
 function createInterpretedMcpJsonSchemaValidator(formats: McpFormats): jsonSchemaValidator {
   let draft7Provider: JsonSchemaValidatorProvider | undefined;
   return {
