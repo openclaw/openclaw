@@ -317,6 +317,7 @@ export function sameSandboxRegistryGeneration(
 function containerEntryToRow(entry: SandboxRegistryEntry, existing?: SandboxRegistryEntry | null) {
   const next: SandboxRegistryEntry = {
     ...entry,
+    workspaceLayoutVersion: entry.workspaceLayoutVersion ?? existing?.workspaceLayoutVersion,
     backendId: entry.backendId ?? existing?.backendId,
     backendTarget: entry.backendTarget ?? existing?.backendTarget,
     runtimeLabel: entry.runtimeLabel ?? existing?.runtimeLabel,
@@ -337,6 +338,7 @@ function browserEntryToRow(
 ) {
   const next: SandboxBrowserRegistryEntry = {
     ...entry,
+    workspaceLayoutVersion: entry.workspaceLayoutVersion ?? existing?.workspaceLayoutVersion,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
     image: existing?.image ?? entry.image,
     configHash: entry.configHash ?? existing?.configHash,

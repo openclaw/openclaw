@@ -346,6 +346,7 @@ async function ensureSandboxContainerLifecycle<T>(
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");
   const readyEntry = {
     containerName,
+    workspaceLayoutVersion: registryEntry?.workspaceLayoutVersion,
     backendId: engine.id,
     ...(podmanRuntimeInfo ? { backendTarget: podmanRuntimeInfo.target } : {}),
     ...(params.dockerTarget
@@ -401,6 +402,7 @@ async function ensureSandboxContainerLifecycle<T>(
         assertCurrent: params.assertCurrent,
       });
       allocated = true;
+      readyEntry.workspaceLayoutVersion = 1;
       if (source) {
         bindSandboxContainerSource({ engine, name: containerName, id: containerId, owner: source });
       }

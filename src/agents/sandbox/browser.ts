@@ -349,6 +349,7 @@ async function ensureSandboxBrowserContainer(
 
   const registryEntry = {
     containerName,
+    workspaceLayoutVersion: undefined as 1 | undefined,
     sessionKey: params.scopeKey,
     workspaceDir: params.workspaceDir,
     createdAtMs: now,
@@ -424,6 +425,7 @@ async function ensureSandboxBrowserContainer(
       params.assertCurrent?.();
       await execDocker(args, commandGuard);
     });
+    registryEntry.workspaceLayoutVersion = 1;
   }
   if (!hasContainer || !running) {
     params.assertCurrent?.();

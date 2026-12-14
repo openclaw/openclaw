@@ -86,8 +86,16 @@ and retires that exact runtime. The next use recreates it with current config.
 The original request continues after successful recovery. Completed migrations
 are recorded and interrupted migrations resume on retry. If recovery or engine
 inspection is unavailable, preparation stops when it cannot establish that the
-legacy runtime is unrelated. Restore the named engine or resolve the recovery
-error before retrying.
+legacy runtime is unrelated. Resolve the recovery error before retrying.
+
+Some older registry entries do not identify their original Docker daemon or
+Podman container store. OpenClaw leaves those runtimes intact. Stop the Gateway,
+select the original engine, and run `sandbox recreate --runtime <name>` (add
+`--browser` for a browser runtime). The command shows the selected engine,
+immutable container ID, and recovery directory. Confirming that exact runtime
+authorizes one-time recovery and removal; `--force` supplies the same confirmation
+without a prompt. A missing runtime or changed recorded identity still refuses
+cleanup. Bulk, agent, and session selectors do not make this ownership assertion.
 
 Recovery files remain available until you remove them. Inspect an archive with
 `tar -tf <archive>` and recover only the files you recognize into the new shared

@@ -6,6 +6,7 @@ import {
   removeSandboxContainer,
   type SandboxContainerInfo,
 } from "../agents/sandbox/manage.js";
+import { prepareLegacySharedWorkspaceRecreation } from "../agents/sandbox/shared-workspace-recreate.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -129,6 +130,35 @@ export async function sandboxRecreateCommand(
     target: selected.runtime ?? selected.session ?? selected.agent ?? "all sandbox runtimes",
     onForeignOwner: "refuse",
     runLocal: async ({ assertCurrent }) => {
+      const recovery = selected.runtime
+        ? await prepareLegacySharedWorkspaceRecreation({
+            containerName: selected.runtime,
+            browser: selected.browser,
+            assertCurrent,
+          })
+        : null;
+      if (recovery) {
+        runtime.log(
+          `Legacy runtime: ${recovery.containerName}\nEngine: ${recovery.engine} ${recovery.target}\nEndpoint: ${recovery.endpoint}\nContainer: ${recovery.id}${recovery.store ? `\nStore: ${recovery.store}` : ""}\nRecovery: ${recovery.recoveryDirectory}`,
+        );
+        if (
+          !selected.force &&
+          (await clackConfirm({
+            message:
+              "Confirm this is the original engine and runtime. Preserve its data and recreate it?",
+            initialValue: false,
+          })) !== true
+        ) {
+          runtime.log("Cancelled.");
+          return;
+        }
+        assertCurrent();
+        await recovery.run();
+        runtime.log(
+          `Recovered ${recovery.containerName} to ${recovery.recoveryDirectory}. The runtime will be recreated when its agent is next used.`,
+        );
+        return;
+      }
       const agentPrefix = `agent:${selected.agent}`;
       const matches = selected.runtime
         ? (item: Pick<SandboxContainerInfo, "containerName">) =>

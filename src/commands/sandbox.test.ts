@@ -9,6 +9,13 @@ const mocks = vi.hoisted(() => ({
   removeSandboxBrowserContainer: vi.fn(),
 }));
 const { clackConfirm } = vi.hoisted(() => ({ clackConfirm: vi.fn() }));
+const { prepareLegacySharedWorkspaceRecreation } = vi.hoisted(() => ({
+  prepareLegacySharedWorkspaceRecreation: vi.fn(),
+}));
+// mock-isolation: CLI confirmation must not inspect or mutate real legacy containers.
+vi.mock("../agents/sandbox/shared-workspace-recreate.js", () => ({
+  prepareLegacySharedWorkspaceRecreation,
+}));
 // mock-isolation: CLI decisions must not inspect or mutate real sandbox containers.
 vi.mock("../agents/sandbox/manage.js", () => mocks);
 
@@ -62,6 +69,7 @@ function createBrowser(overrides: Partial<SandboxBrowserInfo> = {}): SandboxBrow
 const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
 beforeEach(() => {
   vi.clearAllMocks();
+  prepareLegacySharedWorkspaceRecreation.mockResolvedValue(null);
   mocks.listSandboxContainers.mockResolvedValue([]);
   mocks.listSandboxBrowsers.mockResolvedValue([]);
   clackConfirm.mockResolvedValue(true);
@@ -230,3 +238,33 @@ describe("sandboxRecreateCommand", () => {
     expect(runtime.exit).toHaveBeenCalledWith(1);
   });
 });
+
+it.each([false, true])(
+  "requires the named legacy ownership confirmation (accepted=%s)",
+  async (accepted) => {
+    const run = vi.fn(async () => {});
+    prepareLegacySharedWorkspaceRecreation.mockResolvedValue({
+      containerName: "legacy",
+      engine: "Docker",
+      target: "docker:original",
+      endpoint: "--host unix:///tmp/original.sock",
+      id: "1".repeat(64),
+      recoveryDirectory: "/tmp/recovery",
+      run,
+    });
+    clackConfirm.mockResolvedValue(accepted);
+    await sandboxRecreateCommand(
+      { all: false, runtime: "legacy", browser: false, force: false },
+      runtime,
+    );
+    expect(clackConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialValue: false,
+        message: expect.stringContaining("original engine"),
+      }),
+    );
+    expect(run).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    expect(mocks.listSandboxContainers).not.toHaveBeenCalled();
+    expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
+  },
+);

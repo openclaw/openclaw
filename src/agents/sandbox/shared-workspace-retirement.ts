@@ -5,10 +5,12 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { BROWSER_BRIDGES } from "./browser-bridges.js";
-import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
+import {
+  type SandboxContainerEngine,
+  type SandboxContainerEngineTarget,
+} from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
 import { waitForSandboxContainerUsage } from "./container-usage.js";
-import { dockerPersistentTargetToEngineTarget } from "./docker-persistent-target.js";
 import { removeSandboxRuntimeGeneration } from "./manage.js";
 import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
@@ -27,6 +29,44 @@ import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 
 const log = createSubsystemLogger("sandbox");
 
+export function createSharedWorkspaceMigration(params: {
+  runtime: SharedWorkspaceRuntime;
+  engine: SandboxContainerEngine;
+  target: SandboxContainerEngineTarget;
+  engineStore?: string;
+  id: string;
+  rootDir: string;
+}): SharedWorkspaceMigration {
+  if (!/^[a-f0-9]{64}$/u.test(params.id)) {
+    throw new Error("Invalid legacy sandbox physical generation");
+  }
+  const context = captureOpenClawStateWorkerContext();
+  context.admission.assertCurrent();
+  const key =
+    "sandbox-shared-workspace-v1:" +
+    createHash("sha256")
+      .update(JSON.stringify([params.engine.id, params.target, params.id]))
+      .digest("hex");
+  return {
+    key,
+    phase: "pending",
+    rootDir: params.rootDir,
+    kind: params.runtime.kind,
+    containerName: params.runtime.entry.containerName,
+    createdAtMs: params.runtime.entry.createdAtMs,
+    id: params.id,
+    engineId: params.engine.id,
+    engineTarget: params.target,
+    ...(params.engineStore ? { engineStore: params.engineStore } : {}),
+    recoveryDirectory: path.join(
+      resolveStateDir(context.environment),
+      "workspace-recovery",
+      key.replace(":", "-"),
+    ),
+    files: [],
+  };
+}
+
 /** Admission selects scope; this operation owns one locally registered physical generation. */
 export async function retireLegacySharedWorkspaceRuntime(params: {
   runtime: SharedWorkspaceRuntime;
@@ -39,6 +79,16 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
 }): Promise<void> {
   const context = captureOpenClawStateWorkerContext();
   const { engine, runtime } = params;
+  if (
+    params.pending &&
+    (params.pending.id !== params.id ||
+      params.pending.engineId !== engine.id ||
+      params.pending.kind !== runtime.kind ||
+      params.pending.containerName !== runtime.entry.containerName ||
+      params.pending.createdAtMs !== runtime.entry.createdAtMs)
+  ) {
+    throw new Error("Legacy sandbox recovery identity changed");
+  }
   const database = {
     path: context.admission.databasePath,
     env: context.environment,
@@ -51,17 +101,9 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
       canonicalPath: context.admission.identity.canonicalPath,
     },
   };
-  let target =
+  const target =
     params.pending?.engineTarget ??
     (runtime.kind === "container" ? runtime.entry.backendTarget : undefined);
-  if (!target && engine.id === "docker" && engine.globalArgs?.[0] === "--host") {
-    const info = await execContainer(engine, ["info", "--format", "{{.ID}}"]);
-    target = dockerPersistentTargetToEngineTarget({
-      kind: "docker",
-      endpoint: engine.globalArgs[1]!,
-      daemonId: info.stdout.trim(),
-    });
-  }
   if (!target) {
     throw new Error(
       "Legacy sandbox has no supported immutable engine identity; restore its original engine",
@@ -72,29 +114,16 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
   if (params.pending && params.pending.engineStore !== engineStore) {
     throw new Error("Original sandbox container store changed; recovery retained");
   }
-  const key =
-    "sandbox-shared-workspace-v1:" +
-    createHash("sha256")
-      .update(JSON.stringify([engine.id, target, params.id]))
-      .digest("hex");
-  let migration: SharedWorkspaceMigration = params.pending ?? {
-    key,
-    phase: "pending",
-    rootDir: params.rootDir,
-    kind: runtime.kind,
-    containerName: runtime.entry.containerName,
-    createdAtMs: runtime.entry.createdAtMs,
-    id: params.id,
-    engineId: engine.id,
-    engineTarget: target,
-    ...(engineStore ? { engineStore } : {}),
-    recoveryDirectory: path.join(
-      resolveStateDir(context.environment),
-      "workspace-recovery",
-      key.replace(":", "-"),
-    ),
-    files: [],
-  };
+  let migration =
+    params.pending ??
+    createSharedWorkspaceMigration({
+      runtime,
+      engine,
+      target,
+      engineStore,
+      id: params.id,
+      rootDir: params.rootDir,
+    });
   let entered = false;
   let progressShown = false;
   const progressTimer = setTimeout(() => {
@@ -116,7 +145,11 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
         };
         assertCurrent();
         await waitForSandboxContainerUsage(runtime.entry);
-        if (runtime.kind === "container" && runtime.entry.runtimeState === "pending") {
+        if (
+          runtime.kind === "container" &&
+          runtime.entry.runtimeState === "pending" &&
+          !params.pending
+        ) {
           throw new Error(
             "Legacy sandbox allocation is still pending; retry after its owner settles",
           );

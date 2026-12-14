@@ -49,7 +49,12 @@ it.each([
       },
       async () => {
         const image = "openclaw-sandbox:test";
-        const common = { createdAtMs: 1, lastUsedAtMs: 1, image };
+        const common = {
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+          image,
+          workspaceLayoutVersion: 1 as const,
+        };
         setRuntimeConfigSnapshot({
           agents: {
             defaults: { sandbox: { backend: "podman", docker: { image }, browser: { image } } },

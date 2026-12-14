@@ -34,6 +34,7 @@ import {
   validateSandboxContainerEngineTarget,
 } from "./podman-runtime.js";
 import { readBrowserRegistry, readRegistry, readSharedWorkspaceMigrations } from "./registry.js";
+import { captureSharedWorkspaceEngineStore } from "./shared-workspace-engine.js";
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import { retireLegacySharedWorkspaceRuntime } from "./shared-workspace-retirement.js";
 import type { SandboxConfig } from "./types.js";
@@ -105,6 +106,9 @@ export async function assertLegacySharedWorkspaceRetired(params: {
     }
   };
   for (const runtime of registered) {
+    if (runtime.entry.workspaceLayoutVersion === 1) {
+      continue;
+    }
     const backend = runtime.kind === "container" ? (runtime.entry.backendId ?? "docker") : "docker";
     if (backend !== "docker" && backend !== "podman") {
       continue;
@@ -120,34 +124,21 @@ export async function assertLegacySharedWorkspaceRetired(params: {
     let engine: SandboxContainerEngine;
     try {
       if (backend === "podman") {
-        if (!target) {
-          throw new Error("The shared Podman runtime has no recorded engine target.");
+        if (!target || !receipt?.engineStore) {
+          throw new Error("The original Podman container store is not recorded.");
         }
         engine = bindPodmanSandboxEngine(target);
+        if ((await captureSharedWorkspaceEngineStore(engine)) !== receipt.engineStore) {
+          throw new Error("The original Podman container store changed.");
+        }
       } else {
-        engine = target
-          ? bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target))
-          : await resolveCurrentDockerEngine();
+        if (!target) {
+          throw new Error("The original Docker daemon is not recorded.");
+        }
+        engine = bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target));
       }
-      // Docker's recorded daemon ID authenticates the inventory. Podman's
-      // recorded URL already pins this read-only probe, as in its existing
-      // stale-runtime inspection path. Requiring the active Podman connection
-      // here would block unrelated roots. Retirement validates it only after
-      // the actual unmarked mount is selected as affected.
       if (engine.id === "docker") {
         await validateSandboxContainerEngineTarget(engine, target);
-      }
-      if (!receipt && (!recordedTarget || (backend === "podman" && target?.key === "local"))) {
-        const named = await containerState(engine, runtime.entry.containerName, { strict: true });
-        if (
-          !named.exists ||
-          named.sessionKey !== runtime.entry.sessionKey ||
-          (runtime.entry.configHash && named.configHash !== runtime.entry.configHash)
-        ) {
-          throw new Error(
-            "The original legacy sandbox generation could not be identified on this engine",
-          );
-        }
       }
     } catch (cause) {
       const command = formatCliCommand(
@@ -155,7 +146,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       );
       throw new Error(
         `Cannot establish the workspace mounts of shared sandbox ${runtime.entry.containerName} before preparing ${params.rootDir}. ` +
-          `Restore its original engine, preserve needed runtime work, and use ${command} if recreation is required.`,
+          `Stop this Gateway, select the original engine, and use ${command} to confirm ownership and preserve its runtime work before recreation.`,
         { cause },
       );
     }
