@@ -150,11 +150,11 @@ export async function persistUpdatedJob(params: {
   const profile =
     previousJob.operatorSource?.source.snapshot.profileId ?? previousJob.ownerProfileId;
   const otherEditor = params.editorProfileId && profile && params.editorProfileId !== profile;
+  const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
   function resolveTaskMatch(saved: CronStoredJob, deliveryChanged: boolean): WatcherMatch {
     if (ownerChanged || (scheduleChanged && otherEditor)) {
       return "replacement";
     }
-    const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
     const previous = previousJob.schedule;
     const requested = edit.schedule;
     const schedule = saved.schedule;
@@ -268,7 +268,9 @@ export async function persistUpdatedJob(params: {
           );
         } else if (
           deliveryChanged ||
-          (otherEditor && previousJob.state.runningScheduleChangeId !== undefined)
+          (otherEditor &&
+            edit.enabled === true &&
+            previousJob.state.runningScheduleChangeId !== undefined)
         ) {
           noteActiveCronJobNonTimingEdit(nextJob.id, match);
         }

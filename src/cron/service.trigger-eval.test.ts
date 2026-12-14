@@ -632,24 +632,34 @@ describe("cron trigger evaluation", () => {
     expect(saved.operatorSource?.source.sourceRunId).toBe("renew");
   });
 
-  it("disarms after an admin description edit followed by the owner interval edit", async () => {
-    const pending = await pendingWatcher(
-      { schedule: { kind: "every", everyMs: 30_000 } },
-      { operatorSource: gatewaySource, directGatewayCapture: true },
-    );
-    const { h, jobId } = pending;
-    await h.cron.update(jobId, { description: "Updated" }, { editorProfileId: "other" });
-    const schedule = { kind: "every", everyMs: 45_000 } as const;
-    await saveWatcherSource(pending, schedule, {
-      operatorSource: { ...gatewaySource, sourceRunId: "renew" },
-      directGatewayCapture: true,
-      editorProfileId: "owner",
-    });
-    expect(await expectWatcherCompletion(pending, false)).toMatchObject({
-      description: "Updated",
-      schedule,
-    });
-  });
+  it.each(["before", "after"])(
+    "disarms after an admin description edit %s the owner interval edit",
+    async (order) => {
+      const pending = await pendingWatcher(
+        { schedule: { kind: "every", everyMs: 30_000 } },
+        { operatorSource: gatewaySource, directGatewayCapture: true },
+      );
+      const { h, jobId } = pending;
+      const schedule = { kind: "every", everyMs: 45_000 } as const;
+      const describeJob = () =>
+        h.cron.update(jobId, { description: "Updated" }, { editorProfileId: "other" });
+      if (order === "before") {
+        await describeJob();
+      }
+      await saveWatcherSource(pending, schedule, {
+        operatorSource: { ...gatewaySource, sourceRunId: "renew" },
+        directGatewayCapture: true,
+        editorProfileId: "owner",
+      });
+      if (order === "after") {
+        await describeJob();
+      }
+      expect(await expectWatcherCompletion(pending, false)).toMatchObject({
+        description: "Updated",
+        schedule,
+      });
+    },
+  );
 
   it.each(["direct", "legacy grant", "inherited"])("interval renewal with %s", async (source) => {
     const operatorSource = source === "direct" ? gatewaySource : grantedSource;
