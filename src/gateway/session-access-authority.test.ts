@@ -296,7 +296,21 @@ afterEach(() => {
 describe("session resource admission", () => {
   it("admits invited readers through the registered method and retires revoked access", async () => {
     const test = fixture(["operator.read"]);
-    const role = vi.spyOn(roles, "resolveOperatorRolePolicy").mockReturnValue({
+    test.client.preparedSessionProfile = {
+      profileId: "alice",
+      role: null,
+      aliases: new Set(["alice"]),
+    };
+    const config = vi.spyOn(test.context, "getRuntimeConfig");
+    const configure = (
+      reader: import("../config/types.gateway.js").GatewayOperatorRoleDefinition,
+    ) => {
+      config.mockReturnValue({
+        gateway: { roles: { default: "reader", definitions: { reader } } },
+      });
+      roles.publishOperatorRoleConfigChange(test.context);
+    };
+    configure({
       agents: ["main"],
       scopes: ["operator.read"],
       sessions: { others: "invited", maxInvitedAccess: "read" },
@@ -338,13 +352,18 @@ describe("session resource admission", () => {
     member.mockReturnValue(false);
     expect(() => views[0]!.assertCurrent()).toThrow();
     member.mockReturnValue(true);
-    role.mockReturnValue({
+    await read();
+    expect(views).toHaveLength(2);
+    configure({ agents: ["main"], scopes: ["operator.read"], sessions: { others: "none" } });
+    expect(views[1]!.signal.aborted).toBe(true);
+    expect(() => views[1]!.assertCurrent()).toThrow();
+    configure({
       agents: ["other"],
       scopes: ["operator.read"],
       sessions: { others: "invited" },
     });
     await read();
-    expect(views).toHaveLength(1);
+    expect(views).toHaveLength(2);
   });
 
   it("binds retained reads to the viewer even after the handler returns", async () => {

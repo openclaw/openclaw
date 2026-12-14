@@ -12,6 +12,7 @@ import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import type { GatewayMethodOwner, GatewayMethodSessionAccess } from "./methods/descriptor.js";
 import { operatorRefusalText } from "./operator-refusal.js";
 import {
+  authorizeCurrentOperatorRoleScopes,
   onOperatorRolePolicyChanged,
   resolveGatewayOperatorRoleActor,
   resolveOperatorRolePolicy,
@@ -253,6 +254,14 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ...(captured ? { operatorRunAuthority: captured.authority } : {}),
       },
     };
+    const viewer: GatewayClient | undefined =
+      params.policy.mode === "read" && profile
+        ? {
+            ...policyClient,
+            preparedSessionProfile: { ...profile, aliases: new Set(profile.aliases) },
+            internal: { ...policyClient.internal, operatorRunAuthority: undefined },
+          }
+        : undefined;
     const resolveToolPolicy = (current: typeof original) =>
       params.policy.requiredTool
         ? resolveSessionResourceToolPolicy({
@@ -320,19 +329,35 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ) {
           denied(operatorRefusalText("tool-policy-denies", "run this operation"));
         }
-        const sharing = prepareSessionSharing(
-          { cfg: params.context.getRuntimeConfig(), client: policyClient },
-          {
-            aliases: new Set(profile?.aliases ?? []),
-            sessionCap: role?.sessions.others,
-            policy: role,
-            memberAccess: (row, identity) =>
-              projection.memberAccess(row.storePath, row.storeKey, identity),
-            isMember: (row, identity) =>
-              projection.hasMembership(row.storePath, row.storeKey, identity),
-          },
-        );
+        const sharingFor = (policy: typeof role) =>
+          prepareSessionSharing(
+            { cfg: params.context.getRuntimeConfig(), client: policyClient },
+            {
+              aliases: new Set(profile?.aliases ?? []),
+              sessionCap: policy?.sessions.others,
+              policy,
+              memberAccess: (row, identity) =>
+                projection.memberAccess(row.storePath, row.storeKey, identity),
+              isMember: (row, identity) =>
+                projection.hasMembership(row.storePath, row.storeKey, identity),
+            },
+          );
+        const sharing = sharingFor(role);
         if (params.policy.mode === "read") {
+          if (viewer) {
+            const cfg = params.context.getRuntimeConfig();
+            if (authorizeCurrentOperatorRoleScopes(viewer, cfg)) {
+              denied();
+            }
+            const live = resolveOperatorRolePolicy(viewer, cfg);
+            if (live && live.agents !== "*" && !live.agents.includes(target.agentId)) {
+              denied();
+            }
+            const access = sharingFor(live);
+            if (!access.canReadTarget(current) || !access.accessForTarget(current).canRead) {
+              denied();
+            }
+          }
           if (!sharing.canReadTarget(current) || !sharing.accessForTarget(current).canRead) {
             denied();
           }
