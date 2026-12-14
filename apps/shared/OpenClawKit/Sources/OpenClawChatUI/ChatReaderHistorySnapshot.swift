@@ -54,68 +54,91 @@ final class ChatReaderHistorySnapshot: Equatable {
     /// A local send keeps its UUID when confirmed. Only the transcript source
     /// survives if the row leaves the loaded page and is decoded again.
     private final class RowIndex {
-        private struct Source: Hashable {
-            let role: String
-            let key: String
+        private enum Source: Hashable {
+            case transcript(role: String, key: String)
+            case segment(run: String, item: String)
 
             init?(_ row: OpenClawChatMessage) {
-                guard !row.isTransientNarration, row.streamSegmentID == nil, !row.isToolResult,
-                      let key = OpenClawChatViewModel.historySourceIdentity(for: row) else { return nil }
-                self.role = row.role
-                self.key = key
+                guard !row.isTransientNarration, !row.isToolResult else { return nil }
+                if let item = row.streamSegmentID {
+                    guard let run = row.transcriptRunID ?? row.streamFallback?.runId, !run.isEmpty else { return nil }
+                    self = .segment(run: run, item: item)
+                } else if let key = OpenClawChatViewModel.historySourceIdentity(for: row) {
+                    self = .transcript(role: row.role, key: key)
+                } else {
+                    return nil
+                }
             }
         }
 
+        private let pinned: [OpenClawChatMessage]
         private var local: [UUID: Int] = [:]
         private var saved: [Source: Set<Int>] = [:]
-        private var sendSources: [UUID: Source] = [:]
+        private var sources: [Int: Source] = [:]
 
         init(_ rows: [OpenClawChatMessage]) {
+            self.pinned = rows
             for (position, row) in rows.enumerated() {
                 self.local[row.id] = position
-                if let source = Source(row) {
-                    self.saved[source, default: []].insert(position)
-                    if row.role == "user" { self.sendSources[row.id] = source }
-                }
+                if let source = Source(row) { self.associate(source, with: position) }
             }
+        }
+
+        private func associate(_ source: Source, with position: Int) {
+            guard self.sources[position] != source else { return }
+            if let old = self.sources.updateValue(source, forKey: position) {
+                self.saved[old]?.remove(position)
+                if self.saved[old]?.isEmpty == true { self.saved[old] = nil }
+            }
+            self.saved[source, default: []].insert(position)
         }
 
         func confirmLocalRows(in rows: [OpenClawChatMessage]) {
-            for row in rows where row.role == "user" && row.idempotencyKey != nil {
-                guard let position = self.local[row.id], let source = Source(row),
-                      self.sendSources[row.id] != source else { continue }
-                if let old = self.sendSources.updateValue(source, forKey: row.id) {
-                    self.saved[old]?.remove(position)
-                    if self.saved[old]?.isEmpty == true { self.saved[old] = nil }
-                }
-                self.saved[source, default: []].insert(position)
+            for row in rows where !row.isTransientNarration {
+                guard let position = self.local[row.id],
+                      self.pinned[position].isTransientNarration || (row.role == "user" && row.idempotencyKey != nil),
+                      self.matches(row, at: position), let source = Source(row) else { continue }
+                self.associate(source, with: position)
             }
         }
 
+        private func matches(_ row: OpenClawChatMessage, at position: Int) -> Bool {
+            let captured = self.pinned[position]
+            guard captured.isTransientNarration || captured.streamSegmentID != nil else { return true }
+            guard captured.streamSegmentID == row.streamSegmentID else { return false }
+            let run = captured.transcriptRunID ?? captured.streamFallback?.runId
+            let other = row.transcriptRunID ?? row.streamFallback?.runId
+            return other == nil || run == other
+        }
+
+        func hasLocalID(_ id: UUID) -> Bool {
+            self.local[id] != nil
+        }
+
         func position(_ row: OpenClawChatMessage) -> Int? {
-            if let position = self.local[row.id] { return position }
+            if let position = self.local[row.id] { return self.matches(row, at: position) ? position : nil }
             guard let source = Source(row), let owners = self.saved[source], owners.count == 1 else { return nil }
             return owners.first
         }
     }
 
-    /// An older page can carry a new edit or turn live narration into a saved
-    /// message. Keep both in pinned order, excluding withdrawn progress notes.
+    /// Keep only confirmed rows at pinned positions. A live note may become
+    /// canonical at any position, including the very end of the pin.
     private func rememberConfirmedRows(
         in current: [OpenClawChatMessage],
         previous: [OpenClawChatMessage],
         index: RowIndex)
     {
-        guard let last = self.messages.lastIndex(where: { !$0.isTransientNarration }),
-              let end = previous.lastIndex(where: { index.position($0) == last }), end > 0 else { return }
         var confirmed: [Int: OpenClawChatMessage] = [:]
-        for row in previous[...end] where !row.isTransientNarration {
+        for row in previous where !row.isTransientNarration {
             if let position = index.position(row) { confirmed[position] = row.retiringPrivateCommandDisplay }
         }
+        guard let last = self.messages.lastIndex(where: { !$0.isTransientNarration }),
+              confirmed[last] != nil else { return }
         for row in current where !row.isTransientNarration {
-            guard let position = index.position(row), position <= last else { continue }
-            confirmed[position] = row.retiringPrivateCommandDisplay
+            if let position = index.position(row) { confirmed[position] = row.retiringPrivateCommandDisplay }
         }
+        guard confirmed.count > 1 else { return }
         self.interrupted = self.messages.indices.compactMap { confirmed[$0] }
     }
 
@@ -129,6 +152,7 @@ final class ChatReaderHistorySnapshot: Equatable {
         for (offset, row) in current.enumerated() {
             let segment = row.streamSegmentID
             guard let prior = index.position(row) else {
+                if index.hasLocalID(row.id) { return nil }
                 if row.isTransientNarration || segment != nil { continue }
                 break
             }
@@ -169,11 +193,9 @@ final class ChatReaderHistorySnapshot: Equatable {
         let held = self.messages[..<overlap]
         let latest = previous[..<boundary]
         if start > 0 {
-            var saved = Set(current[..<start].lazy.filter { !$0.isTransientNarration }.map(\.id))
-            if !saved.isEmpty {
-                saved.subtract(self.messages.lazy.map(\.id))
-                saved.subtract(previous.lazy.map(\.id))
-                guard saved.isEmpty else { return nil }
+            lazy var previousIDs = Set(previous.lazy.map(\.id))
+            for row in current[..<start] where !row.isTransientNarration {
+                guard index.position(row) != nil || previousIDs.contains(row.id) else { return nil }
             }
         }
         let appended = current[min(firstInsertion, matched)...]
