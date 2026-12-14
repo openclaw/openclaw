@@ -61,12 +61,12 @@ export async function separatePublicTemplateScripts(
   const scriptPaths = new Map<string, string>();
   const withheldWorkspacePaths: string[] = [];
   const withheldSkillSources: string[] = [];
-  const readScripts = async (entryPaths?: Map<string, string>) =>
+  const readScripts = async (entryPaths = new Map<string, string>()) =>
     (await root.exists(TEMPLATE_SCRIPTS))
       ? await snapshotTemplateDependencyDirectory({
           rootDir: directory,
           path: TEMPLATE_SCRIPTS,
-          entryPaths,
+          importedScriptPaths: purpose === "import" ? entryPaths : undefined,
         }).catch((error: unknown) => {
           if (purpose === "publish") {
             throw error;
@@ -135,8 +135,9 @@ export async function separatePublicTemplateScripts(
       return true;
     }
     const parts = target.split("/");
+    const targetKey = portableTemplatePathKey(target);
     if (purpose === "publish") {
-      if (excludedScriptDestination(portableTemplatePathKey(target))) {
+      if (excludedScriptDestination(targetKey)) {
         throw new TemplateProjectError(
           "project_invalid",
           `Move ${target} to a visible folder outside node_modules so it can be included in the Template.`,
@@ -154,11 +155,13 @@ export async function separatePublicTemplateScripts(
         withheldSkillSources.push(source);
       }
       if (
+        !text ||
+        excludedScriptDestination(targetKey) ||
         owned(destination) ||
         parts.length > MAX_TEMPLATE_DIRECTORY_DEPTH ||
         (await occupiedTemplatePath(root, destination))
       ) {
-        ambiguous.add(portableTemplatePathKey(target));
+        ambiguous.add(targetKey);
         return true;
       }
     }
@@ -170,7 +173,7 @@ export async function separatePublicTemplateScripts(
       const entry = prefix === target ? prefix : prefix + "/";
       if (previous && (previous !== entry || entry === target)) {
         if (purpose === "import") {
-          ambiguous.add(portableTemplatePathKey(target));
+          ambiguous.add(targetKey);
           return true;
         }
         throw new TemplateProjectError(

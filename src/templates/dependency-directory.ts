@@ -4,7 +4,12 @@ import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
 import { tempWorkspace } from "@openclaw/fs-safe/temp";
 import * as tar from "tar/raw";
 import { hasErrnoCode } from "../infra/errno.js";
-import { root as fsSafeRoot, walkDirectory } from "../infra/fs-safe.js";
+import {
+  FsSafeError,
+  root as fsSafeRoot,
+  type ReadResult,
+  walkDirectory,
+} from "../infra/fs-safe.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
 import { isSafeTemplateRelativePath, portableTemplatePathKey } from "./schema-portability.js";
@@ -26,7 +31,7 @@ export async function snapshotTemplateDependencyDirectory(params: {
   rootDir: string;
   path?: string;
   omit?: string[];
-  entryPaths?: Map<string, string>;
+  importedScriptPaths?: Map<string, string>;
 }): Promise<TemplateDirectorySnapshot> {
   const excluded = (path: string) =>
     portableTemplatePathKey(path)
@@ -68,7 +73,7 @@ export async function snapshotTemplateDependencyDirectory(params: {
   }
   const root = await fsSafeRoot(directory);
   const files: TemplateDirectorySnapshot["files"] = [];
-  const portablePaths = params.entryPaths ?? new Map<string, string>();
+  const portablePaths = params.importedScriptPaths ?? new Map<string, string>();
   const omitted = new Set(params.omit);
   let byteLength = 0;
   for (const entry of walked.entries.toSorted((a, b) =>
@@ -92,11 +97,23 @@ export async function snapshotTemplateDependencyDirectory(params: {
     if (omitted.has(path)) {
       continue;
     }
-    const read = await root.read(path, {
-      symlinks: "reject",
-      hardlinks: "reject",
-      maxBytes: MAX_MANAGED_FILE_BYTES,
-    });
+    let read: ReadResult;
+    try {
+      read = await root.read(path, {
+        symlinks: "reject",
+        hardlinks: "reject",
+        maxBytes: MAX_MANAGED_FILE_BYTES,
+      });
+    } catch (error) {
+      if (
+        params.importedScriptPaths &&
+        error instanceof FsSafeError &&
+        error.code === "too-large"
+      ) {
+        continue;
+      }
+      throw error;
+    }
     byteLength += read.buffer.byteLength;
     if (byteLength > MAX_TEMPLATE_DIRECTORY_BYTES) {
       throw new Error("Bundled dependency exceeds its total byte limit.");

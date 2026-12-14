@@ -1076,6 +1076,8 @@ describe("verified ClawHub Template source", () => {
     const workspace = {
       files: [
         { source: "helper.py", path: "tools/b.py" },
+        { source: "helper.py", path: "Reports/.hidden/a.py" },
+        { source: "binary.py", path: "Reports/binary.py" },
         { source: "summary.py", path: "reports/summary.py" },
       ],
     };
@@ -1084,15 +1086,19 @@ describe("verified ClawHub Template source", () => {
       `---\n${JSON.stringify({ ...emptyManifest, workspace })}\n---\n`,
     );
     await fs.writeFile(path.join(fixtureRoot, "helper.py"), "print(1)");
+    await fs.writeFile(path.join(fixtureRoot, "binary.py"), Buffer.from([0]));
     await fs.writeFile(path.join(fixtureRoot, "summary.py"), "print(3)");
     const folder = path.join(fixtureRoot, "template-scripts/Tools");
     await fs.mkdir(folder, { recursive: true });
     await fs.writeFile(path.join(folder, "a.py"), "print(2)");
     const { value } = await resolveSource({
       mode: "preview",
-      run: async ({ source }) => source.scripts?.map((file) => file.path),
+      run: async ({ source, manifest }) => ({
+        scripts: source.scripts?.map((file) => file.path),
+        files: manifest.workspace.files,
+      }),
     });
-    expect(value).toEqual(["Tools/a.py", "reports/summary.py"]);
+    expect(value).toEqual({ scripts: ["Tools/a.py", "reports/summary.py"], files: [] });
   });
 
   it("omits an occupied script destination instead of offering different bytes", async () => {
@@ -1127,10 +1133,16 @@ describe("verified ClawHub Template source", () => {
     expect(value.packageBootstrap).toBeUndefined();
   });
 
-  it("checks raw interpreter lines and omits legacy documents and binary assets", async () => {
-    await prepareResolverFixture();
+  it("keeps mapped scripts and raw interpreter lines beside oversized legacy assets", async () => {
+    const workspace = { files: [{ source: "summary.py", path: "reports/summary.py" }] };
+    await fs.writeFile(
+      path.join(fixtureRoot, "CLAW.md"),
+      `---\n${JSON.stringify({ ...emptyManifest, workspace })}\n---\n`,
+    );
+    await fs.writeFile(path.join(fixtureRoot, "summary.py"), "print(2)");
     const scripts = path.join(fixtureRoot, "template-scripts");
     await fs.mkdir(scripts);
+    await fs.writeFile(path.join(scripts, "large.dat"), Buffer.alloc(2 * 1024 * 1024));
     await fs.writeFile(path.join(scripts, "README.md"), "Read this first.");
     await fs.writeFile(path.join(scripts, "logo.png"), Buffer.from([137, 80, 78, 71, 0]));
     await fs.writeFile(path.join(scripts, "brief.py"), "print(1)");
@@ -1142,6 +1154,7 @@ describe("verified ClawHub Template source", () => {
     await tar.c({ cwd: fixtureRoot, file: archivePath, prefix: "package", gzip: true }, [
       "package.json",
       "CLAW.md",
+      "summary.py",
       "template-scripts",
     ]);
     const { withExtractedArchiveRoot } = await vi.importActual<
@@ -1152,7 +1165,7 @@ describe("verified ClawHub Template source", () => {
       mode: "preview",
       run: async ({ source }) => source.scripts?.map((file) => file.path),
     });
-    expect(value).toEqual(["brief.py", "run"]);
+    expect(value).toEqual(["brief.py", "reports/summary.py", "run"]);
   });
 
   it.each([
