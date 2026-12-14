@@ -116,6 +116,7 @@ jobs:
 
       - name: Warm Playwright Chromium
         if: runner.os == 'Linux' && !(matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat')
+        timeout-minutes: 15
         uses: ./.github/actions/setup-playwright-chromium
         with:
           cache-mode: read-write
