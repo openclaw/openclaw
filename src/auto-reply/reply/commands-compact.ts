@@ -108,7 +108,6 @@ export async function handleCompactCommand(
   if (!targetSessionEntry?.sessionId) {
     return compactionUnavailable("missing session id");
   }
-  // The ACP harness owns this conversation's model context; compacting the Gateway mirror would report a compaction that never happened.
   if (resolveSessionDispatchKind(params.sessionKey, targetSessionEntry) === "acp") {
     return compactionUnavailable(
       "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",
