@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import type { SessionRow } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { prepareSessionAncestor, ConnectionSessionRows } from "./session-ancestor-references.js";
 import {
   createSessionRowDeltaDiffer,
@@ -16,9 +17,9 @@ it("uses the publication serializer to size a full snapshot against its delta", 
   const first = Object.freeze({ ...child, label: "a".repeat(128), snapshotAt: 10 });
   const next = Object.freeze({ ...first, snapshotAt: 20 });
   const diff = createSessionRowDeltaDiffer();
-  const serialize = vi.fn((row: GatewaySessionRow) => JSON.stringify(row));
+  const serialize = vi.fn((row: SessionRow) => JSON.stringify(row));
   const publication = {
-    fields: (row: GatewaySessionRow) => prepareSessionRowDeltaFields(row),
+    fields: (row: SessionRow) => prepareSessionRowDeltaFields(row),
     serialize,
   };
   references.deliver(references.prepareDelivery(first, undefined, undefined, diff));

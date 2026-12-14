@@ -60,10 +60,11 @@ it("processes saved restart markers after the full inventory read queue drains",
       sessionKey: "agent:main:restart-after-inventory-overload",
       sessionId: "restart-after-inventory-overload",
     };
+    const marker = { queuedInputIds: [] };
     replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
     replaceSessionEntrySync(target, {
       ...loadExactSessionEntry(target)!.entry,
-      resumeAfterRestart: {},
+      resumeAfterRestart: marker,
     });
     const release = createDeferredCore();
     const refused = createDeferredCore<WorkerTaskError>();
@@ -106,7 +107,7 @@ it("processes saved restart markers after the full inventory read queue drains",
       expect(error.message).toContain("pendingTasks=128 maxPendingTasks=128");
       expect(error.capacityAvailable).toBeInstanceOf(Promise);
       expect(pool.getSnapshot().pendingTasks).toBe(128);
-      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({});
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(marker);
       release.resolve();
       await withinTest(recovery, test.signal);
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
