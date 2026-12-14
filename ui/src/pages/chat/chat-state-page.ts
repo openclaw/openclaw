@@ -312,7 +312,7 @@ export function createPageState(
           ? extractText(message)
           : null;
       },
-      onError: () => setChatError(state, t("chat.composer.recallUnavailable")),
+      onError: () => state.setRecoverableChatError(t("chat.composer.recallUnavailable")),
     });
   initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(

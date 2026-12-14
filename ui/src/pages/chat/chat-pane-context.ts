@@ -294,6 +294,34 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     state.automaticallyFetchFavicons = config.automaticallyFetchFavicons;
   }
 
+  protected messageRecallRetry(state: ChatPageHost) {
+    const recall = activeChatInputRecall(state);
+    const pending = recall?.pending;
+    if (!pending || pending.request) {
+      return undefined;
+    }
+    const current = () =>
+      this.state === state &&
+      state.connected &&
+      !state.chatLoading &&
+      state.currentSessionId === recall.sessionId &&
+      activeChatInputRecall(state)?.pending === pending &&
+      (state.lastError ?? null) === (pending.error ?? null) &&
+      (state.chatError ?? null) === (pending.error ?? null);
+    if (!current()) {
+      return undefined;
+    }
+    return () => {
+      if (current()) {
+        trackComposerRecall(
+          getChatComposerState(this.presentationId),
+          pending.input.key,
+          state.handleChatInputHistoryKey(pending.input),
+        );
+      }
+    };
+  }
+
   protected applyGatewaySnapshot(snapshot: ApplicationGatewaySnapshot) {
     const state = this.state;
     if (!state) {
@@ -609,17 +637,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       if (pending) {
         pending.resume = () => {
           pending.resume = undefined;
-          if (
-            clientIsCurrent() &&
-            activeChatInputRecall(state)?.pending === pending &&
-            (state.lastError ?? null) === (pending.error ?? null) &&
-            (state.chatError ?? null) === (pending.error ?? null)
-          ) {
-            trackComposerRecall(
-              getChatComposerState(this.presentationId),
-              pending.input.key,
-              state.handleChatInputHistoryKey(pending.input),
-            );
+          if (clientIsCurrent()) {
+            this.messageRecallRetry(state)?.();
           }
         };
       }

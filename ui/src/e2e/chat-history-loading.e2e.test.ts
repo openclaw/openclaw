@@ -139,41 +139,62 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.history")).toEqual([]);
   });
 
-  it("keeps a failed message lookup readable when the notice cannot download", async () => {
-    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
-      const gateway = await installMockGateway(page, {
-        sessionKey: "agent:main:main",
-        methodResponses: { "chat.message.get": { ok: false, unavailableReason: "missing" } },
-        historyMessages: [
-          {
-            role: "user",
-            content: "Field notes",
-            __openclaw: { id: "notes", seq: 1, truncated: true },
-          },
-        ],
-      });
-      let blocked = false;
-      await page.route("**/chat-notices-runtime-*.js*", (route) => {
-        blocked = true;
-        return route.abort("internetdisconnected");
-      });
-      await page.goto(suite.server.baseUrl + "chat/main");
-      const bubble = page.locator(".chat-group.user .chat-bubble").first();
-      await bubble.waitFor();
-      const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
-      await input.press("ArrowUp");
-      await gateway.waitForRequest("chat.message.get");
-      const notice = page.locator(".chat-topbar-notices").getByRole("alert");
-      expect(await notice.textContent()).toBe(
-        "Couldn’t load the full text of your earlier message.",
+  it.each([false, true])(
+    "retries a connected message lookup by touch (notice download blocked: %s)",
+    async (block) => {
+      await suite.withPage(
+        { viewport: { width: 390, height: 844 }, hasTouch: true },
+        async ({ page }) => {
+          const gateway = await installMockGateway(page, {
+            sessionKey: "agent:main:main",
+            methodResponses: { "chat.message.get": { ok: false, unavailableReason: "missing" } },
+            historyMessages: [
+              {
+                role: "user",
+                content: "Field notes",
+                __openclaw: { id: "notes", seq: 1, truncated: true },
+              },
+            ],
+          });
+          let blocked = false;
+          if (block) {
+            await page.route("**/chat-notices-runtime-*.js*", (route) => {
+              blocked = true;
+              return route.abort("internetdisconnected");
+            });
+          }
+          await page.goto(suite.server.baseUrl + "chat/main");
+          const bubble = page.locator(".chat-group.user .chat-bubble").first();
+          await bubble.waitFor();
+          const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
+          await input.press("ArrowUp");
+          await gateway.waitForRequest("chat.message.get");
+          const notice = page.locator(".chat-topbar-notices").getByRole("alert");
+          expect(await notice.textContent()).toContain(
+            "Couldn’t load the full text of your earlier message.",
+          );
+          expect(blocked).toBe(block);
+          const retry = notice.getByRole("button", { name: "Retry", exact: true });
+          expect(await retry.count()).toBe(1);
+          const box = await notice.boundingBox();
+          expect(box!.y + box!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
+          await notice.getByRole("button", { name: "Dismiss error" }).tap();
+          await notice.waitFor({ state: "detached" });
+          await input.press("ArrowUp");
+          await retry.waitFor();
+          await gateway.setMethodResponse("chat.message.get", {
+            ok: true,
+            message: { role: "user", content: "Field notes in full" },
+          });
+          await retry.tap();
+          await expect.poll(() => input.inputValue()).toBe("Field notes in full");
+          await notice.waitFor({ state: "detached" });
+          expect(await gateway.getRequests("chat.message.get")).toHaveLength(3);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        },
       );
-      expect(blocked).toBe(true);
-      const box = await notice.boundingBox();
-      expect(box!.y + box!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
-      await notice.getByRole("button", { name: "Dismiss error" }).click();
-      await notice.waitFor({ state: "detached" });
-    });
-  });
+    },
+  );
 
   it.each([false, true])(
     "keeps keyboard focus in chat after a cold history retry (empty: %s)",

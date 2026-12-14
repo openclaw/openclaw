@@ -650,6 +650,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onToggleRealtimeTalk: () => (providerPaused ? undefined : void state.toggleRealtimeTalk()),
       onToggleRealtimeCamera: () => void state.toggleRealtimeTalkCamera(),
       onSwitchRealtimeCamera: () => void state.switchRealtimeTalkCamera(),
+      onRetryError: state.lastError ? this.messageRecallRetry(state) : undefined,
       onDismissError: () => dismissChatError(state),
       onDismissRealtimeTalkError: () => dismissRealtimeTalkError(state),
       onDismissRealtimeTalkInputNotice: () =>

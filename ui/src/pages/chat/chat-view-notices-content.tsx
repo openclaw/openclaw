@@ -428,7 +428,9 @@ function ChatReplyErrorNotice(props: {
   );
 }
 
-export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
+export function ChatTopbarNoticesContent(
+  props: ChatViewNoticesProps & { errorAction?: JSX.Element },
+) {
   return (
     <>
       {renderDiskSpaceNotice(props.diskSpace)}
@@ -438,6 +440,7 @@ export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
           <ChatErrorNotice
             error={error()}
             detail={props.errorDetail}
+            action={props.errorAction}
             onDismiss={props.onDismissError}
           />
         )}

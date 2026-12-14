@@ -45,6 +45,7 @@ export type ChatViewNoticesProps = {
   workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
   error?: string | null;
   errorDetail?: unknown;
+  onRetryError?: () => void;
   onDismissError?: () => void;
 };
 
@@ -64,6 +65,16 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 };
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
+  const retry = () =>
+    props.onRetryError ? (
+      <button
+        type="button"
+        class="btn btn--sm chat-error__retry"
+        onClick={() => props.onRetryError?.()}
+      >
+        {t("common.retry")}
+      </button>
+    ) : undefined;
   return (
     <div class="chat-topbar-notices">
       <Show
@@ -78,6 +89,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
             props.error ? (
               <InlineAlert
                 tone="danger"
+                action={retry()}
                 onDismiss={props.onDismissError}
                 dismissLabel={t("chat.actions.dismissError")}
               >
@@ -86,7 +98,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
             ) : undefined
           }
         >
-          <ChatTopbarNoticesContent {...props} />
+          <ChatTopbarNoticesContent {...props} errorAction={retry()} />
         </ChatLazyBoundary>
       </Show>
     </div>

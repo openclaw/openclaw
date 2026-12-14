@@ -28,6 +28,7 @@ type ChatInputRecall = {
     input: ChatInputHistoryKeyInput;
     request?: Promise<boolean>;
     error?: string | null;
+    clearError?: () => void;
     resume?: () => void;
   };
 };
@@ -78,6 +79,7 @@ export function recordNonTranscriptInputHistory(state: ChatInputHistoryState, te
 }
 
 export function resetChatInputHistoryNavigation(state: ChatDraftWithRecall) {
+  state.chatInputRecall?.pending?.clearError?.();
   state.chatInputRecall = undefined;
 }
 
@@ -135,7 +137,7 @@ export function handleChatInputHistoryKey(
   input: ChatInputHistoryKeyInput,
   recovery?: {
     load: (messageId: string, sessionId: string | null | undefined) => Promise<string | null>;
-    onError: () => void;
+    onError: () => () => void;
   },
 ): boolean | Promise<boolean> {
   const recall = activeChatInputRecall(state);
@@ -203,8 +205,8 @@ export function handleChatInputHistoryKey(
               round.pending = undefined;
               return false;
             }
-            recovery.onError();
-            round.pending = { input, error: state.lastError };
+            const clearError = recovery.onError();
+            round.pending = { input, error: state.lastError, clearError };
             return false;
           }
           round.pending = undefined;
@@ -218,6 +220,7 @@ export function handleChatInputHistoryKey(
       round.pending = { input, request: pending };
       return pending;
     }
+    round.pending?.clearError?.();
     round.pending = undefined;
     round.index = index;
     state.chatInputRecall = round;

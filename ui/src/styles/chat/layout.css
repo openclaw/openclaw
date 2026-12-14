@@ -459,8 +459,8 @@ openclaw-pending-session-create {
 }
 
 @scope (.chat-main__conversation-column) {
-  .chat-topbar-notices:has(> .callout),
-  .chat-gutter-stack:has(.chat-topbar-notices > .callout) {
+  .chat-topbar-notices:has(> .callout, .chat-error__retry),
+  .chat-gutter-stack:has(.chat-topbar-notices > .callout, .chat-error__retry) {
     position: static;
     order: -1;
     align-self: center;
@@ -468,9 +468,14 @@ openclaw-pending-session-create {
     transform: none;
   }
 
+  .chat-topbar-notices > .chat-error:has(.chat-error__retry),
   .chat-topbar-notices > .callout {
     margin-block: 8px;
     overflow-wrap: anywhere;
+  }
+
+  .chat-error__retry {
+    min-height: 36px;
   }
 
   .chat-topbar-notices .callout__content {
