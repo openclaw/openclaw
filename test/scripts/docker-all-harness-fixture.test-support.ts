@@ -105,7 +105,6 @@ fs.appendFileSync(${JSON.stringify(fixture.marker)}, JSON.stringify({
               "test:docker:all": `node ${quote(path.join(harness, "scripts/test-docker-all.mjs"))}`,
             },
     });
-    // Keep pnpm in this miniature workspace, away from the host repo's toolchain pin.
     writeFileSync(path.join(dir, "pnpm-workspace.yaml"), "packages: []\n");
   }
   const git = (...args: string[]) =>
@@ -118,7 +117,6 @@ fs.appendFileSync(${JSON.stringify(fixture.marker)}, JSON.stringify({
   const registryEntries = registryPackages.map((name) => {
     const tarball = `${name.split("/").at(-1)}.tgz`;
     const pluginTarball = path.join(fixture.registry, tarball);
-    // Keep staging outside the sealed registry, which admits only its declared files.
     copyFileSync(writePackageTarball(root, name, version, tarball), pluginTarball);
     return { name, version, tarball, sha256: sha256File(pluginTarball) };
   });
@@ -134,7 +132,6 @@ fs.appendFileSync(${JSON.stringify(fixture.marker)}, JSON.stringify({
   const pnpm = (fixturePnpm ??= execFileSync("bash", ["-c", "command -v pnpm"], {
     encoding: "utf8",
   }).trim());
-  // Model Corepack selecting the cwd pin before --dir; execute package scripts as real children.
   writeFileSync(
     fixture.pinnedPnpm,
     corepack

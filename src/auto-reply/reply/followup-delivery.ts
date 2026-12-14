@@ -515,6 +515,10 @@ export async function deliverFollowupDecision(params: {
     return { kind: "completed" as const, payloads: [] };
   }
   const deliverQueuedBatch = sourceDisposition?.deliver;
+  const progressCompletion =
+    kind === "tool"
+      ? { kind: "progress" as const, toolResult: true as const }
+      : { kind: "progress" as const };
   if (
     turn.queued.run.internalEventExecution ||
     deliverQueuedBatch?.ownsCompletion?.(originatingChannel)
@@ -528,7 +532,7 @@ export async function deliverFollowupDecision(params: {
         runId,
         originatingChannel,
         payloads,
-        completion: { kind: "progress" },
+        completion: progressCompletion,
       });
     }
     return { kind: "completed" as const, payloads };
@@ -721,7 +725,7 @@ export async function deliverFollowupDecision(params: {
       runId,
       originatingChannel,
       payloads: queuedPayloads,
-      completion: { kind: "progress" },
+      completion: progressCompletion,
     });
   }
   return {

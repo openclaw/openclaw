@@ -108,7 +108,6 @@ describe("test-projects args", () => {
           ...(testConfig.exclude ?? []),
           ...collectVitestExcludePatterns(process.argv.slice(2)),
         ];
-        // Vitest's uncached watch matcher uses paths relative to the project directory.
         expect(
           testConfig.include?.some((pattern) => matchesVitestGlob(relative, pattern)) &&
             !excludes.some((pattern) => matchesVitestGlob(relative, pattern)),
@@ -483,7 +482,6 @@ describe("test-projects args", () => {
   });
 
   it("routes top-level test helpers to importing repo tests", () => {
-    // Derive the importer inventory: frozen lists broke on unrelated test additions.
     const plans = planRuns(["test/helpers/temp-dir.ts"]);
     const planFiles = plans.map((plan) => plan.includePatterns ?? plan.forwardedArgs);
     const expandedFiles = planFiles.flat();
@@ -492,7 +490,6 @@ describe("test-projects args", () => {
     expect(expandedFiles).not.toContain("test/helpers/temp-dir.ts");
     expect(expandedFiles.filter((file) => !file.endsWith(".test.ts"))).toEqual([]);
 
-    // The independent AST oracle uses TypeScript's Node-only synchronous API.
     const directImporterTests: string[] = JSON.parse(
       execNodeEvalSync(
         String.raw`import assert from "node:assert/strict";
@@ -540,7 +537,6 @@ console.log(JSON.stringify(directImporterTests));`,
       expect(files).toEqual([...files].toSorted((left, right) => left.localeCompare(right)));
     }
 
-    // Mixed selections coalesce owners; singleton selections retain leaf owners.
     for (const plan of plans) {
       expect(plan.watchMode).toBe(false);
       for (const file of plan.includePatterns ?? plan.forwardedArgs) {
