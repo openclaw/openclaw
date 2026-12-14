@@ -481,7 +481,13 @@ A Scribe with approved readers can cite only attachments from those reads
 in the current run. It cannot upload bytes through `knowledge_attach`. Extra
 upload fields are ignored when a valid reference is supplied.
 
-For a sandboxed **Learn from Notion** run, the fetch reference retains the
+For an independent copy of **Learn from Notion** in Automations, check the
+inputs of `knowledge_attach`. If it requires `data` and `offset`, use the
+programmatic upload below for the sanitized document and the manifest.
+Check the source with its provider, key and hash. Compare both upload
+receipts with the prepared files before publishing.
+
+When `knowledge_attach` requires `readRef`, the Notion fetch reference retains the
 sanitized Markdown that the Notion reader prepares. Knowledge uses the
 completed fetch directly. It does not open a file in the sandbox.
 

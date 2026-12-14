@@ -332,8 +332,18 @@ documents and the run's manifest go in a second folder made there with
 folder in the workspace that is more than two hours old (left by a run that
 was killed). When the run ends, whether it finished, stopped early or failed,
 remove both folders with `rm -rf`. Call this skill's `scripts/` by their full
-path. In a sandboxed session, keep the `readRef` from the successful
-`notion-fetch` for step 7. A sandbox path cannot be used on the host.
+path.
+
+**Sandbox attachments.** Check which inputs `knowledge_attach` requires.
+Use the same method for the sanitized page and the snapshot manifest.
+A sandbox path cannot be used on the host.
+
+- If it requires `readRef`, keep the reference from each successful
+  `notion-fetch`. If a reference is missing or expired, fetch the page
+  again. Never switch to uploading bytes when a reference is required.
+- If it requires `data` and `offset`, use the [programmatic upload](sources.md)
+  for each prepared file. This applies to independent copies in Automations.
+  Omit `readRef`, `edited` and `notionSnapshot`.
 
 **Saving a result.** Save each `notion-search` and `notion-fetch` result
 exactly as returned, by the first of these that applies:
@@ -575,9 +585,10 @@ that is cut short.
      `Scribe status: failed — Notion could not be read for three pages in a row; nothing was counted against them: run the scribe again later (Run now, or Start again… for a once scribe), and if it fails the same way, check that the Notion connection <name> is still signed in (<where>)`,
      with `<where>` as in step 3.
 6. **Source check.** `knowledge_source_check` with provider `notion`, the
-   script's `key` and `sha256`. In a sandbox include the fetch's `readRef`
-   on each check, even for unchanged pages. If the fetch had no edit time,
-   pass the candidate's `last_edited_at` as `edited`, as in step 5.
+   script's `key` and `sha256`. When attaching by reference, include the
+   fetch's `readRef` on each check, even for unchanged pages. In that case,
+   if the fetch had no edit time, pass the candidate's `last_edited_at` as
+   `edited`, as in step 5.
    - `unchanged`: these exact bytes were ingested and bound before. Check
      everything this page's ingestion wrote, not only the receipt: the
      receipt's records, the page's source page (`knowledge_grep` its key),
@@ -602,12 +613,12 @@ that is cut short.
      ingested: a source page and records that an interrupted run published
      are verified and built on, never written a second time.
 7. **Ingest.** Attribute the document to Notion and the page's URL.
-   In a sandbox, call `knowledge_attach` with the fetch's `readRef` and
-   `attribution`. Knowledge prepares the same document from that fetch.
-   Check that the receipt's hash matches the document from step 5 before
-   publishing. If the reference is missing or expired, fetch the page again.
+   In a sandbox, use the attachment method above. For a reference, pass the
+   fetch's `readRef` and `attribution` so Knowledge prepares the document
+   from that fetch. For an upload, send the sanitized document from step 5.
    On the host, use `knowledge_attach_file` with the document's `sha256`,
-   a fresh request UUID and the attribution. Then
+   a fresh request UUID and the attribution. Check that the receipt's hash
+   matches the document from step 5 before publishing. Then
    follow the `knowledge-ingest` steps in their order: publish or update the
    page's source page first, with the source key (`notion:<page id>`) and the
    page's `https://app.notion.com/p/…` link in it, so step 6 of a later run
@@ -686,13 +697,13 @@ that is cut short.
    `--provider notion --source-key notion:<workspace id> --completeness partial`,
    `--coverage-start` set to the `--changed-after` time of step 3,
    `--coverage-end` and `--observed-at` set to the `listed_at` the script
-   printed, and its output in the workspace folder. Use `manifest.jsonl`
-   in a sandbox. Attach it with `knowledge_attach` using the latest page
-   `readRef`, `attribution`, and `notionSnapshot` with `sourceKey`, `start`,
-   and `end` from that command. Knowledge rebuilds the manifest from this
-   connection's checked pages. Compare the returned hash with the script's
-   `manifest_sha256`; stop if they differ. On the host attach the file with
-   `knowledge_attach_file`. Publish the snapshot page with that attachment.
+   printed, and its output in the workspace folder. In a sandbox, use the
+   same attachment method as in step 7. For an upload, send `manifest.jsonl`.
+   For a reference, pass the latest page's `readRef`, `attribution` and
+   `notionSnapshot` with `sourceKey`, `start` and `end` from that command.
+   Knowledge rebuilds the manifest from this connection's checked pages.
+   On the host, use `knowledge_attach_file`. Stop if the receipt's hash
+   differs from `manifest_sha256`. Publish the snapshot page with that attachment.
    Snapshots are always `partial`: a page missing from a later
    listing may only have been unshared, so it is never treated as deleted.
    There is no `plan` step: each page is one hashed document, which step 6
