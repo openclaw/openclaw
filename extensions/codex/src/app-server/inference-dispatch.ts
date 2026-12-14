@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { promisify } from "node:util";
 import { zstdCompress, zstdDecompress } from "node:zlib";
@@ -65,6 +66,7 @@ export const CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE =
 export type CodexInferenceAuthorizationRefusal = Readonly<{
   reason: "model" | "owner";
   message: string;
+  refusalId?: string;
   transport: "http" | "websocket";
   threadId?: string;
   turnId?: string;
@@ -121,8 +123,9 @@ export function authorizationFailure(
     return undefined;
   }
   const refusal = readCodexInferenceAuthorizationRefusal(error, transport);
+  const refusalId = onRefusal && (!refusal?.threadId || !refusal.turnId) ? randomUUID() : undefined;
   if (refusal) {
-    onRefusal?.(refusal);
+    onRefusal?.({ ...refusal, refusalId });
   }
   return JSON.stringify({
     type: "error",
@@ -130,7 +133,7 @@ export function authorizationFailure(
     error: {
       type: "invalid_request_error",
       code: "model_permission_denied",
-      message: error.message,
+      message: refusalId ? `${error.message} [${refusalId}]` : error.message,
     },
   });
 }

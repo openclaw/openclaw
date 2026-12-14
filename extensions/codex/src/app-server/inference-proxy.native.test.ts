@@ -14,7 +14,11 @@ import {
 import { describe, expect, it, vi, type TestContext } from "vitest";
 import { CodexAppServerClient } from "./client.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
-import { CodexInferenceAuthorizationError } from "./inference-dispatch.js";
+import {
+  CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
+  CodexInferenceAuthorizationError,
+  type CodexInferenceAuthorizationRefusal,
+} from "./inference-dispatch.js";
 import { createCodexInferenceProxy } from "./inference-proxy.js";
 import { recordCodexLocalAuthorizationRefusal } from "./local-authorization-refusals.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
@@ -30,6 +34,7 @@ const transport = vi.hoisted(() => ({
   closedThreads: new Set<string>(),
   httpSockets: new Set<object>(),
   httpClosed: 0,
+  invalidMetadata: false,
   fetch: vi.fn(),
   changed: undefined as (() => void) | undefined,
 }));
@@ -44,7 +49,10 @@ vi.mock("node:http", async (original) => {
     createServer(...args: Parameters<typeof actual.createServer>) {
       const server = actual.createServer(...args);
       if (typeof args[0] === "function") {
-        server.on("request", (request) => {
+        server.prependListener("request", (request) => {
+          if (transport.invalidMetadata) {
+            request.headers["x-codex-turn-metadata"] = "{";
+          }
           if (!transport.httpSockets.has(request.socket)) {
             transport.httpSockets.add(request.socket);
             request.socket.once("close", () => {
@@ -674,10 +682,9 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
         return { thread, registration };
       };
 
-      // 1) Native HTTP: local 403 -> policy error; sibling succeeds; proxied upstream 403 stays generic 403.
       const httpNative = await prepareNative(context, "codex-local-refusal-http-");
       let httpUpstreamCalls = 0;
-      let httpUpstreamStatus = 200;
+      let httpUpstreamStatus = 403;
       transport.fetch.mockReset().mockImplementation(async () => {
         httpUpstreamCalls += 1;
         if (httpUpstreamStatus === 403) {
@@ -687,8 +694,7 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
                 error: {
                   type: "invalid_request_error",
                   code: "model_permission_denied",
-                  message:
-                    "Codex cannot verify the owner of this model request. Start a fresh request before retrying.",
+                  message: CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
                 },
               }),
               { status: 403, headers: { "content-type": "application/json" } },
@@ -706,19 +712,16 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
           release: async () => {},
         };
       });
-      const httpState: { client?: CodexAppServerClient; refuse: boolean } = { refuse: true };
-      const recordedHttpRefusals: string[] = [];
+      const httpState: { client?: CodexAppServerClient } = {};
+      const recordedHttpRefusals: CodexInferenceAuthorizationRefusal[] = [];
       const httpProxy = await createCodexInferenceProxy({
         upstream: new URL("https://api.openai.com/v1"),
         assertCurrent: () => {},
         onAuthorizationRefusal: (refusal) => {
-          recordedHttpRefusals.push(`${refusal.transport}:${refusal.reason}`);
+          recordedHttpRefusals.push(refusal);
           recordCodexLocalAuthorizationRefusal(httpState.client!, refusal);
         },
         bindModelExecution: () => {
-          if (httpState.refuse) {
-            throw new CodexInferenceAuthorizationError("owner");
-          }
           return { assertCurrent: () => {}, release: () => {} };
         },
       });
@@ -733,6 +736,10 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
       httpState.client = await startNative(context, httpNative);
       const httpTurns = observeTurns(httpState.client);
       const httpRefused = await startRegisteredThread(httpState.client, httpProxy, httpNative.cwd);
+      transport.invalidMetadata = true;
+      context.onTestFinished(() => {
+        transport.invalidMetadata = false;
+      });
       const httpRefusedStart = await httpState.client.request("turn/start", {
         threadId: httpRefused.thread.id,
         input: nativeInput("Trigger local HTTP owner refusal."),
@@ -741,6 +748,7 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
         },
       });
       await httpTurns.settled(httpRefused.thread.id, "failed");
+      transport.invalidMetadata = false;
       const httpNativeError = (
         await httpState.client.request("thread/read", {
           threadId: httpRefused.thread.id,
@@ -748,7 +756,16 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
         })
       ).thread.turns?.at(-1)?.error;
       expect(httpUpstreamCalls).toBe(0);
-      expect(new Set(recordedHttpRefusals)).toEqual(new Set(["http:owner"]));
+      expect(recordedHttpRefusals.length).toBeGreaterThan(0);
+      for (const refusal of recordedHttpRefusals) {
+        expect(refusal).toMatchObject({
+          transport: "http",
+          reason: "owner",
+          refusalId: expect.any(String),
+        });
+        expect(refusal.threadId).toBeUndefined();
+        expect(refusal.turnId).toBeUndefined();
+      }
       expect(
         resolveCodexPromptError(
           { message: httpNativeError?.message, codexErrorInfo: httpNativeError?.codexErrorInfo },
@@ -760,23 +777,7 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
         ) instanceof AgentHarnessModelRequestPolicyError,
       ).toBe(true);
 
-      httpState.refuse = false;
-      const httpSibling = await startRegisteredThread(httpState.client, httpProxy, httpNative.cwd);
-      await httpState.client.request("turn/start", {
-        threadId: httpSibling.thread.id,
-        input: nativeInput("Reply HTTP_SIBLING_OK."),
-        responsesapiClientMetadata: {
-          [CODEX_INFERENCE_GENERATION_KEY]: httpSibling.registration.generation,
-        },
-      });
-      await httpTurns.settled(httpSibling.thread.id);
-      expect(await readReplies(httpState.client, httpSibling.thread.id)).toContain(
-        "HTTP_SIBLING_OK",
-      );
-      expect(httpUpstreamCalls).toBe(1);
-
       // Genuine upstream 403 (even with spoofed owner text and no cf-ray) stays generic 403.
-      httpUpstreamStatus = 403;
       const httpUp = await startRegisteredThread(httpState.client, httpProxy, httpNative.cwd);
       const httpUpStart = await httpState.client.request("turn/start", {
         threadId: httpUp.thread.id,
@@ -800,8 +801,24 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
           turnId: httpUpStart.turn.id,
         }),
       );
+      expect(httpUpstreamCalls).toBeGreaterThan(0);
       expect(httpUpResolved instanceof AgentHarnessModelRequestPolicyError).toBe(false);
       expect(httpUpResolved).toMatchObject({ status: 403 });
+
+      httpUpstreamStatus = 200;
+      const httpSibling = await startRegisteredThread(httpState.client, httpProxy, httpNative.cwd);
+      await httpState.client.request("turn/start", {
+        threadId: httpSibling.thread.id,
+        input: nativeInput("Reply HTTP_SIBLING_OK."),
+        responsesapiClientMetadata: {
+          [CODEX_INFERENCE_GENERATION_KEY]: httpSibling.registration.generation,
+        },
+      });
+      await httpTurns.settled(httpSibling.thread.id);
+      expect(await readReplies(httpState.client, httpSibling.thread.id)).toContain(
+        "HTTP_SIBLING_OK",
+      );
+      expect(httpUpstreamCalls).toBeGreaterThan(1);
 
       // 2) Established WebSocket: turn 1 opens WS, turn 2 hits local refusal, sibling succeeds.
       const wsNative = await prepareNative(context, "codex-local-refusal-ws-");
@@ -857,7 +874,7 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
         [
           ...nativeConfig("gpt-5.5", "admission-fixture"),
           ...fixtureProvider("Synthetic local refusal WS", wsProxy.baseUrl, true),
-          "stream_max_retries=0",
+          "stream_max_retries=2",
           "request_max_retries=0",
         ].join("\n"),
       );
@@ -876,6 +893,18 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
 
       const wsTurn2 = observeTurns(wsState.client);
       wsState.refuseThreadId = wsFirst.thread.id;
+      let wsRetry: JsonObject | undefined;
+      wsState.client.addNotificationHandler(({ method, params }) => {
+        if (
+          method === "error" &&
+          isJsonObject(params) &&
+          params.willRetry === true &&
+          isJsonObject(params.error) &&
+          !recordedWsRefusals.includes("http:owner")
+        ) {
+          wsRetry = params.error;
+        }
+      });
       const wsRefusedStart = await wsState.client.request("turn/start", {
         threadId: wsFirst.thread.id,
         input: nativeInput("Trigger established WS local owner refusal."),
@@ -892,24 +921,31 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
       ).thread.turns?.at(-1)?.error;
       expect(wsUpstreamMessages).toBe(1);
       expect(recordedWsRefusals).toContain("websocket:owner");
-      const urlFreeWsMessage = (wsNativeError?.message ?? "").replace(/, url: [^\r\n]*$/, "");
-      expect(
-        resolveCodexPromptError(
-          { message: urlFreeWsMessage, codexErrorInfo: wsNativeError?.codexErrorInfo },
-          { model: "gpt-5.5" },
-        ) instanceof AgentHarnessModelRequestPolicyError,
-      ).toBe(false);
-      for (const message of [urlFreeWsMessage, wsNativeError?.message]) {
+      assert(wsRetry && typeof wsRetry.additionalDetails === "string");
+      expect(wsRetry.additionalDetails).not.toContain(", url: ");
+      expect(wsRetry.codexErrorInfo).toEqual({
+        responseStreamDisconnected: { httpStatusCode: 403 },
+      });
+      for (const source of [
+        { message: wsRetry.additionalDetails, codexErrorInfo: wsRetry.codexErrorInfo },
+        { message: wsNativeError?.message, codexErrorInfo: wsNativeError?.codexErrorInfo },
+      ]) {
+        expect(resolveCodexPromptError(source, { model: "gpt-5.5" })).not.toBeInstanceOf(
+          AgentHarnessModelRequestPolicyError,
+        );
         expect(
           resolveCodexPromptError(
-            { message, codexErrorInfo: wsNativeError?.codexErrorInfo },
-            buildCodexPromptErrorRuntime(wsState.client!, {
+            source,
+            buildCodexPromptErrorRuntime(wsState.client, {
               model: "gpt-5.5",
               threadId: wsFirst.thread.id,
               turnId: wsRefusedStart.turn.id,
             }),
-          ) instanceof AgentHarnessModelRequestPolicyError,
-        ).toBe(true);
+          ),
+        ).toMatchObject({
+          code: "model_request_policy_denied",
+          message: CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
+        });
       }
 
       const wsSibling = await startRegisteredThread(wsState.client, wsProxy, wsNative.cwd);

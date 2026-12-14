@@ -98,6 +98,38 @@ describe("local Codex authorization refusal tracking", () => {
     ).toBe(false);
   });
 
+  it.each([{}, { threadId: "thread-1" }])(
+    "does not reuse partial identity %j for another 403",
+    (identity) => {
+      const client = {} as CodexAppServerClient;
+      const message = CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE;
+      recordCodexLocalAuthorizationRefusal(client, {
+        reason: "owner",
+        transport: "http",
+        message,
+        ...identity,
+      });
+      expect(
+        hasCodexLocalAuthorizationRefusal(client, {
+          message,
+          threadId: "thread-1",
+          turnId: "different",
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
+    CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
+    CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE,
+  ])("keeps the verified recovery action: %s", (message) => {
+    const error = resolveCodexPromptError(
+      { message: `unexpected status 403 Forbidden: ${message}`, codexErrorInfo: http403 },
+      { model: "gpt-5.5", hasLocalAuthorizationRefusal: (text) => text === message },
+    );
+    expect(error).toMatchObject({ code: "model_request_policy_denied", message });
+  });
+
   it.each([
     {
       name: "url-free websocket owner refusal backed by host record",

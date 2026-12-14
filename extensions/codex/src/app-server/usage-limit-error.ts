@@ -178,30 +178,27 @@ export function resolveCodexPromptError(
   }
   const singleHttp403Variant =
     isJsonObject(info) && Object.keys(info).length === 1 && status === 403;
-  if (
-    singleHttp403Variant &&
-    ((isJsonObject(info.httpConnectionFailed) && isRequestPolicyDenial(source.message)) ||
-      isLocalCodexAuthorizationDenial(
-        source.message,
-        runtime.hasLocalAuthorizationRefusal ??
-          (() => {
-            const client =
-              runtimeUpdateFactsClients.get(runtime) ??
-              (runtime.codexRuntime
-                ? runtimeUpdateFactsClients.get(runtime.codexRuntime)
-                : undefined);
-            return client
-              ? (expectedMessage: string) =>
-                  hasCodexLocalAuthorizationRefusal(client, {
-                    message: expectedMessage,
-                    threadId: runtime.threadId,
-                    turnId: runtime.turnId,
-                  })
-              : undefined;
-          })(),
-      ))
-  ) {
-    return new AgentHarnessModelRequestPolicyError();
+  if (singleHttp403Variant) {
+    if (isJsonObject(info.httpConnectionFailed) && isRequestPolicyDenial(source.message)) {
+      return new AgentHarnessModelRequestPolicyError();
+    }
+    const client =
+      runtimeUpdateFactsClients.get(runtime) ??
+      (runtime.codexRuntime && runtimeUpdateFactsClients.get(runtime.codexRuntime));
+    const message = localAuthorizationMessage(
+      source.message,
+      (text) =>
+        runtime.hasLocalAuthorizationRefusal?.(text) ??
+        (client !== undefined &&
+          hasCodexLocalAuthorizationRefusal(client, {
+            message: text,
+            threadId: runtime.threadId,
+            turnId: runtime.turnId,
+          })),
+    );
+    if (message) {
+      return Object.assign(new AgentHarnessModelRequestPolicyError(), { message });
+    }
   }
   if (isChatGptModelVersionError(source.message, info)) {
     const version = runtime.serverVersion ? ` than ${runtime.serverVersion}` : "";
@@ -340,48 +337,30 @@ function isUrlFreeLocalProxyMetadata(suffix: string): boolean {
   return true;
 }
 
-function isConfirmedLocalAuthorizationSuffix(
-  suffix: string,
-  expectedMessage: string,
-  hasLocalAuthorizationRefusal?: (expectedMessage: string) => boolean,
-): boolean {
-  const loopback = isLoopbackProxyMetadata(suffix);
-  if (!loopback && !isUrlFreeLocalProxyMetadata(suffix)) {
-    return false;
-  }
-  // When the caller supplies host-owned refusal state, require it even for loopback URLs
-  // so proxied upstream 403s without edge headers cannot spoof a local refusal, while
-  // established WebSocket error frames (which native Codex formats with url: None) still match.
-  if (hasLocalAuthorizationRefusal) {
-    return hasLocalAuthorizationRefusal(expectedMessage) === true;
-  }
-  return loopback;
-}
-
-function isLocalCodexAuthorizationDenial(
+function localAuthorizationMessage(
   message: string | null | undefined,
-  hasLocalAuthorizationRefusal?: (expectedMessage: string) => boolean,
-): boolean {
+  recorded: (text: string) => boolean,
+): string | undefined {
   const prefix = "unexpected status 403 Forbidden: ";
   if (!message || message.length > 8_192 || !message.startsWith(prefix)) {
-    return false;
+    return undefined;
   }
   const body = message.slice(prefix.length);
-  for (const expected of LOCAL_CODEX_AUTHORIZATION_MESSAGES) {
-    if (
-      body.startsWith(expected) &&
-      isConfirmedLocalAuthorizationSuffix(
-        body.slice(expected.length),
-        expected,
-        hasLocalAuthorizationRefusal,
-      )
-    ) {
-      return true;
-    }
+  const verify = (text: string, suffix: string) => {
+    const action = text.replace(/ \[[a-f0-9-]{36}\]$/, "");
+    return LOCAL_CODEX_AUTHORIZATION_MESSAGES.has(action) &&
+      (isLoopbackProxyMetadata(suffix) || isUrlFreeLocalProxyMetadata(suffix)) &&
+      recorded(text)
+      ? action
+      : undefined;
+  };
+  if (!body.startsWith("{")) {
+    const end = body.indexOf(", ");
+    return end === -1 ? verify(body, "") : verify(body.slice(0, end), body.slice(end));
   }
   for (let end = body.indexOf("}"); end !== -1; end = body.indexOf("}", end + 1)) {
     const suffix = body.slice(end + 1);
-    if (!isLoopbackProxyMetadata(suffix) && !isUrlFreeLocalProxyMetadata(suffix)) {
+    if (suffix && !suffix.startsWith(", ")) {
       continue;
     }
     try {
@@ -393,21 +372,13 @@ function isLocalCodexAuthorizationDenial(
         isJsonObject(parsed.error) &&
         parsed.error.type === "invalid_request_error" &&
         parsed.error.code === "model_permission_denied" &&
-        typeof parsed.error.message === "string" &&
-        LOCAL_CODEX_AUTHORIZATION_MESSAGES.has(parsed.error.message) &&
-        isConfirmedLocalAuthorizationSuffix(
-          suffix,
-          parsed.error.message,
-          hasLocalAuthorizationRefusal,
-        )
+        typeof parsed.error.message === "string"
       ) {
-        return true;
+        return verify(parsed.error.message, suffix);
       }
-    } catch {
-      // A closing brace in a string or nested object is not the end of the envelope.
-    }
+    } catch {}
   }
-  return false;
+  return undefined;
 }
 
 export async function markCodexAuthProfileBlockedFromRateLimits(params: {

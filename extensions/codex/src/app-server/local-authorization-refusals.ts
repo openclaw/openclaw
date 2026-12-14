@@ -53,20 +53,20 @@ export function hasCodexLocalAuthorizationRefusal(
   if (fresh.length !== existing.length) {
     localAuthorizationRefusals.set(client, fresh);
   }
-  for (let i = fresh.length - 1; i >= 0; i -= 1) {
-    const entry = fresh[i]!;
-    if (entry.message !== query.message) {
-      continue;
+  return fresh.some((entry) => {
+    if (entry.refusalId) {
+      return (
+        query.message === `${entry.message} [${entry.refusalId}]` &&
+        (!entry.threadId || entry.threadId === query.threadId) &&
+        (!entry.turnId || entry.turnId === query.turnId)
+      );
     }
-    if (entry.threadId) {
-      if (query.threadId !== entry.threadId) {
-        continue;
-      }
-      if (entry.turnId && query.turnId && query.turnId !== entry.turnId) {
-        continue;
-      }
-    }
-    return true;
-  }
-  return false;
+    return (
+      entry.message === query.message &&
+      Boolean(entry.threadId) &&
+      entry.threadId === query.threadId &&
+      Boolean(entry.turnId) &&
+      entry.turnId === query.turnId
+    );
+  });
 }
