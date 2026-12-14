@@ -82,37 +82,68 @@ struct ChatSuggestionSheet: View {
     }
 
     /// Dismiss and Edit on the left, Queue and Send now on the right; Send now is the prominent one.
+    /// When the titles don't fit on one line, as at accessibility text sizes, Queue and Send now take
+    /// a full-width row each under Dismiss and Edit, in the same order.
     private func actions(_ suggestion: OpenClawSessionSuggestion) -> some View {
         GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                Button { self.resolve(suggestion, "dismiss") } label: {
-                    self.symbol("xmark", resolution: "dismiss")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    self.dismissButton(suggestion)
+                    self.editButton(suggestion)
+                    Spacer(minLength: 0)
+                    self.queueButton(suggestion, fills: false)
+                    self.sendButton(suggestion, fills: false)
                 }
-                .accessibilityLabel(Text("Dismiss suggestion"))
-                .accessibilityIdentifier("chat-suggestion-dismiss")
-                .openClawFloatingAction(.circle)
-                Button { self.resolve(suggestion, "edit") } label: {
-                    self.symbol("pencil", resolution: "edit")
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        self.dismissButton(suggestion)
+                        self.editButton(suggestion)
+                        Spacer(minLength: 0)
+                    }
+                    self.queueButton(suggestion, fills: true)
+                    self.sendButton(suggestion, fills: true)
                 }
-                .accessibilityLabel(Text("Edit in composer"))
-                .accessibilityIdentifier("chat-suggestion-edit")
-                .openClawFloatingAction(.circle)
-                Spacer(minLength: 0)
-                Button { self.resolve(suggestion, "queue") } label: {
-                    self.label("Queue", resolution: "queue")
-                }
-                .openClawFloatingAction()
-                .accessibilityIdentifier("chat-suggestion-queue")
-                Button { self.resolve(suggestion, "send") } label: {
-                    self.label("Send now", resolution: "send")
-                }
-                .openClawFloatingAction(prominent: true)
-                .accessibilityIdentifier("chat-suggestion-send")
             }
             .disabled(self.isResolving(suggestion))
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
+    }
+
+    private func dismissButton(_ suggestion: OpenClawSessionSuggestion) -> some View {
+        Button { self.resolve(suggestion, "dismiss") } label: {
+            self.symbol("xmark", resolution: "dismiss")
+        }
+        .accessibilityLabel(Text("Dismiss suggestion"))
+        .accessibilityIdentifier("chat-suggestion-dismiss")
+        .openClawFloatingAction(.circle)
+    }
+
+    private func editButton(_ suggestion: OpenClawSessionSuggestion) -> some View {
+        Button { self.resolve(suggestion, "edit") } label: {
+            self.symbol("pencil", resolution: "edit")
+        }
+        .accessibilityLabel(Text("Edit in composer"))
+        .accessibilityIdentifier("chat-suggestion-edit")
+        .openClawFloatingAction(.circle)
+    }
+
+    private func queueButton(_ suggestion: OpenClawSessionSuggestion, fills: Bool) -> some View {
+        Button { self.resolve(suggestion, "queue") } label: {
+            self.label("Queue", resolution: "queue")
+                .frame(maxWidth: fills ? .infinity : nil)
+        }
+        .openClawFloatingAction()
+        .accessibilityIdentifier("chat-suggestion-queue")
+    }
+
+    private func sendButton(_ suggestion: OpenClawSessionSuggestion, fills: Bool) -> some View {
+        Button { self.resolve(suggestion, "send") } label: {
+            self.label("Send now", resolution: "send")
+                .frame(maxWidth: fills ? .infinity : nil)
+        }
+        .openClawFloatingAction(prominent: true)
+        .accessibilityIdentifier("chat-suggestion-send")
     }
 
     /// The tapped action keeps its width and shows a spinner in place of its title while it waits.
