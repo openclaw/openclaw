@@ -1137,7 +1137,14 @@ describe("verified ClawHub Template source", () => {
   it("keeps mapped scripts and raw interpreter lines beside deep and oversized legacy assets", async () => {
     const deep = "template-scripts/" + "a/".repeat(MAX_TEMPLATE_DIRECTORY_DEPTH);
     const notes = { source: deep + "notes.txt", path: "notes.txt" };
-    const workspace = { files: [notes, { source: "summary.py", path: "reports/summary.py" }] };
+    const workspace = {
+      files: [
+        notes,
+        { source: "summary.py", path: "reports/summary.py" },
+        { source: "template-scripts/brief.py", path: "brief.py" },
+        { source: "template-scripts/brief.py", path: "scripts/brief.py" },
+      ],
+    };
     await fs.writeFile(
       path.join(fixtureRoot, "CLAW.md"),
       `---\n${JSON.stringify({ ...emptyManifest, workspace })}\n---\n`,
@@ -1173,7 +1180,7 @@ describe("verified ClawHub Template source", () => {
         return source.scripts?.map((file) => file.path);
       },
     });
-    expect(value).toEqual(["brief.py", "reports/summary.py", "run"]);
+    expect(value).toEqual(["brief.py", "reports/summary.py", "run", "scripts/brief.py"]);
   });
 
   it.each([

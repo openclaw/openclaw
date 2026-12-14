@@ -104,11 +104,15 @@ function renderPreviewFact(text: string, secondary = false) {
   );
 }
 
-function OptionalScripts(props: { agentId: string }) {
+function OptionalScripts(props: Pick<AgentsPageView, "readData"> & { agentId: string }) {
   const app = useOptionalApplication();
+  const agent = createMemo(() =>
+    props.readData().agentsList?.agents.find((entry) => entry.id === props.agentId),
+  );
   const scripts = createMemo(async () => {
     const snapshot = app?.gateway.snapshot;
     if (
+      !agent() ||
       !snapshot?.client ||
       !canCallGatewayMethod(snapshot, "templates.scripts.list", "operator.admin")
     ) {
@@ -323,9 +327,6 @@ export function AgentFiles(
     params.readData().agentFilesList?.agentId === params.agentId
       ? params.readData().agentFilesList
       : null;
-  const scriptAgent = createMemo(() =>
-    params.readData().agentsList?.agents.find((agent) => agent.id === params.agentId),
-  );
   const files = () => list()?.files ?? [];
   const active = createMemo(() => params.readData().agentFileActive ?? null);
   const isCreatable = (file: AgentFileEntry) =>
@@ -416,8 +417,8 @@ export function AgentFiles(
           </InlineAlert>
         )}
       </Show>
-      <Show when={params.canWrite && scriptAgent()} keyed>
-        {(agent) => <OptionalScripts agentId={agent.id} />}
+      <Show when={params.canWrite && params.agentId} keyed>
+        {(agentId) => <OptionalScripts agentId={agentId} readData={params.readData} />}
       </Show>
       <SettingsSection
         title={t("agents.files.coreFilesTitle")}

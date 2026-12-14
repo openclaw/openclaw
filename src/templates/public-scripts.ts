@@ -75,6 +75,7 @@ export async function separatePublicTemplateScripts(
         })
       : undefined;
   const originalScripts = purpose === "import" ? await readScripts(scriptPaths) : undefined;
+  const directSources = new Set<string>();
   const relocated = new Set<string>();
   const ambiguous = new Set<string>();
   const separate = async (
@@ -132,6 +133,7 @@ export async function separatePublicTemplateScripts(
     }
     const destination = TEMPLATE_SCRIPTS + "/" + target;
     if (destination === source && !owned(source)) {
+      directSources.add(source);
       return true;
     }
     const parts = target.split("/");
@@ -257,7 +259,7 @@ export async function separatePublicTemplateScripts(
   }
   if (purpose === "import") {
     for (const file of manifest.workspace.files) {
-      if (file.source !== TEMPLATE_SCRIPTS + "/" + file.path) {
+      if (!directSources.has(file.source)) {
         automatic.add(file.source);
       }
     }

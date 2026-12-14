@@ -475,7 +475,7 @@ suite.define(() => {
     );
   });
 
-  it("keeps script review open while recovering a failed Core Files inventory", async () => {
+  it("keeps script review open through Core Files recovery and agent refresh", async () => {
     await withFilePage(
       "",
       async ({ page, gateway, editor, refresh }) => {
@@ -503,6 +503,12 @@ suite.define(() => {
         expect(await error.count()).toBe(0);
         expect(await editor.count()).toBe(0);
         expect(await refresh.isEnabled()).toBe(true);
+        await gateway.setMethodResponse("templates.scripts.list", {
+          paths: ["scripts/brief.py", "scripts/summary.py"],
+        });
+        await page.locator(".agents-refresh-btn").click();
+        await page.getByText("scripts/summary.py", { exact: true }).waitFor();
+        expect(await enable.count()).toBe(1);
       },
       {
         deferredMethods: ["agents.files.list"],
