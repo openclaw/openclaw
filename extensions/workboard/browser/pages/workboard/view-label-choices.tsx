@@ -16,8 +16,9 @@ export function LabelChoices(props: {
 }) {
   const state = workboardViewState(() => props.owner);
   const [query, setQuery] = createSignal("");
+  const selected = createMemo(() => new Set(props.value));
   const options = createMemo(() => {
-    const labels = new Set(props.value);
+    const labels = new Set(selected());
     for (const card of state().cards) {
       if (
         matchesBoardFilter(card, state().boardFilter) &&
@@ -79,10 +80,8 @@ export function LabelChoices(props: {
             <label class="workboard-label-choices__option">
               <input
                 type="checkbox"
-                checked={props.value.includes(label())}
-                disabled={
-                  props.disabled || props.readOnly || (full() && !props.value.includes(label()))
-                }
+                checked={selected().has(label())}
+                disabled={props.disabled || props.readOnly || (full() && !selected().has(label()))}
                 onChange={(event) =>
                   props.onChange(
                     event.currentTarget.checked

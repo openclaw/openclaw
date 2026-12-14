@@ -8,8 +8,6 @@ export const nativeSdkTestGraph = resolveGlobalSingleton(
   () => ({ generation: 0, installed: false }),
 );
 
-// Node's ESM cache outlives require.cache and Vitest's evaluated modules. A native
-// SDK facade can also be supplied directly by the plugin loader's alias hook.
 export function trackNativeSdkTestGraph(root: string): void {
   if (nativeSdkTestGraph.installed || process.versions.bun) {
     return;
@@ -21,7 +19,6 @@ export function trackNativeSdkTestGraph(root: string): void {
   registerHooks({
     resolve(specifier, context, nextResolve) {
       const result = nextResolve(specifier, context);
-      // SDK facades can reach the same host module directly or through a workspace package.
       if (!result.url.startsWith(source) && !result.url.startsWith(packages)) {
         return result;
       }
@@ -32,7 +29,6 @@ export function trackNativeSdkTestGraph(root: string): void {
       if (inherited === null && !parent?.startsWith(sdk) && !result.url.startsWith(sdk)) {
         return result;
       }
-      // Late imports from a retired graph must not borrow a newer file's owners.
       const url = new URL(result.url);
       url.searchParams.set(parameter, inherited ?? String(nativeSdkTestGraph.generation));
       return { ...result, url: url.href };
