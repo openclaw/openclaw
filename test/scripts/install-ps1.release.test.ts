@@ -529,6 +529,11 @@ try {
         }
         if ($layout -eq 'separate') {
             $script:SavedPath = "$gitBin;$script:NpmPrefix;$root"
+            Move-Item -LiteralPath $npmPowerShellShim -Destination "$npmPowerShellShim.saved"
+            $output = Main 6>&1 | Out-String -Width 4096
+            if ($script:InstallExitCode -ne 1 -or $script:DoctorRan -or (Test-Path $gitWrapper) -or !$output.Contains($npmShim) -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'Partial batch-only prefix was retired' }
+            Move-Item -LiteralPath "$npmPowerShellShim.saved" -Destination $npmPowerShellShim
+            $script:InstallExitCode = 0
             $script:OnlyPowerShell = $true
             Move-Item -LiteralPath $npmShim -Destination "$npmShim.saved"
             $hash = (Get-FileHash -LiteralPath $npmPowerShellShim).Hash

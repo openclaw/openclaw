@@ -2668,7 +2668,7 @@ function Switch-OpenClawToGit {
             try {
                 $packageRoot = Resolve-PhysicalDirectoryPath -Path $packageRoot
                 Assert-GitCheckoutOutsideNpm -PackageRoot $packageRoot -Checkout $CheckoutAncestor
-                if ($previousCommand -notlike "*.cmd") {
+                if ($npmSelected -or $previousCommand -notlike "*.cmd") {
                     $null = Test-IncompleteNpmPrefix -Prefix $bin
                     if ($script:InstallExitCode -ne 0) { return }
                 }
