@@ -35,23 +35,15 @@ export type JsonSchemaRecord = {
   allOf?: unknown;
 };
 
-/** Subcommand that hit a replacement guard; it may only recommend flags that subcommand registers. */
 export type ConfigMutationCommand = "set" | "patch";
 
-/** Patch prints this path as its `--replace-path` argument, so a literal dot in a key needs brackets to re-parse. */
 function refusalPathLabel(command: ConfigMutationCommand, path: PathSegment[]): string {
   return command === "patch" ? formatConfigSetPath(path) : toDotPath(path);
 }
 
-/**
- * A copied retry crosses a shell, and once a key holds a quote no single spelling survives both
- * the POSIX and the PowerShell convention. The host platform is no proxy for the interactive
- * shell - Git Bash on Windows needs the POSIX form - so the advice names both when they differ.
- */
 function replacePathArgument(pathLabel: string): string {
   const posix = quoteCliArg(pathLabel);
   const powershell = quotePowerShellArg(pathLabel);
-  // Bare and plainly quoted arguments read identically in both shells; only escaping makes them diverge.
   if (posix === pathLabel || posix === powershell) {
     return `--replace-path ${posix}`;
   }
@@ -101,16 +93,23 @@ export function validatePathSegments(path: PathSegment[]): void {
 export function getAtPath(
   root: unknown,
   path: readonly PathSegment[],
-): { found: boolean; value?: unknown } {
+): {
+  found: boolean;
+  value?: unknown;
+  outOfRange?: { offset: number; index: number; length: number };
+} {
   let current: unknown = root;
-  for (const segment of path) {
+  for (const [offset, segment] of path.entries()) {
     if (!current || typeof current !== "object") {
       return { found: false };
     }
     if (Array.isArray(current)) {
       const index = parseConfigPathArrayIndex(segment);
-      if (index === undefined || index >= current.length) {
+      if (index === undefined) {
         return { found: false };
+      }
+      if (index >= current.length) {
+        return { found: false, outOfRange: { offset, index, length: current.length } };
       }
       current = current[index];
       continue;
@@ -229,7 +228,6 @@ export function isConfigSchemaPath(
   schema: JsonSchemaRecord | undefined,
   path: readonly PathSegment[],
 ): boolean {
-  // Editor metadata is valid at the root but deliberately hidden from the UI schema.
   if (path.length === 1 && path[0] === "$schema") {
     return true;
   }
@@ -399,7 +397,6 @@ function mergeConfigValue(
   if (isPlainRecord(existing) && isPlainRecord(patch)) {
     const next: Record<string, unknown> = { ...existing };
     const suppliedPaths: PathSegment[][] = [];
-    // Linked paths keep deep merges linear while preserving descendant-specific merge policy.
     let mergePath: MergePath | undefined;
     for (const segment of path) {
       mergePath = { parent: mergePath, segment };
@@ -507,7 +504,6 @@ export function assertNonDestructiveReplacement(params: {
     const suffix =
       removed.length > visible.length ? `, ... ${removed.length - visible.length} more` : "";
     const removedEntries = `${visible.join(", ")}${suffix}`;
-    // `config patch` has no --merge/--replace; --replace-path is its way out of the guard.
     const advice =
       params.command === "patch"
         ? `Use ${replacePathArgument(pathLabel)} to replace intentionally.`

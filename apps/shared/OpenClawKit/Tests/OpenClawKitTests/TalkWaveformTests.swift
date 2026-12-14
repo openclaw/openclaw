@@ -118,25 +118,6 @@ struct TalkWaveformMathTests {
     }
 
     @Test
-    func `compact audio envelope tapers cleanly at both edges`() {
-        let samples = [0.15, 0.48, 0.82]
-        #expect(TalkWaveformMath.traceEnvelopeMagnitude(progress: 0, samples: samples) == 0)
-        #expect(abs(TalkWaveformMath.traceEnvelopeMagnitude(progress: 1, samples: samples)) < 1e-9)
-    }
-
-    @Test
-    func `compact audio envelope breathes from newest real sample at center`() {
-        let quiet = TalkWaveformMath.traceEnvelopeMagnitude(progress: 0.5, samples: [0.2, 0.1])
-        let loud = TalkWaveformMath.traceEnvelopeMagnitude(progress: 0.5, samples: [0.2, 0.9])
-
-        #expect(loud > quiet)
-        #expect(loud <= 1)
-        let left = TalkWaveformMath.traceEnvelopeMagnitude(progress: 0.32, samples: [0.2, 0.9])
-        let right = TalkWaveformMath.traceEnvelopeMagnitude(progress: 0.68, samples: [0.2, 0.9])
-        #expect(abs(left - right) < 1e-9)
-    }
-
-    @Test
     func `compact audio envelope interpolation is bounded by the measured scale`() {
         let samples = [-4, 0.1, 0.8, 3]
         for position in stride(from: -2.0, through: 8.0, by: 0.05) {

@@ -51,9 +51,7 @@ type Context = {
 const backupPath = (file: string, id: string) => `${file}.reconcile-${id}.bak`;
 const taskBytes = (xml: string) =>
   Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, "utf16le")]);
-// Receipts cross updater/candidate versions; keep this producer format stable.
 const taskPolicy = (xml: string) => sha256Hex(setScheduledTaskXmlEnabled(xml, false));
-// Exports omit Enabled=true and place the updater's own disable in schema order.
 const matchesTaskPolicy = (xml: string, expected: string) =>
   taskPolicy(xml) === expected || taskPolicy(scheduledTaskXmlPolicy(xml)) === expected;
 const receiptPath = (receipt: GatewayServiceDefinitionBackupReceipt) =>
@@ -190,8 +188,6 @@ function mutationHooks(
       if (matchesServiceFileState(current, file.before)) {
         file.before = current;
       }
-      // Checkpoints retain exact observations; historical replaced files keep
-      // their legacy facts because their original precision cannot be recovered.
       file.after = current;
     }
     for (const guard of receipt.guards) {
@@ -242,7 +238,6 @@ function mutationHooks(
       }
       file.prepared = prepared;
       await checkpointReceipt(params, receipt);
-      // Checkpoint I/O must not admit an operator edit or discard the staged identity.
       await beforeWrite(false);
     },
     fileWritten: async (sourcePath, contents) => {
@@ -278,7 +273,6 @@ function mutationHooks(
   };
 }
 
-/** Capture and use the hooks while holding the native operation lock. */
 export async function captureGatewayServiceDefinitionBackup(
   params: Context & { inspect?: () => Promise<void> },
 ) {
@@ -322,7 +316,6 @@ export async function captureGatewayServiceDefinitionBackup(
     };
   }
   const hooks = mutationHooks(params, receipt);
-  // Bind audit facts to these bytes before any backup or installer publication.
   await params.inspect?.();
   await hooks.beforeWrite();
   const backupPaths = await Promise.all(
@@ -337,6 +330,7 @@ export async function captureGatewayServiceDefinitionBackup(
   backupPaths.push(receiptPath(receipt));
   await hooks.beforeWrite();
   return {
+    receipt,
     backupPaths,
     hooks,
     finish: async () => {
@@ -381,8 +375,6 @@ async function prepareGatewayServiceDefinitionRestore(
     }
     return contents;
   };
-  // Validate every backup before changing anything; a damaged last backup must
-  // not leave a partially restored definition.
   const contents = await Promise.all(
     receipt.files.map(async (file) =>
       file.before ? await readBackup(file.sourcePath, file.before.sha256) : null,
@@ -395,14 +387,12 @@ async function prepareGatewayServiceDefinitionRestore(
   return { receipt, hooks, contents, task };
 }
 
-/** Reconcile retained publication facts before stopping the candidate. */
 export async function verifyGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
   await prepareGatewayServiceDefinitionRestore(params);
 }
 
-/** Replay only the captured bytes; the caller owns the native operation lock and restart. */
 export async function restoreGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
@@ -431,8 +421,6 @@ async function restorePreparedGatewayServiceDefinitionBackup(
     }
     await hooks.beforeWrite();
     if (cached.state !== "not-loaded") {
-      // Kickstart retains a registered job's old arguments. Unload before changing
-      // its inputs; only the caller's later restart may bootstrap the restored plist.
       await stopLaunchAgent({
         env: params.env,
         stdout: createNullWriter(),
@@ -446,7 +434,6 @@ async function restorePreparedGatewayServiceDefinitionBackup(
     publish: (file: string, contents: Buffer, mode: number) => Promise<void>;
     remove: (file: string) => Promise<void>;
   }) => {
-    // Restore inputs, then their native reference, before retiring new inputs.
     const order = receipt.files.toSorted(
       (a, b) => (a === primary ? 1 : a.before ? 0 : 2) - (b === primary ? 1 : b.before ? 0 : 2),
     );
@@ -478,7 +465,6 @@ async function restorePreparedGatewayServiceDefinitionBackup(
         }
       }
       if (file === primary && native) {
-        // Replay must reload even if a previous attempt already restored the unit.
         await hooks.beforeWrite();
         await assertNoSystemGatewayOwnership(params.env);
         await reloadSystemdUserManager(params.env, undefined, hooks.assertCurrent);

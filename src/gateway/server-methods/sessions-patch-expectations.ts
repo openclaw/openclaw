@@ -78,7 +78,7 @@ export function resolveSessionPatchTargetError(
     (patch.expectedArchived !== undefined &&
       (entry?.archivedAt !== undefined) !== patch.expectedArchived) ||
     (patch.expectedLifecycleRevision !== undefined &&
-      entry?.lifecycleRevision !== patch.expectedLifecycleRevision) ||
+      (entry?.lifecycleRevision ?? null) !== patch.expectedLifecycleRevision) ||
     (initialEntry !== undefined && entry === undefined) ||
     (patch.archived === true &&
       (initialEntry === undefined
@@ -97,7 +97,6 @@ export function resolveSessionPatchTargetError(
   return changed ? sessionChangedError(target.key) : undefined;
 }
 
-/** Prepare original writers and bind their facts before patch projection can acquire admission. */
 export async function prepareSessionPatchTargets(params: {
   cfg: OpenClawConfig;
   getCurrentConfig: () => OpenClawConfig;
@@ -234,7 +233,6 @@ export async function prepareSessionPatchTargets(params: {
       };
       mutationTargets[target.index]!.commitGuard = guard;
       if ("error" in result) {
-        // Original caller errors retain precedence; failed preparation never reaches a fallback open.
         params.outcomes[target.index] = {
           ok: false,
           error: expectDefined(guard(), "failed session preparation error"),

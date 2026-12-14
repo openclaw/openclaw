@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import {
   claimExecApprovalFollowupRuntimeHandoff,
@@ -19,6 +20,7 @@ import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import type { InternalSessionEntry } from "../../config/sessions.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-accessor.pending-inputs.js";
+import { restartResumeSkipReason } from "../../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deleteMediaBuffer } from "../../media/store.js";
 import {
@@ -49,6 +51,7 @@ import {
   type ChatImageContent,
   type OffloadedRef,
 } from "../chat-attachments.js";
+import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
@@ -61,7 +64,6 @@ import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.
 
 export type PreparedAgentRunUserTurn = {
   privateCompletion?: true;
-  /** Trusted input-owner policy; not accepted from the wire request. */
   replyExpectation?: ReplyExpectation;
   bashElevated?: ExecElevatedDefaults;
   claimedExecApprovalFollowupHandoffId?: string;
@@ -72,6 +74,7 @@ export type PreparedAgentRunUserTurn = {
   inputProvenance?: InputProvenance;
   recorder?: UserTurnTranscriptRecorder;
   requesterOrigin?: RequesterOrigin;
+  runtimePolicySessionKey?: string;
   senderIsOwner: boolean;
   suppressPromptPersistence: boolean;
   releaseProcessingAbortObserver?: () => void;
@@ -84,13 +87,9 @@ export function reconcileAgentRunUserTurnCompletion(
   io: AgentTurnIo,
 ): Promise<void> | undefined {
   const completion = userTurn.recorder?.getProcessingCompletion?.();
-  // No-receipt admission must stay synchronous through ownership transfer;
-  // yielding here could accept a run cancelled after its final revalidation.
   if (!completion) {
     return undefined;
   }
-  // Durable processing outlives Gateway dedupe. Release the fresh admission
-  // before acknowledging the receipt so the parent is never dispatched twice.
   return cleanupPreaccept().then(() => {
     io.emitAcceptance(
       [
@@ -144,6 +143,7 @@ export function recordAgentRunUserTurnParticipant(
 }
 
 export async function prepareAgentRunUserTurn(params: {
+  admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   assertCurrent: () => void;
   onUserTurnMediaPersisted: () => void;
   assertCompletionCurrent?: () => void;
@@ -158,7 +158,6 @@ export async function prepareAgentRunUserTurn(params: {
   cfg: OpenClawConfig;
   cfgForAgent?: OpenClawConfig;
   sessionEntry?: InternalSessionEntry;
-  /** Exact creation target carried only by the host-bound fresh-child admission. */
   freshChildStorePath?: string;
   resolvedSessionKey?: string;
   requestedSessionKeyRaw?: string;
@@ -176,7 +175,6 @@ export async function prepareAgentRunUserTurn(params: {
   inputProvenance?: InputProvenance;
   runId: string;
   client: AgentTurnPrincipal | null;
-  /** The admitted turn grant's owner bit; admission runs before input is recorded. */
   senderIsOwner: boolean;
   context: AgentTurnContext;
 }): Promise<PreparedAgentRunUserTurn> {
@@ -277,8 +275,6 @@ export async function prepareAgentRunUserTurn(params: {
         logContext: "agent",
         assertCurrent: params.assertCurrent,
       });
-      // The parser still owns offloaded files until admission retains them.
-      // This scope only removes inline files it created, avoiding a second delete.
       createdMediaIds = persistedMedia.entries
         .filter((entry) => entry.imageKind === "inline")
         .map((entry) => entry.id);
@@ -305,8 +301,6 @@ export async function prepareAgentRunUserTurn(params: {
         params.assertCurrent();
         const latestEntry = loaded.entry;
         const loadedSessionId = latestEntry?.sessionId?.trim();
-        // Fresh children carry committed creation facts; their live lease still
-        // authorizes the write. Other callers must resolve their current target.
         if (
           !params.freshChildStorePath &&
           (!latestEntry || loadedSessionId !== params.admittedSessionId)
@@ -336,10 +330,17 @@ export async function prepareAgentRunUserTurn(params: {
         params.assertCurrent();
         const sender = senderFields.sender;
         const metadata = submitted?.["__openclaw"];
+        const acceptedOrigin = metadata?.requesterOrigin;
+        if (
+          !caller &&
+          operatorAuthority?.profileId &&
+          acceptedOrigin?.operatorProfileId === operatorAuthority.profileId &&
+          acceptedOrigin.sessionKey === params.resolvedSessionKey
+        ) {
+          requesterOrigin = acceptedOrigin;
+        }
         const senderId = sender?.id ?? requesterOrigin?.operatorProfileId;
         if (senderId && metadata?.senderId === senderId) {
-          // Restart authority retains the profile without its presentation client.
-          // Replay preserves accepted attribution, never authority from the transcript.
           senderFields.sender = {
             ...sender,
             id: senderId,
@@ -356,7 +357,6 @@ export async function prepareAgentRunUserTurn(params: {
       const input: UserTurnInput = {
         subagentCompletions: params.subagentCompletions,
         ...(params.privateCompletion ||
-        peerDelivery?.delivery.returnedResult?.hideInput === true ||
         isCompletionReportInputProvenance(params.inputProvenance) ||
         isSubagentCoordinationInputProvenance(params.inputProvenance)
           ? { display: false as const }
@@ -387,7 +387,6 @@ export async function prepareAgentRunUserTurn(params: {
             }
           : resolveTarget,
         errorContext: "gateway agent user turn transcript",
-        // Direct completion results live in a runtime carrier after the trigger message.
         ...(params.onTranscriptCommitted
           ? params.request.internalEvents?.length
             ? { onInputSubmitted: () => params.onTranscriptCommitted?.(params.runId) }
@@ -407,7 +406,12 @@ export async function prepareAgentRunUserTurn(params: {
       if (
         !(await recorder.stageApproved!({
           runId: params.runId,
-          // This live, freshly authorized completion can retry; stored Stop/completed receipts win.
+          recoverySource:
+            settleWakeReplay &&
+            completionTarget?.sessionEntry &&
+            !restartResumeSkipReason(completionTarget.sessionKey, completionTarget.sessionEntry)
+              ? captureQueuedOperatorRecoverySource(params.admittedOperatorAuthority)
+              : undefined,
           retryCancelled: trackRequesterCompletion,
           storageTarget: params.freshChildStorePath
             ? {
@@ -428,15 +432,12 @@ export async function prepareAgentRunUserTurn(params: {
       ) {
         throw new Error("agent turn was not durably admitted");
       }
-      // Storage may prove the scheduling source used by a shipped batch. Carry
-      // that exact provenance into execution, not only its transcript receipt.
       if (settleWakeReplay) {
         inputProvenance = normalizeInputProvenance(recorder.getPendingInputMessage?.()?.provenance);
       }
       requesterOrigin = readUserTurnRequesterOrigin(recorder) ?? requesterOrigin;
     }
 
-    // An asserted channel owner has no grant; its child turns keep the `ownerAllowFrom` match.
     const requesterOwner =
       requesterOrigin?.messageProvider &&
       requesterOrigin.messageProvider !== INTERNAL_MESSAGE_CHANNEL &&
@@ -457,8 +458,6 @@ export async function prepareAgentRunUserTurn(params: {
         const stopReason = isAgentRunRestartAbortReason(params.abortSignal?.reason)
           ? "restart"
           : (params.getAbortStopReason?.() ?? "rpc");
-        // Intentional Stop seals non-retry custody immediately. A timeout
-        // retains its source until the producer publishes its actual terminal facts.
         if (stopReason === "timeout") {
           return;
         }
@@ -471,8 +470,6 @@ export async function prepareAgentRunUserTurn(params: {
           );
         });
       };
-      // Abort reserves terminal ownership before notifying listeners. Record
-      // the stop while that exact controller still exists, even after input consumption.
       params.abortSignal?.addEventListener("abort", recordAbort, { once: true });
       releaseProcessingAbortObserver = () =>
         params.abortSignal?.removeEventListener("abort", recordAbort);
@@ -496,17 +493,17 @@ export async function prepareAgentRunUserTurn(params: {
       ...(recorder ? { recorder } : {}),
       senderIsOwner,
       requesterOrigin,
+      runtimePolicySessionKey:
+        caller?.sessionKey === params.resolvedSessionKey
+          ? caller?.runtimePolicySessionKey
+          : undefined,
       suppressPromptPersistence,
     };
   } catch (error) {
     const mediaRetained = recorder !== undefined && retainsUserTurnTranscriptMedia(recorder);
     if (mediaRetained) {
-      // This callback transfers parser cleanup ownership, not a public success fact.
-      // Retained input must keep its media even if later preparation or cleanup fails.
       params.onUserTurnMediaPersisted();
     }
-    // Failed preparation settles as an ordinary failed send. The pending-input
-    // owner independently preserves queued inputs selected for graceful restart.
     const failure = await releasePreparedAgentRunUserTurnAfterFailure(
       { recorder, claimedExecApprovalFollowupHandoffId, execApprovalFollowupHandoffClaimId },
       error,
@@ -588,7 +585,6 @@ export async function releasePreparedAgentRunUserTurn(
   }
 }
 
-/** A recorded abort cannot replace a failed custody settlement. */
 export class AgentRunUserTurnCleanupError extends AggregateError {
   constructor(error: unknown, cleanupError: unknown) {
     super(
@@ -598,7 +594,6 @@ export class AgentRunUserTurnCleanupError extends AggregateError {
   }
 }
 
-/** Settles failed input while preserving both admission and settlement failures. */
 export async function releasePreparedAgentRunUserTurnAfterFailure(
   prepared: Parameters<typeof releasePreparedAgentRunUserTurn>[0],
   error: unknown,

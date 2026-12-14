@@ -119,7 +119,6 @@ vi.mock("../config/config.js", async (importOriginal) => {
 
 vi.mock("../commands/models/shared.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../commands/models/shared.js")>();
-  // Avoid a plugin-registry scan; model persistence itself is covered by its owner.
   const update: typeof actual.applyDefaultModelPrimaryUpdate = ({ cfg, modelRaw, field }) => ({
     ...cfg,
     agents: {
@@ -237,8 +236,6 @@ describe("OpenClaw rescue message", () => {
   });
 
   it("rejects natural language instead of guessing an operation", async () => {
-    // Questions must never become mutation plans (previously "why did my
-    // gateway stop" keyword-matched into a gateway-stop proposal).
     await expectReply("/openclaw why did my gateway stop", "I can run doctor/status/health");
     await expectReply(
       "/openclaw explain how restart gateway works",
@@ -481,8 +478,6 @@ describe("OpenClaw rescue message", () => {
     const [entry] = store.entries();
     assert(entry, "expected pending rescue row");
     expect(entry.expiresAt! - entry.createdAt).toBe(15 * 60_000);
-    // The worker owns its clock. Seed a foreign expired row through the SDK
-    // instead of advancing only the host's clock.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
     store.register(entry.key, entry.value, { ttlMs: 15 * 60_000 });

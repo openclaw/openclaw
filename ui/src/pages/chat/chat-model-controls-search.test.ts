@@ -14,7 +14,7 @@ beforeEach(() => {
 
 const openai = { id: "gpt-5.5", name: "GPT-5.5", provider: "openai" };
 const anthropic = { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" };
-const headerState = (models: ModelCatalogEntry[] = [openai, anthropic]) =>
+const headerState = (models: ModelCatalogEntry[]) =>
   createChatHeaderState({ model: openai.id, modelProvider: openai.provider, models }).state;
 const keydown = (target: HTMLElement, key: string) =>
   target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));

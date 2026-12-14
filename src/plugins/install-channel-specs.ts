@@ -1,6 +1,7 @@
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import {
   isExactSemverVersion,
+  isPrereleaseSemverVersion,
   parseRegistryNpmSpec,
   resolveOpenClawReleaseCohortVersion,
   type NpmSpecResolution,
@@ -17,7 +18,6 @@ export type PluginInstallSource = {
   expectedIntegrity?: string;
 };
 
-/** Only declared identities participate; a ClawHub slug never implies an npm package. */
 export function resolvePluginInstallSources(
   install: PluginPackageInstall,
   explicitSource?: PluginInstallSource["source"],
@@ -28,8 +28,6 @@ export function resolvePluginInstallSources(
     if (!spec || (explicitSource && source !== explicitSource)) {
       continue;
     }
-    // Manifest integrity pins npm even when the old default was ClawHub. A
-    // ClawHub-only catalog projection carries that candidate's own digest.
     const integritySource = install.npmSpec?.trim() ? "npm" : "clawhub";
     sources.push({
       source,
@@ -57,7 +55,6 @@ export function isUnavailablePluginSource(
         result.code === CLAWHUB_INSTALL_ERROR_CODE.ARTIFACT_DOWNLOAD_UNAVAILABLE;
 }
 
-/** Availability alone permits a declared secondary; every attempt owns its artifact review. */
 export async function installWithSourceFallback<T>(params: {
   sources: readonly PluginInstallSource[];
   install: (source: PluginInstallSource) => Promise<T>;
@@ -96,7 +93,6 @@ export class NpmChannelResolutionError extends Error {
   readonly code = PLUGIN_INSTALL_ERROR_CODE.NPM_METADATA_FAILURE;
 }
 
-/** Bare specs and latest retain default intent while following the active release channel. */
 export function resolveDefaultNpmSpec(spec: string): ParsedRegistryNpmSpec | null {
   const parsed = parseRegistryNpmSpec(spec);
   if (!parsed) {
@@ -111,7 +107,6 @@ export function resolveDefaultNpmSpec(spec: string): ParsedRegistryNpmSpec | nul
   return null;
 }
 
-/** Normalized latest must retain the stable policy on later updates. */
 export function resolveStableOfficialPluginSpec(params: {
   spec: string;
   officialPackageName?: string;
@@ -224,8 +219,24 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
   const [beta, latest] = await Promise.all([resolveTag("beta"), resolveTag("latest")]);
   const selected = selectNpmChannelVersion(beta, latest);
   if (!selected.version || !selected.metadata) {
-    // Preserve the install owner's normal unavailable-source result and declared source fallback.
     return { installSpec: `${target.name}@latest`, recordSpec: params.spec };
+  }
+  const compatible =
+    selector === "beta"
+      ? null
+      : await resolveNewestCompatibleBetaChannelVersion({
+          packageName: target.name,
+          selected: selected.metadata,
+          coreVersion: params.coreVersion,
+          timeoutMs: params.timeoutMs,
+        });
+  if (compatible?.version) {
+    return {
+      installSpec: `${target.name}@${compatible.version}`,
+      recordSpec: params.spec,
+      npmResolution: compatible,
+      channelTag: isPrereleaseSemverVersion(compatible.version) ? "beta" : "latest",
+    };
   }
   return {
     installSpec: `${target.name}@${selected.version}`,
@@ -236,16 +247,63 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
   };
 }
 
-export function resolveClawHubInstallSpecsForUpdateChannel(params: {
+async function resolveNewestCompatibleBetaChannelVersion(params: {
+  packageName: string;
+  selected: NpmSpecResolution;
+  coreVersion?: string;
+  timeoutMs?: number;
+}): Promise<NpmSpecResolution | null> {
+  const hostVersion = params.coreVersion?.trim();
+  if (!hostVersion || !params.selected.version) {
+    return null;
+  }
+  const [
+    {
+      canResolveAroundCompatibilityError,
+      findNewestCompatibleNpmResolution,
+      resolvePrereleaseChannel,
+    },
+    { validateOpenClawPackageInstallCompatibility },
+  ] = await Promise.all([import("./install-npm-metadata.js"), import("./package-compat.js")]);
+  const validate = (resolution: NpmSpecResolution) =>
+    validateOpenClawPackageInstallCompatibility({
+      currentHostVersion: hostVersion,
+      pluginId: params.packageName,
+      packageMetadata: resolution.packageOpenClaw,
+    });
+  const selectedError = validate(params.selected);
+  if (!selectedError || !canResolveAroundCompatibilityError(selectedError)) {
+    return null;
+  }
+  return await findNewestCompatibleNpmResolution({
+    packageName: params.packageName,
+    belowVersion: params.selected.version,
+    isCandidate: (version) =>
+      !isPrereleaseSemverVersion(version) || resolvePrereleaseChannel(version) === "beta",
+    isCompatible: (resolution) => !validate(resolution),
+    timeoutMs: params.timeoutMs,
+    onInspectFailure: (spec, error, category) => {
+      if (category === "metadata-env") {
+        throw new NpmChannelResolutionError(`Could not resolve ${spec}: ${error}`);
+      }
+    },
+    onListFailure: () => {
+      throw new NpmChannelResolutionError(`Could not list ${params.packageName} versions.`);
+    },
+  });
+}
+
+export async function resolveClawHubInstallSpecsForUpdateChannel(params: {
   spec: string;
   updateChannel?: UpdateChannel;
+  baseUrl?: string;
+  timeoutMs?: number;
   officialPackageName?: string;
   coreVersion?: string;
   versionBoundToCore?: boolean;
-  /** Managed installs may prefer the host build; updates retain their registry target. */
   preferCoreVersion?: boolean;
   followStableChannel?: boolean;
-}): ClawHubChannelInstallSpecs {
+}): Promise<ClawHubChannelInstallSpecs> {
   const parsed = parseClawHubPluginSpec(params.spec);
   if (
     parsed &&
@@ -285,6 +343,20 @@ export function resolveClawHubInstallSpecsForUpdateChannel(params: {
       recordSpec: params.spec,
     };
   }
+  const { fetchClawHubPackageDetail, resolveLatestVersionFromPackage } =
+    await import("../infra/clawhub-packages.js");
+  try {
+    const detail = await fetchClawHubPackageDetail({
+      name: parsed.name,
+      baseUrl: params.baseUrl,
+      timeoutMs: params.timeoutMs,
+    });
+    const latest = { version: resolveLatestVersionFromPackage(detail) };
+    const beta = { version: detail.package?.tags?.beta ?? null };
+    if (selectNpmChannelVersion(beta, latest) === latest) {
+      return { installSpec: params.spec, recordSpec: params.spec };
+    }
+  } catch {}
   const betaSpec = `clawhub:${parsed.name}@beta`;
   return {
     installSpec: betaSpec,
@@ -294,11 +366,6 @@ export function resolveClawHubInstallSpecsForUpdateChannel(params: {
   };
 }
 
-/**
- * Installs the channel-resolved spec, widening to the operator's own selector
- * when that release has no published artifact. The degrade is announced rather
- * than silent, because it changes which build the operator ends up running.
- */
 export async function installWithChannelFallback<T>(params: {
   installSpec: string;
   fallbackSpec?: string;

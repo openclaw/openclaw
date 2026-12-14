@@ -25,7 +25,6 @@ import {
   writeRepositoryGitHubPublicationInDatabase as writeRepository,
 } from "./github-repository-publication-store.worker.js";
 
-// These fixtures exercise transaction publication directly; runtime callers use worker commands.
 function transaction<Args extends unknown[], Result>(
   operation: (database: OpenClawStateDatabase, ...args: Args) => Result,
 ): (...args: Args) => Result {
@@ -84,12 +83,7 @@ export function claimRepositoryGitHubPublicationFixture(
     row: claimed,
     updateHead: (headCommit: string) => apply({ operation: "updateHead", headCommit }),
     complete: (result: SessionGitHubPublicationResult) => apply({ operation: "complete", result }),
-    recordEffect(
-      effect: "push" | "pull_request",
-      observed?: { headCommit?: string; url?: string },
-    ): void {
-      apply({ operation: "recordEffect", effect, observed });
-    },
+    recordPush: (headCommit: string) => apply({ operation: "recordPush", headCommit }),
     interrupt: () => apply({ operation: "interrupt" }),
   };
 }

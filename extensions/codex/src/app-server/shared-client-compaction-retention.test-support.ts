@@ -104,7 +104,6 @@ async function exerciseRetention({ tempRoot }: { tempRoot: string }) {
     expect(harness.stdinDestroyed).toBe(false);
 
     const fillIdlePool = async (prefix: string) => {
-      // Exceed the 64 idle-subscription bound without advancing recovery timers.
       for (let index = 0; index < 65; index++) {
         expect(await retainThread(client, `${prefix}-${index}`)).toBe(true);
       }
@@ -131,7 +130,6 @@ async function exerciseRetention({ tempRoot }: { tempRoot: string }) {
   }
 }
 
-/** The registering suite owns auth mocks and shared-client cleanup. */
 export function registerSharedClientCompactionRetentionTests() {
   it("retains ordinary native children when compaction created the cached monitor first", () =>
     withStateDirEnv("openclaw-codex-compaction-retention-", exerciseRetention));

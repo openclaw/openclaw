@@ -8,7 +8,6 @@ export function hasExactKeys(value, expected) {
   );
 }
 
-/** Reject duplicate object keys before JSON.parse can silently keep the last value. */
 function hasDuplicateJsonObjectKeys(text) {
   const stack = [];
   let expectingKey = false;

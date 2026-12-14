@@ -59,17 +59,22 @@ describe("Sessions board storage", () => {
         "kind cannot be changed",
       );
     }
-    await store.updateSessionsBoard("sessions", { scope: { maxAgeHours: 24 } });
+    const scope = {
+      maxAgeHours: 24,
+      includeSubagents: false,
+      hiddenSessionKeys: ["agent:main:example"],
+    };
+    await store.updateSessionsBoard("sessions", { scope });
     expect(await store.upsertBoard({ id: "sessions", name: "Renamed" })).toMatchObject({
       kind: "sessions",
       name: "Renamed",
-      sessions: { scope: { maxAgeHours: 24 } },
+      sessions: { scope },
     });
     expect(
       (await store.listBoards()).boards.find((entry) => entry.id === "sessions"),
     ).toMatchObject({
       kind: "sessions",
-      sessions: { scope: { maxAgeHours: 24 } },
+      sessions: { scope },
       total: 0,
     });
     expect(
@@ -77,12 +82,28 @@ describe("Sessions board storage", () => {
     ).not.toHaveProperty("kind");
   });
 
+  it("preserves both members' hides and a filter edit on the shared board", async () => {
+    const { store } = await sessionBoard();
+    await store.updateSessionsBoard("sessions", { scope: { maxAgeHours: 24 } });
+    await store.updateSessionsBoard("sessions", {
+      scopeChanges: { hideSessionKey: "agent:main:first" },
+    });
+    await store.updateSessionsBoard("sessions", { scopeChanges: { includeSubagents: false } });
+    await store.updateSessionsBoard("sessions", {
+      scopeChanges: { hideSessionKey: "agent:main:second" },
+    });
+    expect((await store.getSessionsBoard("sessions")).sessions.scope).toEqual({
+      maxAgeHours: 24,
+      hiddenSessionKeys: ["agent:main:first", "agent:main:second"],
+      includeSubagents: false,
+    });
+  });
+
   it("rejects card create, capture, transfer, and dispatch without modifying cards", async () => {
     const { store, stores } = await sessionBoard();
     const card = await store.create({ title: "Existing", sessionKey: "agent:main:example" });
     for (const write of [
       () => store.create({ title: "Forbidden", boardId: "sessions" }),
-      // The destination must be checked before reusing this card from another board.
       () =>
         store.captureSession({
           title: "Captured",
@@ -110,7 +131,6 @@ describe("Sessions board storage", () => {
     expect(await pin()).toBe(true);
     expect(await pin()).toBe(false);
     expect(await pin({ columnId: "merged", expectedUpdatedAt: 1000 })).toBe(true);
-    // Same-millisecond writes still advance the revision and fence delayed moves.
     expect(await store.listSessionPlacements("sessions")).toEqual([
       placement({ columnId: "merged", updatedAt: 1001 }),
     ]);
@@ -142,7 +162,6 @@ describe("Sessions board storage", () => {
     expect(reads.filter((sql) => sql.includes("workboard_session_placements"))).toEqual([]);
   });
 
-  // Injects legacy session placement data through a native SQLite file handle.
   test("normalizes retired instructions and repairs placements while preserving operator pins", async () => {
     const { store, dbPath, board, pin } = await sessionBoard({
       createStores: createKernelStores,
@@ -232,7 +251,6 @@ describe("Sessions board storage", () => {
       expect(await store.listSessionPlacements("sessions")).toEqual([]);
     },
   );
-  // Rebuilds and reopens a prior-schema SQLite file.
   test("preserves prior-schema cards and admits a new Sessions board after reopening", async () => {
     const { store, dbPath } = createWorkboardSqliteTestHarness({
       createStores: createKernelStores,
@@ -246,12 +264,10 @@ describe("Sessions board storage", () => {
     });
     await store.close();
 
-    // Model the prior schema's first admission, rather than altering admitted format facts.
     renameSync(dbPath, `${dbPath}.seed`);
     copyFileSync(`${dbPath}.seed`, dbPath);
     {
       using prior = openNodeSqliteDatabase(dbPath);
-      // These are the only schema additions for Sessions boards; preserve the existing migration receipt.
       prior.exec(`
         DROP TABLE workboard_session_placements;
         ALTER TABLE workboard_boards DROP COLUMN kind;

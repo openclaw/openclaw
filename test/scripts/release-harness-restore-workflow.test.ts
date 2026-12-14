@@ -97,8 +97,6 @@ function fixture(file: string, jobName: string, fault: Fault) {
     renameSync(harness, other);
     symlinkSync(other, harness, "dir");
   }
-  // Only transport is substituted. All ref/object/checkout operations use real Git.
-  // An unexpected ref or fallback is refused instead of contacting a remote host.
   writeFileSync(
     join(bin, "git"),
     [
@@ -152,7 +150,6 @@ function fixture(file: string, jobName: string, fault: Fault) {
   };
 }
 
-// These acquisition jobs run on Ubuntu; the script contract is Bash plus native Git.
 describe.skipIf(process.platform === "win32").each([
   {
     label: "installer harness",

@@ -26,14 +26,12 @@ export function attachExecApprovalReview(
   return result;
 }
 
-/** Report process ownership only when the foreground wait actually yielded. */
 export function buildExecRunningResult(
   run: Pick<ExecProcessHandle, "session" | "startedAt">,
   yieldMs: number | undefined,
   warnings: readonly string[],
 ): AgentToolResult<ExecToolDetails> {
   const { session, startedAt } = run;
-  // A waiter started during this turn is absent from the turn-start snapshot.
   const otherRunning = listActiveProcessSessionReferences({
     scopeKey: session.scopeKey,
     exclude: session,
@@ -59,6 +57,16 @@ export function buildExecRunningResult(
       followUp,
     },
   );
+}
+
+const EXEC_DURATION_NOTE_MS = 10_000;
+
+function renderExecDurationNote(outcome: ExecProcessOutcome): string {
+  return outcome.durationMs >= EXEC_DURATION_NOTE_MS &&
+    !outcome.timedOut &&
+    !outcome.noOutputTimedOut
+    ? `\n\n(took ${formatDurationCompact(outcome.durationMs)})`
+    : "";
 }
 
 export function buildExecForegroundResult(params: {
@@ -87,10 +95,8 @@ export function buildExecForegroundResult(params: {
     noOutputTimedOut: outcome.noOutputTimedOut,
     cwd: params.cwd,
     ...(warning ? { warningText: warning } : {}),
-    // Record-time truncation keeps this path visible when it cuts the result; a file cut at
-    // its limit stays marked partial through history elision.
     ...(file
-      ? { fullOutputPath: file.path, ...(file.limitReached ? { spillTruncated: true } : {}) }
+      ? { spill: { path: file.path, ...(file.limitReached ? { truncated: true } : {}) } }
       : {}),
   };
   if (params.outcome.status === "failed") {
@@ -103,11 +109,11 @@ export function buildExecForegroundResult(params: {
           "SIGKILL alone does not identify whether the Linux OOM killer, an operator, or another process sent it. " +
           "Check cgroup memory events or kernel logs. If they show memory pressure, narrow the command or adjust memory, concurrency, or resource limits."
         : "";
-    const outputText = `${retentionCapNote}${warningText}${params.outcome.reason}${linuxOomGuidance}`;
+    const outputText = `${retentionCapNote}${warningText}${params.outcome.reason}${linuxOomGuidance}${renderExecDurationNote(outcome)}`;
     const message = `${retentionCapNote}${warningText}${params.outcome.message}${linuxOomGuidance}`;
     return textResult(outputText, { ...details, status: "failed", message });
   }
-  const outputText = `${retentionCapNote}${warningText}${renderExecOutputText(params.outcome.aggregated)}`;
+  const outputText = `${retentionCapNote}${warningText}${renderExecOutputText(params.outcome.aggregated)}${renderExecDurationNote(outcome)}`;
   return textResult(outputText, details);
 }
 

@@ -130,7 +130,6 @@ describe("prepareUpdateRestart", () => {
   );
 
   it.each([
-    // mode, installed, loaded, stopped, owned, prepare, captured
     ["npm", true, false, false, true, true, true],
     ["npm", false, false, false, true, false, true],
     ["git", true, false, false, true, false, true],

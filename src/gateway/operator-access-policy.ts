@@ -42,8 +42,6 @@ function unavailablePolicy(error: unknown, pluginId?: string) {
   return new GatewayOperatorAccessUnavailableError();
 }
 
-// A retained signal keeps its identity check alive without pinning abandoned HTTP captures.
-// An abort listener on AbortSignal.any would itself keep the composite signal alive in Node.
 const profileAccessChecks = new WeakMap<AbortSignal, () => void>();
 const profileAccessCleanup = new FinalizationRegistry<() => void>((release) => release());
 
@@ -54,9 +52,7 @@ function watchProfileAccess(reference: WeakRef<() => void>, token: object): () =
       try {
         check();
         return;
-      } catch {
-        // The identity check publishes revocation before throwing.
-      }
+      } catch {}
     }
     release();
   });
@@ -82,9 +78,7 @@ function currentAccessPolicies() {
 type GatewayOperatorAccessSource = {
   profileId?: string;
   openclawIdAccountIds?: readonly string[];
-  /** Attested connection or retained source; never inferred from profile identities. */
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
-  /** Original grant fact; its owner may resume it or answer current authorization. */
   grant?: GatewayAccessGrantRef | null;
 };
 
@@ -147,7 +141,6 @@ function pluginProfile(
   };
 }
 
-/** Bind additional access to this exact authenticated person and the original policy lifetimes. */
 export function resolveGatewayOperatorAccessAuthority(
   profileId: string,
   config: OpenClawConfig,
@@ -191,8 +184,6 @@ export function resolveGatewayOperatorAccessAuthority(
         if (currentVersion !== profileVersion) {
           const current = resident.readCurrentFacts();
           const currentEmails = new Set(current.emails);
-          // A merge or alias replacement cannot transfer a captured grant to its successor.
-          // Display/avatar changes preserve admitted work.
           if (
             current.profileId !== profileId ||
             (usesGithubAssignments && current.githubLogin !== profile.githubLogin) ||
@@ -214,7 +205,6 @@ export function resolveGatewayOperatorAccessAuthority(
   );
 }
 
-/** Worker-prepared person facts retain their owner's memory-only identity lifetime. */
 export function resolvePreparedGatewayOperatorAccessAuthority(
   profile: Readonly<{
     profileId: string;
@@ -274,7 +264,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
       : undefined;
   };
   const invalidate = (cause: GatewayOperatorAccessCause) => {
-    // A later invitation, alias restoration, or profile repair cannot revive this capture.
     denial ??= new GatewayOperatorAccessDeniedError(sourceFailure() ?? cause);
     invalidated.abort(denial);
     return denial;
@@ -291,8 +280,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
       throw invalidate("profile-invalidated");
     }
   };
-  // Observe before plugin callbacks: an alias can move away and back during authorization.
-  // The separately scoped listener and finalizer hold no strong reference to this capture.
   const token = {};
   const releaseProfiles = watchProfileAccess(new WeakRef(assertProfileCurrent), token);
   profileAccessCleanup.register(assertProfileCurrent, releaseProfiles, token);
@@ -307,11 +294,10 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
       };
       let authority: PluginGatewayAccessAuthority | undefined;
       if (options.grant && pluginId === options.grant.pluginId) {
-        // Without resume, the owner's current authorization may legitimately name a new grant.
         authority = policy.resume
           ? policy.resume({ ...input, grantId: options.grant.grantId })
           : policy.authorize(input);
-        if (policy.resume && (!authority || authority.grantId !== options.grant.grantId)) {
+        if (!authority || authority.grantId !== options.grant.grantId) {
           throw new GatewayOperatorAccessDeniedError("grant-revoked");
         }
       } else {
@@ -326,8 +312,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
               pluginId,
               authority,
               assertCurrent: () => authority.assertCurrent(),
-              // A durable grant denotes one uninterrupted source. Unclassified captures
-              // cannot share a decision; person/config/policy inputs remain independent.
               decision: authority.grantId
                 ? {
                     policy,
@@ -393,8 +377,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
               throw invalidate(cause ?? "grant-revoked");
             }
             const unavailable = unavailablePolicy(error, pluginId);
-            // An exception is not a policy decision. Recompute the original grant before
-            // invalidating it; a healthy replacement never authorizes the failed operation.
             const policy = policies.find((entry) => entry.pluginId === pluginId)!.policy;
             let current: PluginGatewayAccessAuthority | undefined;
             let evaluated = false;
@@ -409,9 +391,7 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
                   ? policy.resume({ ...input, grantId: authority.grantId })
                   : policy.authorize(input);
               evaluated = true;
-            } catch {
-              // A second unavailable evaluation still says nothing about the grant.
-            }
+            } catch {}
             assertProfileCurrent();
             if (
               evaluated &&
@@ -430,7 +410,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
         throw invalidate("policy-check-failed");
       }
     };
-    // Retaining only the composed signal must also retain its policy sources.
     profileAccessChecks.set(signal, assertCurrent);
     assertCurrent();
     const original = authorities.length === 1 ? authorities[0] : undefined;
@@ -456,7 +435,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
     if (error instanceof GatewayOperatorAccessUnavailableError) {
       throw error;
     }
-    // Policy errors can contain private configuration; only a closed cause crosses ingress.
     throw error instanceof GatewayOperatorAccessDeniedError
       ? invalidate(error.accessCause)
       : unavailablePolicy(error);

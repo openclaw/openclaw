@@ -31,7 +31,6 @@ describe("fallback-skip-cache", () => {
   });
 
   it("treats falsy sessionId as a no-op for both mark and check", () => {
-    // Missing scope must never suppress candidates across conversations.
     mark({ sessionId: undefined, ttlMs: 10_000 });
     mark({ sessionId: "", ttlMs: 10_000 });
     expect(listFallbackSkipCacheSessionIdsForTest()).toEqual([]);

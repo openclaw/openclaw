@@ -80,9 +80,6 @@ type OpenAIResponsesWebSocketStream = {
   finish: (options?: { keep?: boolean }) => void;
 };
 
-// Keep this credential-keyed SDK/normalized-replay cache separate from ChatGPT/Codex's
-// raw-socket cache, which matches wire bodies and has sticky SSE fallback. Both use
-// session-resource cleanup.
 const websocketSessionCache = new Map<string, CachedWebSocketConnection>();
 type DegradedWebSocketConnection = {
   sessionId?: string;
@@ -140,7 +137,6 @@ function markDegradedWebSocketConnection(
   if (cooldownMs === undefined || !Number.isFinite(cooldownMs) || cooldownMs <= 0) {
     return;
   }
-  // Keep only the cooldown identity, outside both the request closure and its async context.
   const entry: DegradedWebSocketConnection = {
     sessionId,
     owner,
@@ -178,7 +174,6 @@ function prepareWebSocketConnection(client: OpenAI, headers: ModelRequestHeaders
   if (!resolvedApiKey) {
     throw new Error("OpenAI Responses WebSocket requires a resolved API key");
   }
-  // Cached sockets must not retain HTTP hooks, including the SDK logger bound to that client.
   const resolvedClient = client.withOptions({
     apiKey: resolvedApiKey,
     fetch: undefined,
@@ -203,9 +198,6 @@ function createWebSocket(
   connection: PreparedWebSocketConnection,
   onError: (socket: ResponsesWS) => void,
 ): ResponsesWS {
-  // openai's dual ESM declaration paths give the same runtime client two nominal
-  // private-field types under NodeNext resolution. The SDK constructor receives
-  // the actual OpenAI instance; bridge only that declaration mismatch here.
   const socket = connection.owner.runInDetachedAsyncContext(
     () =>
       new ResponsesWS(
@@ -213,9 +205,6 @@ function createWebSocket(
         { headers: connection.headers, maxQueueSize: 1 },
       ),
   );
-  // The SDK async iterator removes its own listeners after every response while
-  // cached sockets remain open. Keep one lifetime listener so an idle socket
-  // failure is handled rather than becoming an unhandled SDK rejection.
   socket.on("error", () => onError(socket));
   return socket;
 }
@@ -352,7 +341,6 @@ export function createOpenAIResponsesWebSocketStream(params: {
   request: Record<string, unknown>;
   restoreRequest?: (request: ResponsesContinuationRequest) => ResponsesContinuationRequest;
   mode: OpenAIResponsesWebSocketMode;
-  /** The writer's scope; without one the socket and its continuation are transient. */
   providerState?: ProviderStateScope;
   headers?: ModelRequestHeaders;
   signal?: AbortSignal;
@@ -402,7 +390,6 @@ export function createOpenAIResponsesWebSocketStream(params: {
   try {
     const continuation = (previousContinuation = lease.entry?.continuation);
     if (continuation && lease.entry) {
-      // Consume before dispatch so incomplete/error terminals cannot reuse stale state.
       lease.entry.continuation = undefined;
       prepared = resolveResponsesContinuationRequest(continuation, fullRequest, steeringMode);
     } else {
@@ -456,8 +443,6 @@ export function createOpenAIResponsesWebSocketStream(params: {
           after: resumedSteering.requiresInput ? [] : fingerprints,
         };
       }
-      // The server prepends accepted steering. An automatic response receives
-      // none of the later local input; transcript replay owns its eventual delivery.
       const delivered = resumedSteering.requiresInput ? input : [];
       prepared.fullRequest = {
         ...baseline,
@@ -517,8 +502,6 @@ export function createOpenAIResponsesWebSocketStream(params: {
           throw transportAbortError(params.signal);
         }
 
-        // An automatic continuation may start immediately after the old terminal.
-        // Retain the SDK iterator across the handoff so those events cannot be lost.
         if (resumedSteering) {
           requestDispatched = true;
           if (resumedSteering.requiresInput) {
@@ -538,7 +521,6 @@ export function createOpenAIResponsesWebSocketStream(params: {
           }
           if (next.value.type === "open") {
             if (!requestDispatched) {
-              // Set before send because a thrown send cannot prove the frame stayed local.
               requestDispatched = true;
               lease.socket.send({
                 ...prepared.request,
@@ -618,8 +600,6 @@ export function createOpenAIResponsesWebSocketStream(params: {
               };
               retainIterator = true;
               if (isSteered) {
-                // A steered response is a successful segment, not a failed agent turn.
-                // The next stream consumes its already-running server continuation.
                 yield {
                   ...event,
                   type: "response.completed",

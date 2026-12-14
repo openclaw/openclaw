@@ -30,7 +30,6 @@ function notifyEnvironment<T>(entries: Set<T>, deliver: (entry: T) => void) {
       try {
         deliver(entry);
       } catch (error) {
-        // Independent native listeners report errors without skipping their siblings.
         reportError(error);
       }
     }
@@ -67,7 +66,6 @@ function observePopoverPosition(doc: Document, position: () => void): () => void
   };
 }
 
-/** Status dismissal is needed while open or while a hover deadline could still open it. */
 export function observeWorkboardStatusDismissal(
   doc: Document,
   status: StatusDismissal,
@@ -136,7 +134,6 @@ export function workboardPopoverRef(
   let panel!: HTMLElement;
   onSettled(() => {
     const element = panel;
-    // Conditional Solid fragments have no sibling anchor until their DOM is committed.
     const trigger = () => {
       if (activeTrigger) {
         return activeTrigger();
@@ -187,7 +184,6 @@ export function workboardPopoverRef(
       if (!element.matches(":popover-open")) {
         return;
       }
-      // The containing dialog must stay open when dismissing a nested menu.
       event.preventDefault();
       event.stopPropagation();
       element.hidePopover();
@@ -236,7 +232,6 @@ export function workboardPopoverRef(
     element.addEventListener("keydown", keydown);
     let frame: number | undefined;
     const beforeToggle = () => {
-      // Position before the first paint; the toggle event can arrive after it.
       if (frame !== undefined) {
         cancelAnimationFrame(frame);
       }

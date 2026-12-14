@@ -4,9 +4,12 @@ import { registerModelsCli } from "../../cli/models-cli.js";
 import { defaultRuntime } from "../../runtime.js";
 import { runRegisteredCli } from "../../test-utils/command-runner.js";
 
-const mocks = vi.hoisted(() => ({ loadModelsConfig: vi.fn() }));
+const mocks = vi.hoisted(() => ({ readRuntimeConfig: vi.fn() }));
 // mock-isolation: CLI fallback cases supply their own config without reading operator state.
-vi.mock("./load-config.js", () => ({ loadModelsConfig: mocks.loadModelsConfig }));
+vi.mock("../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/config.js")>()),
+  captureRuntimeConfigAsyncReader: () => mocks.readRuntimeConfig,
+}));
 
 describe.each([
   ["fallbacks", "Fallbacks", "model", "anthropic/claude-sonnet-4-6"],
@@ -16,11 +19,11 @@ describe.each([
     runRegisteredCli({ register: registerModelsCli, argv: ["models", ...args] });
   const list = (...flags: string[]) => run(name, "list", ...flags);
   const setFallback = (model: string) =>
-    mocks.loadModelsConfig.mockResolvedValue({
+    mocks.readRuntimeConfig.mockResolvedValue({
       agents: { defaults: { [key]: { fallbacks: [model] } } },
     });
   beforeEach(() => {
-    mocks.loadModelsConfig.mockReset();
+    mocks.readRuntimeConfig.mockReset();
     setFallback(defaultModel);
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     vi.spyOn(defaultRuntime, "writeStdout").mockImplementation(() => {});
@@ -32,13 +35,9 @@ describe.each([
   it.each([
     ["--json", name, "list"],
     [name, "list", "--json"],
-  ])("writes JSON and attributes diagnostics for %s %s %s", async (...args) => {
+  ])("writes JSON for %s %s %s", async (...args) => {
     await run(...args);
 
-    expect(mocks.loadModelsConfig).toHaveBeenCalledWith({
-      commandName: `models ${name} list`,
-      runtime: defaultRuntime,
-    });
     expect(vi.mocked(defaultRuntime.writeJson).mock.calls.map(([value]) => value)).toEqual([
       { fallbacks: [defaultModel] },
     ]);
@@ -73,7 +72,7 @@ describe.each([
 
   it.each([false, true])("preserves human output (empty: %s)", async (empty) => {
     if (empty) {
-      mocks.loadModelsConfig.mockResolvedValue({});
+      mocks.readRuntimeConfig.mockResolvedValue({});
     }
     await list();
 

@@ -1,5 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as providerRoutes from "../plugins/provider-model-routes.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
+import { getRegisteredAgentHarness, registerAgentHarness } from "./harness/registry.js";
 import {
   resolveManualCompactionCliTarget,
   resolvePersistedSessionRuntimeId,
@@ -37,6 +45,7 @@ it.each([
 });
 
 it.each([
+  [undefined, { agentRuntimeOverride: "openclaw" }, "openclaw"],
   ["anthropic", { ...lockedCodex, agentRuntimeOverride: "claude-cli" }, "codex"],
   ...[undefined, "codex", "claude-cli"].map(
     (agentHarnessId) =>
@@ -49,6 +58,55 @@ it.each([
 ] as const)("preserves runtime ownership for %s / %j", (provider, entry, expected) => {
   expect(resolveSessionRuntimeOverrideForProvider({ provider, entry })).toBe(expected);
 });
+
+it.each([
+  [undefined, undefined],
+  ["   ", undefined],
+  ["anthropic", undefined],
+  ["acp-antigravity", "acp-antigravity"],
+] as const)("routes an ACP picker override for %s", (provider, expected) => {
+  expect(
+    resolveSessionRuntimeOverrideForProvider({
+      provider,
+      entry: { agentRuntimeOverride: "acp-antigravity" },
+      cfg: { plugins: { entries: { acpx: { enabled: true } } } },
+    }),
+  ).toBe(expected);
+});
+
+it.each([
+  [["acp-opencode"], "acp-opencode"],
+  [["openclaw"], undefined],
+  [undefined, undefined],
+] as const)(
+  "honors cross-provider compatible IDs %j for an unloaded ACP runtime",
+  (compatibleIds, expected) => {
+    const runtime = "acp-opencode";
+    expect(getRegisteredAgentHarness(runtime)).toBeUndefined();
+    const routes = vi.spyOn(providerRoutes, "resolveProviderModelRoutes");
+    onTestFinished(() => routes.mockRestore());
+    routes.mockReturnValue({
+      kind: "routes",
+      routes: [
+        {
+          api: "openai-responses",
+          baseUrl: "https://other.example.test/v1",
+          authRequirement: "api-key",
+          requestTransportOverrides: "none",
+          // @ts-expect-error A provider can return a runtime policy without its compatibility list.
+          runtimePolicy: compatibleIds ? { compatibleIds } : {},
+        },
+      ],
+    });
+    expect(
+      resolveSessionRuntimeOverrideForProvider({
+        provider: "other",
+        entry: { agentRuntimeOverride: runtime },
+        cfg: { plugins: { entries: { acpx: { enabled: true } } } },
+      }),
+    ).toBe(expected);
+  },
+);
 
 describe("resolveManualCompactionCliTarget", () => {
   const compact = (
@@ -78,6 +136,30 @@ describe("resolveManualCompactionCliTarget", () => {
       ...(explicit ? { agentRuntimeOverride: "claude-cli" } : {}),
     };
     expect(compact(entry, explicit ? "anthropic" : "claude-cli", cfg)).toEqual(nativeTarget);
+  });
+
+  it("uses registered provider support for manual compaction regardless of plugin owner", () => {
+    const snapshot = captureActivePluginRegistrySnapshot();
+    onTestFinished(() => restoreActivePluginRegistrySnapshot(snapshot));
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    const runtime = "fixture-harness";
+    registerAgentHarness(
+      {
+        id: runtime,
+        label: runtime,
+        supports: ({ provider }) =>
+          provider === "fixture-provider"
+            ? { supported: true }
+            : { supported: false, reason: "other provider" },
+        runAttempt: async () => {
+          throw new Error("not dispatched");
+        },
+      },
+      { ownerPluginId: "fixture-plugin" },
+    );
+    const entry = { agentHarnessId: runtime };
+    expect(compact(entry, "anthropic").agentHarnessId).toBeUndefined();
+    expect(compact(entry, "fixture-provider").agentHarnessId).toBe(runtime);
   });
 
   it("does not choose between multiple compatible native bindings", () => {

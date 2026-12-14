@@ -145,8 +145,6 @@ describe("CLI readiness after early config observation", () => {
         ] };
       }
     `;
-      // Exercise the real early read and Commander readiness preaction. Only the
-      // resolution RPC is synthetic; ambiguity stops before grants or an external client.
       const script = `
       import fs from "node:fs";
       import path from "node:path";

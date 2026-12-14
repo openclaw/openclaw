@@ -2,7 +2,6 @@ import { createTestEntrypoint } from "./runtime-entrypoint.test-support.ts";
 
 const entrypoint = createTestEntrypoint(import.meta.url, "infra");
 
-// Native storage probes share the invocation build before their child deadlines begin.
 export const storageProcessTestEntrypoints = {
   nodeSqlite: entrypoint("node-sqlite"),
   sqliteDatabaseAdmission: entrypoint("sqlite-database-admission"),

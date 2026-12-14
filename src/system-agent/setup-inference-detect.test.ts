@@ -10,6 +10,7 @@ import type { ProviderAppGuidedSetupCandidate, ProviderPlugin } from "../plugins
 import {
   detectSetupInference,
   listManualSetupInferenceDetection,
+  listSavedSetupInferenceRetryCandidates,
 } from "./setup-inference-detect.js";
 
 const fixture = vi.hoisted(() => ({
@@ -168,6 +169,24 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("lists persisted retry choices without probing services, loading auth methods, or changing manual discovery", async () => {
+  fixture.resolveManifestProviderAuthChoices.mockReturnValue([
+    { ...choice, appGuidedDiscovery: false },
+  ]);
+  fixture.loadAuthProfileStore.mockClear();
+  await expect(listManualSetupInferenceDetection()).resolves.toMatchObject({ candidates: [] });
+  expect(fixture.loadAuthProfileStore).not.toHaveBeenCalled();
+  await expect(listSavedSetupInferenceRetryCandidates()).resolves.toEqual([
+    expect.objectContaining({
+      kind: "saved-auth:fixture%3Asaved",
+      modelRef: "fixture/saved-model",
+    }),
+  ]);
+  expect(fixture.detectInferenceBackends).not.toHaveBeenCalled();
+  expect(fixture.resolvePluginProvidersCore).not.toHaveBeenCalled();
+  expect(fixture.withSetupProviderAuthMethod).not.toHaveBeenCalled();
+});
+
 function nativeCandidate(
   kind: InferenceBackendCandidate["kind"],
   modelRef: string,
@@ -198,7 +217,6 @@ describe("setup inference discovery concurrency", () => {
         defaults: { workspace: "/fixture/workspace", model: "fixture/configured" },
       },
     };
-    // A scan that never answers must not delay choices known from config and manifests.
     fixture.detectInferenceBackends.mockImplementation(() => new Promise(() => {}));
     fixture.loadAuthProfileStore.mockImplementation(() => new Promise(() => {}));
 
@@ -221,7 +239,6 @@ describe("setup inference discovery concurrency", () => {
     const cli = pendingProbe<InferenceBackendCandidate[]>();
     const hook = pendingProbe<ProviderAppGuidedSetupCandidate | null>();
     const detection = detectWithProvider(hook.run, () => cli.run());
-    // Serial discovery cannot start the provider probe while CLI detection is pending.
     await Promise.all([cli.started, hook.started]);
     cli.result.resolve([environmentCandidate]);
     hook.result.resolve({ modelRef: "fixture/local-model" });

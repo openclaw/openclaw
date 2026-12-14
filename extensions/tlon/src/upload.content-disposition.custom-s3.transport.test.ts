@@ -1,6 +1,3 @@
-// End-to-end: real Content-Disposition download → production uploadImageFromUrl →
-// production uploadFile → loopback custom S3 PUT/GET with encoded delimiter filenames.
-// Urbit auth/scry are stubbed only to point signing at the local S3 fixture.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { readRemoteMediaBuffer } from "openclaw/plugin-sdk/media-runtime";

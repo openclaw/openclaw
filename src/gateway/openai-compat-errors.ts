@@ -79,7 +79,10 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   if (!type) {
     return undefined;
   }
-  let status = described.status ?? resolveFailoverStatus(reason) ?? 500;
+  let status =
+    described.status ??
+    (reason === "route_unavailable" ? 503 : resolveFailoverStatus(reason)) ??
+    500;
   let message: string;
   if (reason === "tls_certificate") {
     message = TLS_CERTIFICATE_ERROR_USER_TEXT;
@@ -107,7 +110,6 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   };
 }
 
-/** Validates sampling ranges after the HTTP request schema admits numeric fields. */
 export function validateOpenAiSamplingParams(params: {
   temperature?: number | null;
   topP?: number | null;
@@ -167,7 +169,6 @@ export function resolveStopSequences(
     return undefined;
   }
   const list = typeof value === "string" ? [value] : value;
-  // OpenAI Chat Completions accepts at most 4 stop sequences.
   if (list.length > 4) {
     throw new Error("stop supports at most 4 sequences");
   }

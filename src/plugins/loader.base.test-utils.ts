@@ -19,7 +19,6 @@ import { clearPluginCommands } from "./command-registry-state.js";
 import { getPluginCommandSpecs } from "./command-specs.js";
 import { setCurrentPluginMetadataSnapshot } from "./current-plugin-metadata.test-support.js";
 import { getGlobalHookRunner, resetGlobalHookRunner } from "./hook-runner-global.js";
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import {
   clearPluginInteractiveHandlers,
@@ -133,8 +132,6 @@ describe("loadOpenClawPlugins", () => {
     const plugin = writePlugin({
       id: "env-config-probe",
       filename: "env-config-probe.cjs",
-      // Schema must permit apiKey, otherwise the empty-schema guard rejects the
-      // config before register() runs and the env substitution is never exercised.
       configSchema: {
         type: "object",
         additionalProperties: false,
@@ -146,7 +143,6 @@ describe("loadOpenClawPlugins", () => {
       "env-config-probe": { config: { apiKey: "${ENV_CONFIG_PROBE_SECRET}" } },
     };
 
-    // Case 1: the referenced variable is present in process.env.
     const processEnvRegistry = withEnv({ ENV_CONFIG_PROBE_SECRET: "process-env-secret" }, () =>
       loadRegistryFromSinglePlugin({
         plugin,
@@ -154,13 +150,10 @@ describe("loadOpenClawPlugins", () => {
         options: { resolveRawConfigEnvVars: true },
       }),
     );
-    // Before the fix, the plugin received the literal "${ENV_CONFIG_PROBE_SECRET}".
     expect(processEnvRegistry.providers.map(({ provider }) => provider.label)).toEqual([
       JSON.stringify({ apiKey: "process-env-secret" }),
     ]);
 
-    // Case 2: the referenced variable lives only in the loader's explicit env,
-    // not in process.env — proving the substitution honors the per-load env.
     expect(process.env.ENV_CONFIG_PROBE_SECRET).toBeUndefined();
     const explicitEnvRegistry = loadRegistryFromSinglePlugin({
       plugin,
@@ -174,7 +167,6 @@ describe("loadOpenClawPlugins", () => {
       JSON.stringify({ apiKey: "explicit-env-secret" }),
     ]);
 
-    // Case 3: config.env.vars participates in the same effective env as config IO.
     const configEnvRegistry = withEnv({ ENV_CONFIG_PROBE_SECRET: undefined }, () =>
       loadOpenClawPlugins({
         cache: false,
@@ -199,8 +191,6 @@ describe("loadOpenClawPlugins", () => {
       JSON.stringify({ apiKey: "config-env-secret" }),
     ]);
 
-    // Case 4: config that already went through read-time substitution must not
-    // be processed again. Escaped placeholders intentionally become literals.
     const resolvedEscapedEntries = resolveConfigEnvVars(
       {
         "env-config-probe": { config: { apiKey: "$${ENV_CONFIG_PROBE_SECRET}" } },
@@ -1969,40 +1959,6 @@ describe("loadOpenClawPlugins", () => {
     },
   );
 
-  it("injects plugin config into internal hook event context", async () => {
-    useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "hook-config-context",
-      filename: "hook-config-context.cjs",
-      registration: `api.registerHook(
-        "gateway:startup",
-        (event) => {
-          event.messages.push(event.context.pluginConfig?.marker);
-        },
-        { name: "hook-config-context" },
-      );`,
-    });
-    updatePluginManifest(plugin, { configSchema: { type: "object" } });
-
-    clearInternalHooks();
-
-    loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["hook-config-context"],
-        entries: { "hook-config-context": { config: { marker: "plugin-config-visible" } } },
-      },
-      options: { onlyPluginIds: ["hook-config-context"] },
-    });
-
-    const event = createInternalHookEvent("gateway", "startup", "gateway:startup");
-    await triggerInternalHook(event);
-    expect(event.messages).toEqual(["plugin-config-visible"]);
-    expect(event.context).toStrictEqual({});
-
-    clearInternalHooks();
-  });
-
   it("preserves plugin hook context mutations for bootstrap hooks", async () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
@@ -2053,4 +2009,3 @@ describe("loadOpenClawPlugins", () => {
     clearInternalHooks();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

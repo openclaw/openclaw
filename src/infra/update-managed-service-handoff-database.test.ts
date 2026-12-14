@@ -245,8 +245,6 @@ describe.skipIf(process.platform === "win32")("existing update authority", () =>
     }
   });
 
-  // Node CI shards do not provision Bun. BUN_BIN opts into runtime qualification;
-  // a missing or incompatible selected binary must fail instead of skipping.
   it.runIf(Boolean(process.env.BUN_BIN))(
     "releases Bun snapshots with retained statements before later writers commit without GC",
     async () => {
@@ -365,8 +363,6 @@ describe.skipIf(process.platform === "win32")("existing update authority", () =>
         db,
         () => {
           expect(probeWriterAdmission()).toEqual({ acquired: false, errcode: 5 });
-          // A second connection alone is safe. A raw open/read/close during
-          // these owner reads must not discard the first connection's POSIX lock.
           const prefix = `${root}/.openclaw-update-child-`;
           const children = withDatabase(false, (reader) =>
             reader
@@ -427,8 +423,6 @@ describe.skipIf(process.platform === "win32")("existing update authority", () =>
       await withChild(child, signal, async (ready, finish) => {
         expect(ready).toEqual({ ready: true, changes: 1, inTransaction: true });
         expect(fs.statSync(databasePath + "-journal").size).toBeGreaterThan(512);
-        // A live writer's RESERVED lock makes its journal non-hot. Readers
-        // of another install key must still see their unchanged committed owner.
         expect(store.read(root)).toEqual(original);
         expect(store.owns(original.lease, "executor")).toBe(true);
         expect(() => fence.assertCurrent()).not.toThrow();
@@ -486,8 +480,6 @@ describe.skipIf(process.platform === "win32")("existing update authority", () =>
           const statement = prepare(sql);
           const run = statement.run.bind(statement);
           statement.run = (...values) => {
-            // Public release has completed its in-transaction child check when
-            // its mutation reaches SQLite. Observe the real statement unchanged.
             expect(db.isTransaction).toBe(true);
             expect(values).toContain(parent.key);
             expect(values).toContain(parent.owner);
@@ -522,7 +514,6 @@ describe.skipIf(process.platform === "win32")("existing update authority", () =>
   });
 
   describe.each(["admission", "release"] as const)("%s", (phase) => {
-    // Admission covers each guard; release repeats missing storage and identity revocation.
     it.each(
       phase === "admission"
         ? damage
@@ -622,8 +613,6 @@ describe.skipIf(process.platform === "win32")("existing update authority", () =>
         admitted ? store.release(admitted) : store.acquire(root, "next-owner", { kind: "update" }),
       ).toThrow();
       expect(raced).toBe(true);
-      // Rollback owns its temporary journal, so compare database evidence only
-      // after the native handle closes rather than freezing its in-flight journal.
       expect(fs.readFileSync(databasePath)).toEqual(before);
       if (target === "database") {
         expect(fs.readFileSync(retainedDatabase)).toEqual(before);

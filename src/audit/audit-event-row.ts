@@ -1,4 +1,3 @@
-/** Decode versioned audit rows without accessing their persistence owner. */
 import type { Selectable } from "kysely";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";

@@ -1,10 +1,3 @@
-/**
- * Measure real package-boundary config preparation, including compiler disposal.
- * Run with node --import ./scripts/tsx.mjs scripts/perf/extension-boundary-config-measure.mts
- * [baseline-ref|-] [comma-separated-extension-ids]. Alternate baseline/candidate
- * in fresh processes; use external time for total CPU and peak RSS (including children).
- * This measures preparation, not SDK emission or the whole CI job.
- */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";

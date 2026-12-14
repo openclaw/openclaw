@@ -40,7 +40,6 @@ import {
   type QuietOutcome,
 } from "./quiet-automations.real-gateway.test-support.ts";
 
-// One real producer-to-browser regression. Optional external inference is explicitly opt-in.
 const baselineRoot = process.env.OPENCLAW_QUIET_PROOF_BASELINE_ROOT;
 const live = !baselineRoot && process.env.OPENCLAW_QUIET_PROOF_LIVE === "1";
 const captureUiProof =
@@ -100,7 +99,6 @@ const suite = createControlUiE2eSuite({
         env: {
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
           VITEST: undefined,
-          // Only this disposable loopback provider bypasses an inherited host proxy.
           NO_PROXY: [process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"]
             .filter(Boolean)
             .join(","),
@@ -305,11 +303,11 @@ suite.define(() => {
         expect(served.equals(await fs.readFile(path.join(uiRoot, script!.slice(1))))).toBe(true);
         proof.uiAsset = { path: script, sha256: createHash("sha256").update(served).digest("hex") };
         const row = pane.locator(".chat-summary__automation").filter({ hasText: fixture.name });
-        // The Summary is the shared desktop/mobile automation presentation owner.
         if (!(await row.isVisible())) {
           await openAutomations(page);
         }
         await row.waitFor();
+        const stop = pane.getByRole("button", { name: "Stop", exact: true });
         const run = async (outcome: QuietOutcome, inspectPending = false) => {
           proof.stage = "run " + outcome;
           provider.next(outcome);
@@ -318,7 +316,6 @@ suite.define(() => {
             mode: "force",
             waitTimeoutMs: 80_000,
           });
-          // Own a rejection immediately while inspecting the concurrent browser.
           void execution.catch(() => {});
           await provider.waitStarted(signal);
           try {
@@ -330,13 +327,14 @@ suite.define(() => {
                 updatedAt: active.updatedAt,
               });
               await save();
-              expect(active.activeRunIds ?? []).toHaveLength(0);
+              expect(active.hasActiveRun).toBe(true);
+              expect(active.updatedAt).toBe(before.updatedAt);
               const startup = await rpc<{ inFlightRun?: unknown }>("chat.history", {
                 sessionKey: fixture.key,
                 limit: 100,
               });
-              expect(startup.inFlightRun).toBeUndefined();
-              expect(await pane.getByRole("button", { name: "Stop", exact: true }).count()).toBe(0);
+              expect(startup.inFlightRun).toMatchObject({ text: "" });
+              await stop.waitFor({ state: "visible" });
               expect(await pane.getByText(fixture.prompt, { exact: false }).count()).toBe(0);
             }
           } finally {
@@ -363,7 +361,6 @@ suite.define(() => {
         expect(first.status).toBe("ok");
         await pane.locator(".chat-bubble").getByText(fixture.blocked, { exact: true }).waitFor();
         const inspectBlockedHistory = async () => {
-          // A second authenticated page leaves the chat's read/freshness assertions untouched.
           const detailPage = await context.newPage();
           try {
             await pairControlUiPage(detailPage, cli);
@@ -434,7 +431,6 @@ suite.define(() => {
           return;
         }
         expect(first.result).toMatchObject({ outcome: "blocked", summary: fixture.blocked });
-        // Automation rows stay limited to the name and schedule; results live in chat and history.
         expect(await row.textContent()).not.toContain(fixture.blocked);
         expect(await row.textContent()).not.toContain("Checked");
         await expect.poll(async () => (await session()).unread).toBe(false);
@@ -479,6 +475,8 @@ suite.define(() => {
             updatedAt: afterQuiet.updatedAt,
           });
           await save();
+          expect(afterQuiet.hasActiveRun).toBe(false);
+          await stop.waitFor({ state: "hidden" });
           expect(afterQuiet.updatedAt).toBe(before.updatedAt);
           expect(afterQuiet.unread).toBe(before.unread);
           expect(afterQuiet.lastMessagePreview).toBe(before.lastMessagePreview);
@@ -495,7 +493,6 @@ suite.define(() => {
         await inspectBlockedHistory();
         const beforeTrigger = await rpc<CronJob>("cron.get", { id });
         const providerRequestsBeforeTrigger = provider.requests();
-        // Start the first occurrence soon while retaining the trigger's minimum cadence.
         const triggerAnchorMs = Date.now() + 1_000;
         const due = await rpc<CronJob>("cron.update", {
           id,
@@ -505,7 +502,6 @@ suite.define(() => {
           },
         });
         expect(due.state.nextRunAtMs).toEqual(expect.any(Number));
-        // Wait for this real scheduled occurrence; force mode intentionally bypasses triggers.
         await delay(Math.max(0, due.state.nextRunAtMs! - Date.now()) + 1, undefined, { signal });
         const triggerRun = await rpc<{ run?: CronRunLogEntry }>("cron.run", {
           id,
@@ -537,7 +533,7 @@ suite.define(() => {
           count: 2,
           recencyUnchanged: true,
           messageCountUnchanged: true,
-          noActiveProjection: true,
+          stoppableWhileRunning: true,
           retainedMeaningfulResult: meaningful,
         };
         await screenshot(page, "desktop-blocked-after-quiet-checks", fixture.name);
@@ -577,12 +573,10 @@ suite.define(() => {
         const error = await run("error");
         expect(error.status).toBe("error");
         expect(error.error).toBe(`LLM request rejected: ${escapeMarkdownText(fixture.error)}`);
-        // Structured provider failures remain in run history, not announcements.
         expect((await rpc<CronJob>("cron.get", { id })).state.lastMeaningfulResult?.outcome).toBe(
           "done",
         );
         const history = await rpc<{ entries: CronRunLogEntry[] }>("cron.runs", { id, limit: 20 });
-        // The six payload runs and the skipped due-trigger check all retain audit history.
         expect(history.entries).toHaveLength(7);
         expect(history.entries.find((entry) => entry.runId === triggerRun.run!.runId)).toEqual(
           triggerRun.run,
@@ -592,7 +586,6 @@ suite.define(() => {
         ).toHaveLength(2);
         proof.historyPreserved = true;
         expect(error.runId).toBeTruthy();
-        // cron.run exposes the request id; Inspector selects the admitted agent execution.
         proof.stage = "discover admitted agent audit run";
         await save();
         const terminalAuditRun = async () => {
@@ -606,7 +599,6 @@ suite.define(() => {
           await save();
           return audit.events.find((event) => event.action === "agent.run.finished");
         };
-        // Failed terminals retain the retry grace before entering the asynchronous audit writer.
         await expect
           .poll(terminalAuditRun, { timeout: AGENT_RUN_TERMINAL_RETRY_GRACE_MS + 15_000 })
           .toBeDefined();
@@ -670,7 +662,6 @@ suite.define(() => {
           expect(real.run?.provider).toBe("openai");
           expect(real.run?.model).toBe("gpt-4.1-mini");
         }
-        // Reload reconstructs the conversation and automation from persisted Gateway data.
         await page.reload();
         await waitForControlUiGatewayReady(page);
         await pane.locator(".chat-bubble").getByText(fixture.done, { exact: true }).waitFor();

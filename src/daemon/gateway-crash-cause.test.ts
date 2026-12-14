@@ -58,6 +58,32 @@ it.each([
   expect(execute).toHaveBeenCalledTimes(2);
 });
 
+it("uses the previous invocation even when restart ownership is external", async () => {
+  const execute = vi
+    .spyOn(native, "execFileUtf8")
+    .mockResolvedValue(empty)
+    .mockResolvedValueOnce({
+      ...empty,
+      stdout: JSON.stringify({
+        __REALTIME_TIMESTAMP: "9000000",
+        _COMM: "systemd",
+        MESSAGE_ID: "98e322203f7a4ed290d09fe03c09fe15",
+        UNIT: "custom.service",
+        INVOCATION_ID: crash.systemdInvocationId,
+        MESSAGE: "custom.service: Main process exited, code=killed, status=9/KILL",
+        EXIT_CODE: "killed",
+        EXIT_STATUS: "9",
+      }),
+    });
+  expect(
+    await readGatewayCrashCause({ ...crash, supervisor: { kind: "external", name: null } }),
+  ).toEqual({
+    signal: "SIGKILL",
+    uptimeMs: 8_000,
+  });
+  expect(execute.mock.calls[0]?.[1]).toContain("INVOCATION_ID=synthetic-invocation");
+});
+
 it("keeps unavailable journal evidence unknown", async () => {
   vi.spyOn(native, "execFileUtf8").mockResolvedValue({
     code: 1,

@@ -435,7 +435,11 @@ it.each(["openai-completions", "anthropic-messages"] as const)(
             reasoning: "off",
             responseFormat,
           },
-          { ...model, api },
+          {
+            ...model,
+            api,
+            baseUrl: api === "anthropic-messages" ? new URL(model.baseUrl).origin : model.baseUrl,
+          },
         );
         expect(await stream.result()).toMatchObject({
           stopReason: "stop",
@@ -457,10 +461,34 @@ it.each(["openai-completions", "anthropic-messages"] as const)(
   },
 );
 
+it("keeps Messages for a bare schema when the model disables native schemas", async () => {
+  await withTransport(async ({ call, model, requests }) => {
+    const stream = await call(
+      undefined,
+      { responseFormat: responseFormat.json_schema.schema },
+      {
+        ...model,
+        api: "anthropic-messages",
+        compat: { supportsJsonSchemaResponseFormat: false },
+      },
+    );
+    expect((await stream.result()).stopReason).toBe("stop");
+    expect(requests.map((request) => request.path)).toEqual(["/v1/messages"]);
+    expect(requests[0]?.body).not.toHaveProperty("response_format");
+  });
+});
+
 it("selects Completions for configured extra_body.response_format before dispatch", async () => {
   await withTransport(
-    async ({ call, requests }) => {
-      const stream = await call(undefined, { reasoning: "off" });
+    async ({ call, model, requests }) => {
+      const stream = await call(
+        undefined,
+        { reasoning: "off" },
+        {
+          ...model,
+          compat: { supportsJsonSchemaResponseFormat: false },
+        },
+      );
       await stream.result();
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({
