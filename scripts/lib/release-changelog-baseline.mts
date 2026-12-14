@@ -81,6 +81,7 @@ const DOT_33_RECORD_PATH = "CHANGELOG/records/2026.11.33.md";
 const DOT_33_RECORD_SHA256 = "7f774eafbaf64058ba68ce5314a8d43fc60eb290dfd23049007bda7e41c5c8f2";
 const DOT_33_CORRECTED_SHA256 = "466882fd80baecd17a1a3ad6f1395e9c41539592c27e246644ea5d5aad49f955";
 const DOT_33_POST_REVERT_CODE = "249b543aaa6755d9a50f614f7707a01abf2a1a94";
+const DOT_33_REVERTED_PULL_REQUEST = 214983;
 
 function correctDot33Record(rootDir: string, commit: string, section: string) {
   const raw = execFileSync("git", ["cat-file", "blob", `${commit}:${DOT_33_RECORD_PATH}`], {
@@ -95,10 +96,8 @@ function correctDot33Record(rootDir: string, commit: string, section: string) {
   ) {
     throw new Error(`${DOT_33_TAG} contribution correction: unexpected split record bytes`);
   }
-  // The published notes commit removed only reverted #214983 from the prior
-  // audited inventory. Its signed parent is the last code commit and includes the revert.
   const rows = [...section.matchAll(/^- \*\*PR #(\d+)\*\*/gmu)];
-  if (rows.some((row) => row[1] === "214983")) {
+  if (rows.some((row) => Number(row[1]) === DOT_33_REVERTED_PULL_REQUEST)) {
     throw new Error(`${DOT_33_TAG} contribution correction: reverted PR is present`);
   }
   const corrected = source.replace(
@@ -358,12 +357,11 @@ export function canonicalMainHistoryFor(section: string) {
 }
 
 export function loadShippedBaselineEvidencePullRequests(ref: string, rootDir = process.cwd()) {
-  if (ref === DOT_33_TAG) {
-    return loadChangelogShippedBaseline(ref, rootDir).pullRequests;
-  }
+  const dot33Baseline = ref === DOT_33_TAG ? loadChangelogShippedBaseline(ref, rootDir) : undefined;
+  const historyRef = dot33Baseline?.commit ?? "refs/tags/" + ref;
   const messages = execFileSync(
     "git",
-    ["log", "--format=%s%n%b%x00", "--end-of-options", "refs/tags/" + ref],
+    ["log", "--format=%s%n%b%x00", "--end-of-options", historyRef],
     {
       cwd: rootDir,
       encoding: "utf8",
@@ -374,6 +372,9 @@ export function loadShippedBaselineEvidencePullRequests(ref: string, rootDir = p
   const numbers = new Set<number>();
   for (const match of messages.matchAll(/(?<![\w/])#(\d+)\b/gu)) {
     numbers.add(Number(match[1]));
+  }
+  if (dot33Baseline) {
+    numbers.delete(DOT_33_REVERTED_PULL_REQUEST);
   }
   return numbers;
 }

@@ -7,7 +7,10 @@ import {
 import { loadChangelogCollection } from "../../scripts/lib/release-changelog.mjs";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn() }));
-vi.mock("../../scripts/lib/release-changelog.mjs", () => ({ loadChangelogCollection: vi.fn() }));
+vi.mock("../../scripts/lib/release-changelog.mjs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../scripts/lib/release-changelog.mjs")>()),
+  loadChangelogCollection: vi.fn(),
+}));
 
 const execGit = vi.mocked(execFileSync);
 const collection = vi.mocked(loadChangelogCollection);
@@ -43,12 +46,16 @@ describe("the exact 2026.11.33 shipped record correction", () => {
     expect(collection).not.toHaveBeenCalled();
   });
 
-  it("rejects different raw split record bytes at the pinned tag", () => {
+  it.each([
+    ["subtraction", loadChangelogShippedBaseline],
+    ["candidate evidence", loadShippedBaselineEvidencePullRequests],
+  ])("rejects different raw split record bytes for %s", (_name, load) => {
     const altered = record("2026.11.33");
     execGit.mockReturnValueOnce(tagObject).mockReturnValueOnce(peel);
     execGit.mockReturnValueOnce(Buffer.from(altered));
     collection.mockReturnValueOnce(altered);
-    expect(() => loadChangelogShippedBaseline(tag)).toThrow("unexpected split record bytes");
+    expect(() => load(tag)).toThrow("unexpected split record bytes");
+    expect(execGit).toHaveBeenCalledTimes(3);
     expect(collection).toHaveBeenCalledWith({
       rootDir: process.cwd(),
       ref: peel,
@@ -60,6 +67,19 @@ describe("the exact 2026.11.33 shipped record correction", () => {
     execGit.mockReturnValueOnce(otherCommit).mockReturnValueOnce(peel);
     expect(() => loadShippedBaselineEvidencePullRequests(tag)).toThrow(
       "unexpected tag object or peeled commit",
+    );
+    expect(collection).not.toHaveBeenCalled();
+  });
+
+  it("keeps tagged-history candidate evidence unchanged for another release", () => {
+    execGit.mockReturnValueOnce("tagged carrier (#172287); historical evidence #214983");
+    expect(loadShippedBaselineEvidencePullRequests("v2026.11.32")).toEqual(
+      new Set([172287, 214983]),
+    );
+    expect(execGit).toHaveBeenCalledExactlyOnceWith(
+      "git",
+      ["log", "--format=%s%n%b%x00", "--end-of-options", "refs/tags/v2026.11.32"],
+      expect.objectContaining({ cwd: process.cwd() }),
     );
     expect(collection).not.toHaveBeenCalled();
   });
