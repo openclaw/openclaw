@@ -755,6 +755,10 @@ const loopbackOwnerScenarios: Array<[string, LoopbackOwnerScenario]> = [
     { owner: "admin", effective: "none", route: "steer", expected: "allowed" },
   ],
   [
+    "a same-chat steer without any owner authority",
+    { owner: "none", effective: "none", route: "steer", expected: "refused" },
+  ],
+  [
     "a cross-chat steer owner",
     { owner: "admin", effective: "same", route: "steer-other", expected: "refused" },
   ],
@@ -847,7 +851,7 @@ it.each(loopbackOwnerScenarios)(
         gateway.channelAdmissionAudit = audit;
         const sdkHost = new LegacyPluginSdkResourceHost(createLegacyPluginSdkReplyDispatch());
         bindLegacyPluginSdkResourceHost(gateway.resolveGatewayContext, sdkHost);
-        const outcomes: Array<{ sessionKey: string; outcome: string }> = [];
+        const outcomes: Array<{ sessionKey: string; prompt: string; outcome: string }> = [];
         const details: string[] = [];
         withPluginRuntimePluginScope({ pluginId: "acpx" }, () =>
           registerAcpRuntimeBackend({
@@ -861,7 +865,7 @@ it.each(loopbackOwnerScenarios)(
                   runtimeSessionName: `${input.agentId}/${input.sessionKey}`,
                 };
               },
-              async *runTurn({ handle, host }) {
+              async *runTurn({ handle, host, text: prompt }) {
                 let outcome = "not-offered";
                 const loopback = await host?.openToolLoopback?.({ tools: "openclaw" });
                 if (loopback) {
@@ -891,7 +895,7 @@ it.each(loopbackOwnerScenarios)(
                     await client.close();
                   }
                 }
-                outcomes.push({ sessionKey: handle.sessionKey, outcome });
+                outcomes.push({ sessionKey: handle.sessionKey, prompt, outcome });
                 yield { type: "text_delta", text: "loopback turn completed" };
                 yield { type: "done" };
               },
@@ -1052,6 +1056,10 @@ it.each(loopbackOwnerScenarios)(
             outcomes: [
               {
                 sessionKey: scenario.route === "steer-other" ? otherSessionKey : sessionKey,
+                prompt:
+                  scenario.route === "bound"
+                    ? expect.stringContaining("check automations")
+                    : "check automations",
                 outcome: scenario.expected,
               },
             ],

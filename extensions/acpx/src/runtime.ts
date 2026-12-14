@@ -1253,13 +1253,17 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       return undefined;
     }
     const attachment = input.handle.acpxRecordId ?? input.handle.sessionKey;
-    const { capabilities, launchCommand } = await this.runWithOperationSnapshot(
+    const { capabilities, launchCommand, desiredMode } = await this.runWithOperationSnapshot(
       input.handle,
       async ({ record, command }) => ({
         capabilities: record?.agentCapabilities,
         launchCommand: command,
+        desiredMode: record?.acpx?.desired_mode_id,
       }),
     );
+    if (desiredMode) {
+      return undefined;
+    }
     // Reattaching restarts the agent; without load or resume it would lose the conversation.
     if (!capabilities?.loadSession && !capabilities?.sessionCapabilities?.resume) {
       return undefined;

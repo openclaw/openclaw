@@ -130,7 +130,7 @@ agent()
     const state = JSON.parse(await fs.readFile(file(sessionId), "utf8"));
     state.loadedMcpServers = mcpServers;
     if (forgetConfigOnLoad) {
-      Object.assign(state, { tone: "plain", controlsAfterLoad: [] });
+      Object.assign(state, { tone: "plain", mode: "normal", controlsAfterLoad: [] });
       if (modelControls) {
         Object.assign(state, { currentModelId: "initial", effort: "high" });
       }

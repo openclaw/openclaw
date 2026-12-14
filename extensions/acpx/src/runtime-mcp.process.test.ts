@@ -301,6 +301,45 @@ it("keeps changed session settings after a turn reattaches its tools", async () 
   );
 });
 
+it("keeps a chosen session mode by not reattaching turn tools", async () => {
+  await withProcessRuntime(
+    "acpx-turn-tools-mode",
+    async ({ create }) => {
+      const runtime = create({ openclawToolsMcpBridgeEnabled: true });
+      const handle = await runtime.ensureSession({
+        ...fixtureSession("turn-tools-mode"),
+        agentId: "main",
+      });
+      const openToolLoopback = vi.fn(async () => ({
+        url: "http://127.0.0.1:9/mcp",
+        headers: { Authorization: "Bearer turn" },
+        stdio: {
+          command: process.execPath,
+          args: ["loopback-stdio-bridge.js"],
+          env: { OPENCLAW_MCP_TOKEN: "turn" },
+        },
+        toolNames: [],
+      }));
+      try {
+        await runtime.setMode({ handle, mode: "review" });
+        const { text, result } = await runPrompt(runtime, {
+          handle,
+          text: "one",
+          mode: "prompt",
+          requestId: "one",
+          host: { openToolLoopback },
+        });
+        expect(result.status).toBe("completed");
+        expect(JSON.parse(text)).toMatchObject({ history: ["one"], mode: "review" });
+        expect(openToolLoopback).not.toHaveBeenCalled();
+      } finally {
+        await runtime.close({ handle, reason: "test-complete", discardPersistentState: true });
+      }
+    },
+    { args: ["--forget-config-on-load"] },
+  );
+});
+
 it("forgets a oneshot record's turn tools once it closes", async () => {
   await withProcessRuntime("acpx-turn-tools-close", async ({ create }) => {
     const runtime = create({ openclawToolsMcpBridgeEnabled: true });
