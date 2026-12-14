@@ -4,7 +4,10 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { createAgentRunStaleLifecycleError } from "../infra/agent-lifecycle-error.js";
 import { getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
-import type { CapturedAgentRunTerminalWriteContext } from "../infra/agent-run-terminal-writes.js";
+import type {
+  AgentRunTerminalWriteWait,
+  CapturedAgentRunTerminalWriteContext,
+} from "../infra/agent-run-terminal-writes.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
@@ -26,6 +29,7 @@ type ObservedLifecyclePersistenceParams = Omit<
 > & {
   authority?: LifecyclePersistenceAuthority;
   writeContext?: CapturedAgentRunTerminalWriteContext;
+  writeWait?: AgentRunTerminalWriteWait;
   event: AgentEventRuntimePayload;
 };
 
@@ -66,16 +70,19 @@ export function createSessionLifecyclePersistenceOwner() {
       runOutsideAsyncWorkScope(() => work.track(persist)),
     );
   };
-  const enqueue = (params: LifecyclePersistenceParams) => {
+  const enqueue = (params: LifecyclePersistenceParams, writeWait?: AgentRunTerminalWriteWait) => {
     const cfg = getRuntimeConfig();
     const target = resolveSessionStoreIdentity({
       cfg,
       sessionKey: params.sessionKey,
       agentId: params.agentId,
     });
-    const persist = prepareGatewaySessionLifecycleEvent(params);
+    const persist = prepareGatewaySessionLifecycleEvent(params, writeWait);
     const key = JSON.stringify([target.agentId, target.canonicalKey]);
     const previous = pendingBySession.get(key);
+    if (previous && writeWait) {
+      writeWait.stage = "lifecycle-fifo";
+    }
     const promise = previous
       ? measureDiagnosticsTimelineSpan("gateway.session_lifecycle.fifo", () => previous, {
           config: cfg,
@@ -103,20 +110,23 @@ export function createSessionLifecyclePersistenceOwner() {
     }
     const authority = params.authority;
     const persist = () =>
-      enqueue({
-        sessionKey: params.sessionKey,
-        ...(params.agentId ? { agentId: params.agentId } : {}),
-        event: params.event,
-        ...(params.clientRunId ? { clientRunId: params.clientRunId } : {}),
-        ...(authority || params.writeContext
-          ? {
-              assertCommitAllowed: composeSessionSourceAssertion([
-                authority ? () => assertLifecycleAuthority(authority) : undefined,
-                params.writeContext?.assertCurrent,
-              ]),
-            }
-          : {}),
-      });
+      enqueue(
+        {
+          sessionKey: params.sessionKey,
+          ...(params.agentId ? { agentId: params.agentId } : {}),
+          event: params.event,
+          ...(params.clientRunId ? { clientRunId: params.clientRunId } : {}),
+          ...(authority || params.writeContext
+            ? {
+                assertCommitAllowed: composeSessionSourceAssertion([
+                  authority ? () => assertLifecycleAuthority(authority) : undefined,
+                  params.writeContext?.assertCurrent,
+                ]),
+              }
+            : {}),
+        },
+        params.writeWait,
+      );
     const promise = track(() =>
       params.writeContext ? params.writeContext.run(persist) : persist(),
     );

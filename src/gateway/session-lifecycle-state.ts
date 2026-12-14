@@ -15,6 +15,7 @@ import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
+import type { AgentRunTerminalWriteWait } from "../infra/agent-run-terminal-writes.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
@@ -57,7 +58,10 @@ export async function persistGatewaySessionLifecycleEvent(
   await runOutsideAsyncWorkScope(() => prepareGatewaySessionLifecycleEvent(params)());
 }
 
-export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecycleEventParams) {
+export function prepareGatewaySessionLifecycleEvent(
+  params: GatewaySessionLifecycleEventParams,
+  writeWait?: AgentRunTerminalWriteWait,
+) {
   const phase = resolveLifecyclePhase(params.event);
   if (!phase) {
     return async () => {};
@@ -92,6 +96,9 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   );
   void prepared.catch(() => undefined);
   return async () => {
+    if (writeWait) {
+      writeWait.stage = "lifecycle-read";
+    }
     const sessionEntry = await prepared;
     try {
       await persistPreparedGatewaySessionLifecycleEvent(
@@ -101,6 +108,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         config,
         resumeOnShutdown,
         restartOperatorSource,
+        writeWait,
       );
     } catch (error) {
       if (
@@ -138,6 +146,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   config: OpenClawConfig,
   resumeOnShutdown?: true,
   restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
+  writeWait?: AgentRunTerminalWriteWait,
 ): Promise<void> {
   const { entry: previousEntry } = sessionEntry;
   if (!previousEntry) {
@@ -178,6 +187,9 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     matchesProviderReviewWriter(previousEntry, terminalReview)
       ? terminalReview
       : undefined;
+  if (writeWait) {
+    writeWait.stage = "activity-backfill";
+  }
   const visibleActivityAt =
     phase === "start" ||
     params.event.preserveSessionActivity ||
@@ -268,6 +280,9 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         },
       },
     );
+  if (writeWait) {
+    writeWait.stage = "lifecycle-write";
+  }
   const persisted = await measureDiagnosticsTimelineSpan(
     "gateway.session_lifecycle.write",
     write,
@@ -275,6 +290,9 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   );
   const { failedRun } = effects ?? {};
   if (persisted && failedRun && params.recordFailureNotice !== false) {
+    if (writeWait) {
+      writeWait.stage = "failure-notice";
+    }
     const {
       runId,
       error,

@@ -3,11 +3,18 @@ import { isIncognitoDiagnosticSession } from "../logging/diagnostic-session-stat
 import type { ReplyOperation } from "./session-controller.contracts.js";
 import type { SessionWatchdogDecision } from "./session-controller.watchdog-state.js";
 
-const steps = new WeakMap<ReplyOperation, { name: string; atMs: number }>();
+const steps = new WeakMap<
+  ReplyOperation,
+  { name: string; atMs: number; readTerminalWriteWaits?: () => readonly string[] }
+>();
 
-export function markReplyRunStep(operation: ReplyOperation | undefined, name: string): void {
+export function markReplyRunStep(
+  operation: ReplyOperation | undefined,
+  name: string,
+  readTerminalWriteWaits?: () => readonly string[],
+): void {
   if (operation) {
-    steps.set(operation, { name, atMs: Date.now() });
+    steps.set(operation, { name, atMs: Date.now(), readTerminalWriteWaits });
   }
 }
 
@@ -30,10 +37,12 @@ export function logReplyWatchdog(
   }
   const at = Date.now();
   const step = steps.get(operation);
+  const terminalWriteWaits = step?.readTerminalWriteWaits?.();
   const { lastProgressReason, semanticProgressAtMs } = operation.watchdog.snapshot(at);
   diag.warn(
     `reply watchdog: sessionKey=${operation.key} action=${decision.action} reason=${decision.reason}` +
       ` step=${step ? `${step.name} stepMs=${at - step.atMs}` : "none"}` +
+      (terminalWriteWaits ? ` terminalWriteWait=${terminalWriteWaits.join(",") || "none"}` : "") +
       ` lastProgress=${lastProgressReason ?? "none"} sinceProgressMs=${at - semanticProgressAtMs}` +
       (decision.action === "blocked" && cleanup
         ? ` operationPhase=${cleanup.operationPhase} executionStarted=${cleanup.executionStarted}` +

@@ -12,7 +12,10 @@ import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { captureAgentRunLifecycleGeneration } from "../../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
-import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
+import {
+  drainAgentRunTerminalWrites,
+  readAgentRunTerminalWriteWaits,
+} from "../../infra/agent-run-terminal-writes.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import {
@@ -164,10 +167,13 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
             trace,
           );
         } finally {
-          markReplyRunStep(params.replyOperation, "terminal-writes");
+          const { operationalRunInstance } = preparedRunAdmission;
+          markReplyRunStep(params.replyOperation, "terminal-writes", () =>
+            readAgentRunTerminalWriteWaits(operationalRunInstance),
+          );
           await measureDiagnosticsTimelineSpan(
             "reply.execution_close.terminal_writes",
-            () => drainAgentRunTerminalWrites(preparedRunAdmission.operationalRunInstance),
+            () => drainAgentRunTerminalWrites(operationalRunInstance),
             trace,
           ).finally(closeAdmission);
         }

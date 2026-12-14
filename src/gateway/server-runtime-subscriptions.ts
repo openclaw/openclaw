@@ -26,7 +26,10 @@ import {
   getAgentRunContext,
   getAgentRunContextOwnerStatus,
 } from "../infra/agent-run-registry.js";
-import { captureAgentRunTerminalPersistence } from "../infra/agent-run-terminal-writes.js";
+import {
+  captureAgentRunTerminalPersistence,
+  type AgentRunTerminalWriteWait,
+} from "../infra/agent-run-terminal-writes.js";
 import { onTrustedToolExecutionEvent } from "../infra/diagnostic-events.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
@@ -468,6 +471,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
         const { writeContext, track } = terminal
           ? (evt.terminalPersistence ?? captureAgentRunTerminalPersistence(evt.runId))
           : {};
+        const writeWait: AgentRunTerminalWriteWait | undefined = track
+          ? { stage: "session-lookup" }
+          : undefined;
         const prepareLifecyclePersistence = (sessionKey: string, agentId = sessionAgentId) => {
           const presentation = trackedEntry?.adapter.chatFailurePresentation;
           if (
@@ -503,6 +509,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             event: evt,
             ...(terminalAuthority ? { authority: terminalAuthority } : {}),
             ...(writeContext ? { writeContext } : {}),
+            ...(writeWait ? { writeWait } : {}),
             ...(clientRunId !== evt.runId ? { clientRunId } : {}),
           });
           if (!terminal) {
@@ -538,7 +545,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
         if (canPersistLifecycle) {
           if (knownSessionKey) {
             const persistence = prepareLifecyclePersistence(knownSessionKey);
-            track?.(persistence);
+            track?.(persistence, writeWait);
           } else if (terminal) {
             terminalPreparation = getSessionKeyModule().then(async ({ resolveSessionForRun }) => {
               const selected = resolveSessionForRun(evt.runId, {
@@ -549,7 +556,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
                 await prepareLifecyclePersistence(selected.sessionKey, selected.agentId);
               }
             });
-            track?.(terminalPreparation);
+            track?.(terminalPreparation, writeWait);
           }
         }
       }
