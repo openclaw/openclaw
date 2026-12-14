@@ -187,6 +187,17 @@ export async function sendMessageTelegram(
     const messageEffectParams = resolveTelegramMessageEffectParams(chatId, opts.messageEffectId);
     const pendingMessageEffectParams = () =>
       sender.parts.length === 0 ? messageEffectParams : undefined;
+    const failCaption = (error: unknown, start: number): never => {
+      const accepted = sender.parts
+        .slice(start)
+        .map((part) => part.plainText)
+        .join("");
+      return sender.fail(
+        error,
+        0,
+        accepted || !isChannelPartialDeliveryError(error) ? { content: accepted } : undefined,
+      );
+    };
     const buildMediaReceipt = () => {
       const deliveries = new Map(deliveryResults.map((delivery) => [delivery.messageId, delivery]));
       const results = sender.parts.map((part) => {
@@ -380,12 +391,18 @@ export async function sendMessageTelegram(
           logVerbose(
             "telegram sendVoice forbidden by recipient privacy settings; falling back to text",
           );
-          mediaProgress = undefined;
-          const textResult = await sendChunkedText(text, "voice fallback text send", {
-            replyToAlreadyUsed: singleUseReplyTo && sender.parts.length > 0,
-          });
           replaced = batch.length;
+          mediaProgress = progress(attempted);
           captionPending = false;
+          const captionStart = sender.parts.length;
+          let textResult: TelegramSendResult;
+          try {
+            textResult = await sendChunkedText(text, "voice fallback text send", {
+              replyToAlreadyUsed: singleUseReplyTo && captionStart > 0,
+            });
+          } catch (captionError) {
+            return failCaption(captionError, captionStart);
+          }
           recordActivity();
           return textResult;
         }
@@ -503,15 +520,7 @@ export async function sendMessageTelegram(
             return { ...finalMediaResult, meta };
           }
           await recordMediaPromptContext(false);
-          const accepted = sender.parts
-            .slice(captionStart)
-            .map((part) => part.plainText)
-            .join("");
-          return sender.fail(
-            error,
-            0,
-            accepted || !isChannelPartialDeliveryError(error) ? { content: accepted } : undefined,
-          );
+          return failCaption(error, captionStart);
         }
         const mediaReplyToId = resolveAcceptedReplyToMessageId(acceptedMediaParams)?.toString();
         const receipt = createMessageReceiptFromOutboundResults({

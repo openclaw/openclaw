@@ -811,6 +811,30 @@ describe("Telegram send recovery conformance over HTTP", () => {
     expectMethods("sendVenue");
   });
 
+  it("retains the accepted prefix when voice fallback stops between pages", async () => {
+    rejections.push("Bad Request: VOICE_MESSAGES_FORBIDDEN", "", {
+      error_code: 429,
+      description: "Too Many Requests: retry after 120",
+      parameters: { retry_after: 120 },
+    });
+    const text = "x".repeat(5500);
+    await expect(
+      sendMessageTelegram("123", text, {
+        ...mediaOptions(),
+        mediaUrls: [voicePath, photos[0]!],
+        asVoice: true,
+        textLimit: 4000,
+        retry: { attempts: 1 },
+      }),
+    ).rejects.toMatchObject({
+      deliveryResult: {
+        content: text.slice(0, 4000),
+        mediaProgress: { accepted: 0, replaced: 1, attempted: 1 },
+      },
+    });
+    expectMethods("sendVoice", "sendMessage", "sendMessage");
+  });
+
   it("reports only acknowledged text after a voice fallback and a refused photo", async () => {
     rejections.push("Bad Request: VOICE_MESSAGES_FORBIDDEN");
     const photo = vi.spyOn(bot.api, "sendPhoto").mockRejectedValue(
