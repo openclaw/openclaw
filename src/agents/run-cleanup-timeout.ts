@@ -21,6 +21,11 @@ export function recordAgentCleanupFailure(): void {
   }
 }
 
+export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
+  const receipt = oneShotCleanup.getStore();
+  return (operation) => (receipt ? oneShotCleanup.run(receipt, operation) : operation());
+}
+
 export function createAgentCleanupScope() {
   const receipt = { uncertain: false };
   return {

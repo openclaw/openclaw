@@ -14,8 +14,6 @@ import {
   LocalMediaAccessError,
   loadWebMedia,
   loadWebMediaRaw,
-  optimizeImageToJpeg,
-  optimizeImageToPng,
 } from "openclaw/plugin-sdk/web-media";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -26,8 +24,6 @@ let largeJpegFile = "";
 let tinyPngBuffer: Buffer;
 let tinyPngFile = "";
 let alphaPngFile = "";
-let fallbackPngFile = "";
-let fallbackPngCap = 0;
 let stateDirSnapshot: ReturnType<typeof captureEnv>;
 
 async function writeTempFile(buffer: Buffer, ext: string): Promise<string> {
@@ -51,20 +47,6 @@ beforeAll(async () => {
   tinyPngFile = await writeTempFile(tinyPngBuffer, ".png");
   const alphaPngBuffer = createSolidPngBuffer(64, 64, { r: 255, g: 0, b: 0, a: 128 });
   alphaPngFile = await writeTempFile(alphaPngBuffer, ".png");
-  for (const size of [24, 32, 40, 48, 64]) {
-    const buffer = createGrayscaleAlphaPngBuffer(size, size);
-    const smallestPng = await optimizeImageToPng(buffer, 1);
-    const cap = Math.max(1, Math.min(buffer.length, smallestPng.optimizedSize) - 1);
-    const jpegOptimized = await optimizeImageToJpeg(buffer, cap);
-    if (jpegOptimized.buffer.length <= cap) {
-      fallbackPngFile = await writeTempFile(buffer, ".png");
-      fallbackPngCap = cap;
-      break;
-    }
-  }
-  if (!fallbackPngFile) {
-    throw new Error("No PNG alpha fallback fixture could fit the JPEG cap");
-  }
 });
 
 afterAll(async () => {
@@ -148,11 +130,13 @@ describe("web media loading", () => {
   });
 
   it("falls back to JPEG when PNG alpha cannot fit under cap", async () => {
-    const result = await loadWebMedia(fallbackPngFile, fallbackPngCap);
+    const maxBytes = 900;
+    const file = await writeTempFile(createGrayscaleAlphaPngBuffer(32, 32), ".png");
+    const result = await loadWebMedia(file, maxBytes);
 
     expect(result.kind).toBe("image");
     expect(result.contentType).toBe("image/jpeg");
-    expect(result.buffer.length).toBeLessThanOrEqual(fallbackPngCap);
+    expect(result.buffer.length).toBeLessThanOrEqual(maxBytes);
   });
 });
 
