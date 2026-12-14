@@ -10,6 +10,10 @@ import {
   prepareSessionRefreshOptions,
 } from "../lib/sessions/session-list-query.ts";
 import { supportsWorkerKeyFilter } from "../lib/sessions/session-requests.ts";
+import {
+  readSessionChangedEvent,
+  sessionChangedSnapshots,
+} from "../lib/sessions/session-row-reconcile.ts";
 import type { SessionListSnapshot } from "../lib/sessions/session-types.ts";
 import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
 import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
@@ -152,6 +156,16 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     refresh?: () => void;
   };
   const workers = new Map<string, WorkerLookup>();
+  const stopWorkerEvents = gateway.subscribeEvents(({ event, payload }) => {
+    if (workers.size && (event === "sessions.changed" || event === "session.message")) {
+      for (const change of sessionChangedSnapshots(payload)) {
+        const info = readSessionChangedEvent(change);
+        if (info && !info.isAncestorReference) {
+          workers.get(info.key)?.refresh?.();
+        }
+      }
+    }
+  });
   let previousWorker: ((key: string) => GatewaySessionRow | undefined) | undefined;
   const mainKeys = new Set<string>();
   const pendingLineage = new Set<string>();
@@ -236,6 +250,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       for (const lookup of workers.values()) {
         lookup.controller.abort();
       }
+      stopWorkerEvents();
       connectionBootstrap.cancelQueued(entry);
       workers.clear();
       observation?.dispose();

@@ -168,14 +168,6 @@ export function canApplySessionListSnapshot(
       return false;
     }
     if (subagentExcluded && !countsOnly) {
-      if (
-        options.excludeSubagentKeys &&
-        result.sessions.some(
-          (row) => row.parentSessionKey === info.key || row.spawnedBy === info.key,
-        )
-      ) {
-        return false;
-      }
       covered = true;
       continue;
     }

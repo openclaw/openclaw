@@ -747,6 +747,33 @@ describe("sidebar session feedback", () => {
     expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child.key);
   });
 
+  it("updates a paged chat when a hidden worker above its parent is archived", async () => {
+    const { sidebar, first, list, parent, worker, child, describeWorker, publishEvent } =
+      await mountWorkerPage();
+    const outer = { ...worker, key: "agent:main:subagent:outer", sessionId: "outer", updatedAt: 1 };
+    const inner = { ...worker, spawnedBy: outer.key };
+    describeWorker.mockImplementation(async (key: string) => ({
+      session: key === outer.key ? outer : inner,
+    }));
+    list.mockResolvedValue({ ...sessionsResult([...first.sessions, child]), hasMore: false });
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    const children = () =>
+      sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
+    await vi.waitFor(() => expect(children()).toContain(child.key));
+    const archived = { ...outer, archived: true, updatedAt: 2 };
+    describeWorker.mockResolvedValue({ session: archived });
+    publishEvent("sessions.changed", {
+      sessionKey: outer.key,
+      reason: "patch",
+      session: archived,
+      ancestorSessions: first.sessions,
+    });
+    await vi.waitFor(() =>
+      expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(child.key),
+    );
+    expect(children()).not.toContain(child.key);
+  });
+
   it("keeps a resolved parent through a schedule change and rechecks an overlapping refresh", async () => {
     const { sidebar, first, list, parent, worker, child, describeWorker, publishEvent } =
       await mountWorkerPage();
@@ -761,7 +788,7 @@ describe("sidebar session feedback", () => {
     await vi.waitFor(() => expect(children()).toContain(child.key));
     const pending = createDeferred<{ session: GatewaySessionRow }>();
     describeWorker.mockReturnValueOnce(pending.promise);
-    publishEvent("sessions.changed", { sessionKey: worker.key, reason: "patch" });
+    publishEvent("chat.metadata.changed", { sessionKey: worker.key });
     list
       .mockResolvedValueOnce({
         ...sessionsResult([...first.sessions, { key: "agent:main:cron:weekly", kind: "direct" }]),
