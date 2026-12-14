@@ -52,6 +52,12 @@ export function splitTelegramPlainTextChunks(text: string, limit: number): strin
   return chunkTextForOutbound(text, normalizedLimit, { preserveWhitespace: true });
 }
 
+export function splitTelegramPlainTextDeliveryChunks(text: string, limit: number): string[] {
+  return splitTelegramPlainTextChunks(text, limit)
+    .map((chunk, index) => (index === 0 ? chunk.trimEnd() : chunk.trim()))
+    .filter(Boolean);
+}
+
 export async function withTelegramPlainFallback<T>(params: {
   kind: "rich" | "html";
   context: string;
