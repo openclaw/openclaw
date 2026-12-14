@@ -254,7 +254,6 @@ describePosix("native correction baseline refresh", () => {
       "topic/PREP_BASELINE_REFRESH_OID",
       "fix: preserve the complete correction\n\nCo-authored-by: Prose only <prose@example.invalid>\nThis paragraph is not a trailer block.\n\nCo-authored-by: Ada Example <ada@example.invalid>\nco-authored-by: Renée Example\n <renee@example.invalid>\nReviewed-by: Reviewer <reviewer@example.invalid>\nBaseline-Refresh: 1111111111111111111111111111111111111111",
     );
-    // Parsing must not execute configured trailer commands or inherit separators.
     f.git("config", "trailer.separators", "%");
     f.git("config", "trailer.co-authored-by.command", "touch .local/trailer-command-called");
     pass(f.refresh());
@@ -412,7 +411,20 @@ describePosix("native correction baseline refresh", () => {
       { path: "src/runtime.ts", decision: "later fixup", outcome: "reviewed" },
     ];
     writeFileSync(path, JSON.stringify(review));
-    expect(f.run("require_prepared_review 42").status).toBe(0);
+    const preload = join(f.root, ".local/no-hash-snapshot.mjs");
+    writeFileSync(
+      preload,
+      `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const create = fs.mkdtempSync;
+fs.mkdtempSync = function(prefix, ...options) {
+  if (String(prefix).includes('openclaw-pr-hash-')) throw new Error('Captured hashes must not spill to disk');
+  return create.call(this, prefix, ...options);
+};
+syncBuiltinESMExports();
+`,
+    );
+    pass(f.run("require_prepared_review 42", "", { NODE_OPTIONS: `--import=${preload}` }));
     appendFileSync(join(f.root, ".local/prepare-baseline.json"), "\n");
     expect(f.run("require_prepared_review 42").status).not.toBe(0);
   });

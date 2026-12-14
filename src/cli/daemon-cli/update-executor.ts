@@ -4,6 +4,7 @@ import { withGatewayServiceRebindCapture } from "../../daemon/service-rebind.js"
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { ExitError } from "../../runtime.js";
 import {
   withDelegatedUpdateCommandExecutor,
@@ -13,8 +14,6 @@ import { writeGatewayServiceUpdateCapability } from "./update-capability.js";
 
 type NativeUpdateAction = "install" | "restart" | "stop";
 
-/** Private stdin is withheld by the updater until the actual PID/start is bound.
- * A capability probe never loads the action implementation or consumes a grant. */
 export async function runGatewayServiceUpdateCommand(
   mode: string | undefined,
   action: NativeUpdateAction,
@@ -69,11 +68,21 @@ export async function runGatewayServiceUpdateCommand(
     ) {
       throw new Error("Native update receiver installation binding does not match its target.");
     }
-    // Destination admission never replaces the original installation's live authority.
     await withDelegatedUpdateCommandExecutor(grant, grant.runId, grant.root, async (fence) =>
       withGatewayServiceUpdateAuthority(
         fence.assertCurrent,
         async () => {
+          if (action === "install" || action === "restart") {
+            try {
+              const { prepareLegacyTrialRun } = await import("../../update/legacy-trial.js");
+              await prepareLegacyTrialRun(grant.runId, root, fence.assertCurrent);
+            } catch (error) {
+              fence.assertCurrent();
+              createSubsystemLogger("update").warn(
+                `Could not record legacy update preparation: ${String(error)}`,
+              );
+            }
+          }
           if (input.originalDefinition !== undefined) {
             if (action !== "install" || typeof input.originalDefinition !== "string") {
               throw new Error("Invalid rebind action.");
@@ -99,8 +108,6 @@ export async function runGatewayServiceUpdateCommand(
       ),
     );
   } catch (cause) {
-    // The action already reported its outcome. Authority loss is converted by
-    // withGatewayServiceUpdateAuthority before a bare ExitError can reach here.
     if (cause instanceof ExitError) {
       throw cause;
     }

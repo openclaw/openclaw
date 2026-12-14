@@ -42,7 +42,7 @@ openclaw-modal-dialog {
 .oc-modal-dialog[open] {
   display: flex;
   opacity: 1;
-  scale: 1;
+  scale: none;
   transition-duration: var(--openclaw-modal-show-duration);
 }
 
@@ -98,7 +98,6 @@ openclaw-modal-dialog {
   display: contents;
 }
 
-/* Static light DOM keeps submit buttons in their native form in both renderers. */
 .oc-modal-dialog openclaw-modal-actions {
   display: flex;
   flex-direction: row;
@@ -126,7 +125,6 @@ openclaw-modal-dialog {
   overflow-wrap: anywhere;
 }
 
-/* Opted-in choice dialogs keep DOM, reading, and tab order aligned with the layout. */
 .oc-modal-dialog openclaw-modal-actions.confirm-dialog-actions--stacked {
   flex-direction: column;
   align-items: flex-end;
@@ -141,7 +139,6 @@ openclaw-modal-dialog {
   max-width: 100%;
 }
 
-/* One layout for task dialogs: title and close stay, the body scrolls, the footer stays. */
 .oc-dialog {
   display: grid;
   max-height: var(--openclaw-modal-height-limit);
@@ -164,6 +161,7 @@ openclaw-modal-dialog {
   align-items: center;
   gap: var(--space-2);
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--text-strong);
   font-size: var(--overlay-modal-title-size);
   font-weight: 600;
@@ -183,7 +181,6 @@ openclaw-modal-dialog {
   margin: 0;
 }
 
-/* Icon actions such as help sit before close, in the same box. */
 .oc-dialog__header-actions {
   display: flex;
   align-items: center;
@@ -192,34 +189,7 @@ openclaw-modal-dialog {
 
 .oc-dialog__close,
 .oc-dialog__icon-button {
-  display: grid;
-  width: var(--overlay-modal-close-size);
-  height: var(--overlay-modal-close-size);
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--menu-item-radius);
-  background: transparent;
-  color: var(--muted);
-  cursor: var(--cursor-action);
-}
-
-.oc-dialog__close svg,
-.oc-dialog__icon-button svg {
-  width: 14px;
-  height: 14px;
-}
-
-.oc-dialog__close:hover,
-.oc-dialog__icon-button:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-.oc-dialog__close:focus-visible,
-.oc-dialog__icon-button:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
+  --oc-icon-button-size: var(--overlay-modal-close-size);
 }
 
 .oc-dialog__body {
@@ -238,12 +208,10 @@ openclaw-modal-dialog {
   padding-block-end: var(--overlay-modal-padding);
 }
 
-/* Scrolling rows stop short of the buttons instead of running into them. */
 .oc-modal-dialog openclaw-modal-actions.oc-dialog__footer {
   padding: var(--space-3) var(--overlay-modal-padding) var(--overlay-modal-padding);
 }
 
-/* Step actions rendered inside the body stay reachable while a long step scrolls. */
 .oc-dialog__body:last-child:has(openclaw-modal-actions) {
   padding-block-end: 0;
 }
@@ -287,11 +255,21 @@ openclaw-modal-dialog.palette {
   --openclaw-modal-backdrop-color: var(--overlay-palette-backdrop);
   --openclaw-modal-show-duration: 0ms;
   --openclaw-modal-hide-duration: 0ms;
+  --cmd-palette-dock-height: 40px;
+  --cmd-palette-top: min(20dvh, 160px);
+}
+
+@media (max-width: 560px) {
+  openclaw-modal-dialog.palette {
+    --cmd-palette-dock-height: 44px;
+  }
 }
 
 openclaw-modal-dialog.palette > .oc-modal-dialog {
-  margin-block-start: min(20dvh, 160px);
+  margin-block-start: var(--cmd-palette-top);
   margin-block-end: auto;
+  background: transparent;
+  box-shadow: none;
 }
 
 openclaw-modal-dialog.drawer {
@@ -306,7 +284,7 @@ openclaw-modal-dialog.drawer > .oc-modal-dialog {
   max-height: 100dvh;
   margin: 0 0 0 auto;
   border-radius: 0;
-  scale: 1;
+  scale: none;
 }
 
 openclaw-modal-dialog.drawer > .oc-modal-dialog[open] {
@@ -390,7 +368,6 @@ openclaw-modal-dialog.drawer--floating > .oc-modal-dialog {
   }
 }
 
-/* Facts inside a dialog: a label and its value, with no tiles or rules between them. */
 .oc-dialog__rows {
   display: grid;
   gap: var(--space-1);

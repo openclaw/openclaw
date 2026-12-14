@@ -22,7 +22,9 @@ import {
   readClawRouterCapabilityOffers,
   type ClawRouterCapabilityOffer,
 } from "./capability-offers.js";
+import { converseBaseUrl, selectConverseOffer } from "./converse-offer.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+import { selectOpenCodeProxyOffer } from "./opencode-offer.js";
 import { CLAWROUTER_ROUTE_METADATA_KEY as ROUTE_METADATA_KEY } from "./provider-policy-api.js";
 
 export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(
@@ -32,8 +34,17 @@ export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(
 );
 
 const PROVIDER_ID = "clawrouter";
-// Inventory changes infrequently; inference still enforces current grants and budgets.
-// Explicit catalog refresh bypasses this response cache at the acquisition owner.
+export const CLAWROUTER_MODEL_NOT_OFFERED_CODE = "clawrouter_model_not_offered";
+export const CLAWROUTER_POOL_UNAVAILABLE_CODE = "upstream_grant_pool_unavailable";
+
+export class ClawRouterCatalogRefusal extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
 const CATALOG_CACHE_TTL_MS = 60 * 60_000;
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 const DEFAULT_MAX_TOKENS = 32_768;
@@ -71,6 +82,9 @@ type CatalogProvider = {
   models: unknown[];
   hostedWebSearchModels: Set<string>;
   httpOffers: ClawRouterCapabilityOffer[];
+  offersDeclared: boolean;
+  declaration: Record<string, unknown>;
+  uniqueProvider: boolean;
 };
 
 type RouteMetadata = {
@@ -78,7 +92,9 @@ type RouteMetadata = {
   baseUrl: string;
   upstreamModel?: string;
   serviceTiers?: string[];
+  permittedServiceTiers?: string[];
   hostedWebSearch?: true;
+  openCode?: ReturnType<typeof selectOpenCodeProxyOffer>;
 };
 
 export function normalizeClawRouterReasoningEfforts(
@@ -104,10 +120,17 @@ function readCatalogRows(body: unknown, baseUrl: string): readonly unknown[] {
     catalog?.version === "clawrouter.client-catalog.v1"
       ? readClawRouterCapabilityOffers(body, baseUrl)
       : [];
-  return providers.map((provider) => ({
-    provider,
-    httpOffers: offers.filter((offer) => offer.providerId === asOptionalRecord(provider)?.id),
-  }));
+  return providers.map((provider) => {
+    const id = normalizeOptionalString(asOptionalRecord(provider)?.id);
+    return {
+      provider,
+      offersDeclared: Object.hasOwn(asOptionalRecord(provider) ?? {}, "offers"),
+      uniqueProvider:
+        providers.filter((value) => normalizeOptionalString(asOptionalRecord(value)?.id) === id)
+          .length === 1,
+      httpOffers: offers.filter((offer) => offer.providerId === id),
+    };
+  });
 }
 
 function parseCatalogRoute(value: unknown): CatalogRoute | undefined {
@@ -129,7 +152,6 @@ function parseCatalogInput(value: unknown): Array<"text" | "image"> | undefined 
   if (value === undefined) {
     return undefined;
   }
-  // A present but unusable declaration must not regain vision through a name heuristic.
   if (
     !Array.isArray(value) ||
     value.length === 0 ||
@@ -146,16 +168,20 @@ function parseCatalogInput(value: unknown): Array<"text" | "image"> | undefined 
 
 function parseCatalogProvider(value: unknown): CatalogProvider | undefined {
   // SAFETY: readCatalogRows constructs every cached row with its parsed HTTP-offer array.
-  const envelope = value as { provider: unknown; httpOffers: ClawRouterCapabilityOffer[] };
+  const envelope = value as {
+    provider: unknown;
+    httpOffers: ClawRouterCapabilityOffer[];
+    offersDeclared: boolean;
+    uniqueProvider: boolean;
+  };
   const row = asOptionalRecord(envelope.provider);
   const id = normalizeOptionalString(row?.id);
   const nativeBaseUrl = normalizeOptionalString(row?.nativeBaseUrl);
   const isFusion = id === "clawrouter" && nativeBaseUrl === "/v1" && row?.openaiCompatible === true;
-  if (!id || !nativeBaseUrl || (!nativeBaseUrl.startsWith("/v1/native/") && !isFusion)) {
+  if (!row || !id || !nativeBaseUrl || (!nativeBaseUrl.startsWith("/v1/native/") && !isFusion)) {
     return undefined;
   }
   const models = Array.isArray(row?.models) ? row.models : [];
-  // Fusion has no native proxy. Only its credential-scoped unified offer is executable.
   const fusionGranted =
     isFusion &&
     row?.allowed === true &&
@@ -178,6 +204,9 @@ function parseCatalogProvider(value: unknown): CatalogProvider | undefined {
     openaiCompatible: row?.openaiCompatible === true,
     nativeBaseUrl,
     httpOffers: envelope.httpOffers,
+    offersDeclared: envelope.offersDeclared,
+    declaration: row,
+    uniqueProvider: envelope.uniqueProvider,
     routes: Array.isArray(row?.routes)
       ? row.routes.map(parseCatalogRoute).filter((route): route is CatalogRoute => Boolean(route))
       : [],
@@ -213,23 +242,9 @@ function parseCatalogProvider(value: unknown): CatalogProvider | undefined {
   };
 }
 
-// Older router catalogs omit input. Match exact native OpenAI identities, not a
-// GPT generation prefix: unknown siblings can have different modality contracts.
-const OPENAI_NATIVE_IMAGE_MODEL_IDS = new Set([
-  "gpt-6.1-sol",
-  "gpt-6-sol",
-  "gpt-6-astra",
-  "gpt-4.1",
-  "gpt-4.1-mini",
-  "gpt-4.1-nano",
-]);
-
 type ResolveNativeModelFacts = Awaited<ReturnType<typeof loadBundledModelIdentityFactsResolver>>;
 
-// Upstream catalogs whose first-party model facts are qualified for routed rows. A row
-// inherits only when its upstream id and wire API match the bundled native row exactly.
 const NATIVE_MODEL_FACT_PROVIDERS = new Set(["openai", "anthropic", "cohere"]);
-// Catalog providers whose id differs from the bundled provider serving the same native API.
 const BUNDLED_CATALOG_PROVIDER_IDS = new Map([["google-gemini", "google"]]);
 
 function microsPerMillionToCost(value: number | undefined): number {
@@ -264,6 +279,13 @@ function buildRoutedModel(
   let baseUrl: string;
   let upstreamModel: string | undefined;
   let endpoint: string | undefined;
+  const isOpenCode = provider.id === "opencode" || provider.id === "opencode-go";
+  const openCode = isOpenCode
+    ? selectOpenCodeProxyOffer(provider.id, id, upstream, capabilities, provider.httpOffers)
+    : undefined;
+  if (isOpenCode && !openCode) {
+    return undefined;
+  }
 
   if (
     provider.id === "xai" &&
@@ -292,13 +314,24 @@ function buildRoutedModel(
             offer.url.endsWith("/chat/completions"),
         )
       : undefined;
-  if (
+  if (openCode) {
+    api = openCode.api;
+    endpoint = openCode.endpoint;
+    baseUrl = openCode.baseUrl;
+    upstreamModel = openCode.routeKind === "native" ? upstream : undefined;
+  } else if (provider.id === "aws-bedrock") {
+    const converse = selectConverseOffer(provider.httpOffers, id, upstream);
+    if (!converse) {
+      return undefined;
+    }
+    api = "bedrock-converse-stream";
+    endpoint = converse.endpoint;
+    baseUrl = converseBaseUrl(converse);
+    upstreamModel = upstream;
+  } else if (
     provider.id === "vercel-ai-gateway" &&
     id === "vercel-ai-gateway/anthropic/claude-sonnet-4.6"
   ) {
-    // Frozen Vercel row uses the native Anthropic SDK, even when Chat is also
-    // offered. The SDK appends /v1/messages; the older /messages route cannot
-    // serve it. Require the key's exact mapped native offer, without Chat fallback.
     const messages =
       upstream === "anthropic/claude-sonnet-4.6" &&
       capabilities.includes("llm.messages") &&
@@ -325,7 +358,6 @@ function buildRoutedModel(
     baseUrl = cohereChat.url.slice(0, -"/chat/completions".length);
     upstreamModel = upstream;
   } else if (provider.id === "cohere") {
-    // Native v2 is a different wire contract; it must not acquire a compatibility alias.
     return undefined;
   } else if (provider.openaiCompatible && capabilities.includes("llm.responses")) {
     api = "openai-responses";
@@ -342,10 +374,64 @@ function buildRoutedModel(
     )
   ) {
     api = "anthropic-messages";
-    endpoint = provider.routes.find(
-      (route) => route.methods.includes("POST") && route.requestFormat === "anthropic.messages",
-    )?.endpoint;
-    baseUrl = `${rootUrl}${provider.nativeBaseUrl}`;
+    if (
+      (Object.hasOwn(provider.declaration, "allowed") && provider.declaration.allowed !== true) ||
+      (Object.hasOwn(provider.declaration, "executable") &&
+        provider.declaration.executable !== true) ||
+      !provider.uniqueProvider
+    ) {
+      return undefined;
+    }
+    if (provider.offersDeclared) {
+      const candidates = provider.httpOffers.filter(
+        (offer) =>
+          offer.providerId === provider.id &&
+          offer.routeKind === "native" &&
+          offer.model?.id === id &&
+          offer.model.upstream === upstream &&
+          offer.requestFormat === "anthropic.messages" &&
+          offer.responseFormat === "anthropic.messages" &&
+          offer.methods.includes("POST") &&
+          offer.url.endsWith("/v1/messages"),
+      );
+      const messages = candidates[0];
+      if (
+        candidates.length !== 1 ||
+        !messages ||
+        provider.models.filter(
+          (model) => normalizeOptionalString(asOptionalRecord(model)?.id) === id,
+        ).length !== 1 ||
+        !Array.isArray(provider.declaration.routes) ||
+        provider.declaration.routes.filter(
+          (route) => asOptionalRecord(route)?.endpoint === messages.endpoint,
+        ).length !== 1 ||
+        !Array.isArray(provider.declaration.offers) ||
+        provider.declaration.offers.filter((offerValue) => {
+          const offer = asOptionalRecord(offerValue);
+          return (
+            offer?.modelId === id &&
+            offer.endpoint === messages.endpoint &&
+            offer.routeKind === "native"
+          );
+        }).length !== 1
+      ) {
+        return undefined;
+      }
+      endpoint = messages.endpoint;
+      baseUrl = messages.url.slice(0, -"/v1/messages".length);
+    } else {
+      const legacyRoute = provider.routes.find(
+        (route) =>
+          route.methods.includes("POST") &&
+          route.requestFormat === "anthropic.messages" &&
+          route.path.endsWith("/v1/messages"),
+      );
+      if (!legacyRoute) {
+        return undefined;
+      }
+      endpoint = legacyRoute.endpoint;
+      baseUrl = `${rootUrl}${provider.nativeBaseUrl}`;
+    }
     upstreamModel = upstream;
   } else {
     const googleRoute =
@@ -375,7 +461,6 @@ function buildRoutedModel(
 
   const providerPrefix = `${provider.id}/`;
   const modelLabel = id.startsWith(providerPrefix) ? id.slice(providerPrefix.length) : id;
-  const qualifiedId = `${provider.id}/${id}`.toLowerCase();
   let thinkingLevelMap: ModelDefinitionConfig["thinkingLevelMap"];
   if (supportedReasoningEfforts) {
     thinkingLevelMap = {};
@@ -384,17 +469,26 @@ function buildRoutedModel(
       thinkingLevelMap[level] = supported.has(effort) ? effort : null;
     }
   }
+  const permittedTiers =
+    provider.id === "openai" && api === "openai-responses"
+      ? provider.httpOffers.find(
+          (offer) =>
+            offer.model?.id === id &&
+            offer.routeKind === "unified" &&
+            offer.endpoint === endpoint &&
+            offer.requestFormat === "openai.responses" &&
+            offer.methods.includes("POST"),
+        )?.permittedServiceTiers
+      : undefined;
   const serviceTiers = Array.isArray(pricing?.serviceTiers)
     ? normalizeTrimmedStringList(pricing.serviceTiers.map((tier) => asOptionalRecord(tier)?.id))
     : undefined;
-  // Identity facts match only an exact bundled row with the same upstream id and wire API.
   const identityFacts = resolveNativeModelFacts({
     provider: BUNDLED_CATALOG_PROVIDER_IDS.get(provider.id) ?? provider.id,
     api,
     modelId: upstream,
   });
   const nativeFacts = NATIVE_MODEL_FACT_PROVIDERS.has(provider.id) ? identityFacts : undefined;
-  // Service catalog facts win over inherited native defaults.
   const compat = {
     ...nativeFacts?.compat,
     ...(provider.id === "mistral" && api === "openai-completions"
@@ -413,31 +507,20 @@ function buildRoutedModel(
     name: normalizeOptionalString(row?.displayName) ?? `${provider.displayName} · ${modelLabel}`,
     api,
     baseUrl,
-    // Reaching this point proves this credential grants a compatible chat route.
-    // Static typed-only support must not veto that independent grant.
     inference: {
       ...(provider.id === "openai" && id === "openai/gpt-6-luna" && api === "openai-responses"
         ? decisionCapabilities
         : {}),
       chat: true,
     },
-    reasoning:
-      supportedReasoningEfforts !== undefined ||
-      /(?:claude-|gemini-|gpt-5|gpt-oss|deepseek-v|reasoner|glm-5|grok-4|minimax-m)/u.test(
-        qualifiedId,
-      ),
+    reasoning: supportedReasoningEfforts !== undefined || identityFacts?.reasoning === true,
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     ...(Object.keys(compat).length > 0 ? { compat } : {}),
     ...(nativeFacts?.mediaInput ? { mediaInput: nativeFacts.mediaInput } : {}),
-    // A family comes from the bundled catalog's declaration, never from this row's id.
     ...(identityFacts?.family ? { family: identityFacts.family } : {}),
-    input:
-      parseCatalogInput(endpointFacts?.input) ??
+    input: parseCatalogInput(endpointFacts?.input) ??
       parseCatalogInput(row?.input) ??
-      ((provider.id === "openai" && OPENAI_NATIVE_IMAGE_MODEL_IDS.has(upstream)) ||
-      /(?:claude-|gemini-|gpt-4o|gpt-5)/u.test(qualifiedId)
-        ? ["text", "image"]
-        : ["text"]),
+      identityFacts?.input ?? ["text"],
     cost: pricing
       ? {
           input: microsPerMillionToCost(
@@ -462,7 +545,6 @@ function buildRoutedModel(
     ...(asPositiveSafeInteger(endpointFacts?.contextTokens)
       ? { contextTokens: asPositiveSafeInteger(endpointFacts?.contextTokens) }
       : {}),
-    // A native output ceiling never raises the router's reservation default.
     maxTokens:
       endpointMaxTokens && pricingMaxTokens
         ? Math.min(endpointMaxTokens, pricingMaxTokens)
@@ -471,15 +553,15 @@ function buildRoutedModel(
       [ROUTE_METADATA_KEY]: {
         api,
         baseUrl,
+        ...(openCode ? { openCode } : {}),
         ...(upstreamModel ? { upstreamModel } : {}),
-        // Support is not a grant: require this key's exact matching route admission.
         ...(provider.id === "openai" &&
         api === "openai-responses" &&
         supportsHostedWebSearch &&
         provider.hostedWebSearchModels.has(id)
           ? { hostedWebSearch: true }
           : {}),
-        // Only this catalog provider/transport owns OpenAI scheduling tiers.
+        ...(permittedTiers ? { permittedServiceTiers: permittedTiers } : {}),
         ...(provider.id === "openai" && api === "openai-responses" && serviceTiers?.length
           ? { serviceTiers }
           : {}),
@@ -492,6 +574,8 @@ export async function buildClawRouterProviderConfig(params: {
   apiKey: string;
   discoveryApiKey?: string;
   baseUrl?: string;
+  requestedModelId?: string;
+  requestedModelApi?: ProviderRuntimeModel["api"];
 }): Promise<ModelProviderConfig & { api: "openai-responses"; baseUrl: string }> {
   const rootUrl = normalizeClawRouterRootUrl(params.baseUrl);
   const rows = await getCachedLiveProviderModelRows({
@@ -518,6 +602,62 @@ export async function buildClawRouterProviderConfig(params: {
       models.set(routed.id, routed);
     }
   }
+  const requestedModelId = params.requestedModelId;
+  if (
+    requestedModelId &&
+    !models.has(requestedModelId) &&
+    (params.requestedModelApi === "anthropic-messages" ||
+      rows.some((value) => {
+        const provider = asOptionalRecord(asOptionalRecord(value)?.provider);
+        if (!provider) {
+          return false;
+        }
+        const declaredModels = Array.isArray(provider.models) ? provider.models : [];
+        const routes = Array.isArray(provider.routes) ? provider.routes : [];
+        return (
+          (requestedModelId.startsWith(`${normalizeOptionalString(provider.id)}/`) ||
+            declaredModels.some((model) => asOptionalRecord(model)?.id === requestedModelId)) &&
+          (routes.some(
+            (route) => asOptionalRecord(route)?.requestFormat === "anthropic.messages",
+          ) ||
+            declaredModels.some((model) => {
+              const row = asOptionalRecord(model);
+              return (
+                row?.id === requestedModelId &&
+                normalizeTrimmedStringList(row.capabilities).includes("llm.messages")
+              );
+            }))
+        );
+      }))
+  ) {
+    const poolUnavailable = providers.some(
+      ({ declaration, uniqueProvider, models: declaredModels }) =>
+        uniqueProvider &&
+        declaration.allowed === true &&
+        declaredModels.some((row) => asOptionalRecord(row)?.id === requestedModelId) &&
+        Array.isArray(declaration.offers) &&
+        declaration.offers.some((value) => {
+          const offer = asOptionalRecord(value);
+          return (
+            offer?.modelId === requestedModelId &&
+            offer.endpoint === "messages" &&
+            offer.transport === "http" &&
+            offer.eligible === false &&
+            offer.reasonCode === CLAWROUTER_POOL_UNAVAILABLE_CODE
+          );
+        }),
+    );
+    if (poolUnavailable) {
+      throw new ClawRouterCatalogRefusal(
+        `ClawRouter cannot serve ${requestedModelId} right now: its upstream grant pool is unavailable.`,
+        CLAWROUTER_POOL_UNAVAILABLE_CODE,
+      );
+    }
+    throw new ClawRouterCatalogRefusal(
+      `ClawRouter catalog does not offer ${requestedModelId} to this key. Choose a model it offers (openclaw models list --provider clawrouter), or ask your ClawRouter admin to grant this one.`,
+      CLAWROUTER_MODEL_NOT_OFFERED_CODE,
+    );
+  }
   return {
     baseUrl: `${rootUrl}/v1`,
     api: "openai-responses",
@@ -535,7 +675,8 @@ function readRouteMetadata(params: ProviderRuntimeModel["params"]): RouteMetadat
     (api !== "openai-responses" &&
       api !== "openai-completions" &&
       api !== "anthropic-messages" &&
-      api !== "google-generative-ai")
+      api !== "google-generative-ai" &&
+      api !== "bedrock-converse-stream")
   ) {
     return undefined;
   }
@@ -572,13 +713,26 @@ export function normalizeClawRouterResolvedModel(
 }
 
 export function prepareClawRouterRequestModel(model: ProviderRuntimeModel): ProviderRuntimeModel {
-  const route = readRouteMetadata(model.params);
+  const prepared =
+    model.api === "openai-responses"
+      ? {
+          ...model,
+          compat: {
+            ...model.compat,
+            retryOnServiceTierNotAllowed: true,
+            ...(model.id.startsWith("openai/") && model.compat?.supportsStrictMode === undefined
+              ? { supportsStrictMode: true }
+              : {}),
+          },
+        }
+      : model;
+  const route = readRouteMetadata(prepared.params);
   if (!route) {
-    return model;
+    return prepared;
   }
   return {
-    ...model,
-    params: stripRouteMetadata(model.params),
+    ...prepared,
+    params: stripRouteMetadata(prepared.params),
     ...(route.upstreamModel && route.upstreamModel !== model.id ? { id: route.upstreamModel } : {}),
   };
 }

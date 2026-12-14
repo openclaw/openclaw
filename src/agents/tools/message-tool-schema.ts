@@ -6,7 +6,6 @@ import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
   channelTargetSchema,
   channelTargetsSchema,
-  optionalNonNegativeIntegerSchema,
   optionalPositiveIntegerSchema,
   stringEnum,
 } from "../schema/typebox.js";
@@ -61,8 +60,6 @@ const presentationCommandOrCallbackActionSchema = Type.Union([
   presentationCallbackActionSchema,
 ]);
 
-// Approval and question actions carry server-issued IDs and are runtime-authored
-// only. The message tool exposes the remaining actions models may safely author.
 const presentationButtonActionSchema = Type.Union([
   presentationCommandActionSchema,
   presentationCallbackActionSchema,
@@ -110,8 +107,6 @@ const presentationChartSeriesSchema = Type.Object({
   values: Type.Array(Type.Number(), { minItems: 1 }),
 });
 
-// Keep this flat: some provider tool-schema validators reject an anyOf nested
-// under presentation.blocks.items. Runtime normalization enforces block shapes.
 const presentationBlockSchema = Type.Object({
   type: stringEnum(["text", "context", "divider", "buttons", "select", "chart", "table"]),
   text: optionalStringSchema(),
@@ -150,8 +145,6 @@ const presentationMessageSchema = Type.Object(
 function buildSendSchema(options: MessageToolSchemaOptions) {
   const props: Record<string, TSchema> = {
     message: optionalStringSchema(MESSAGE_TOOL_SEND_TEXT_DESCRIPTION),
-    effectId: optionalStringSchema("sendWithEffect id/name."),
-    effect: optionalStringSchema("Alias for effectId."),
     media: optionalStringSchema("Media URL/path. data: use buffer."),
     filename: optionalStringSchema(),
     buffer: optionalStringSchema("Base64/data-URL attachment."),
@@ -178,8 +171,6 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
     voiceProvider: optionalStringSchema("Per-send speech provider override."),
     voiceId: optionalStringSchema("Per-send speech voice override."),
     silent: optionalBooleanSchema(),
-    quoteText: optionalStringSchema("Telegram reply quote text."),
-    gifPlayback: optionalBooleanSchema(),
     forceDocument: optionalBooleanSchema("Send media as document; no compression."),
     asDocument: optionalBooleanSchema("Alias for forceDocument."),
   };
@@ -187,13 +178,28 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
     props.clawhub = Type.Optional(
       Type.Object(
         {
-          query: Type.String({ minLength: 1, maxLength: 160 }),
-          kind: Type.Optional(stringEnum(["plugin", "skill"])),
+          query: Type.Optional(
+            Type.String({
+              minLength: 1,
+              maxLength: 160,
+              description:
+                "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
+            }),
+          ),
+          kind: Type.Optional(stringEnum(["app", "plugin", "skill"])),
+          plugin: Type.Optional(
+            Type.String({
+              minLength: 1,
+              maxLength: 214,
+              description:
+                "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
+            }),
+          ),
         },
         {
           additionalProperties: false,
           description:
-            "Official plugin/skill cards in current chat; user chooses install. Omit kind: plugins, then skills.",
+            "ClawHub plugin/skill cards in current chat; user chooses install. Give query or plugin, not both.",
         },
       ),
     );
@@ -273,6 +279,44 @@ function buildPollSchema() {
   return props;
 }
 
+const CONVERSATION_ID_ACTIONS: readonly ChannelMessageActionName[] = [
+  "search",
+  "thread-list",
+  "thread-create",
+  "thread-reply",
+  "channel-info",
+  "channel-list",
+  "channel-create",
+  "channel-edit",
+  "channel-delete",
+  "channel-move",
+  "category-create",
+  "category-edit",
+  "category-delete",
+  "topic-create",
+  "topic-edit",
+  "permissions",
+  "member-info",
+  "role-info",
+  "role-add",
+  "role-remove",
+  "addParticipant",
+  "removeParticipant",
+  "renameGroup",
+  "setGroupIcon",
+  "leaveGroup",
+  "event-create",
+  "event-list",
+  "timeout",
+  "kick",
+  "ban",
+  "emoji-list",
+  "emoji-upload",
+  "sticker-upload",
+  "voice-status",
+  "download-file",
+];
+
 const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
   build: () => Record<string, TSchema>;
   actions: readonly ChannelMessageActionName[];
@@ -282,7 +326,6 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       messageId: optionalStringSchema(
         "Target read/react/edit/delete/pin/unpin id; reactions default current inbound.",
       ),
-      // Intentional duplicate alias for tool-schema discoverability in LLMs.
       message_id: optionalStringSchema("snake_case alias of messageId; same defaults."),
       emoji: optionalStringSchema("Unicode emoji; channels may also support custom emoji."),
       remove: optionalBooleanSchema(),
@@ -290,8 +333,6 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
         "Use the reacted message for this turn's status reaction lifecycle.",
       ),
       track_tool_calls: optionalBooleanSchema("snake_case alias of trackToolCalls."),
-      targetAuthor: optionalStringSchema(),
-      targetAuthorUuid: optionalStringSchema(),
       groupId: optionalStringSchema(),
     }),
     actions: [
@@ -306,6 +347,17 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       "reply",
       "thread-create",
     ],
+  },
+  {
+    build: () => ({
+      output: Type.Optional(
+        Type.Literal("file", {
+          description:
+            "For read/channel-list: save the complete JSON result to a private file; return path and bytes instead of inline content.",
+        }),
+      ),
+    }),
+    actions: ["read", "channel-list"],
   },
   {
     build: () => ({
@@ -332,8 +384,6 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
     ],
   },
   {
-    // Include only actions whose handlers read query. Discord event-list historically
-    // advertised query through the event schema but ignores it at dispatch.
     build: () => ({ query: optionalStringSchema() }),
     actions: ["search", "sticker-search", "channel-list"],
   },
@@ -343,76 +393,35 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       channelId: optionalStringSchema("Channel id filter."),
       chatId: optionalStringSchema("Chat id for chat metadata."),
       channelIds: Type.Optional(Type.Array(Type.String({ description: "Channel id filter." }))),
+    }),
+    actions: CONVERSATION_ID_ACTIONS,
+  },
+  {
+    build: () => ({
       memberId: optionalStringSchema(),
-      memberIdType: optionalStringSchema(),
-      guildId: optionalStringSchema(),
       userId: optionalStringSchema(
         "member-info/moderation/participant user id; member-info uses userId, not target.",
       ),
-      openId: optionalStringSchema(),
-      unionId: optionalStringSchema(),
       authorId: optionalStringSchema(),
-      authorIds: Type.Optional(Type.Array(Type.String())),
-      roleId: optionalStringSchema(),
-      roleIds: Type.Optional(Type.Array(Type.String())),
       participant: optionalStringSchema(),
       includeMembers: optionalBooleanSchema(),
       members: optionalBooleanSchema(),
       scope: optionalStringSchema(),
       kind: optionalStringSchema(),
     }),
-    actions: [
-      "search",
-      "thread-list",
-      "thread-create",
-      "thread-reply",
-      "channel-info",
-      "channel-list",
-      "channel-create",
-      "channel-edit",
-      "channel-delete",
-      "channel-move",
-      "category-create",
-      "category-edit",
-      "category-delete",
-      "topic-create",
-      "topic-edit",
-      "permissions",
-      "member-info",
-      "role-info",
-      "role-add",
-      "role-remove",
-      "addParticipant",
-      "removeParticipant",
-      "renameGroup",
-      "setGroupIcon",
-      "leaveGroup",
-      "event-create",
-      "event-list",
-      "timeout",
-      "kick",
-      "ban",
-      "emoji-list",
-      "emoji-upload",
-      "sticker-upload",
-      "voice-status",
-      "download-file",
-    ],
+    actions: CONVERSATION_ID_ACTIONS.filter(
+      (action) => action !== "topic-create" && action !== "topic-edit" && action !== "emoji-list",
+    ),
   },
   {
     build: () => ({
       fileId: optionalStringSchema(),
-      emojiName: optionalStringSchema("Name for an uploaded custom emoji."),
       stickerId: Type.Optional(Type.Array(Type.String())),
-      stickerName: optionalStringSchema(),
-      stickerDesc: optionalStringSchema(),
-      stickerTags: optionalStringSchema(),
     }),
     actions: [
       "sticker",
       "sticker-search",
       "sticker-upload",
-      "emoji-list",
       "emoji-upload",
       "download-file",
       "upload-file",
@@ -441,29 +450,14 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
   {
     build: () => ({
       reason: optionalStringSchema(),
-      deleteDays: optionalNonNegativeIntegerSchema({ maximum: 7 }),
-      durationMin: optionalNonNegativeIntegerSchema(),
-      until: optionalStringSchema(),
     }),
     actions: ["timeout", "kick", "ban", "delete", "unsend"],
   },
   {
-    // Keep every action that reads channel-management fields here; omission hides valid params.
     build: () => ({
       name: optionalStringSchema(),
-      channelType: Type.Optional(
-        Type.Integer({
-          minimum: 0,
-          description: "Numeric channel type; avoids schema type collision.",
-        }),
-      ),
       parentId: optionalStringSchema(),
       topic: optionalStringSchema(),
-      position: optionalNonNegativeIntegerSchema(),
-      nsfw: optionalBooleanSchema(),
-      rateLimitPerUser: optionalNonNegativeIntegerSchema(),
-      categoryId: optionalStringSchema(),
-      clearParent: optionalBooleanSchema("Clear parent/category when supported."),
     }),
     actions: [
       "channel-create",
@@ -507,7 +501,6 @@ const messageToolSchemas = createCachedToolSchema({
       options.includePresentation,
       options.includeDeliveryPin,
       options.includeBestEffort,
-      // Type.Object carries optional-property metadata into the JSON required list.
       options.extraProperties ? Type.Object(options.extraProperties) : null,
     ]),
   build: ({ actions, options }) => buildMessageToolSchema(actions, options),
@@ -524,8 +517,6 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
         action === "conversation-open",
     ),
   };
-  // Keep one flat object: provider adapters reject per-action anyOf/oneOf schemas.
-  // Groups prune unavailable fields; runtime still validates each action payload.
   const properties: Record<string, TSchema> = {
     ...buildRoutingSchema(schemaOptions),
     ...buildSendSchema(schemaOptions),
@@ -547,7 +538,7 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
     final: Type.Optional(
       Type.Boolean({
         description:
-          "For source replies, set false for progress; set true, or omit, for a completed send. For react, set true when adding a reaction to the current source message is your complete response; omit or set false when more work follows. A confirmed final source reply ends the turn.",
+          "Source sends: false for progress, true when complete. A solo send is normally final; a direct embedded send with a non-message tool is progress if omitted. For react, use true when it is the whole reply, false or omit otherwise. A confirmed final reply ends the turn.",
       }),
     ),
   });

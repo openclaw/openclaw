@@ -1,5 +1,6 @@
 import type { AgentPlanStep } from "../channels/streaming.js";
 import type { AgentEventPayload, AgentAssistantSourceReceipt } from "../infra/agent-events.js";
+import type { ChatRef } from "../sessions/chat-ref.js";
 import type { ChatCanvasBlock } from "./chat-display-projection.canvas.js";
 import {
   createLiveAssistantTextProjection,
@@ -27,31 +28,44 @@ export type ChatRunRegistration = {
   agentId?: string;
   clientRunId: string;
   chatSendTiming?: ChatRunTiming;
+  chatSend?: true;
 };
 
 export type ChatRunEntry = ChatRunRegistration & {
   registeredSequence: number;
 };
 
-export type ChatAbortMarker = { abortedAtMs: number; sequence: number };
+export type ChatAbortMarker = {
+  abortedAtMs: number;
+  sequence: number;
+  pendingInputCancellation?: { chat: ChatRef; endCause: "user-stop" };
+};
 
 let chatRunOrderingSequence = 0;
 
-/** Create an abort marker ordered against chat run registrations, using a shared monotonic sequence. */
 export function createChatAbortMarker(now = Date.now()): ChatAbortMarker {
   return { abortedAtMs: now, sequence: ++chatRunOrderingSequence };
 }
 
-/** Return the wall-clock timestamp used by maintenance TTL pruning. */
 export function chatAbortMarkerTimestampMs(marker: ChatAbortMarker): number {
   return marker.abortedAtMs;
 }
 
-/**
- * Return whether an abort marker should suppress events for the given chat run registration.
- * The shared monotonic sequence keeps same-millisecond aborts ordered; a missing
- * entry preserves suppress-on-presence behavior.
- */
+export function chatAbortPendingInputEndCause(
+  marker: ChatAbortMarker | undefined,
+  chat: Pick<ChatRef, "agentId" | "storePath" | "sessionKey">,
+): "user-stop" | undefined {
+  const cancellation = marker?.pendingInputCancellation;
+  if (
+    cancellation?.chat.agentId === chat.agentId &&
+    cancellation.chat.storePath === chat.storePath &&
+    cancellation.chat.sessionKey === chat.sessionKey
+  ) {
+    return cancellation.endCause;
+  }
+  return undefined;
+}
+
 export function isChatAbortMarkerCurrent(
   marker: ChatAbortMarker | undefined,
   entry?: Pick<ChatRunEntry, "registeredSequence">,
@@ -94,9 +108,8 @@ type ChatRunRecord = assistantText.ChatRunBufferState & {
   buffer?: string;
   bufferIsCurrent?: () => boolean;
   releaseBufferAuthority?: () => void;
-  /** Retire queued connection snapshots when this buffering generation is cleared. */
   liveTextGroup?: AbortController;
-  liveTextEpoch?: object;
+  liveTextEpoch?: { transcriptHandoff?: true };
   planSnapshot?: ChatRunPlanSnapshot;
   progressSnapshot?: ChatRunProgressSnapshot;
   canvasBlocks?: ChatCanvasBlock[];
@@ -106,7 +119,6 @@ type ChatRunRecord = assistantText.ChatRunBufferState & {
   >;
   abortMarker?: ChatAbortMarker;
   toolRecipient?: ChatRunToolRecipientState;
-  /** Fixed-deadline trailing wake-up owned by this run's buffered state. */
   pendingTextFlushes?: Partial<Record<"chat" | "agent", PendingLiveTextFlush>>;
 };
 
@@ -126,7 +138,6 @@ function createChatRunRecordStore() {
   };
   const releaseIfEmpty = (runId: string) => {
     const record = runs.get(runId);
-    // Activity metadata alone does not retain a run.
     if (!record || Object.keys(record).length > 1) {
       return;
     }
@@ -190,7 +201,6 @@ function createChatRunRegistryForStore(store: ChatRunRecordStore): ChatRunRegist
 
 export type ChatRunState = ReturnType<typeof createChatRunState>;
 
-/** Create the single record map used by Gateway chat-run runtime state. */
 export function createChatRunState(isConnectionActive?: (connId: string) => boolean) {
   const store = createChatRunRecordStore();
   const registry = createChatRunRegistryForStore(store);
@@ -233,6 +243,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     delete record.deltaSentAt;
     delete record.assistantScope;
     delete record.assistantScopeOffset;
+    delete record.assistantSnapshot;
     delete record.assistantOccurrenceId;
     delete record.managedMediaUrls;
     clearPendingLiveTextFlushes(record);
@@ -272,7 +283,6 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       if (tail === source && !contextEvicted) {
         return full;
       }
-      // Missing source context cannot justify suppressing retained output.
       const suppressed = !contextEvicted && full.suppress;
       const text = suppressed
         ? ""
@@ -285,7 +295,6 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
         suppress: suppressed || !text,
       };
     };
-    // Delivery remains complete; display finalizes the same occurrence-owned tail.
     if (options?.final) {
       const complete = createProjector().replace(source);
       return {
@@ -299,6 +308,8 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       display = record.display = {
         projector,
         current: projectTail(projector.replace(rawText)),
+        textScope: record.assistantScope,
+        toolTextAfterSeq: record.progressSnapshot?.lastSeq ?? 0,
         unsentDelta: null,
       };
     } else if (display.reset || display.pendingRawDelta !== undefined) {
@@ -306,8 +317,6 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       if (reset) {
         display.projector = createProjector();
       }
-      // Delta-only producers prove appends. Cumulative snapshots retain their
-      // correction contract and need one prefix check before entering the chain.
       const delta = reset
         ? null
         : pendingRawDelta === null
@@ -320,7 +329,6 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
           ? display.projector.replace(rawText)
           : display.projector.append(delta, rawText),
       );
-      // A source append is a display append only when it continues the emitted baseline.
       const previous = display.current.suppress ? "" : display.current.text;
       const visible = next.suppress ? "" : next.text;
       next.delta =
@@ -329,6 +337,10 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
         visible.startsWith(previous)
           ? next.delta
           : null;
+      if (next.delta === null || display.textScope !== record.assistantScope) {
+        display.toolTextAfterSeq = record.progressSnapshot?.lastSeq ?? 0;
+        display.textScope = record.assistantScope;
+      }
       display.current = next;
       display.unsentDelta =
         display.unsentDelta !== null && display.current.delta !== null
@@ -379,12 +391,10 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     runs: store.runs,
     registry,
     toolEventRecipients,
-    /** Acquire mutable state and record activity; readers use runs.get. */
     getOrCreate: store.getOrCreate,
     resolveBuffer,
     captureFinalBuffer: (runId: string) => {
       const record = store.runs.get(runId);
-      // Keep terminal text fixed, but share occurrence publication receipts after cleanup.
       const snapshot = record?.bufferIsCurrent?.() === false ? undefined : record && { ...record };
       return () => projectBuffer(snapshot, { final: true });
     },
@@ -392,7 +402,8 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       runId: string,
       input: Parameters<typeof assistantText.updateBuffer>[1],
       source?: AgentAssistantSourceReceipt,
-    ) => assistantText.updateBuffer(store.getOrCreate(runId), input, source),
+      appendBase?: string,
+    ) => assistantText.updateBuffer(store.getOrCreate(runId), input, source, appendBase),
     retireBuffer: (runId: string, itemIds: readonly string[]) =>
       assistantText.retireBuffer(store.getOrCreate(runId), itemIds),
     retireSource: (runId: string, source: AgentAssistantSourceReceipt) =>
@@ -436,6 +447,7 @@ export type SessionMessageSubscriberRegistry = {
     sessionKey: string,
     opts?: {
       includeApprovals?: boolean;
+      includeLiveToolOutput?: boolean;
       provisional?: boolean;
       mode?: "narration";
       subscriptionId?: string;
@@ -445,6 +457,7 @@ export type SessionMessageSubscriberRegistry = {
   unsubscribeAll: (connId: string) => void;
   get: (sessionKey: string) => ReadonlySet<string>;
   getApprovals: (sessionKey: string) => ReadonlySet<string>;
+  getLiveToolOutput: (sessionKey: string) => ReadonlySet<string>;
   getNarration: (sessionKey: string) => ReadonlySet<string>;
   onChange: (
     listener: (sessionKey: string, connId: string, baselineOnly?: true) => void,
@@ -455,6 +468,7 @@ type SessionMessageSubscription = (() => void) & { commit: () => void };
 
 type SessionMessageSubscriptionMode = {
   includeApprovals: boolean;
+  includeLiveToolOutput: boolean;
   mode?: "narration";
 };
 
@@ -465,7 +479,6 @@ type ProvisionalSubscriptionState = {
 
 type SessionMessageSubscriptionOwners = Map<string | undefined, ProvisionalSubscriptionState>;
 
-/** Create the broad sessions.changed subscriber registry. */
 export function createSessionEventSubscriberRegistry(
   isConnectionActive?: (connId: string) => boolean,
   onSubscriptionChange?: (connId: string) => void,
@@ -494,15 +507,14 @@ export function createSessionEventSubscriberRegistry(
   };
 }
 
-/** Create the per-session message subscriber registry. */
 export function createSessionMessageSubscriberRegistry(
   isConnectionActive?: (connId: string) => boolean,
   onSubscriptionChange?: (connId: string) => void,
 ): SessionMessageSubscriberRegistry {
   const sessionToConnIds = new Map<string, Set<string>>();
-  // Removing a record fences late replay settlements, including connection/session reuse.
   const connections = new Map<string, Map<string, SessionMessageSubscriptionOwners>>();
   const approvalSessionToConnIds = new Map<string, Set<string>>();
+  const liveToolOutputSessionToConnIds = new Map<string, Set<string>>();
   const narrationSessionToConnIds = new Map<string, Set<string>>();
   const changeListeners = new Set<Parameters<SessionMessageSubscriberRegistry["onChange"]>[0]>();
   const empty = new Set<string>();
@@ -538,6 +550,12 @@ export function createSessionMessageSubscriberRegistry(
       (narrationSessionToConnIds.get(sessionKey)?.has(connId) === true) !== narration;
     setMembership(sessionToConnIds, connId, sessionKey, subscribed);
     setMembership(approvalSessionToConnIds, connId, sessionKey, mode?.includeApprovals === true);
+    setMembership(
+      liveToolOutputSessionToConnIds,
+      connId,
+      sessionKey,
+      mode?.includeLiveToolOutput === true,
+    );
     setMembership(narrationSessionToConnIds, connId, sessionKey, narration);
     if (changed) {
       changeListeners.forEach((listener) => listener(sessionKey, connId));
@@ -555,6 +573,7 @@ export function createSessionMessageSubscriberRegistry(
         mode = { ...interest };
       } else {
         mode.includeApprovals ||= interest.includeApprovals;
+        mode.includeLiveToolOutput ||= interest.includeLiveToolOutput;
         if (interest.mode !== "narration") {
           mode.mode = undefined;
         }
@@ -598,6 +617,7 @@ export function createSessionMessageSubscriberRegistry(
       const provisionalRecency = subscriptionSequence;
       const mode: SessionMessageSubscriptionMode = {
         includeApprovals: opts?.includeApprovals === true,
+        includeLiveToolOutput: opts?.includeLiveToolOutput === true,
         mode: opts?.mode,
       };
       state.inflight.set(provisionalRecency, mode);
@@ -653,7 +673,6 @@ export function createSessionMessageSubscriberRegistry(
       if (states?.size === 0) {
         connections.delete(normalizedConnId);
       }
-      // Clients retire acknowledged baselines even when another observer keeps the stream live.
       if (!updateSubscription(normalizedConnId, normalizedSessionKey, owners)) {
         changeListeners.forEach((listener) =>
           listener(normalizedSessionKey, normalizedConnId, true),
@@ -677,6 +696,8 @@ export function createSessionMessageSubscriberRegistry(
     },
     get: (sessionKey) => sessionToConnIds.get(sessionKey.trim()) ?? empty,
     getApprovals: (sessionKey) => approvalSessionToConnIds.get(sessionKey.trim()) ?? empty,
+    getLiveToolOutput: (sessionKey) =>
+      liveToolOutputSessionToConnIds.get(sessionKey.trim()) ?? empty,
     getNarration: (sessionKey) => narrationSessionToConnIds.get(sessionKey.trim()) ?? empty,
     onChange: (listener) => {
       changeListeners.add(listener);

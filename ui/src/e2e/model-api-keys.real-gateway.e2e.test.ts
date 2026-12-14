@@ -84,10 +84,12 @@ suite.define(() => {
         await page.goto(url.href);
         await waitForControlUiGatewayReady(page);
         const card = await expandProvider(page, "fixture");
-        await card.getByRole("button", { name: "Replace API key: Fixture", exact: true }).click();
+        await card.getByRole("button", { name: "Replace API key: fixture", exact: true }).click();
         await card.getByLabel("API key", { exact: true }).fill(key);
         await card.getByRole("button", { name: "Save", exact: true }).click();
-        await expect.poll(() => card.textContent()).toContain("Secret saved.");
+        await expect
+          .poll(() => card.textContent(), { timeout: 45_000 })
+          .toContain("API key saved, but the check didn’t finish.");
         const saved = await persistedAuth();
         expect(saved.profiles["fixture:manual"]).toMatchObject({
           type: "api_key",
@@ -98,10 +100,12 @@ suite.define(() => {
         expect(saved.model).toBe("fixture/current");
         expect(await card.textContent()).not.toContain("could not refresh");
 
-        await card.getByRole("button", { name: "Remove provider: Fixture", exact: true }).click();
+        await card
+          .getByRole("button", { name: "Remove saved access: fixture", exact: true })
+          .click();
         await page
           .locator("openclaw-modal-dialog")
-          .getByRole("button", { name: "Remove provider", exact: true })
+          .getByRole("button", { name: "Remove saved access", exact: true })
           .click();
         await expect
           .poll(async () => (await persistedAuth()).profiles["fixture:manual"])
@@ -129,7 +133,6 @@ suite.define(() => {
         expect(refused.stderr).toContain("stop the Gateway");
         expect(await persistedAuth()).toEqual(saved);
 
-        // CLI logout is offline-only; transfer custody after proving live-owner refusal.
         await instance.stopGateway();
         const loggedOut = await instance.cli(logoutArgs);
         expect(loggedOut.code, loggedOut.stderr).toBe(0);
@@ -145,7 +148,7 @@ suite.define(() => {
         }
         await expect
           .poll(() =>
-            card.getByRole("button", { name: "Remove provider: Fixture", exact: true }).count(),
+            card.getByRole("button", { name: "Remove saved access: fixture", exact: true }).count(),
           )
           .toBe(0);
       },

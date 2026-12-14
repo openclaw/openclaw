@@ -1,12 +1,13 @@
 import {
-  MAX_DATE_TIMESTAMP_MS,
   parseStrictNonNegativeInteger,
   parseStrictPositiveInteger,
-  resolveExpiresAtMsFromDurationMs,
   timestampMsToIsoString,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readNonBlankString,
+} from "@openclaw/normalization-core/string-coerce";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import { readCronJobNotFoundError } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import { truncateToVisibleWidth, visibleWidth } from "../../../packages/terminal-core/src/ansi.js";
@@ -14,6 +15,7 @@ import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-t
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import { normalizeThinkLevel, THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import { listChannelPlugins } from "../../channels/plugins/index.js";
+import { buildCronCommandShellArgv } from "../../cron/command-shell.js";
 import { parseAbsoluteTimeMs } from "../../cron/parse.js";
 import type { assertSupportedJobSpec } from "../../cron/service/jobs-validation.js";
 import { resolveCronStaggerMs } from "../../cron/stagger.js";
@@ -21,14 +23,11 @@ import type { CronDeliveryPreview, CronJob, CronSchedule } from "../../cron/type
 import { danger } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { resolveTimezone } from "../../infra/format-time/format-datetime.js";
 import { formatExactDuration } from "../../infra/format-time/format-duration-exact.js";
 import { formatDurationHuman } from "../../infra/format-time/format-duration.ts";
-import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { formatTimestamp } from "../../logging/timestamps.js";
 import { defaultRuntime, ExitError, type RuntimeEnv } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { isOffsetlessIsoDateTime } from "../../shared/iso-time.js";
 import { formatCliCommand } from "../command-format.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { formatCliOperatorError, rethrowExpectedCliError } from "../failure-output.js";
@@ -36,7 +35,6 @@ import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { callGatewayFromCli } from "../gateway-rpc.js";
 import { isJsonOutputModeActive } from "../json-output-mode.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
-import { parseDurationMs as parseSharedDurationMs } from "../parse-duration.js";
 import { CronCliError, type CronCliJobMatch } from "./cron-cli-error.js";
 
 export async function assertCronCliJobSpec(job: Parameters<typeof assertSupportedJobSpec>[0]) {
@@ -49,8 +47,12 @@ export async function assertCronCliJobSpec(job: Parameters<typeof assertSupporte
   }
 }
 
-export function parseCronStringOption(value: unknown, flag: string): string | undefined {
-  const parsed = normalizeOptionalString(value);
+export function parseCronStringOption(
+  value: unknown,
+  flag: string,
+  read = normalizeOptionalString,
+): string | undefined {
+  const parsed = read(value);
   if (typeof value === "string" && !parsed) {
     throw new CronCliError(`${flag} must not be blank`);
   }
@@ -62,7 +64,6 @@ export function parseCronThinkingOption(value: unknown): string | undefined {
   if (thinking && !normalizeThinkLevel(thinking)) {
     throw new CronCliError(`Invalid --thinking. Use one of: ${THINKING_LEVELS_HELP}.`);
   }
-  // Preserve accepted spellings; the runtime owns model-specific thinking selection.
   return thinking;
 }
 
@@ -93,41 +94,12 @@ export function assertCronTimeoutSupported(
 }
 
 export function parseCronNoOutputTimeoutOption(opts: Record<string, unknown>): number | undefined {
-  // Commander strips the leading no- from this option's attribute name.
   const raw =
     opts.noOutputTimeoutSeconds ??
     (typeof opts.outputTimeoutSeconds === "string" || typeof opts.outputTimeoutSeconds === "number"
       ? opts.outputTimeoutSeconds
       : undefined);
   return parseCronIntegerOption(raw, "--no-output-timeout-seconds");
-}
-
-function parseCronArgv(value: unknown, flag: string): string[] | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
-    throw new CronCliError(`${flag} must be a JSON array of strings`);
-  }
-  if (
-    !Array.isArray(parsed) ||
-    parsed.length === 0 ||
-    parsed.some((entry) => typeof entry !== "string" || entry.length === 0)
-  ) {
-    throw new CronCliError(`${flag} must be a non-empty JSON array of non-empty strings`);
-  }
-  return parsed;
-}
-
-export function parseCronCommandArgv(value: unknown): string[] | undefined {
-  return parseCronArgv(value, "--command-argv");
-}
-
-export function parseCronStreamCommandArgv(value: unknown): string[] | undefined {
-  return parseCronArgv(value, "--stream-command");
 }
 
 export function parseCronCommandEnv(values: unknown): Record<string, string> | undefined {
@@ -151,8 +123,6 @@ export function parseCronCommandEnv(values: unknown): Record<string, string> | u
 }
 
 export const getCronChannelOptions = () => {
-  // Keep help truthful even before the plugin registry is bootstrapped. The fallback names the
-  // channel plugin id the runtime resolves, not a per-conversation platform channel identifier.
   const pluginIds = listChannelPlugins()
     .map((plugin) => plugin.id)
     .filter(Boolean);
@@ -165,12 +135,6 @@ function toLocalIsoTime(value: unknown): string | undefined {
     : undefined;
 }
 
-/**
- * CLI-only display enrichment for `cron runs` history entries: adds a short
- * `cause` alias for `errorReason` plus readable local-offset ISO mirrors of the
- * numeric timestamps (matching the diagnostic log `time` format). Stored data
- * and the gateway protocol stay unchanged; raw numeric fields are preserved.
- */
 function enrichCronRunEntriesForDisplay(value: unknown): unknown {
   if (!value || typeof value !== "object") {
     return value;
@@ -212,11 +176,6 @@ export function printCronJson(value: unknown) {
   defaultRuntime.writeJson(enrichCronRunEntriesForDisplay(value));
 }
 
-/**
- * Enrich a CronJob (or list response) with a computed `status` field
- * derived from enabled + state.runningAtMs + state.lastRunStatus.
- * This mirrors the human-readable status shown by `cron list` / `cron show`.
- */
 export function enrichCronJsonWithStatus(value: unknown): unknown {
   if (!value || typeof value !== "object") {
     return value;
@@ -252,28 +211,32 @@ function computeStatus(job: { enabled?: unknown; state?: unknown }): string {
       : "idle";
 }
 
-// Human-facing decoration only: enrichCronJsonWithStatus() emits computeStatus()
-// verbatim as the --json `status` field, so failure and disable detail stays out of it.
 function decorateStatusWithFailures(status: string, consecutiveErrors: number | undefined): string {
   const failures = consecutiveErrors ?? 0;
   if (status !== "error" || failures <= 1) {
     return status;
   }
-  // Capped so the Status column never overflows (a minute cron failing for a day
-  // reaches 4 digits); past 99 the exact figure adds nothing over "chronic".
   return failures > 99 ? `${status} (99+x)` : `${status} (${failures}x)`;
 }
 
-function formatCronStatusForDisplay(job: CronJob) {
+function describeCronRuntime(job: CronJob) {
   const state = job.state ?? {};
   const status = computeStatus(job);
+  const waiting = state.admissionDeferred;
+  if (waiting && job.enabled && status !== "running") {
+    return {
+      label: "waiting",
+      color: theme.warn,
+      nextRunAtMs: waiting.retryAtMs,
+      waitingDetail: `waiting: ${sanitizeTerminalText(waiting.reason)}`,
+    };
+  }
   const streamDisabled =
     job.enabled && job.schedule?.kind === "stream" && state.streamStatus === "disabled";
   const undelivered = status === "ok" && state.lastDeliveryStatus === "not-delivered";
   const deliveryUnknown = status === "ok" && state.lastDeliveryStatus === "unknown";
   const suppressed =
     undelivered && !streamDisabled && state.deliverySuppressionReason !== undefined;
-  // The recorded non-outcome, not completion success, distinguishes silence from failed best-effort delivery.
   const color =
     status === "error"
       ? theme.error
@@ -289,41 +252,36 @@ function formatCronStatusForDisplay(job: CronJob) {
     label =
       state.autoDisabled.reason === "schedule-errors"
         ? "disabled (schedule)"
-        : `disabled (${state.autoDisabled.consecutiveErrors}x)`;
+        : state.autoDisabled.reason === "account-unavailable"
+          ? "disabled (account)"
+          : `disabled (${state.autoDisabled.consecutiveErrors}x)`;
   } else if (undelivered) {
     label = suppressed ? "ok (suppressed)" : "ok (not delivered)";
   } else if (deliveryUnknown) {
     label = "delivery unknown";
   }
-  return { label, color };
+  return { label, color, nextRunAtMs: state.nextRunAtMs };
 }
 
 export function handleCronCliError(err: unknown) {
-  // Completed outcomes must reach CLI cleanup, not become new cron errors.
   if (err instanceof ExitError) {
     throw err;
   }
-  // Cancelled reads belong to root cleanup; uncancelled mutation failures remain visible.
   if (getAsyncWorkSignal()?.aborted && isAbortError(err)) {
     return;
   }
   rethrowExpectedCliError(err);
   const missingJob = readCronJobNotFoundError(err);
+  if (missingJob) {
+    exitForCronLookupMiss(missingJob.jobId);
+  }
   const diagnostic = err instanceof CronCliError ? (err.originalError ?? err) : err;
   const matches = err instanceof CronCliError ? err.matches : undefined;
   if (isJsonOutputModeActive(process.argv)) {
-    if (
-      !missingJob &&
-      !(err instanceof CronCliError) &&
-      !(err instanceof GatewayClientRequestError)
-    ) {
+    if (!(err instanceof CronCliError) && !(err instanceof GatewayClientRequestError)) {
       throw err;
     }
-    // Both machine-mode streams share the canonical debug gate. Unexpected
-    // exceptions keep their identity and reach the root crash renderer.
-    const message = missingJob
-      ? formatCronLookupMiss(missingJob.jobId)
-      : formatCliOperatorError(diagnostic);
+    const message = formatCliOperatorError(diagnostic);
     throw new ExpectedCliError({
       message,
       humanOutput: danger(message),
@@ -331,9 +289,7 @@ export function handleCronCliError(err: unknown) {
       matches,
     });
   }
-  const message = missingJob
-    ? formatCronLookupMiss(missingJob.jobId)
-    : formatErrorMessage(diagnostic);
+  const message = formatErrorMessage(diagnostic);
   defaultRuntime.error(danger(matches ? `${message}\n${formatCronJobMatches(matches)}` : message));
   exitCliAfterOutput(defaultRuntime, 1);
 }
@@ -345,7 +301,6 @@ export function createCronAmbiguousNameError(jobs: readonly CronJob[]): CronCliE
       matches: jobs.map((job) => ({
         id: job.id,
         name: job.name,
-        // Event command text is unnecessary for choosing a job and can contain credentials.
         schedule:
           job.schedule?.kind === "on-exit" || job.schedule?.kind === "stream"
             ? job.schedule.kind
@@ -368,11 +323,22 @@ function formatCronJobMatches(matches: readonly CronCliJobMatch[]): string {
   ].join("\n");
 }
 
-export const formatCronLookupMiss = (jobId: string) =>
-  `Automation not found: ${sanitizeTerminalText(jobId)}. Run \`${formatCliCommand("openclaw cron list")}\` to see recent automation ids.`;
+export function exitForCronLookupMiss(jobId: string): never {
+  const id = sanitizeTerminalText(jobId);
+  const listCommand = formatCliCommand("openclaw cron list --all");
+  const humanOutput = danger(
+    formatErrorMessage(
+      `OpenClaw couldn’t find the automation “${id}”. Run \`${listCommand}\` to see IDs for enabled and disabled automations.`,
+    ),
+  );
+  if (isJsonOutputModeActive(process.argv)) {
+    const message = `Automation not found: ${id}. Run \`${formatCliCommand("openclaw cron list")}\` to see recent automation ids.`;
+    throw new ExpectedCliError({ message, humanOutput, machineOutput: message });
+  }
+  defaultRuntime.error(humanOutput);
+  exitCliAfterOutput(defaultRuntime, 1);
+}
 
-// A blank id usually comes from an empty shell variable; reject it here instead of
-// letting the Gateway answer with a raw params-schema error.
 export function requireCronJobId(id: unknown, accepted = "Pass it positionally."): string {
   const jobId = normalizeOptionalString(id);
   if (!jobId) {
@@ -382,7 +348,6 @@ export function requireCronJobId(id: unknown, accepted = "Pass it positionally."
 }
 
 export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts) {
-  // Old/offline gateways should not make successful cron mutations fail after the fact.
   try {
     const res = (await callGatewayFromCli("cron.status", opts, {})) as {
       enabled?: boolean;
@@ -408,35 +373,29 @@ export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts) {
         .filter(Boolean)
         .join("\n"),
     );
-  } catch {
-    // Ignore status failures (older gateway, offline, etc.)
-  }
+  } catch {}
 }
 
-export function parsePositiveCronDurationMs(input: string): number | null {
+export async function buildCronCommandShellArgvForGateway(
+  command: string,
+  opts: GatewayRpcOpts,
+): Promise<string[]> {
+  const unknownPlatform =
+    "The Gateway did not report its platform, so --command cannot pick its shell. Pass the exact argv with --command-argv instead.";
+  let info: Record<string, unknown>;
   try {
-    const result = parseSharedDurationMs(input);
-    return result > 0 && result <= MAX_DATE_TIMESTAMP_MS ? result : null;
-  } catch {
-    return null;
+    info = await callGatewayFromCli("system.info", opts, {});
+  } catch (err) {
+    if (err instanceof GatewayClientRequestError && err.message === "unknown method: system.info") {
+      throw new CronCliError(unknownPlatform, { cause: err });
+    }
+    throw err;
   }
-}
-
-export function parseCronStaggerMs(params: {
-  staggerRaw: string;
-  useExact: boolean;
-}): number | undefined {
-  if (params.useExact) {
-    return 0;
+  const platform = readNonBlankString(info.platform);
+  if (!platform) {
+    throw new CronCliError(unknownPlatform);
   }
-  if (!params.staggerRaw) {
-    return undefined;
-  }
-  const parsed = parsePositiveCronDurationMs(params.staggerRaw);
-  if (!parsed) {
-    throw new CronCliError("Invalid --stagger; use e.g. 30s, 1m, 5m");
-  }
-  return parsed;
+  return buildCronCommandShellArgv(command, platform);
 }
 
 export function parseCronStringList(input: unknown): string[] | undefined {
@@ -449,51 +408,6 @@ export function parseCronStringList(input: unknown): string[] | undefined {
       ? input
       : "";
   return raw.split(/[,\s]+/u).filter(Boolean);
-}
-
-const INVALID_CRON_TIMEZONE_MESSAGE =
-  "Invalid --tz. Use an IANA timezone such as America/New_York.";
-
-export function parseCronTimezoneOption(value: unknown): string | undefined {
-  const timezone = normalizeOptionalString(value);
-  if (timezone && !resolveTimezone(timezone)) {
-    throw new CronCliError(INVALID_CRON_TIMEZONE_MESSAGE);
-  }
-  return timezone;
-}
-
-// Offset-less datetimes use the supplied IANA timezone instead of UTC.
-export function parseAt(input: string, tz?: string): string | null {
-  const raw = input.trim();
-  if (!raw) {
-    return null;
-  }
-
-  // If a timezone is provided and the input looks like an offset-less ISO datetime,
-  // resolve it in the given IANA timezone so users get the time they expect.
-  if (tz && isOffsetlessIsoDateTime(raw)) {
-    const parsed = parseOffsetlessIsoDateTimeInTimeZone(raw, tz);
-    if (!parsed.ok) {
-      if (parsed.reason === "invalid-timezone") {
-        throw new CronCliError(INVALID_CRON_TIMEZONE_MESSAGE);
-      }
-      return null;
-    }
-    return parsed.iso;
-  }
-  parseCronTimezoneOption(tz);
-
-  const absolute = parseAbsoluteTimeMs(raw);
-  if (absolute !== null) {
-    return timestampMsToIsoString(absolute) ?? null;
-  }
-  const durationInput = raw.startsWith("+") ? raw.slice(1) : raw;
-  const dur = parsePositiveCronDurationMs(durationInput);
-  if (dur !== null) {
-    const expiresAt = resolveExpiresAtMsFromDurationMs(dur);
-    return timestampMsToIsoString(expiresAt) ?? null;
-  }
-  return null;
 }
 
 const CRON_COLUMNS = [
@@ -532,12 +446,6 @@ const formatCell = (value: unknown, width: number) => {
   return remaining > 0 ? `${truncated}${" ".repeat(remaining)}` : truncated;
 };
 
-const formatIsoMinute = (iso: string) => {
-  const isoStr = timestampMsToIsoString(parseAbsoluteTimeMs(iso));
-  // Date.toISOString() has a fixed :ss.sssZ suffix but variable-width years.
-  return isoStr ? `${isoStr.slice(0, -8).replace("T", " ")}Z` : "-";
-};
-
 const formatSpan = (ms: number) => (ms < 60_000 ? "<1m" : formatDurationHuman(ms));
 
 const formatRelative = (ms: number | null | undefined, nowMs: number) => {
@@ -549,10 +457,16 @@ const formatRelative = (ms: number | null | undefined, nowMs: number) => {
   return delta >= 0 ? `in ${label}` : `${label} ago`;
 };
 
-const formatSchedule = (schedule: CronSchedule | undefined, hasTrigger = false) => {
+const formatSchedule = (
+  schedule: CronSchedule | undefined,
+  hasTrigger = false,
+  mode: "summary" | "detail" = "summary",
+) => {
   const suffix = hasTrigger ? "+trigger" : "";
   if (schedule?.kind === "at") {
-    return `at ${formatIsoMinute(schedule.at)}${suffix}`;
+    const iso = timestampMsToIsoString(parseAbsoluteTimeMs(schedule.at));
+    const timestamp = iso && mode === "summary" ? `${iso.slice(0, -8)}Z` : iso;
+    return `at ${timestamp?.replace("T", " ") ?? "-"}${suffix}`;
   }
   if (schedule?.kind === "every") {
     return `every ${formatExactDuration(schedule.everyMs)}${suffix}`;
@@ -642,7 +556,7 @@ export function printCronList(
 
   for (const job of jobs) {
     const state = job.state ?? {};
-    const status = formatCronStatusForDisplay(job);
+    const status = describeCronRuntime(job);
     const deliveryPreview = opts?.deliveryPreviews?.get(job.id);
     const agentId = job.effectiveAgentId ?? job.agentId;
     const model = job.payload?.kind === "agentTurn" ? job.payload.model : undefined;
@@ -651,7 +565,7 @@ export function printCronList(
       declaration: [job.declarationKey, theme.muted],
       name: [job.displayName ?? job.name, theme.info],
       schedule: [formatSchedule(job.schedule, job.trigger !== undefined), theme.info],
-      next: [job.enabled ? formatRelative(state.nextRunAtMs, now) : "-", theme.muted],
+      next: [job.enabled ? formatRelative(status.nextRunAtMs, now) : "-", theme.muted],
       last: [formatRelative(state.lastRunAtMs, now), theme.muted],
       status: [status.label, status.color],
       target: [job.sessionTarget, job.sessionTarget === "main" ? theme.accent : theme.accentBright],
@@ -669,6 +583,9 @@ export function printCronList(
     }).join(" ");
 
     lines.push(line.trimEnd());
+    if (status.waitingDetail) {
+      lines.push(`  ${status.waitingDetail}`);
+    }
     const policies = formatCronPolicies(job);
     if (policies) {
       lines.push(`  policies: ${policies}`);
@@ -694,7 +611,8 @@ export function printCronShow(
   runtime.log(`owner agent: ${showValue(job.owner?.agentId)}`);
   runtime.log(`owner session: ${showValue(job.owner?.sessionKey)}`);
   runtime.log(`enabled: ${job.enabled ? "yes" : "no"}`);
-  runtime.log(`schedule: ${showValue(formatSchedule(job.schedule, job.trigger !== undefined))}`);
+  const schedule = formatSchedule(job.schedule, job.trigger !== undefined, "detail");
+  runtime.log(`schedule: ${showValue(schedule)}`);
   runtime.log(`policies: ${formatCronPolicies(job) || "-"}`);
   if (job.schedule?.kind === "stream") {
     runtime.log(`stream status: ${showValue(state.streamStatus)}`);
@@ -707,11 +625,13 @@ export function printCronShow(
   runtime.log(`agent: ${showValue(job.agentId)}`);
   runtime.log(`model: ${showValue(model)}`);
   runtime.log(`delivery: ${showValue(preview.label)} (${showValue(preview.detail)})`);
-  runtime.log(`next: ${formatRelative(state.nextRunAtMs, Date.now())}`);
+  const status = describeCronRuntime(job);
+  runtime.log(`next: ${formatRelative(status.nextRunAtMs, Date.now())}`);
   runtime.log(`last: ${formatRelative(state.lastRunAtMs, Date.now())}`);
-  runtime.log(`status: ${showValue(formatCronStatusForDisplay(job).label)}`);
-  // lastError is the run/schedule failure message; the diagnostic line below is
-  // the run-diagnostics summary and can be empty when only lastError is set.
+  runtime.log(`status: ${showValue(status.label)}`);
+  if (status.waitingDetail) {
+    runtime.log(status.waitingDetail);
+  }
   runtime.log(`last error: ${showValue(state.lastError)}`);
   runtime.log(`last delivery: ${showValue(state.lastDeliveryStatus)}`);
   runtime.log(`last delivery suppression: ${showValue(state.deliverySuppressionReason)}`);

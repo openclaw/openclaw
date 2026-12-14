@@ -13,6 +13,11 @@ export function migrateAgentStorageInTransaction(
   warnings: string[],
 ): void {
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
+  migrateMemoryIndexStorage(db, {
+    renewAuthority: maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent,
+    onWarning: (warning) => warnings.push(warning),
+  });
+  maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
   if (previousVersion === TRANSCRIPT_FTS_ROW_SCHEMA_VERSION) {
     migrateDeployedTranscriptFtsRowsInTransaction(db, schemaSql);
   } else if (
@@ -25,18 +30,12 @@ export function migrateAgentStorageInTransaction(
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
   migrateTranscriptPayloadStorageInTransaction(db, schemaSql);
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
-  migrateMemoryIndexStorage(db, {
-    renewAuthority: maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent,
-    onWarning: (warning) => warnings.push(warning),
-  });
-  maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
   migrateSessionCostUsageRollupStorage(
     db,
     maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent,
   );
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
   db.exec(schemaSql);
-  // Keep native 64-bit rowids, duplicate message IDs and FTS tie ordering intact.
   if (previousVersion !== TRANSCRIPT_FTS_ROW_SCHEMA_VERSION) {
     db.exec(`
     INSERT INTO session_transcript_fts_rows (id, session_id, message_id)

@@ -22,7 +22,7 @@ import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js"
 import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { listSessionEntriesReadOnly } from "../config/sessions/session-accessor.js";
-import { readExactSessionEntryRowForCanonicalRepair } from "../config/sessions/session-accessor.sqlite-canonical-repair.js";
+import { readExactSessionEntryRowForCanonicalRepair } from "../config/sessions/session-accessor.sqlite-canonical-read.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { resolveConfiguredAgentDatabaseTargets } from "../config/sessions/targets.js";
@@ -34,14 +34,15 @@ import {
 } from "../infra/agent-run-registry.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as workerStores from "../infra/sqlite-worker-store.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import {
   persistProviderAuthProfileBatch,
   stageProviderAuthProfileBatch,
 } from "../plugins/provider-auth-persistence.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
 import { AGENT_DELETION_RECOVERY_SOURCE_KEY } from "../state/agent-deletion-journal-recovery.kernel.js";
-import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
+import { completeDeletion } from "../state/agent-deletion-journal.test-support.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import {
   isOpenClawAgentDatabaseOpen,
@@ -49,10 +50,7 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
-import {
-  openOpenClawStateDatabase,
-  runOpenClawStateWriteTransaction,
-} from "../state/openclaw-state-db.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { executeSystemAgentOperation } from "../system-agent/operations-execute.js";
 import { createSystemAgentTestRuntime } from "../system-agent/system-agent.runtime.test-support.js";
@@ -73,24 +71,6 @@ import { resolveSharedAuthStorePath } from "./auth-profiles/path-resolve.js";
 import { resolveAuthProfileDatabasePath } from "./auth-profiles/sqlite.js";
 import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { readWorkspaceStateSnapshot } from "./workspace-state-store.js";
-
-function completeDeletion(
-  state: Awaited<ReturnType<typeof createState>>,
-  agentId: string,
-  workspaceDir: string,
-) {
-  const deletion = beginAgentDeletionJournal({
-    agentId,
-    operationId: randomUUID(),
-    agentDir: state.agentDir(agentId),
-    workspaceDir,
-    sessionsDir: state.sessionsDir(agentId),
-    deleteFiles: false,
-  });
-  runOpenClawStateWriteTransaction((database) =>
-    completeAgentDeletionJournalInDatabase(database, deletion.agentId, deletion.operationId),
-  );
-}
 
 function assertAuthority(authority: Parameters<typeof validateAgentRunDelegatedAuthority>[0]) {
   if (!validateAgentRunDelegatedAuthority(authority)) {
@@ -533,10 +513,14 @@ it.for(["workspace", "workspace-write", "config"] as const)(
       await resume.promise;
     };
     if (phase === "workspace-write") {
-      // Bootstrap private state with native ACL inspection before the JS write pause.
       openOpenClawStateDatabase({ env: state.env });
     }
-    const restoreWorkspacePreparation = installWorkspacePreparationPause(workspace, phase, pause);
+    const restoreWorkspacePreparation = installWorkspacePreparationPause(
+      workspace,
+      phase,
+      pause,
+      signal,
+    );
     const commit = vi.fn();
     const rollback = vi.fn(async () => await fs.rm(stagedFile));
     const prepareConfigCommit = vi.fn(async () => {
@@ -552,7 +536,6 @@ it.for(["workspace", "workspace-write", "config"] as const)(
     });
     const outcome = settle(creation);
     try {
-      // The finally block restores process-wide spies and env; a stalled wait must still reach it.
       expect(
         await withinTest(
           awaitGateBeforeSettlement(
@@ -578,7 +561,6 @@ it.for(["workspace", "workspace-write", "config"] as const)(
         expect.soft(prepareConfigCommit).not.toHaveBeenCalled();
         expect.soft(await fs.stat(state.sessionsDir("prepared")).catch(() => null)).toBeNull();
       } else {
-        // Completed workspace/session effects are not rolled back with staged config work.
         expect(await fs.readFile(path.join(workspace, "AGENTS.md"), "utf8")).not.toBe("");
         expect((await fs.stat(state.sessionsDir("prepared"))).isDirectory()).toBe(true);
       }
@@ -645,7 +627,6 @@ it.each(["commit", "rollback", "close-failure"] as const)(
             })
         : undefined;
     const settlement: string[] = [];
-    // An ordinary writer outside the creation lifecycle, through the same wizard path.
     const writeOutsideCreation = () =>
       persistProviderAuthProfileBatch(authBatch(agentDir, "openai:after", "sk-test-after"));
     const isWorkDatabaseOpen = () =>
@@ -660,7 +641,6 @@ it.each(["commit", "rollback", "close-failure"] as const)(
           }
         },
         prepareConfigCommit: async () => {
-          // The guided wizard's staged auth write opens the recreated agent's own database.
           const receipt = await stageProviderAuthProfileBatch(
             authBatch(agentDir, "openai:default", "sk-test-recreated"),
           );
@@ -701,7 +681,6 @@ it.each(["commit", "rollback", "close-failure"] as const)(
           type: "api_key",
           provider: "openai",
         });
-        // Creation owned its handles only until publication; ordinary writers reopen freely.
         expect(isWorkDatabaseOpen()).toBe(false);
         await writeOutsideCreation();
         expect(readProfiles()["openai:after"]).toMatchObject({ type: "api_key" });
@@ -720,8 +699,6 @@ it.each(["commit", "rollback", "close-failure"] as const)(
         expect(await state.readConfig()).toBe(originalConfig);
         expect(readAgentDeletionJournal("work")).toMatchObject({ cleanupCompleted: true });
         expect(readProfiles()["openai:default"]).toBeUndefined();
-        // The retained tombstone must fence the same process: no warm handle survives
-        // the failed creation, and a cold open is refused until creation claims the record.
         await expect(writeOutsideCreation()).rejects.toThrow("agent work is deleted");
         if (!retainedCreation) {
           throw new Error("Auth staging did not capture its creation context");
@@ -751,7 +728,10 @@ describe("agent roster persistence", () => {
       let config: OpenClawConfig = { gateway: { mode: "local" } };
       if (migrate) {
         config = expectDefined(
-          migrateLegacyConfig(legacyRoster, { sourceConfigBeforeMigrations: legacyRoster }).config,
+          migrateLegacyConfig(legacyRoster, {
+            sourceConfigBeforeMigrations: legacyRoster,
+            pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+          }).config,
           "Doctor migrated roster",
         );
       }

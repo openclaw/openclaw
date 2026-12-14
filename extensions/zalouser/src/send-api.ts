@@ -39,6 +39,7 @@ export async function sendZaloTextWithApi(
     const media = mediaUrl
       ? await loadOutboundMediaFromUrl(mediaUrl, {
           maxBytes: options.mediaMaxBytes,
+          mediaAccess: options.mediaAccess,
           mediaLocalRoots: options.mediaLocalRoots,
           mediaReadFile: options.mediaReadFile,
           fetchImpl: fetchMediaWithZaloSendContext,
@@ -53,9 +54,7 @@ export async function sendZaloTextWithApi(
         try {
           const parsed = new URL(nameUrl);
           fileName = path.basename(parsed.pathname).trim();
-        } catch {
-          // ignore URL parse failures
-        }
+        } catch {}
       }
       if (!fileName) {
         const ext =
@@ -109,7 +108,6 @@ export async function sendZaloTextWithApi(
       if (!voiceUrl) {
         throw new Error("Failed to resolve uploaded audio URL for voice message");
       }
-      // zca-js expects the uploaded URL itself, without an appended filename.
       const response = await api.sendVoice({ voiceUrl }, trimmedThreadId, type);
       const voiceMessageId = extractSendMessageId(response);
       return {

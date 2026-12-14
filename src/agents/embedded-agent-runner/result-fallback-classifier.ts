@@ -20,7 +20,6 @@ function isEmbeddedAgentRunResult(value: unknown): value is EmbeddedAgentRunResu
   return asOptionalObjectRecord(asOptionalObjectRecord(value)?.meta) !== undefined;
 }
 
-/** Keeps final-candidate bookkeeping while surfacing the best trusted terminal payload. */
 export function mergeEmbeddedAgentRunResultForModelFallbackExhaustion(params: {
   latestResult: EmbeddedAgentRunResult;
   preferredResult: EmbeddedAgentRunResult;
@@ -113,6 +112,7 @@ function providerErrorPayloadReason(failoverReason: FailoverReason | null) {
     case "billing":
     case "rate_limit":
     case "server_error":
+    case "route_unavailable":
     case "overloaded":
     case "timeout":
       return failoverReason;
@@ -121,7 +121,6 @@ function providerErrorPayloadReason(failoverReason: FailoverReason | null) {
   }
 }
 
-/** Delivered output, deliberate silence, hook blocks, and aborts must not trigger another model. */
 export function classifyEmbeddedAgentRunResultForModelFallback(params: {
   provider: string;
   model: string;
@@ -136,7 +135,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     return null;
   }
   if (
-    // A deliberate handoff continues this turn; an empty final is not a failed model.
     params.result.meta.yielded === true ||
     params.result.meta.intentionalTerminalCompletion === "tool-batch" ||
     params.result.meta.aborted ||
@@ -155,16 +153,13 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     return null;
   }
   if (params.result.meta.error?.kind === "hook_block") {
-    // Hook blocks intentionally suppress normal agent output. Retrying on another model would
-    // bypass a policy decision rather than recover a malformed model result.
     return null;
   }
   const terminalError = params.result.meta.error;
-  if (
-    (terminalError?.kind === "context_overflow" || terminalError?.kind === "compaction_failure") &&
-    !isProviderRequestSizeCeilingError(terminalError.message)
-  ) {
-    // The embedded recovery owner has already compacted/truncated, or found input it cannot shrink.
+  if (terminalError?.kind === "context_overflow" || terminalError?.kind === "compaction_failure") {
+    if (isProviderRequestSizeCeilingError(terminalError.message)) {
+      return null;
+    }
     return {
       message: terminalError.message,
       reason: "context_overflow",
@@ -207,8 +202,36 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       rawError: singlePayloadText,
     };
   }
-  if (hasDeliverableAssistantPayload(params.result)) {
+  if (!fallbackSafeIncompleteTurn && hasDeliverableAssistantPayload(params.result)) {
     return null;
+  }
+  const errorPayloads = payloads.filter((payload) => payload?.isError === true);
+  const errorText = errorPayloads
+    .map((payload) => (typeof payload.text === "string" ? payload.text : ""))
+    .join("\n");
+  const providerFailure = errorPayloads
+    .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)
+    .find((failure) => failure && providerErrorPayloadReason(failure.reason));
+  const unclassifiedErrorText = errorPayloads
+    .filter((payload) => !getReplyPayloadMetadata(payload)?.providerFailure)
+    .map((payload) => (typeof payload.text === "string" ? payload.text : ""))
+    .join("\n");
+  const failoverReason = providerErrorPayloadReason(
+    providerFailure?.reason ??
+      (unclassifiedErrorText.trim()
+        ? classifyFailoverReason(unclassifiedErrorText, { provider: params.provider })
+        : null),
+  );
+  if (failoverReason) {
+    const rawError = providerFailure?.rawError ?? unclassifiedErrorText;
+    return {
+      message: `${params.provider}/${params.model} ended with a provider error: ${rawError}`,
+      reason: failoverReason,
+      code: "embedded_error_payload",
+      rawError,
+      rateLimitRetriesExhausted: providerFailure?.rateLimitRetriesExhausted,
+      rateLimitResetAt: providerFailure?.rateLimitResetAt,
+    };
   }
   if (fallbackSafeIncompleteTurn) {
     const terminalErrorPayload = payloads.find(
@@ -236,39 +259,7 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       preserveResultPriority: params.result.meta.error?.terminalPresentation === true ? 1 : 0,
     };
   }
-  const errorPayloads = payloads.filter((payload) => payload?.isError === true);
-  const errorText = errorPayloads
-    .map((payload) => (typeof payload.text === "string" ? payload.text : ""))
-    .join("\n");
-  const providerFailure = errorPayloads
-    .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)
-    .find((failure) => failure && providerErrorPayloadReason(failure.reason));
-  // External and serialized payloads may carry only the original error text.
-  // A classified native payload (including a null reason) must not be reinterpreted as copy changes.
-  const unclassifiedErrorText = errorPayloads
-    .filter((payload) => !getReplyPayloadMetadata(payload)?.providerFailure)
-    .map((payload) => (typeof payload.text === "string" ? payload.text : ""))
-    .join("\n");
-  // Provider error payloads are auth/profile health signals even when they arrive as an
-  // embedded result rather than a transport exception.
-  const failoverReason = providerErrorPayloadReason(
-    providerFailure?.reason ??
-      (unclassifiedErrorText.trim()
-        ? classifyFailoverReason(unclassifiedErrorText, { provider: params.provider })
-        : null),
-  );
-  if (failoverReason) {
-    const rawError = providerFailure?.rawError ?? unclassifiedErrorText;
-    return {
-      message: `${params.provider}/${params.model} ended with a provider error: ${rawError}`,
-      reason: failoverReason,
-      code: "embedded_error_payload",
-      rawError,
-      rateLimitRetriesExhausted: providerFailure?.rateLimitRetriesExhausted,
-    };
-  }
 
-  // Only an explicitly optional turn may complete with an empty result.
   if (
     params.result.meta.terminalReply?.disposition === "silent" ||
     (params.result.meta.terminalReply?.disposition === "empty" &&

@@ -10,7 +10,6 @@ import {
   fullGatewayExec,
   nodeCommand,
 } from "../../../../src/agents/bash-tools.lifecycle.test-support.js";
-import * as childMemory from "../../../../src/process/child-memory.js";
 import { withinTest } from "../../../helpers/promise.js";
 import { isProcessPresent } from "../../../scripts/run-process.test-support.js";
 
@@ -39,7 +38,6 @@ function processActions(tool: ProcessTool) {
 let cleanupProcesses: (() => Promise<void>) | undefined;
 
 afterEach(async () => {
-  // Shared runtime hooks run before onTestFinished; join physical cleanup first.
   await cleanupProcesses?.();
   cleanupProcesses = undefined;
   vi.restoreAllMocks();
@@ -56,7 +54,6 @@ function requireSession(result: ToolResult): { pid: number; sessionId: string } 
   return { pid: details.pid as number, sessionId: details.sessionId as string };
 }
 
-// Process removal does not expose an extinction join, and its owner may remove child listeners.
 async function waitForExitedPids(pids: readonly number[], signal?: AbortSignal): Promise<void> {
   const check = async () => {
     while (pids.some(isProcessPresent)) {
@@ -82,15 +79,11 @@ async function pollTerminal(action: ProcessAction, sessionId: string) {
   return terminal;
 }
 
-test.for([
-  { topology: "plain", memoryLimitBytes: undefined },
-  { topology: "memory-bounded", memoryLimitBytes: 512 * 1024 * 1024 },
-])(
-  "$topology exec reports the command PID and joins cancellation",
+test(
+  "exec reports the command PID and joins cancellation with shared memory protection",
   { timeout: 30_000 },
-  async ({ memoryLimitBytes }, { signal, onTestFinished }) => {
+  async ({ signal, onTestFinished }) => {
     vi.stubEnv("OPENCLAW_SERVICE_MARKER", "");
-    vi.spyOn(childMemory, "resolveHostExecMemoryLimit").mockReturnValue(memoryLimitBytes);
     resetProcessRegistryForTests();
     const scopeKey = `agent:qa:exec-lifecycle-${process.pid}`;
     const execTool = createExecTool({
@@ -120,8 +113,6 @@ test.for([
             process.kill(pid, "SIGKILL");
           }
         }
-        // Body cancellation must not cancel the physical-extinction join or let
-        // registry reset forget children whose SIGKILL has not settled yet.
         await waitForExitedPids([...cleanupPids]);
         resetProcessRegistryForTests();
       })());
@@ -132,7 +123,6 @@ test.for([
       const childCommand = nodeCommand("console.log(process.pid); setInterval(() => {}, 1000);");
       const killedSession = track(
         await execTool.execute("kill-background", {
-          // PowerShell remains the command process; POSIX exec replaces the shell.
           command:
             process.platform === "win32"
               ? `Write-Output $PID; ${childCommand}`
@@ -140,8 +130,6 @@ test.for([
           background: true,
         }),
       );
-      // The command can belong to an anchor in another process; its output and
-      // the exec owner's reported PID establish identity without a local spawn spy.
       await expect
         .poll(async () => {
           const output = await action("log", killedSession.sessionId);

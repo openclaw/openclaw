@@ -1,7 +1,6 @@
 import path from "node:path";
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
-import { resolveCompactionThreshold } from "../../../../packages/agent-core/src/harness/compaction/compaction-threshold.js";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
@@ -29,7 +28,7 @@ import {
   ensureGlobalUndiciDispatcherStreamTimeouts,
   ensureGlobalUndiciEnvProxyDispatcher,
 } from "../../../infra/net/undici-global-dispatcher.js";
-import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
   resolveProviderRuntimePluginHandle,
@@ -41,6 +40,7 @@ import { readModelPromptProjection } from "../../../sessions/user-turn-transcrip
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import { isEngineCompactionDeclined } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -48,9 +48,11 @@ import { isSandboxProvisioningError } from "../../sandbox/provisioning-error.js"
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
-import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/index.js";
-import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool.js";
+import { convertToLlm } from "../../sessions/messages.js";
+import { setSessionToolResultSpill } from "../../sessions/session-tool-result-preparation.js";
+import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
+import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
 import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
 import { log } from "../logger.js";
@@ -63,7 +65,6 @@ import {
 import {
   pruneExpiredCacheTtlToolResults,
   resolveCacheTtlPruningSettings,
-  resolveLiveToolResultMaxChars,
 } from "../tool-result-truncation.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
 import { publishEmbeddedRequestContext } from "./attempt-context-accounting.js";
@@ -76,8 +77,10 @@ import {
 } from "./attempt-stage-timing.js";
 import { hydratePromptMediaMessages } from "./images.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import { MidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
-import { resolveProjectedRequestPressure } from "./preemptive-compaction.js";
+import {
+  estimateProjectedRequestTokenPressure,
+  resolvePersistedRequestAnchor,
+} from "./preemptive-compaction.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
@@ -90,13 +93,9 @@ export type EmbeddedAttemptSetup = Awaited<ReturnType<typeof prepareEmbeddedAtte
 
 export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptParams) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.initialize");
-  // Ultra is a logical orchestration mode, not a provider effort. Preserve it for
-  // prompt/status surfaces, then lower only at agent-core and provider boundaries.
   const providerThinkingLevel = mapThinkingLevelForProvider(params.thinkLevel, params.model);
   const agentCoreThinkingLevel = mapThinkingLevel(providerThinkingLevel);
   const proactiveSubagentOrchestration = params.thinkLevel === "ultra";
-  // Proxy bootstrap must happen before timeout tuning so the timeouts wrap the
-  // active EnvHttpProxyAgent instead of being replaced by a bare proxy dispatcher.
   ensureGlobalUndiciEnvProxyDispatcher();
   ensureGlobalUndiciDispatcherStreamTimeouts({
     timeoutMs: Math.max(params.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
@@ -144,8 +143,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
             hasPersistedMedia(message) &&
             readModelPromptProjection(message) === undefined
           ) {
-            // Provisioning is terminal before prompt hooks or provider dispatch. Retain
-            // this input's prepared attachment context while its original owner is live.
             await recorder.persistFallback();
             assertCurrent();
             const persisted = recorder.getPersistedMessage?.();
@@ -168,7 +165,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
             }
           }
         } catch (retentionError) {
-          // Keep the provisioning cause so model fallback cannot retry this setup error.
           throw new AggregateError(
             [error, retentionError],
             "Sandbox setup failed and accepted attachment context could not be retained",
@@ -231,7 +227,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
 
 type PromptCacheRetention = Parameters<typeof buildLoopPromptCacheInfo>[0]["retention"];
 
-// Stream completion can retain this callback beyond the attempt's context guards.
 function createCacheTouchRecorder(initialTimestamp: number | null) {
   let lastCacheTouchAt = initialTimestamp;
   return {
@@ -250,6 +245,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   agentDir: string;
   attempt: EmbeddedRunAttemptInternalParams;
   computerContextEpoch: { value: number };
+  spillOwner?: SpillOwner;
   dropThinkingBlocksForEstimate: boolean;
   effectiveCwd: string;
   effectiveFsWorkspaceOnly: boolean;
@@ -257,7 +253,6 @@ export function installEmbeddedAttemptContextGuards(input: {
   getPrePromptMessageCount: () => number;
   getPromptCache: () => EmbeddedRunAttemptResult["promptCache"];
   getPromptCacheRetention: () => PromptCacheRetention;
-  getCompactionReplayEnabled: () => boolean;
   getServerToolClearingEnabled: () => boolean;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   getSystemPrompt: () => string;
@@ -279,15 +274,11 @@ export function installEmbeddedAttemptContextGuards(input: {
         DEFAULT_CONTEXT_TOKENS,
     ),
   );
-  const toolResultMaxChars = resolveLiveToolResultMaxChars({
-    contextWindowTokens: contextTokenBudget,
-  });
-  let pendingMidTurnPrecheckRequest: MidTurnPrecheckRequest | null = null;
   let afterTurnCheckpoint: number | null = null;
+  let engineRequestedCompaction = false;
 
   const cacheTtlCompat: ModelCompatConfig | undefined = attempt.model.compat;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
-  // Disabled pruning must not resolve provider hooks and cold-load plugin metadata.
   const cacheTtlSettings =
     contextPruning?.mode === "cache-ttl" &&
     isCacheTtlEligibleProvider(attempt.provider, attempt.modelId, attempt.model.api, {
@@ -299,10 +290,11 @@ export function installEmbeddedAttemptContextGuards(input: {
   const previousCacheTtlTransform = activeSession.agent.transformContext;
   const cacheTouch = createCacheTouchRecorder(
     cacheTtlSettings
-      ? readLastCacheTtlTimestamp(input.sessionManager, {
-          provider: attempt.provider,
-          modelId: attempt.modelId,
-        })
+      ? readLastCacheTtlTimestamp(
+          input.sessionManager,
+          { provider: attempt.provider, modelId: attempt.modelId },
+          attempt.promptCacheKeepWarm,
+        )
       : null,
   );
   if (cacheTtlSettings) {
@@ -318,8 +310,6 @@ export function installEmbeddedAttemptContextGuards(input: {
         dropThinkingBlocksForEstimate: input.dropThinkingBlocksForEstimate,
         now: Date.now(),
         projectionState: input.toolResultPromptProjectionState,
-        // Server-side clearing owns new rounds; earlier client projections still
-        // replay so the prefix already sent for this session does not change.
         pruneNewRounds: !input.getServerToolClearingEnabled(),
         onPruned: () => {
           declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
@@ -351,7 +341,6 @@ export function installEmbeddedAttemptContextGuards(input: {
       sessionTarget: attempt.sessionTarget,
       sessionFile: attempt.sessionFile,
       tokenBudget: attempt.contextTokenBudget,
-      reserveTokens: () => settingsManager.getCompactionReserveTokens(),
       getSystemPrompt: input.getSystemPrompt,
       getTools: () => activeSession.agent.state.tools,
       modelId: attempt.modelId,
@@ -362,7 +351,20 @@ export function installEmbeddedAttemptContextGuards(input: {
           }
         : {}),
       getPrePromptMessageCount: input.getPrePromptMessageCount,
-      // Only the outer accepted-turn owner may advance an admitted engine.
+      retryAdmission: attempt.resumeAfterEngineCompaction
+        ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()
+        : undefined,
+      getCurrentUserIdempotencyKey: () =>
+        (
+          attempt.userTurnTranscriptRecorder?.getPersistedMessage?.() ??
+          attempt.userTurnTranscriptRecorder?.message
+        )?.idempotencyKey,
+      memoryPrompt: {
+        agentId: input.sessionAgentId,
+        citationsMode: attempt.config?.memory?.citations,
+        sandboxed: input.sandbox?.enabled === true,
+        projectKey: attempt.preparedModelRuntime?.projectKey ?? undefined,
+      },
       deferredTurn: attempt.onContextEngineTurnCandidate
         ? {
             prompt: attempt.prompt,
@@ -380,6 +382,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           workspaceDir: input.effectiveWorkspace,
           cwd: input.effectiveCwd,
           agentDir: input.agentDir,
+          activeAgentId: input.sessionAgentId,
           tokenBudget: attempt.contextTokenBudget,
           promptCache:
             input.getPromptCache() ??
@@ -387,12 +390,37 @@ export function installEmbeddedAttemptContextGuards(input: {
               messagesSnapshot: messages,
               prePromptMessageCount,
               retention: input.getPromptCacheRetention(),
-              fallbackLastCacheTouchAt: readLastCacheTtlTimestamp(input.sessionManager, {
-                provider: attempt.provider,
-                modelId: attempt.modelId,
-              }),
+              fallbackLastCacheTouchAt: readLastCacheTtlTimestamp(
+                input.sessionManager,
+                { provider: attempt.provider, modelId: attempt.modelId },
+                attempt.promptCacheKeepWarm,
+              ),
             }),
         }),
+      getAssemblyBudget: (transcript) => {
+        const anchor = resolvePersistedRequestAnchor(transcript, attempt.model);
+        const pressure = estimateProjectedRequestTokenPressure({
+          context: {
+            systemPrompt: input.getSystemPrompt(),
+            tools: activeSession.agent.state.tools,
+            messages: convertToLlm(transcript),
+          },
+          previousRequest: anchor,
+          model: attempt.model,
+        });
+        return {
+          contextWindowTokens: contextTokenBudget,
+          reserveTokens: settingsManager.getCompactionReserveTokens(),
+          promptTokens: pressure.estimatedPromptTokens,
+          source: anchor ? "provider_context_usage" : "transcript_estimate",
+          ...(anchor ? { measuredTokens: anchor.contextTokens } : {}),
+          compactionDeclined: isEngineCompactionDeclined(attempt.runId),
+        };
+      },
+      onCompactionRequest: (requested) => {
+        engineRequestedCompaction = requested;
+      },
+      onActiveTurnRewrite: () => declarePromptHistoryRewrite({ ...attempt, reason: "pruning" }),
       runtimeSettings,
     });
   }
@@ -401,23 +429,31 @@ export function installEmbeddedAttemptContextGuards(input: {
     contextWindowTokens: contextTokenBudget,
   });
 
+  const spill =
+    input.sandbox?.enabled && input.sandbox.fsBridge
+      ? { sandbox: { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge } }
+      : { owner: input.spillOwner };
+  setSessionToolResultSpill(input.sessionManager, spill);
+  const previousProviderToolResult = providerToolResultObserver.get(activeSession.agent);
+  providerToolResultObserver.set(activeSession.agent, (result) =>
+    attempt.onToolOutcome?.({ ...result, toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.() }),
+  );
+
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
-    let localRoots: readonly string[] | undefined;
     const hydrated = await hydratePromptMediaMessages(messages, {
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
       model: attempt.model,
-      maxBytes: MAX_IMAGE_BYTES,
       maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
       workspaceOnly: input.effectiveFsWorkspaceOnly,
       localRoots: input.effectiveFsWorkspaceOnly
         ? undefined
-        : () =>
-            (localRoots ??= getAgentScopedMediaLocalRoots(
-              attempt.config ?? {},
-              input.sessionAgentId,
-            )),
+        : sessionMediaLocalRoots({
+            cfg: attempt.config,
+            agentId: input.sessionAgentId,
+            sessionWorkspaceDir: input.effectiveWorkspace,
+          }),
       sandbox:
         input.sandbox?.enabled && input.sandbox.fsBridge
           ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }
@@ -437,65 +473,28 @@ export function installEmbeddedAttemptContextGuards(input: {
   };
 
   return {
-    checkMidTurnPrecheck: async (
+    engineRequestedCompaction: () => engineRequestedCompaction,
+    observeRequestPressure: async (
       request: Pick<
-        Parameters<typeof resolveProjectedRequestPressure>[0],
+        Parameters<typeof estimateProjectedRequestTokenPressure>[0],
         "context" | "previousRequest" | "fixedTokenPressure"
-      > & { measuredContextTokens?: number },
+      >,
     ) => {
-      // Deferring maintenance never authorizes an over-window provider request.
-      const deferThreshold = activeSession[agentSessionDeferThresholdCompaction];
-      const compaction = attempt.config?.agents?.defaults?.compaction;
-      const reserveTokens = settingsManager.getCompactionReserveTokens();
-      const threshold = resolveCompactionThreshold({
-        contextWindowTokens: contextTokenBudget,
-        reserveTokensFloor: reserveTokens,
-      });
-      // Provider-measured occupancy drives proactive maintenance. An estimate of
-      // pending content protects the hard window without declaring a full prompt's
-      // conservative estimate to be a provider refusal.
-      const proactive =
-        !deferThreshold &&
-        compaction?.enabled !== false &&
-        (request.measuredContextTokens ?? request.previousRequest?.contextTokens ?? 0) >= threshold;
-      const decision = resolveProjectedRequestPressure({
+      const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
         ...request,
-        contextTokenBudget,
-        reserveTokens: deferThreshold
-          ? 0
-          : proactive
-            ? contextTokenBudget - threshold
-            : activeContextEngine?.info.ownsCompaction ||
-                compaction?.midTurnPrecheck?.enabled === true
-              ? reserveTokens
-              : 0,
-        toolResultMaxChars,
-        replay: {
-          model: attempt.model,
-          sessionId: attempt.sessionId,
-          authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
-          enabled: input.getCompactionReplayEnabled(),
-        },
+        model: attempt.model,
       });
-      await publishEmbeddedRequestContext(attempt, decision.estimatedPromptTokens);
-      if (decision.route !== "fits") {
-        pendingMidTurnPrecheckRequest = { ...decision, route: decision.route };
-        throw new MidTurnPrecheckSignal(pendingMidTurnPrecheckRequest);
-      }
-      return decision.estimatedPromptTokens;
+      await publishEmbeddedRequestContext(attempt, estimatedPromptTokens);
+      return estimatedPromptTokens;
     },
     getAfterTurnCheckpoint: () => afterTurnCheckpoint,
     recordCacheTouch: cacheTouch.recordCacheTouch,
     remove: () => {
       activeSession.agent.transformContext = previousContextTransform;
+      providerToolResultObserver.set(activeSession.agent, previousProviderToolResult);
       removeToolResultGuard();
       removeContextEngineLoopHook?.();
       activeSession.agent.transformContext = previousCacheTtlTransform;
-    },
-    takePendingMidTurnPrecheckRequest: () => {
-      const request = pendingMidTurnPrecheckRequest;
-      pendingMidTurnPrecheckRequest = null;
-      return request;
     },
   };
 }
@@ -537,8 +536,6 @@ export function startEmbeddedAttemptDiagnostics(params: EmbeddedRunAttemptParams
     completed = true;
     const failed = err != null && outcome !== "blocked";
     const errorMessage = failed ? diagnosticErrorMessage(err) : undefined;
-    // Mirror the CLI run lifecycle: content is stored, gated, and bounded once
-    // at completion; the exporter re-checks the policy before span placement.
     const contentPolicy = resolveDiagnosticModelContentCapturePolicy(getRuntimeConfigSnapshot());
     const messageContent: { userPrompt?: string; finalResponse?: string } | undefined =
       (contentPolicy.inputMessages && params.prompt) ||
@@ -572,11 +569,6 @@ export function startEmbeddedAttemptDiagnostics(params: EmbeddedRunAttemptParams
   return { diagnosticTrace, runTrace, emitCompleted };
 }
 
-/**
- * Rewrites injected context file paths when a bootstrap assembled in one
- * workspace is replayed in another. Files outside the source workspace keep
- * their original absolute path to avoid manufacturing unsafe relative paths.
- */
 export function remapInjectedContextFilesToWorkspace(params: {
   files: EmbeddedContextFile[];
   sourceWorkspaceDir: string;

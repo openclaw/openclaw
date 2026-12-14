@@ -1,7 +1,5 @@
 import { submitStatement } from "../authority/apply.js";
 import { linkClaw, type AuthorityState, type Channel } from "../authority/state.js";
-// A small deterministic claw for authority and acceptance tests: kit-derived root, two owner
-// devices (device-2 approved by device-1), a Gateway key and a server key.
 import { utf8 } from "../bytes.js";
 import { ed25519SignerFromSeed, sha256, type StatementSigner } from "../crypto.js";
 import {
@@ -9,6 +7,7 @@ import {
   formatIrohEndpointKey,
   type Ed25519PublicKey,
   type IrohEndpointKey,
+  type KeyFingerprint,
 } from "../keys.js";
 import { deriveRootSigner } from "../kit.js";
 import { signStatement } from "../statements/envelope.js";
@@ -17,24 +16,17 @@ import {
   ROOT_EPOCH,
   type MembershipTarget,
   type OwnerCapability,
+  type RevocationKind,
   type SignedStatement,
 } from "../statements/types.js";
 
-/** Fixed clock for world tests (unix seconds). */
 export const WORLD_NOW = 1793318400;
-/** The world's claw id and hostname. */
 export const WORLD_CLAW_ID = "c1a0c1a0c1a0c1a0c1a0c1a0c1a0c1a0";
 export const WORLD_HOST = "studio-k7x2q.crabd.me";
-/** Kit secret of the world's owner. */
 export const WORLD_KIT_SECRET = new Uint8Array(16).fill(7);
 
-/**
- * A named device: a signing key D (also used as K_gw or K_srv where a test needs one) and a
- * separate iroh peer key W, as real browsers have, so tests notice keys mixed up.
- */
 export type WorldKey = { signer: StatementSigner; pub: Ed25519PublicKey; peer: IrohEndpointKey };
 
-/** Deterministic key pair for a name (D and W from different seeds). */
 export async function worldKey(name: string): Promise<WorldKey> {
   const seed = (suffix: string) =>
     sha256(utf8(`openclaw-id-protocol/v1-draft/world/${name}${suffix}`));
@@ -47,7 +39,6 @@ export async function worldKey(name: string): Promise<WorldKey> {
   };
 }
 
-/** An owner device certificate body for `key`. */
 export function certBody(key: WorldKey, caps: OwnerCapability[] = [...OWNER_CAPABILITIES]) {
   return {
     device_pub: key.pub,
@@ -61,7 +52,6 @@ export function certBody(key: WorldKey, caps: OwnerCapability[] = [...OWNER_CAPA
   };
 }
 
-/** Signs a MembershipChange with the next seq. */
 export async function signChange(
   state: AuthorityState,
   signer: StatementSigner,
@@ -75,7 +65,28 @@ export async function signChange(
   );
 }
 
-/** Applies a write and fails loudly if it is refused (test setup only). */
+export async function signRevocation(
+  state: AuthorityState,
+  signer: StatementSigner,
+  target: KeyFingerprint,
+  kind: RevocationKind = "owner_device",
+  seq = state.seq,
+): Promise<SignedStatement<"Revocation">> {
+  return signStatement(
+    "Revocation",
+    {
+      claw_id: state.claw_id,
+      seq,
+      target_fp: target,
+      target_kind: kind,
+      reason: "test",
+      root_epoch: ROOT_EPOCH,
+      issued_at: WORLD_NOW - 5,
+    },
+    signer,
+  );
+}
+
 export async function mustApply(
   state: AuthorityState,
   statement: SignedStatement,
@@ -88,7 +99,6 @@ export async function mustApply(
   return result.state;
 }
 
-/** The linked claw with owner devices device-1 (by R, locally) and device-2 (by device-1, over the tunnel). */
 export async function buildWorld() {
   const root = await deriveRootSigner(WORLD_KIT_SECRET);
   const rootPub = formatEd25519PublicKey(root.publicKey);

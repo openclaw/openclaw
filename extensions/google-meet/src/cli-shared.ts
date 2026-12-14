@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { format } from "node:util";
+import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   callGatewayFromCli,
   isGatewayClientRequestError,
@@ -13,7 +14,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
 import { formatDurationCompact } from "openclaw/plugin-sdk/time-runtime";
-import type { GoogleMeetModeInput, GoogleMeetTransport } from "./config.js";
+import { parseGoogleMeetJoinRoute, parseGoogleMeetTransport } from "./join-options.js";
 import type { GoogleMeetRuntime } from "./runtime.js";
 
 export type JoinOptions = {
@@ -25,6 +26,11 @@ export type JoinOptions = {
   pin?: string;
   dtmfSequence?: string;
 };
+
+export function readCliJoinOptions(options: JoinOptions) {
+  const { message, dialInNumber, pin, dtmfSequence } = options;
+  return { ...parseGoogleMeetJoinRoute(options), message, dialInNumber, pin, dtmfSequence };
+}
 
 export type OAuthLoginOptions = {
   clientId?: string;
@@ -133,40 +139,6 @@ export type CreateOptions = OAuthOptions &
     join?: boolean;
   };
 
-export function parseGoogleMeetMode(value: string | undefined): GoogleMeetModeInput | undefined {
-  if (
-    value === undefined ||
-    value === "agent" ||
-    value === "bidi" ||
-    value === "transcribe" ||
-    value === "realtime"
-  ) {
-    return value;
-  }
-  throw new Error(`mode must be agent, bidi, transcribe, or realtime; received ${value}`);
-}
-
-export function parseGoogleMeetTransport(
-  value: string | undefined,
-): GoogleMeetTransport | undefined {
-  if (value === undefined || value === "chrome" || value === "chrome-node" || value === "twilio") {
-    return value;
-  }
-  throw new Error(`transport must be chrome, chrome-node, or twilio; received ${value}`);
-}
-
-export function resolveCliJoinRequest(url: string, options: JoinOptions) {
-  return {
-    url,
-    transport: parseGoogleMeetTransport(options.transport),
-    mode: parseGoogleMeetMode(options.mode),
-    message: options.message,
-    dialInNumber: options.dialInNumber,
-    pin: options.pin,
-    dtmfSequence: options.dtmfSequence,
-  };
-}
-
 export function parseGoogleMeetBrowserTransport(
   value: string | undefined,
 ): "chrome" | "chrome-node" | undefined {
@@ -186,12 +158,8 @@ function isGatewayUnavailableForLocalFallback(
   method: GoogleMeetGatewayMethod,
 ): boolean {
   if (isGatewayTransportError(err)) {
-    // Fall back only when nothing serves the gateway URL (connect-time socket
-    // failures: kind "closed" with no WS close code). A coded close (e.g. 1006
-    // during restart) means a live gateway may still own Meet sessions — surface it.
     return err.kind === "closed" && err.code === undefined;
   }
-  // Gateway alive but the Meet methods are not registered there: run locally.
   return isGatewayClientRequestError(err) && err.message.includes(`unknown method: ${method}`);
 }
 
@@ -219,13 +187,17 @@ export async function writeCliOutput(options: { output?: string }, text: string)
   process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
 }
 
-export async function promptInput(message: string): Promise<string> {
+export async function promptInput(message: string, signal?: AbortSignal): Promise<string> {
   const rl = createInterface({
     input: process.stdin,
     output: process.stderr,
   });
+  const interrupted = new AbortController();
+  rl.once("SIGINT", () => interrupted.abort(new Error("Sign-in cancelled.")));
   try {
-    return await rl.question(message);
+    return await rl.question(message, {
+      signal: signal ? AbortSignal.any([signal, interrupted.signal]) : interrupted.signal,
+    });
   } finally {
     rl.close();
   }
@@ -303,18 +275,22 @@ export async function callGoogleMeetGateway(params: {
   payload?: Record<string, unknown>;
   timeoutMs?: number;
 }): Promise<GoogleMeetGatewayCallResult> {
+  const signal =
+    params.method === "googlemeet.status" || params.method === "googlemeet.transcript"
+      ? getAsyncWorkSignal()
+      : undefined;
   try {
     const timeoutMs = resolveGoogleMeetGatewayTimeoutMs(params.timeoutMs);
-    return {
-      ok: true,
-      payload: await callGatewayFromCli(
-        params.method,
-        { json: true, timeout: String(timeoutMs) },
-        params.payload,
-        { progress: false },
-      ),
-    };
+    const payload = await callGatewayFromCli(
+      params.method,
+      { json: true, timeout: String(timeoutMs) },
+      params.payload,
+      { progress: false, ...(signal ? { signal } : {}) },
+    );
+    signal?.throwIfAborted();
+    return { ok: true, payload };
   } catch (err) {
+    signal?.throwIfAborted();
     if (isGatewayUnavailableForLocalFallback(err, params.method)) {
       return { ok: false };
     }

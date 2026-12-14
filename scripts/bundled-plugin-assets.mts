@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import { statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-// Discovers and runs bundled plugin package asset hooks.
 import { collectSourceCheckoutPluginBuildEntries } from "./lib/bundled-plugin-build-entries.mjs";
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
 import { runPluginAssetCommand } from "./lib/plugin-asset-command.mts";
@@ -12,9 +12,16 @@ import { isRecord } from "./lib/record-shared.mjs";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
 const rootDir = resolveRepoRoot(import.meta.url);
-const VALID_PHASES = new Set(["build", "copy"]);
+const VALID_PHASES = new Set(["build", "copy", "package"]);
 
-type AssetPhase = "build" | "copy";
+type AssetPhase = "build" | "copy" | "package";
+class PluginAssetHookError extends Error {
+  readonly exitCode: number;
+  constructor(phase: AssetPhase | undefined, exitCode: number) {
+    super(`Plugin asset ${phase} hook failed (exit ${exitCode})`);
+    this.exitCode = exitCode;
+  }
+}
 type AssetOptions = {
   phase?: AssetPhase;
   plugins?: string[];
@@ -81,9 +88,6 @@ function resolveAssetCommand(packageJson: Record<string, unknown>, phase: AssetP
   return typeof command === "string" && command.trim() ? command.trim() : null;
 }
 
-/**
- * Reads bundled plugin asset hook commands for a build or copy phase.
- */
 export async function readBundledPluginAssetHooks(options: AssetOptions = {}) {
   const repoRoot = options.rootDir ?? rootDir;
   const phase = options.phase;
@@ -98,9 +102,6 @@ export async function readBundledPluginAssetHooks(options: AssetOptions = {}) {
   const generatedSources = new Set(
     options.deferIsolated ? listGeneratedExtensionAssetSources({ rootDir: repoRoot }) : [],
   );
-  // Their package builders generate and validate assets after compiling the
-  // isolated graph. Browser declarations fingerprint dependencies outside that
-  // graph; keep those hooks early, along with untracked source packages.
   const deferredPluginIds = new Set(
     options.deferIsolated
       ? collectSourceCheckoutPluginBuildEntries({ cwd: repoRoot })
@@ -140,6 +141,12 @@ export async function readBundledPluginAssetHooks(options: AssetOptions = {}) {
     if (!command) {
       continue;
     }
+    if (
+      phase === "package" &&
+      !(await pathExists(path.join(repoRoot, "dist", "extensions", entry.name, "package.json")))
+    ) {
+      continue;
+    }
 
     hooks.push({
       aliases: [...aliases].toSorted((left, right) => left.localeCompare(right)),
@@ -154,46 +161,57 @@ export async function readBundledPluginAssetHooks(options: AssetOptions = {}) {
   return hooks.toSorted((left, right) => left.pluginDir.localeCompare(right.pluginDir));
 }
 
-/**
- * Runs bundled plugin asset hook commands for the selected phase/plugins.
- */
 export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
   const phase = options.phase;
   const hooks = await readBundledPluginAssetHooks(options);
   if (hooks.length === 0) {
     const scope = options.plugins?.length ? ` for ${options.plugins.join(", ")}` : "";
-    console.log(`No bundled plugin asset ${phase} hooks${scope}; skipping.`);
+    console.error(`No bundled plugin asset ${phase} hooks${scope}; skipping.`);
     return;
   }
-  if (phase === "copy") {
+  if (phase === "copy" || phase === "package") {
     assertRealOutputRoot(path.join(options.rootDir ?? rootDir, "dist"));
   }
 
-  for (const hook of hooks) {
-    console.log(`[${hook.pluginId}] ${phase}: ${hook.command}`);
-    const status = await runPluginAssetCommand({
-      command: hook.command,
-      cwd: hook.pluginDir,
-      pluginId: hook.pluginId,
-      phase: hook.phase,
-    });
-    if (status !== 0) {
-      process.exit(status);
+  const queue = [...hooks];
+  let failure = 0;
+  const worker = async () => {
+    for (let hook = queue.shift(); hook && !failure; hook = queue.shift()) {
+      console.error(`[${hook.pluginId}] ${phase}: ${hook.command}`);
+      const status = await runPluginAssetCommand({
+        command: hook.command,
+        cwd: hook.pluginDir,
+        pluginId: hook.pluginId,
+        phase: hook.phase,
+      }).catch((error: unknown) => {
+        failure ||= 1;
+        throw error;
+      });
+      failure ||= status;
     }
+  };
+  const settled = await Promise.allSettled(
+    Array.from({ length: phase === "build" ? 4 : 1 }, worker),
+  );
+  const rejected = settled.find((result) => result.status === "rejected");
+  if (rejected) {
+    throw rejected.reason;
+  }
+  if (failure !== 0) {
+    throw new PluginAssetHookError(phase, failure);
   }
 }
 
-/**
- * Lists declared generated source-tree outputs that differ from the committed
- * bytes. Committed buildOutputs must match a fresh hook run; PR node-test
- * selection skips extension suites for packages-only diffs, so this check is
- * the guard that keeps upstream changes from landing stale committed bundles.
- */
 export function listStaleGeneratedPluginAssets(options: Pick<AssetOptions, "rootDir"> = {}) {
   const repoRoot = options.rootDir ?? rootDir;
   const sources = listGeneratedExtensionAssetSources({ rootDir: repoRoot });
   if (sources.length === 0) {
     return [];
+  }
+  for (const source of sources) {
+    if (!statSync(path.join(repoRoot, source), { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`Plugin asset build did not produce a declared file: ${source}`);
+    }
   }
   const result = spawnSync("git", ["status", "--porcelain", "--", ...sources], {
     cwd: repoRoot,
@@ -212,9 +230,6 @@ export function listStaleGeneratedPluginAssets(options: Pick<AssetOptions, "root
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/**
- * Parses `--phase`, repeated `--plugin`, and `--check` flags for asset hook scripts.
- */
 export function parseBundledPluginAssetArgs(argv: string[]) {
   const args = [...argv];
   const plugins: string[] = [];
@@ -257,8 +272,6 @@ export function parseBundledPluginAssetArgs(argv: string[]) {
   if (!isAssetPhase(phase)) {
     throw new Error(`Expected --phase ${[...VALID_PHASES].join("|")}`);
   }
-  // The stale-asset scan covers every declared buildOutput, so a filtered run
-  // would fail on drift it never rebuilt; keep check runs whole-repo.
   if (check && phase !== "build") {
     throw new Error("--check requires --phase build");
   }
@@ -286,10 +299,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
         console.error("Rebuild with `pnpm plugins:assets:build` and commit the regenerated files.");
         process.exit(1);
       }
-      console.log("Generated bundled plugin assets match the committed bytes.");
+      console.log(
+        "Declared plugin asset files exist and tracked outputs match the committed bytes.",
+      );
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
+    process.exit(error instanceof PluginAssetHookError ? error.exitCode : 1);
   }
 }

@@ -1,12 +1,9 @@
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawPluginApi, WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  createTestPluginApi,
-  createTestPluginServiceScheduler,
-} from "openclaw/plugin-sdk/plugin-test-api";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
 import { importFreshModule } from "../../plugin-sdk/test-helpers/import-fresh.js";
@@ -47,54 +44,35 @@ const PROFILE = { ...CLASSLESS_PROFILE, class: "standard" };
 
 describe("Crabbox runtime preflight cleanup", () => {
   support.setupWorkerEnvironmentServiceSuite();
-  const pluginServices: Parameters<OpenClawPluginApi["registerService"]>[0][] = [];
-  let scheduler: ReturnType<typeof createTestPluginServiceScheduler>;
+  const pluginLifecycles: Parameters<
+    OpenClawPluginApi["lifecycle"]["registerRuntimeLifecycle"]
+  >[0][] = [];
   async function registerProvider(warn = (_message: string) => {}): Promise<WorkerProvider> {
     let registered: WorkerProvider | undefined;
     const { register } = resolvePluginModuleExport(
       await importFreshModule<unknown>(import.meta.url, "../../../extensions/crabbox/index.ts"),
     );
-    expectDefined(
-      register,
-      "Crabbox plugin registration",
-    )(
-      createTestPluginApi({
-        id: "crabbox",
-        logger: { info() {}, warn, error() {}, debug() {} },
-        runtime: createPluginRuntimeMock({
-          state: {
-            openKeyedStoreV2: (options) =>
-              createPluginStateKeyedStoreV2("crabbox", options, { assertCurrent() {} }),
-          },
-        }),
-        rootDir: fileURLToPath(new URL("../../../extensions/crabbox/", import.meta.url)),
-        registerWorkerProvider: (provider) => {
-          registered = provider;
-        },
-        registerService: (service) => {
-          pluginServices.push(service);
+    const api = createTestPluginApi({
+      id: "crabbox",
+      logger: { info() {}, warn, error() {}, debug() {} },
+      runtime: createPluginRuntimeMock({
+        state: {
+          openKeyedStoreV2: (options) =>
+            createPluginStateKeyedStoreV2("crabbox", options, { assertCurrent() {} }),
         },
       }),
-    );
+      rootDir: fileURLToPath(new URL("../../../extensions/crabbox/", import.meta.url)),
+      registerWorkerProvider: (provider) => {
+        registered = provider;
+      },
+    });
+    api.lifecycle.registerRuntimeLifecycle = (lifecycle) => pluginLifecycles.push(lifecycle);
+    expectDefined(register, "Crabbox plugin registration")(api);
     return expectDefined(registered, "registered Crabbox provider");
   }
-  beforeEach(() => {
-    scheduler = createTestPluginServiceScheduler();
-    vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
-  });
   afterEach(async () => {
-    scheduler.beginClose();
-    try {
-      for (const service of pluginServices.splice(0)) {
-        await service.stop?.({
-          scheduler,
-          config: support.testState.config,
-          stateDir: support.testState.root,
-          logger: { info() {}, warn() {}, error() {}, debug() {} },
-        });
-      }
-    } finally {
-      await scheduler.stop();
+    for (const lifecycle of pluginLifecycles.splice(0)) {
+      await lifecycle.cleanup?.({ reason: "restart" });
     }
     clearBundledDiscoveryModeMemo();
     vi.unstubAllEnvs();
@@ -370,7 +348,6 @@ describe("Crabbox runtime preflight cleanup", () => {
       return commandResult();
     });
     const provider = await registerProvider();
-    // Seed the real persisted provider snapshot without allocating any cloud resource.
     const intent = await support.testState.store.createIntent({
       environmentId,
       providerId: "crabbox",
@@ -780,7 +757,6 @@ describe("Crabbox runtime preflight cleanup", () => {
     },
   );
 
-  // Synthetic CLI diagnostics exercise the real error producer, not captured native output.
   it.each([
     { kind: "config", name: "config command failure", result: commandResult({ code: 2 }) },
     { kind: "config", name: "invalid config JSON", result: commandResult({ stdout: "{" }) },
@@ -813,7 +789,6 @@ describe("Crabbox runtime preflight cleanup", () => {
     };
     support.getDevelopmentProfile().provider = "crabbox";
     support.getDevelopmentProfile().settings = profile;
-    // This replay fixture owns lifecycle commands; periodic heartbeats have separate coverage.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let changed = false;
     let live = false;

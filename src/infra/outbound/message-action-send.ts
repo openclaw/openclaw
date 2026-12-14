@@ -1,16 +1,15 @@
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import { projectPluginMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import { resolveAgentIdentity, resolveResponsePrefix } from "../../agents/identity.js";
+import { resolveManagedMediaRoot } from "../../agents/sandbox-paths.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
-  type ReplyMediaAttachment,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import { resolveResponsePrefixTemplate } from "../../auto-reply/reply/response-prefix-template.js";
@@ -28,12 +27,14 @@ import {
   type ReplyPayloadDelivery,
 } from "../../interactive/payload.js";
 import type { AssistantDeliveryTtsFacts } from "../../llm/types.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
+import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
@@ -42,6 +43,7 @@ import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reas
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { parseInlineDirectives } from "../../utils/directive-tags.js";
+import { formatErrorMessage } from "../errors.js";
 import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
 import {
@@ -54,12 +56,12 @@ import {
   applyMessageCrossContextMarker,
   executeGatewayAction,
 } from "./message-action-execution.js";
-import { recordGatewayActionSend } from "./message-action-gateway-transcript.js";
 import { collectAttachmentSources, normalizeSandboxMediaSource } from "./message-action-params.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import {
   applySendLocationToActionParams,
   applySendPayloadPartsToActionParams,
+  resolveReplyMediaAttachmentType,
   type SendPayloadParts,
   updateSendPayloadPartsFromReplyPayload,
   withSendNormalization,
@@ -74,21 +76,27 @@ import {
   materializeMessagePresentationFallback,
 } from "./outbound-send-service.js";
 import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
+import { mirrorDeliveredSourceReplyToTranscript } from "./source-reply-mirror.js";
 
-// Keep the TTS runtime lazy so ordinary sends do not pay the provider import cost.
+const log = createSubsystemLogger("outbound/message-action");
+
 const loadMessageActionTtsRuntime = createLazyRuntimeModule(
   () => import("../../tts/tts.runtime.js"),
 );
 
-function resolveReplyMediaAttachmentType(value: unknown): ReplyMediaAttachment["type"] {
-  return value === "image" || value === "audio" || value === "video" || value === "file"
-    ? value
-    : undefined;
+function appendDistinctReplyText(message: string, addition: string): string {
+  const text = addition.trim();
+  if (!text || message.includes(text)) {
+    return message;
+  }
+  return message.trim() ? `${message}\n\n${addition}` : addition;
 }
 
 export async function buildMessagePayload(params: {
   actionParams: Record<string, unknown>;
   input: MessageActionInput;
+  resolvedChannelData?: ReplyPayload["channelData"];
+  appendedReplyText?: string;
   channel?: ChannelId;
   target?: string;
   accountId?: string | null;
@@ -98,7 +106,6 @@ export async function buildMessagePayload(params: {
   if (actionParams.pin === true && actionParams.delivery == null) {
     actionParams.delivery = { pin: { enabled: true } };
   }
-  // Models may emit message body under non-canonical aliases.
   if (typeof actionParams.message !== "string" || !actionParams.message.trim()) {
     for (const alias of ["SendMessage", "content", "text"] as const) {
       const value = actionParams[alias];
@@ -124,8 +131,6 @@ export async function buildMessagePayload(params: {
   const hasPresentation = hasMessagePresentationBlocks(actionParams.presentation);
   const hasInteractive = hasLegacyInteractiveReplyBlocks(actionParams.interactive);
   const rawLocation = actionParams.location;
-  // The flat tool schema also carries scheduled-event `location` as a string,
-  // and some models pad unused optional slots with blanks. Keep real send locations strict.
   let location =
     typeof rawLocation === "string" && normalizeOptionalString(rawLocation) === undefined
       ? undefined
@@ -134,12 +139,16 @@ export async function buildMessagePayload(params: {
   const voiceText = readToolStringParam(actionParams, "voiceText");
   const voiceProvider = readToolStringParam(actionParams, "voiceProvider");
   const voiceId = readToolStringParam(actionParams, "voiceId");
+  const needsText = !(hasMediaHint || hasPresentation || hasInteractive || location || voiceText);
   let message =
     readToolStringParam(actionParams, "message", {
-      required: !hasMediaHint && !hasPresentation && !hasInteractive && !location && !voiceText,
+      required: needsText && !params.resolvedChannelData && !params.appendedReplyText,
       allowEmpty: true,
       trim: false,
     }) ?? "";
+  if (params.appendedReplyText) {
+    message = appendDistinctReplyText(message, caption);
+  }
   let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
   message = message.replace(/\\n/g, (match, offset: number) =>
     isInsideCode(offset, (codeRegions ??= findCodeRegions(message))) ? match : "\n",
@@ -204,6 +213,9 @@ export async function buildMessagePayload(params: {
   message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
     resolveProtectedRanges: findCodeRegions,
   });
+  if (params.appendedReplyText) {
+    message = appendDistinctReplyText(message, params.appendedReplyText);
+  }
   const updateActionMessage = () => {
     if (message || !hasPresentation) {
       actionParams.message = message;
@@ -227,7 +239,8 @@ export async function buildMessagePayload(params: {
       hasBuffer ||
       mergedMediaUrls.length > 0 ||
       hasPresentation ||
-      hasInteractive),
+      hasInteractive ||
+      readClawHubRecommendations(params.resolvedChannelData).length > 0),
   );
   const normalization =
     hasLocationConflict && input.actionOrigin === "message-tool"
@@ -275,6 +288,7 @@ export async function buildMessagePayload(params: {
       presentation: actionParams.presentation,
       interactive: actionParams.interactive,
       location,
+      channelData: params.resolvedChannelData,
     })
   ) {
     throw new Error("send requires text or media or location");
@@ -299,7 +313,7 @@ export async function buildMessagePayload(params: {
     rawDelivery && typeof rawDelivery === "object" && !Array.isArray(rawDelivery)
       ? (rawDelivery as ReplyPayloadDelivery)
       : undefined;
-  const channelData = asOptionalRecord(actionParams.channelData);
+  const channelData = params.resolvedChannelData ?? asOptionalRecord(actionParams.channelData);
   const presentation = normalizeMessagePresentation(actionParams.presentation);
   const interactive = normalizeLegacyInteractiveReply(actionParams.interactive);
   const payload: ReplyPayload = {
@@ -350,8 +364,6 @@ export async function buildMessagePayload(params: {
   };
 }
 
-// Detects leftover `{variable}` placeholders after prefix interpolation. Non-global so
-// `.test()` stays stateless; mirrors the variable shape in response-prefix-template.ts.
 const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
 export async function executeMessageSend(ctx: ResolvedActionContext): Promise<MessageActionResult> {
@@ -380,19 +392,15 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     agentId,
   });
 
-  // `message(action=send)` crosses into other conversations, so mirror the direct-reply
-  // egress and prepend messages.responsePrefix here too; otherwise the disambiguation
-  // prefix is silently dropped on tool sends while replies keep it. Interpolate the
-  // template like normalize-reply.ts so identity tokens render. model/provider/thinking
-  // tokens need the live model selection that a tool send never performs, so when any
-  // placeholder stays unresolved we skip prefixing instead of leaking a literal `{model}`.
-  // The startsWith guard matches normalize-reply.ts and keeps re-runs idempotent.
   const responsePrefix = resolveResponsePrefixTemplate(
     resolveResponsePrefix(cfg, agentId ?? "", {
       channel,
       accountId: accountId ?? undefined,
     }),
-    { identityName: normalizeOptionalString(resolveAgentIdentity(cfg, agentId ?? "")?.name) },
+    {
+      ...input.responsePrefixContext,
+      identityName: normalizeOptionalString(resolveAgentIdentity(cfg, agentId ?? "")?.name),
+    },
   );
   const prefixHasUnresolvedVar =
     responsePrefix !== undefined && UNRESOLVED_PREFIX_VAR_PATTERN.test(responsePrefix);
@@ -428,8 +436,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     resolveReplyTransport: channelPlugin.threading?.resolveReplyTransport,
     replyToIsExplicit: initialReply?.source === "explicit",
   });
-  // Route resolution is read-only; persist only after the send succeeds so a
-  // failed probe cannot rebind the main session's delivery route.
   const outboundRoute =
     agentId && !dryRun
       ? await resolveOutboundSessionRoute({
@@ -438,10 +444,11 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           agentId,
           accountId,
           target: to,
-          currentSessionKey: input.sessionKey,
+          currentSessionKey: input.sourceReplySessionKey,
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
+          assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
   if (outboundRoute) {
@@ -455,10 +462,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     initialReply && canonicalReplyToId && canonicalReplyToId !== initialReply.replyToId
       ? { ...initialReply, replyToId: canonicalReplyToId }
       : initialReply;
-  // Durable route/session persistence commits only on send success. A failed
-  // probe (missing channel credentials above all) must not rebind the folded
-  // main session's delivery route or mint a conversation identity. Once-only:
-  // multi-payload sends report several platform results for one route.
   let outboundRoutePersisted = false;
   const commitOutboundSessionRoute = async () => {
     if (outboundRoutePersisted || !outboundRoute) {
@@ -470,23 +473,21 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       channel,
       accountId,
       route: outboundRoute,
-      sourceSessionKey: input.sessionKey,
+      sourceSessionKey: input.sourceReplySessionKey,
     });
   };
   throwIfAborted(abortSignal);
 
   let ttsPayload = sendPayload.payload;
   if (!dryRun) {
-    const sessionKey = input.sessionKey?.trim();
+    const sessionKey = input.sourceReplySessionKey?.trim();
     let ttsAuto: TtsAutoMode | undefined;
     if (sessionKey) {
       try {
         const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
         ttsAuto = (await readSessionEntryReadOnlyInWorker({ agentId, sessionKey, storePath }))
           ?.ttsAuto;
-      } catch {
-        // Missing or unreadable session stores should not block message delivery.
-      }
+      } catch {}
     }
     const explicitTts = getReplyPayloadMetadata(ttsPayload)?.ttsExplicit === true;
     const preparedTtsPreferences = await prepareTtsPreferences();
@@ -523,8 +524,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   delete params.voiceProvider;
   delete params.voiceId;
   throwIfAborted(abortSignal);
-  // Send payload construction performs the final media-list normalization, so
-  // bind access to those canonical sources instead of the earlier action hints.
   const mediaAccess =
     input.mediaAccess ??
     resolveAgentScopedOutboundMediaAccess({
@@ -536,30 +535,29 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
     });
 
-  // Required queue persistence is itself an ownership decision: neither the
-  // remote gateway action nor a provider-native action may bypass core queueing.
   const requiresCoreDelivery =
     input.forceCoreDelivery === true || input.requireQueuePersistence === true;
   const usesGatewayAction =
     !requiresCoreDelivery &&
     Boolean(gateway) &&
-    (channelPlugin.actions?.resolveExecutionMode?.({ action }) === "gateway" ||
+    (channelPlugin.actions?.resolveExecutionMode?.({ action, args: params }) === "gateway" ||
       channelPlugin.outbound?.deliveryMode === "gateway");
   if (usesGatewayAction && !dryRun) {
     let stagedPayload = sendPayload.payload;
     const mediaUrls = sendPayload.mediaUrls;
     const workspaceRoots = input.workspaceMediaAccess?.localRoots ?? [];
-    if (mediaUrls?.length && workspaceRoots.length > 0) {
+    if (mediaUrls?.length && (workspaceRoots.length > 0 || input.requesterOrigin)) {
       const maxBytes = resolveOutboundMediaMaxBytes({ cfg, channel, accountId });
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);
-          if (
-            !localPath ||
-            !workspaceRoots.some((root) =>
+          const staged =
+            localPath &&
+            (workspaceRoots.some((root) =>
               isPathInside(path.resolve(root), path.resolve(localPath)),
-            )
-          ) {
+            ) ||
+              (input.requesterOrigin && !resolveManagedMediaRoot(localPath)));
+          if (!staged) {
             return mediaUrl;
           }
           return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;
@@ -582,8 +580,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     applySendPayloadPartsToActionParams(params, sendPayload);
   }
 
-  // Gateway action ownership wins even when this process has a render-capable
-  // outbound adapter; credentials and account selection may exist only remotely.
   const gatewayPluginAction = requiresCoreDelivery
     ? null
     : await executeGatewayAction(ctx, {
@@ -601,29 +597,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         }),
       });
   if (gatewayPluginAction) {
-    const deliveryFact = projectPluginMessageDeliveryFact(gatewayPluginAction.payload);
-    if (!deliveryFact || deliveryFact.status === "settled") {
-      await commitOutboundSessionRoute();
-      // The Gateway owns source-reply history; other conversations get the
-      // confirmed send through the destination history owner.
-      if (!dryRun && outboundRoute && !deliveryFact?.partialDelivery) {
-        await recordGatewayActionSend({
-          cfg,
-          channel,
-          to,
-          accountId: ctx.accountId ?? undefined,
-          route: outboundRoute,
-          producerSessionKey: input.sourceReplySessionKey ?? input.sessionKey,
-          agentId,
-          payload: sendPayload.payload,
-          deliveryId:
-            normalizeOptionalString(params.idempotencyKey) ??
-            input.deliveryIntentId ??
-            randomUUID(),
-          signal: ctx.abortSignal,
-        });
-      }
-    }
     return await annotateSourceDelivery(
       withSendNormalization(gatewayPluginAction, sendPayload.normalization),
       ctx,
@@ -652,8 +625,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       ...ctx,
       mediaAccess,
       conversationType: outboundRoute?.chatType,
-      // Model-authored sends get the failure back and resend it themselves; every
-      // other caller only reports the error, so recovery keeps its replay right.
       deliveryRetryOwner: input.actionOrigin === "message-tool" ? "caller" : undefined,
       onSendAccepted: commitOutboundSessionRoute,
       transcriptRoute: outboundRoute ?? undefined,
@@ -675,9 +646,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     threadId: resolvedThreadId ?? undefined,
   });
 
-  // Local plugin acceptance commits through onSendAccepted. Gateway-relayed core
-  // sends may return no identified platform result locally; their successful
-  // return still commits the route unless the payload proves non-delivery.
   if (send.handledBy === "core") {
     const coreDeliveryStatus = send.sendResult?.deliveryStatus;
     const deliveryFact = projectPluginMessageDeliveryFact(send.payload);
@@ -703,6 +671,40 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     sendResult: send.sendResult,
     dryRun,
   };
+  const delivery = projectPluginMessageDeliveryFact(send.payload);
+  if (
+    !dryRun &&
+    !input.gatewayOwnedDelivery &&
+    send.deliveredPayloads?.length &&
+    delivery?.status === "settled" &&
+    !delivery.partialDelivery
+  ) {
+    try {
+      await mirrorDeliveredSourceReplyToTranscript({
+        action,
+        channel,
+        actionParams: params,
+        cfg,
+        accountId,
+        agentId,
+        currentAccountId: input.messageActionAuthorization?.requesterAccountId,
+        sessionKey: input.sourceReplySessionKey,
+        sessionId: input.sessionId,
+        toolContext: input.messageActionAuthorization?.toolContext,
+        idempotencyKey: ctx.idempotencyKey,
+        sourceReplyFinal: input.sourceReplyFinal,
+        toolCallId: input.sourceReplyToolCallId,
+        deliveredPayload: send.payload,
+        deliveredPayloads: send.deliveredPayloads,
+        mediaAccess,
+        abortSignal: ctx.abortSignal,
+        replyToIsExplicit: reply?.source === "explicit",
+        runId: input.runId,
+      });
+    } catch (error) {
+      log.warn(`Source reply transcript commit failed: ${formatErrorMessage(error)}`);
+    }
+  }
   return await annotateSourceDelivery(
     withSendNormalization(result, sendPayload.normalization),
     ctx,

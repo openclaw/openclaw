@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -63,17 +63,16 @@ export async function prepareSessionCreateRequestedCwd(params: {
   return ok(requestedCwd);
 }
 
-export function prepareSessionCreateFilesystemRoot(params: {
+export async function prepareSessionCreateFilesystemRoot(params: {
   cfg: OpenClawConfig;
   requestedExecNode?: string;
   requestedProjectId?: string;
   enforceSandboxContainment: boolean;
-  /** Effective requirement from the locked creation owner before the child is persisted. */
   sandboxRequired?: boolean;
   sessionCwd?: string;
   sessionKey?: string;
   targetAgentId: string;
-}): Result<PreparedSessionCreateRoot, ErrorShape> {
+}): Promise<Result<PreparedSessionCreateRoot, ErrorShape>> {
   if (params.requestedExecNode) {
     return ok({ sessionCwd: params.sessionCwd });
   }
@@ -81,25 +80,22 @@ export function prepareSessionCreateFilesystemRoot(params: {
     const workspaceDir = resolveAgentWorkspaceDir(params.cfg, params.targetAgentId);
     const rootCandidate = params.sessionCwd ?? workspaceDir;
     if (!params.sessionCwd) {
-      fs.mkdirSync(rootCandidate, { recursive: true });
+      await fs.mkdir(rootCandidate, { recursive: true });
     }
-    const sessionRoot = fs.realpathSync(rootCandidate);
-    if (!fs.statSync(sessionRoot).isDirectory()) {
+    const sessionRoot = await fs.realpath(rootCandidate);
+    if (!(await fs.stat(sessionRoot)).isDirectory()) {
       return invalidSessionRequest("sessions.create cwd is not a directory");
     }
     if (params.sessionCwd && params.enforceSandboxContainment) {
-      const targetRuntime = resolveSandboxRuntimeStatus({
-        cfg: params.cfg,
-        agentId: params.targetAgentId,
-        sessionKey: params.sessionKey ?? `agent:${params.targetAgentId}:dashboard:pending`,
-        preparedSessionEntry: null,
-      });
-      // Canonical paths admit workspace aliases while rejecting links that
-      // resolve outside the selected agent's workspace.
-      if (
-        (params.sandboxRequired || targetRuntime.sandboxed) &&
-        !isPathInside(fs.realpathSync(workspaceDir), sessionRoot)
-      ) {
+      const sandboxRequired =
+        params.sandboxRequired ||
+        resolveSandboxRuntimeStatus({
+          cfg: params.cfg,
+          agentId: params.targetAgentId,
+          sessionKey: params.sessionKey ?? `agent:${params.targetAgentId}:dashboard:pending`,
+          preparedSessionEntry: null,
+        }).sandboxed;
+      if (sandboxRequired && !isPathInside(await fs.realpath(workspaceDir), sessionRoot)) {
         return invalidSessionRequest(
           params.requestedProjectId
             ? "sessions.create project is outside the sandboxed agent workspace"
@@ -115,7 +111,6 @@ export function prepareSessionCreateFilesystemRoot(params: {
   }
 }
 
-/** Keep an implicit Gateway default distinct from a caller-selected fork destination. */
 export function resolveSessionCreateRootParameters(
   params: Pick<SessionsCreateParams, "cwd" | "projectId" | "fork" | "worktree">,
   root: PreparedSessionCreateRoot | undefined,
@@ -134,16 +129,17 @@ export function resolveSessionCreateRootParameters(
   };
 }
 
-/** Reuse local workspace selections without inheriting managed or remote ownership. */
-export function prepareSessionForkFilesystemRoot(params: {
+export async function prepareSessionForkFilesystemRoot(params: {
   cfg: OpenClawConfig;
   parent: InternalSessionEntry;
   targetAgentId: string;
   sessionKey: string;
   sandboxRequired?: boolean;
-}): Result<
-  Pick<InternalSessionEntry, "projectId" | "spawnedCwd" | "spawnedWorkspaceDir" | "sessionRoot">,
-  ErrorShape
+}): Promise<
+  Result<
+    Pick<InternalSessionEntry, "projectId" | "spawnedCwd" | "spawnedWorkspaceDir" | "sessionRoot">,
+    ErrorShape
+  >
 > {
   const parent = params.parent;
   if (
@@ -166,11 +162,11 @@ export function prepareSessionForkFilesystemRoot(params: {
       requestedProjectId: parent.projectId,
       sessionCwd,
     });
-  const cwd = prepareRoot(roots.diffCwd);
+  const cwd = await prepareRoot(roots.diffCwd);
   if (!cwd.ok) {
     return cwd;
   }
-  const root = roots.root === roots.diffCwd ? cwd : prepareRoot(roots.root);
+  const root = roots.root === roots.diffCwd ? cwd : await prepareRoot(roots.root);
   if (!root.ok) {
     return root;
   }
@@ -182,7 +178,6 @@ export function prepareSessionForkFilesystemRoot(params: {
   });
 }
 
-/** Existing sessions keep their accepted workspace source across keyed create retries. */
 export function sessionWorkspaceReuseError(
   params: Pick<SessionsCreateParams, "deviceFolder" | "repository">,
   automaticEmptyWorkspace: boolean,

@@ -1,4 +1,3 @@
-/** Durable provisioning/cutover identity; no session or runner imports. */
 import { z } from "zod";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -59,7 +58,6 @@ export function readDefaultProactiveJobReceiptInDatabase(
   return decodeDefaultProactiveJobReceipt(row ? JSON.parse(row.value_json) : undefined);
 }
 
-/** Doctor may adopt an existing job; keep this receipt even after the job is deleted. */
 export function recordDefaultProactiveJobInDatabase(
   db: EngineConnection,
   storePath: string,
@@ -91,7 +89,6 @@ export function recordDefaultProactiveJobInDatabase(
   }
 }
 
-/** Converted tasks share the agent's one cutover; recording identity does not alter job bytes. */
 export function recordConvertedProactiveJobInDatabase(
   db: EngineConnection,
   storePath: string,

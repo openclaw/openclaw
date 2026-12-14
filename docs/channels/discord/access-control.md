@@ -203,7 +203,7 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
 
     Guild/channel and sender allowlists still apply. Parent channels and threads created by other users keep their configured mention requirements; unknown thread ownership does not enable the override. Enable **Message Content Intent** in the [Discord Developer Portal](/channels/discord/setup#quick-setup) as well as `intents.messageContent` in OpenClaw. Without it, Discord omits ordinary unmentioned guild-message content. Verify by having the bot create a thread and sending an unmentioned follow-up there from an allowed account. See [bot-created thread policy](/channels/groups#bot-created-threads) for other channels.
 
-    `ignoreOtherMentions` optionally drops messages addressed to another identity but not the bot. This covers explicit user/role mentions (excluding @everyone/@here) and replies to another non-webhook bot. An explicit mention of the current bot still wins.
+    `ignoreOtherMentions` optionally drops messages addressed to another identity but not the bot. This covers explicit user/role mentions (excluding @everyone/@here) and replies to another non-webhook bot. An explicit mention of the current bot still wins. If several messages arrive in a burst, a message addressed to someone else does not suppress a neighboring request.
 
     Group DMs:
 
@@ -240,7 +240,7 @@ This surprises people who add one channel to give it special settings and find t
 }
 ```
 
-Channel entries override guild-level values, so a channel entry with `users: ["*"]` opens that one room to any sender even when the guild `users` list is narrow. Entries match by channel ID, name, or slug, and a thread falls back to its parent channel's entry.
+Channel entries override guild-level values, so a channel entry with `users: ["*"]` opens that one room to any sender even when the guild `users` list is narrow. Entries match by channel ID, name, or slug, and a thread falls back to its parent channel's entry. Names can use non-Latin scripts; use channel IDs for emoji-only names.
 
 Channel ID entries win; name or slug keys resolved at startup or on a policy reload bind tool and mention policies to that channel ID, so a thread or renamed channel with the same name does not inherit them. Unresolved name keys still match by name, so use channel IDs for entries that grant extra tools.
 

@@ -209,7 +209,7 @@ describe("Codex app inventory across physical process restart", () => {
             return { data: [], errors: [] };
           }
           if (method === "config/read") {
-            return { config: currentConfig, layers: [] };
+            return { config: currentConfig, origins: {}, layers: [] };
           }
           if (method === "config/batchWrite") {
             throw new Error("App admission must not mutate saved native settings");
@@ -319,7 +319,6 @@ describe("Codex app inventory across physical process restart", () => {
                 method,
               );
             }
-            // Loaded threads ignore config overrides; cold resume rebuilds effective config.
             if (!loadedThreads.has(threadId)) {
               const config = isJsonObject(requestParams.config)
                 ? requestParams.config
@@ -449,7 +448,6 @@ describe("Codex app inventory across physical process restart", () => {
         );
         expect(firstProcess.subscribedThreads.has(first.threadId)).toBe(false);
         expect(firstProcess.loadedThreads.has(first.threadId)).toBe(true);
-        // Native idle eviction is a separate event, not an unsubscribe receipt.
         firstProcess.loadedThreads.delete(first.threadId);
         firstProcess.notify({
           method: "thread/closed",
@@ -517,6 +515,36 @@ describe("Codex app inventory across physical process restart", () => {
     },
   );
 
+  it("reuses a negative readiness repair across unchanged warm turns", async () => {
+    const f = await fixture(false);
+    f.revokeAccount();
+    const process = await f.createProcess();
+    const first = await process.run();
+    expect(first.pluginAppPolicyContext?.apps).toEqual({});
+    const boundary = f.calls.length;
+    let current = first;
+    for (let turn = 0; turn < 3; turn++) {
+      expect(
+        await retainCodexAppServerLiveThread(
+          process.client,
+          current.threadId,
+          current.liveThreadOwnership?.release,
+          current.liveThreadConfigFingerprint,
+        ),
+      ).toBe(true);
+      const next = await process.run();
+      expect(next.threadId).toBe(first.threadId);
+      expect(next.pluginAppPolicyContext?.apps).toEqual({});
+      current = next;
+    }
+    expect(
+      f.calls
+        .slice(boundary)
+        .filter((call) => call.method === "app/installed" && call.params.forceRefresh === true),
+    ).toHaveLength(1);
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
+  });
+
   it("preserves excluded native app denials on non-ask warm continuation", async () => {
     const f = await continuation(false, "warm", codexPluginConfig({ allow_all_plugins: true }), {
       excluded: { enabled: true },
@@ -546,8 +574,6 @@ describe("Codex app inventory across physical process restart", () => {
         source: "account",
         destructiveApprovalMode: "ask",
       });
-      // A native client can add a higher-precedence link reviewer without changing
-      // the OpenClaw policy fingerprint or invalidating its cached app inventory.
       f.nativeLinkPolicy.approvals_reviewer = "auto_review";
       if (lifecycle === "warm") {
         f.process.reloadUserConfig();
@@ -578,7 +604,6 @@ describe("Codex app inventory across physical process restart", () => {
           },
         },
       });
-      // A later native reload keeps this thread's higher-precedence ask overlay.
       expect(
         await retainCodexAppServerLiveThread(
           f.process.client,
@@ -611,8 +636,6 @@ describe("Codex app inventory across physical process restart", () => {
       const release = createDeferred<void>();
       f.process.faults.beforeInventory = () => release.promise;
       f.appServer.requestTimeoutMs = 400;
-      // Real request timers can win before the wall clock reaches the shared
-      // deadline. Keep that ordering deterministic without replacing the timers.
       vi.spyOn(Date, "now").mockReturnValue(Date.now());
       const boundary = f.calls.length;
       try {
@@ -778,7 +801,6 @@ describe("Codex app inventory across physical process restart", () => {
   );
 });
 
-// Codex reloads durable user layers while retaining the thread's session overrides.
 function mergeNativeFixtureConfig(base: JsonObject, patch: JsonObject): JsonObject {
   const merged = structuredClone(base);
   for (const [key, value] of Object.entries(patch)) {

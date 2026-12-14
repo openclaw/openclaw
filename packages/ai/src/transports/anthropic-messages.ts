@@ -7,7 +7,6 @@ import type {
   ToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/messages.js";
 import {
-  hasRuntimeContextMarker,
   supportsClaudeInHistorySystemMessages,
   type Context,
   type Model,
@@ -27,7 +26,6 @@ import type { AnthropicOptions, AnthropicThinkingDisplay } from "../provider-opt
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import {
   applyClaudeRequestContract,
-  bindsClaudeThinkingPrefix,
   requiresClaudeAdaptiveThinking,
   requiresClaudeBetweenToolsThinking,
   resolveAnthropicThinkingEffort,
@@ -36,6 +34,7 @@ import {
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeXhighEffort,
 } from "../providers/anthropic-model-contract.js";
+import { readAnthropicProgressUpdateSignature } from "../providers/anthropic-progress-update.js";
 import { ANTHROPIC_SERVER_SIDE_FALLBACKS } from "../providers/anthropic-server-fallback.js";
 import {
   applyAnthropicThinkingBindingControls,
@@ -56,10 +55,7 @@ import {
   extractToolResultText,
 } from "../providers/tool-result-text.js";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
-import {
-  buildAnthropicReplayPlan,
-  type AnthropicCompactionBlock,
-} from "./anthropic-compaction-replay.js";
+import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
 import {
   applyAnthropicContextManagementToRequest,
   applyAnthropicRequestCacheControl,
@@ -78,7 +74,6 @@ import {
 
 type AnthropicReplayBlock =
   | ContentBlockParam
-  | AnthropicCompactionBlock
   | {
       type: "redacted_thinking";
       data?: string;
@@ -88,7 +83,6 @@ type AnthropicWireMessage = {
   role: "user" | "assistant" | "system";
   content: string | AnthropicReplayBlock[];
   reasoning_content?: string;
-  clear_at?: "next_user_message";
 };
 
 type AnthropicMessageProjection = {
@@ -97,8 +91,6 @@ type AnthropicMessageProjection = {
   message: AnthropicWireMessage | undefined;
 };
 
-// Weak source ownership releases projections with history; route and grouped-result
-// variants share the same bounded lifetime as Responses message projections.
 const anthropicMessageProjections = new WeakMap<
   Context["messages"][number],
   AnthropicMessageProjection[]
@@ -119,18 +111,21 @@ async function convertContentBlocks(
     content.some(isImageWithMediaPayload);
   if (!hasImages) {
     const text = extractToolResultText(content);
-    return text.trim()
-      ? text
-      : (mediaPlaceholder ??
-          (profile === "transport" ? "(no output)" : isError ? "[tool error with no output]" : ""));
+    return {
+      content: text.trim()
+        ? text
+        : (mediaPlaceholder ??
+          (profile === "transport" ? "(no output)" : isError ? "[tool error with no output]" : "")),
+    };
   }
   const blocks: Array<TextBlockParam | ImageBlockParam> = [];
+  const deferredImages: ImageBlockParam[] = [];
   for (const block of content) {
     if (!asOptionalObjectRecord(block)) {
       continue;
     }
     const blockText = extractToolResultBlockText(block);
-    if (blockText) {
+    if (blockText && (!isError || blockText.trim())) {
       blocks.push({ type: "text", text: blockText });
     }
     if (!isImageWithMediaPayload(block)) {
@@ -147,22 +142,27 @@ async function convertContentBlocks(
     if (normalizedImage?.type !== "image") {
       continue;
     }
-    blocks.push({
-      type: "image" as const,
+    const image: ImageBlockParam = {
+      type: "image",
       source: {
         type: "base64",
         media_type: resolveAnthropicImageMediaType(normalizedImage.mimeType),
         data: normalizedImage.data,
       },
-    });
+    };
+    if (isError) {
+      deferredImages.push(image);
+      blocks.push({ type: "text", text: "(image attached after the tool results)" });
+    } else {
+      blocks.push(image);
+    }
   }
   if (!blocks.some((block) => block.type === "text")) {
     blocks.unshift({ type: "text", text: mediaPlaceholder ?? "(see attached image)" });
   }
-  return blocks;
+  return { content: blocks, deferredImages };
 }
 
-/** Assemble both public Messages routes without changing their replay/default profiles. */
 export async function buildAnthropicRequest(
   model: Model<"anthropic-messages">,
   context: Context,
@@ -206,34 +206,25 @@ export async function buildAnthropicRequest(
       isOAuthToken ? toClaudeCodeToolName(name) : name,
     );
   }
-  const replayPlan = buildAnthropicReplayPlan(context.messages, model, {
-    enabled: !isOAuthToken && options?.anthropicServerCompaction === true,
-    authProfileId: options?.authProfileId,
-    sessionId: options?.sessionId,
-  });
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
   const transformed = managed
     ? getAiTransportHost().transformTransportMessages(
-        replayPlan.messages,
+        context.messages,
         model,
         normalizeAnthropicToolCallId,
         { preserveUnframedToolResults: preparedRequestSuffix.has(context) },
       )
-    : transformProviderMessages(replayPlan.messages, model, normalizeAnthropicToolCallId);
+    : transformProviderMessages(context.messages, model, normalizeAnthropicToolCallId);
   const allowReasoningContentReplay =
     managed && resolveProviderEndpoint(model).endpointClass === "xiaomi-native";
   const allowEmptySignature = model.compat?.allowEmptySignature;
-  const compaction = replayPlan.compaction;
   const replayThinkingEnabled =
     requiresClaudeAdaptiveThinking(model) || options?.thinkingEnabled === true;
   const messages: AnthropicWireMessage[] = [];
   const appendMessage = (message: AnthropicWireMessage) => {
     if (message.role === "system" && (!messages.length || messages.at(-1)?.role === "assistant")) {
-      // Replay can exclude a consult's user anchor. Preserve its updates in place
-      // without moving them into the pinned system prompt or dropping instructions.
       messages.push({ role: "user", content: "." });
     }
-    // Interrupted turns can leave a system update last; retain it before the next user turn.
     if (message.role === "user" && messages.at(-1)?.role === "system") {
       messages.push({
         role: "assistant",
@@ -242,7 +233,6 @@ export async function buildAnthropicRequest(
     }
     messages.push(message);
   };
-  const modelRetainsRuntimeContext = bindsClaudeThinkingPrefix(model);
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
@@ -255,8 +245,9 @@ export async function buildAnthropicRequest(
     end: number,
   ): Promise<AnthropicWireMessage | undefined> => {
     if (msg.role === "user") {
-      const operatorMessage = inHistorySystemUpdates ? msg.operatorMessage : undefined;
-      const sourceContent = msg.content;
+      const projected = projectLegacyRuntimeContextMessage(msg);
+      const operatorMessage = inHistorySystemUpdates ? projected.operatorMessage : undefined;
+      const sourceContent = projected.content;
       let content: AnthropicWireMessage["content"];
       if (typeof sourceContent === "string") {
         if (sourceContent.trim().length === 0) {
@@ -303,16 +294,25 @@ export async function buildAnthropicRequest(
             ? [{ type: "text", text: content }]
             : content.filter((block) => block.type === "text")
           : content,
-        ...(operatorMessage?.turnScoped ? { clear_at: "next_user_message" as const } : {}),
       };
     }
     if (msg.role === "assistant") {
-      const blocks: AnthropicReplayBlock[] = i === 0 && compaction ? [compaction] : [];
+      const blocks: AnthropicReplayBlock[] = [];
       const reasoningContent: string[] = [];
       let omittedThinking = false;
       for (const block of msg.content) {
         if (block.type === "text") {
-          if (block.text.trim().length > 0) {
+          const progressUpdateSignature = readAnthropicProgressUpdateSignature(block.textSignature);
+          if (
+            progressUpdateSignature &&
+            (replayThinkingEnabled || i === activeToolTurnAssistantIndex)
+          ) {
+            blocks.push({
+              type: "thinking",
+              thinking: block.text,
+              signature: progressUpdateSignature,
+            });
+          } else if (block.text.trim().length > 0) {
             blocks.push({
               type: "text",
               text: sanitizeTransportPayloadText(block.text),
@@ -392,33 +392,45 @@ export async function buildAnthropicRequest(
     }
     if (msg.role === "toolResult") {
       const toolResults: ToolResultBlockParam[] = [];
+      const errorImages: Array<TextBlockParam | ImageBlockParam> = [];
       for (let j = i; j < end; j++) {
         const nextMsg = transformed.at(j);
         if (nextMsg?.role !== "toolResult") {
           break;
         }
+        const toolUseId = preparedRequestSuffix.has(context)
+          ? preparedRequestSuffix.toolCallId(
+              context,
+              nextMsg.toolCallId,
+              normalizeAnthropicToolCallId(nextMsg.toolCallId),
+            )
+          : nextMsg.toolCallId;
+        const { content, deferredImages } = await convertContentBlocks(
+          nextMsg.content,
+          model,
+          imageBudget,
+          profile,
+          nextMsg.isError,
+        );
+        if (deferredImages?.length) {
+          errorImages.push(
+            {
+              type: "text",
+              text: `Images from failed tool call ${nextMsg.toolName} (${toolUseId}):`,
+            },
+            ...deferredImages,
+          );
+        }
         toolResults.push({
           type: "tool_result",
-          tool_use_id: preparedRequestSuffix.has(context)
-            ? preparedRequestSuffix.toolCallId(
-                context,
-                nextMsg.toolCallId,
-                normalizeAnthropicToolCallId(nextMsg.toolCallId),
-              )
-            : nextMsg.toolCallId,
-          content: await convertContentBlocks(
-            nextMsg.content,
-            model,
-            imageBudget,
-            profile,
-            nextMsg.isError,
-          ),
+          tool_use_id: toolUseId,
+          content,
           is_error: nextMsg.isError,
         });
       }
       return {
         role: "user",
-        content: toolResults,
+        content: errorImages.length ? [...toolResults, ...errorImages] : toolResults,
       };
     }
     return undefined;
@@ -455,9 +467,7 @@ export async function buildAnthropicRequest(
         end++;
       }
     }
-    // Image budgets and prepared suffix IDs are request-scoped. Compaction inserts
-    // a request-owned block before replay; none of these enter the projection cache.
-    let reusable = !compaction && !preparedRequestSuffix.has(context) && canReuse(msg);
+    let reusable = !preparedRequestSuffix.has(context) && canReuse(msg);
     for (let j = i + 1; reusable && j < end; j++) {
       const following = transformed[j];
       reusable = following !== undefined && canReuse(following);
@@ -488,13 +498,9 @@ export async function buildAnthropicRequest(
     if (output) {
       appendMessage(output);
       if (msg.role === "user") {
-        const runtimeContextRetained =
-          msg.runtimeContext !== undefined
-            ? msg.runtimeContext.retained
-            : msg.runtimeContextCarrierRetained;
         if (
-          hasRuntimeContextMarker(msg) &&
-          !(runtimeContextRetained ?? modelRetainsRuntimeContext)
+          msg.cacheCheckpoint === false ||
+          (options?.cachePrewarm === true && end >= transformed.length)
         ) {
           cacheBreakpointOptOutMessageIndexes.add(messages.length - 1);
         }
@@ -508,7 +514,7 @@ export async function buildAnthropicRequest(
   const params: MessageCreateParamsStreaming = {
     model:
       managed && isDirectAnthropicModel(model) ? model.id.replace(/^anthropic\//i, "") : model.id,
-    // SAFETY: the API accepts in-history system messages and compaction blocks absent from the SDK union.
+    // SAFETY: the API accepts in-history system messages absent from the SDK union.
     messages: messages as MessageParam[],
     max_tokens: maxTokens ?? model.maxTokens,
     stream: true,
@@ -523,11 +529,9 @@ export async function buildAnthropicRequest(
     MessageCreateParamsStreaming,
     "temperature" | "stop_sequences" | "tools" | "output_config" | "metadata" | "tool_choice"
   > & {
-    // SDK 0.127.0 does not yet include Sonnet 5.5's between_tools setting.
     thinking?: MessageCreateParamsStreaming["thinking"] | { type: "between_tools" };
   } = {};
   const mandatoryAdaptiveThinking = requiresClaudeAdaptiveThinking(model);
-  // Thinking and post-4.6 Claude models reject custom temperature values.
   if (
     options?.temperature !== undefined &&
     !options?.thinkingEnabled &&
@@ -549,13 +553,8 @@ export async function buildAnthropicRequest(
     }));
   }
 
-  // Configure thinking mode: always-on adaptive (Fable 5 and Mythos 5),
-  // adaptive (Opus 4.6+ and Sonnet 4.6),
-  // budget-based (older models), or explicitly disabled.
   if (mandatoryAdaptiveThinking || model.reasoning || supportsClaudeAdaptiveThinking(model)) {
     if (mandatoryAdaptiveThinking || options?.thinkingEnabled) {
-      // Default to "summarized" so Opus 4.7+ and Mythos Preview behave like
-      // older Claude 4 models (whose API default is also "summarized").
       const display: AnthropicThinkingDisplay = options?.thinkingDisplay ?? "summarized";
       if (supportsClaudeAdaptiveThinking(model)) {
         generationParams.thinking = { type: "adaptive", display };
@@ -611,10 +610,9 @@ export async function buildAnthropicRequest(
     supportsCacheControlOnTools,
     cacheBreakpointOptOutMessageIndexes,
   );
-  return { params, toolProjection, replayedCompaction: replayPlan.compaction };
+  return { params, toolProjection };
 }
 
-/** Apply caller payload edits before restoring required request contracts and beta headers. */
 export async function prepareAnthropicRequest(
   initialParams: MessageCreateParamsStreaming,
   model: Model<"anthropic-messages">,

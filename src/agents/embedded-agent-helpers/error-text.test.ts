@@ -21,19 +21,19 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
     toolPolicyAuditInfo.mockClear();
   });
 
-  const repeatedToolError =
-    "OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool inputs or service, then use a changed request.";
-  const namedToolError =
-    "OpenClaw stopped this turn: the same probe call failed 3 times (tool error). Check the tool inputs or service, then use a changed request.";
+  const repeatLimitFallback =
+    "OpenClaw stopped this turn: the model repeated the same tool call too many times. Send a new message to continue.";
+  const namedRepeatLimit =
+    "OpenClaw stopped this turn: the model called probe with the same arguments 20 times in a row. Send a new message to continue.";
   it.each([
-    [namedToolError, "openclaw_repeated_tool_error", namedToolError],
-    [namedToolError + "\n", "openclaw_repeated_tool_error", repeatedToolError],
-    ["private tool diagnostics", "openclaw_repeated_tool_error", repeatedToolError],
-    ["HTTP 503 temporary failure", "openclaw_repeated_tool_error", repeatedToolError],
+    [namedRepeatLimit, "tool_repeat_limit", namedRepeatLimit],
+    [namedRepeatLimit + "\n", "tool_repeat_limit", repeatLimitFallback],
+    ["private tool diagnostics", "tool_repeat_limit", repeatLimitFallback],
+    ["HTTP 503 temporary failure", "tool_repeat_limit", repeatLimitFallback],
     [
       "HTTP 503 temporary failure",
       "openclaw_repetitive_output",
-      "Repetitive output stopped. Try a larger model or shorten your request before retrying.",
+      "Repetitive output stopped. Shorten or rephrase your request before retrying.",
     ],
     ["request timed out", undefined, "LLM request timed out."],
     ["LLM request timed out.", undefined, "LLM request timed out."],
@@ -54,16 +54,48 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
     expect(formatAssistantErrorText(makeAssistantMessageFixture({ errorMessage }))).toBe(expected);
   });
 
+  it("names the next step when the provider rejected earlier history", () => {
+    const errorMessage =
+      '{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true"}}';
+    const message = makeAssistantMessageFixture({ errorMessage });
+    const plain = formatUserFacingAssistantErrorText(message);
+    expect(
+      formatUserFacingAssistantErrorText({ ...message, rejectedEarlierItem: "messages.1" }),
+    ).toBe(
+      `${plain}\n\nThe provider rejected an earlier message in this conversation, so every new message fails the same way. Use /reset to start fresh.`,
+    );
+    expect(plain).toMatch(/tool\\?_result/u);
+  });
+
   it.each([
-    { sessionKey: "agent:main:mobilechat:g1", agentId: "main", mode: "non-main" as const },
-    { sessionKey: "global", agentId: "worker", mode: "all" as const },
+    {
+      sessionKey: "agent:main:mobilechat:g1",
+      agentId: "main",
+      mode: "non-main" as const,
+      agentMode: undefined,
+      modeKey: "agents.defaults.sandbox.mode",
+    },
+    {
+      sessionKey: "global",
+      agentId: "worker",
+      mode: "all" as const,
+      agentMode: undefined,
+      modeKey: "agents.defaults.sandbox.mode",
+    },
+    {
+      sessionKey: "agent:worker:main",
+      agentId: "worker",
+      mode: "off" as const,
+      agentMode: "all" as const,
+      modeKey: "agents.entries.worker.sandbox.mode",
+    },
   ])(
     "audits a sandbox tool-policy block once per assistant error for $sessionKey",
-    ({ sessionKey, agentId, mode }) => {
+    ({ sessionKey, agentId, mode, agentMode, modeKey }) => {
       const cfg: OpenClawConfig = {
         agents: {
           defaults: { sandbox: { mode, scope: "agent" } },
-          entries: { main: {}, worker: {} },
+          entries: { main: {}, worker: { sandbox: { mode: agentMode } } },
         },
         tools: { sandbox: { tools: { deny: ["browser"] } } },
       };
@@ -81,6 +113,10 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
         'Tool "browser" blocked by sandbox tool policy',
       );
 
+      expect(formatAssistantErrorText(msg, options)).toContain(
+        `Fix:\n- Remove "browser" from tools.sandbox.tools.deny.\n- ${modeKey}=off (disable sandbox)`,
+      );
+
       expect(toolPolicyAuditInfo).toHaveBeenCalledTimes(1);
       expect(toolPolicyAuditInfo).toHaveBeenCalledWith(
         "sandbox tool policy blocked browser via tools.sandbox.tools.deny; matched browser",
@@ -90,7 +126,7 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
           ruleSource: "global",
           configKey: "tools.sandbox.tools.deny",
           matchedRule: "browser",
-          sandboxMode: mode,
+          sandboxMode: agentMode ?? mode,
         },
       );
     },

@@ -28,7 +28,6 @@ import * as workspaceResultGit from "./workspace-result-git.js";
 import { requireWorkspaceResultGit as git } from "./workspace-result-git.js";
 import {
   hasWorkerWorkspaceResultRef,
-  readStagedWorkerWorkspaceResult,
   workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
 
@@ -272,7 +271,6 @@ it.for([
       async (params) => {
         const result = await prepare(params);
         if ("publication" in params === publication) {
-          // A real admitted worker completes its private input; closure does not cancel it instantly.
           if (boundary === "preparation") {
             await pause();
           }
@@ -304,7 +302,6 @@ it.for([
         refInputHeld = true;
         await pause();
       }
-      // Keep the real runner and its beforeInput authority check.
       return run(...args);
     });
     const pending = stage("publication-authority", {
@@ -378,9 +375,9 @@ it("reuses accepted blobs while preserving cumulative provenance, deletions and 
       command === "git" &&
       args.includes("fast-import") &&
       typeof options === "object" &&
-      options.stdinFileDescriptor !== undefined
+      options.stdinFile !== undefined
     ) {
-      importBytes.push(fstatSync(options.stdinFileDescriptor).size);
+      importBytes.push(fstatSync(options.stdinFile.fd).size);
     }
     return execute(command, args, options);
   });
@@ -388,7 +385,10 @@ it("reuses accepted blobs while preserving cumulative provenance, deletions and 
   expect((await f.current())?.checkpointRef).toBeNull();
   await first.verify();
   await first.publish();
-  const parent = await readStagedWorkerWorkspaceResult(f.artifact, first.checkpointRef);
+  const parent = await workspaceManifestWorker.loadStagedWorkspaceManifest(
+    f.artifact,
+    first.checkpointRef,
+  );
   const firstObject = await git(f.artifact, ["rev-parse", first.checkpointRef + ":first.bin"]);
   const delta = path.join(f.root, "delta-only");
   await fs.mkdir(delta);
@@ -417,7 +417,10 @@ it("reuses accepted blobs while preserving cumulative provenance, deletions and 
   expect(importBytes[0]).toBeGreaterThan(large.length);
   expect(importBytes[1]).toBeLessThan(16 * 1024);
   console.info("Checkpoint import bytes", importBytes);
-  const stored = await readStagedWorkerWorkspaceResult(f.artifact, second.checkpointRef);
+  const stored = await workspaceManifestWorker.loadStagedWorkspaceManifest(
+    f.artifact,
+    second.checkpointRef,
+  );
   expect(stored.baseManifestRef).toBe(f.base.manifestRef);
   expect(stored.base.baseCommit).toBe(baseCommit);
   const guard = authority();
@@ -682,7 +685,7 @@ it.each(["recovery", "publication"])(
       refs.map(async (ref) => ({
         ref,
         objectId: await git(artifact, ["rev-parse", `${ref}^{commit}`]),
-        snapshot: await readStagedWorkerWorkspaceResult(artifact, ref),
+        snapshot: await workspaceManifestWorker.loadStagedWorkspaceManifest(artifact, ref),
       })),
     );
     expect(candidates).toHaveLength(2);
@@ -733,7 +736,10 @@ it("keeps new Git lineage and publication bytes when checkpoint files are unchan
   const f = await fixture("working edit\n", true);
   const first = await f.stage("before-empty-commit");
   const accepted = await first.publish();
-  const previous = await readStagedWorkerWorkspaceResult(f.artifact, first.checkpointRef);
+  const previous = await workspaceManifestWorker.loadStagedWorkspaceManifest(
+    f.artifact,
+    first.checkpointRef,
+  );
   const empty = path.join(f.root, "empty-delta");
   await fs.mkdir(empty);
   await git(f.remote, [
@@ -779,7 +785,6 @@ it("keeps new Git lineage and publication bytes when checkpoint files are unchan
   const unchanged = await f.stage("same-history", incremental);
   expect(unchanged.checkpointRef).toBe(second.checkpointRef);
   await unchanged.publish();
-  // A different publication digest must not be hidden behind identical recovery bytes.
   const publication = await publicationFixture(f.root);
   const metadataPath = path.join(publication.input.publicationStagingRoot, "snapshot.json");
   const metadata = (await fs.readFile(metadataPath, "utf8")).replace(

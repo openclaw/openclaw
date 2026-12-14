@@ -1,14 +1,16 @@
-import { receiveMessageOnPort, type MessagePort } from "node:worker_threads";
+import { receiveMessageOnPort, workerData, type MessagePort } from "node:worker_threads";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { withPluginInstallRoots } from "./install-root-context.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
+import { createPluginCaptureResourceClient } from "./plugin-capture-native-resource.client.js";
+import { PLUGIN_CAPTURE_RESOURCE_PORT } from "./plugin-capture-native-resource.types.js";
 import {
-  capturePluginGenerationArtifactInScope,
-  capturePluginSnapshotGeneration,
+  createPluginGenerationArtifact,
   capturePluginSourceSnapshot,
 } from "./plugin-generation-capture.js";
+import { capturePluginSnapshotGeneration } from "./plugin-generation-frozen-source.js";
 import {
   createPluginGenerationMetrics,
   withPluginGenerationMetrics,
@@ -16,6 +18,7 @@ import {
 import {
   markPluginSourceCaptureOperation,
   type PluginRecoverySource,
+  type PluginSourceCustodyFork,
 } from "./plugin-generation-source-lookup.js";
 import { GenerationCodec } from "./plugin-generation-worker-codec.js";
 import type {
@@ -41,10 +44,37 @@ import {
 } from "./plugin-source-snapshot-artifact.js";
 import type { PluginSourceSnapshotBinding } from "./plugin-source-snapshot.types.js";
 
+const captureResource = createPluginCaptureResourceClient(workerData[PLUGIN_CAPTURE_RESOURCE_PORT]);
+
 type Resource = { dispose(): void; disposeAsync(): Promise<void> };
 type CaptureCommand = Extract<GenerationWorkerInput, { operation: "capture" }>;
 
-function createPreparationSession(context: CaptureCommand) {
+function preparationFailure(failure: unknown, sourcePreparation: boolean) {
+  const exception = failure instanceof Error ? failure : new Error(String(failure));
+  return {
+    error: {
+      message: exception.message,
+      name: exception.name,
+      stack: exception.stack,
+      ...("code" in exception && typeof exception.code === "string"
+        ? { code: exception.code }
+        : {}),
+      ...("artifactPath" in exception && typeof exception.artifactPath === "string"
+        ? { artifactPath: exception.artifactPath }
+        : {}),
+      ...("modulePath" in exception && typeof exception.modulePath === "string"
+        ? { modulePath: exception.modulePath }
+        : {}),
+    },
+    ...(sourcePreparation && isPluginSourceAcquisitionError(failure)
+      ? { sourceAcquisitionFailure: true as const }
+      : {}),
+  };
+}
+
+function createPreparationSession(
+  context: CaptureCommand & { scratch: string; managedRoot?: string },
+) {
   const resources = new Set<Resource>();
   const orphaned = new Set<Resource>();
   const owned = new WeakSet<Resource>();
@@ -52,6 +82,23 @@ function createPreparationSession(context: CaptureCommand) {
   const sentRoots = new Set<string>();
   const borrowedRootIds = new WeakMap<object, number>();
   const snapshotReaders = new Set<Awaited<ReturnType<typeof acquirePluginSourceSnapshot>>>();
+  let forkSourceCustody: (() => PluginSourceCustodyFork) | undefined;
+
+  function borrowNativeRoot(root: PluginNativeAdmissionTransfer["roots"][number]): number {
+    let id = borrowedRootIds.get(root);
+    if (id === undefined) {
+      const reference = requestHost({
+        kind: "native-root-reference",
+        directory: root.directory,
+      }).root;
+      if (!reference) {
+        throw new Error("Plugin native root is not owned by the preparation host");
+      }
+      id = reference.id;
+      borrowedRootIds.set(root, id);
+    }
+    return id;
+  }
 
   function admissionChanges() {
     const state = nativeAdmissionStateFor();
@@ -79,8 +126,6 @@ function createPreparationSession(context: CaptureCommand) {
       roots,
       publications: publications.map(([, publication]) => publication.data),
     } satisfies PluginNativeAdmissionTransfer);
-    // Install leases can defer writes beyond source retirement. Hand retry intent
-    // to the admission owner with its native custody, never worker callbacks.
     for (const [key, publication] of publications) {
       if (state.publications.get(key) === publication) {
         state.publications.delete(key);
@@ -125,13 +170,7 @@ function createPreparationSession(context: CaptureCommand) {
       throw new Error("Host functions cannot enter plugin preparation");
     },
     {
-      exportRoot(root) {
-        const id = borrowedRootIds.get(root);
-        if (id === undefined) {
-          throw new Error("Plugin native root is not owned by the preparation host");
-        }
-        return id;
-      },
+      exportRoot: borrowNativeRoot,
       importRoot() {
         throw new Error("Native root leases cannot enter plugin preparation");
       },
@@ -145,9 +184,10 @@ function createPreparationSession(context: CaptureCommand) {
       recordPluginNativeLoad(message.filename);
     }
   }
-  function requestHost(
-    request: { kind: "mapping"; captureId: number; filename: string } | { kind: "native-root" },
-  ): Extract<GenerationWorkerCallback, { kind: "callback-result" }> {
+  function requestHost(request: {
+    kind: "native-root-reference";
+    directory: string;
+  }): Extract<GenerationWorkerCallback, { kind: "callback-result" }> {
     if (!callbacks) {
       throw new Error("Plugin preparation host is unavailable");
     }
@@ -187,20 +227,17 @@ function createPreparationSession(context: CaptureCommand) {
       Atomics.wait(signal, 0, 0, 2);
     }
   }
-  function mapSource(captureId: number, filename: string): string {
-    return callbacks
-      ? (requestHost({ kind: "mapping", captureId, filename }).filename ?? filename)
-      : filename;
-  }
   function createNativeRoot() {
-    const reference = requestHost({ kind: "native-root" }).root;
+    const reference = captureResource.requestSync({
+      type: "native",
+      captureId: context.captureId,
+      storage: context.storage,
+    });
     if (!reference) {
       throw new Error("Plugin preparation host did not allocate native custody");
     }
     const root = {
       directory: reference.directory,
-      // The host commits before acknowledging publication and releases custody
-      // after capture cleanup or worker exit. This isolate owns neither physical action.
       commit() {},
       dispose() {},
       async disposeAsync() {},
@@ -210,9 +247,6 @@ function createPreparationSession(context: CaptureCommand) {
   }
   function scoped<T>(run: () => T): T {
     const current = context;
-    // Each artifact keeps its admission view and recovery custody while sharing execution.
-    // Successful replies transfer every write intent to the host. Keeping writes
-    // in one admission owner prevents stale worker retries replacing newer receipts.
     return withPluginCache(cache, () =>
       withPluginSourceAdmissionPublisher(
         async () => false,
@@ -236,7 +270,6 @@ function createPreparationSession(context: CaptureCommand) {
     );
     await cache.sourceAdmissions?.dispose();
     throwSettledAggregate(outcomes, "Plugin preparation resources failed to close");
-    // The reader outlives independent runtime/native cleanup, including failed disposal.
     for (const snapshot of snapshotReaders) {
       await snapshot.releaseAsync();
     }
@@ -256,6 +289,7 @@ function createPreparationSession(context: CaptureCommand) {
           if (command.operation === "capture") {
             const state = nativeAdmissionStateFor();
             state.createRoot = createNativeRoot;
+            state.receiptInventoryComplete = false;
             for (const key of [
               "owners",
               "managedRoots",
@@ -263,16 +297,20 @@ function createPreparationSession(context: CaptureCommand) {
               "files",
               "namespaces",
             ] as const) {
-              // Import into the owner, then release entries retained by the capture command.
               const target: Map<string, unknown> = state[key];
               command.admission[key].forEach((value, name) => target.set(name, value));
               command.admission[key].clear();
             }
             for (const [key, receipt] of state.receipts) {
               sentReceipts.set(key, receipt);
+              for (const [id, persisted] of Object.entries(receipt.nativeNamespaces)) {
+                const current = state.namespaces.get(id);
+                if (current && current !== persisted && current.members === persisted.members) {
+                  Object.freeze(current.members);
+                }
+              }
             }
             if (command.inspection) {
-              // Inspection's host capture wrapper must stay outside worker bootstrap.
               const { inspectPluginGenerationSources, inspectPluginSourceDependencies } =
                 await import("./plugin-generation-source-inspection.js");
               const inspection = command.inspection;
@@ -306,7 +344,6 @@ function createPreparationSession(context: CaptureCommand) {
                         stateDir: publication.stateDir,
                         capture,
                         binding,
-                        // The host installation owner checks authority before and after this await.
                         assertCurrent: () => {},
                       }),
                     ),
@@ -320,44 +357,89 @@ function createPreparationSession(context: CaptureCommand) {
               const snapshot = command.sourceSnapshot
                 ? await acquirePluginSourceSnapshot({
                     ...command.sourceSnapshot,
-                    // Index authority belongs to the host; the worker owns artifact validation.
                     assertCurrent: () => {},
                   })
                 : undefined;
               if (snapshot) {
                 snapshotReaders.add(snapshot);
               }
-              const artifact = own(
-                snapshot
-                  ? capturePluginSnapshotGeneration(
-                      snapshot,
-                      command.entryFile,
-                      (run) => run(),
-                      (filename) => mapSource(command.captureId, filename),
-                    )
-                  : capturePluginGenerationArtifactInScope(
-                      command.rootDir,
-                      command.entryFile,
-                      (run) => run(),
-                      (filename) => mapSource(command.captureId, filename),
-                      undefined,
-                      undefined,
-                      command.bundledReloadSource,
-                    ),
-              );
-              failedCapture = artifact;
-              snapshot?.assertCurrent();
-              const captureRecovery = artifact.captureRecoverySource.bind(artifact);
-              artifact.captureRecoverySource = markPluginSourceCaptureOperation(() =>
-                ownRecovery(captureRecovery()),
-              );
-              const retainCustody = artifact.retainSourceCustody.bind(artifact);
-              artifact.retainSourceCustody = markPluginSourceCaptureOperation(() => {
-                const custody = retainCustody();
-                ownRecovery(custody.source);
-                return custody;
-              });
-              result = artifact;
+              const retained =
+                command.sourceCustodyId === undefined
+                  ? undefined
+                  : sessions.get(command.sourceCustodyId)?.forkSourceCustody();
+              if (command.sourceCustodyId !== undefined && !retained) {
+                throw new Error("Plugin preparation source custody has closed");
+              }
+              if (retained) {
+                failedCapture = retained.source;
+                retained.source.native?.retain(cache);
+                for (const root of state.roots) {
+                  borrowNativeRoot(root);
+                }
+              }
+              if (retained && !command.independentOperationSource) {
+                ownRecovery(retained.source);
+                result = retained;
+              } else {
+                const artifact = own(
+                  snapshot
+                    ? capturePluginSnapshotGeneration(
+                        snapshot,
+                        command.entryFile,
+                        (run) => run(),
+                        undefined,
+                      )
+                    : createPluginGenerationArtifact(
+                        command.rootDir,
+                        command.entryFile,
+                        (run) => run(),
+                        undefined,
+                        undefined,
+                        undefined,
+                        command.bundledReloadSource,
+                        retained,
+                        true,
+                      ),
+                );
+                failedCapture = artifact;
+                snapshot?.assertCurrent();
+                if (
+                  command.sourceCustodyDigest !== undefined &&
+                  artifact.sourceDigest !== command.sourceCustodyDigest
+                ) {
+                  throw new Error("Plugin source custody digest changed during preparation");
+                }
+                if (command.retainSourceCustody) {
+                  forkSourceCustody = artifact.retainSourceCustody.bind(artifact);
+                }
+                const captureRecovery = artifact.captureRecoverySource.bind(artifact);
+                artifact.captureRecoverySource = markPluginSourceCaptureOperation(() =>
+                  ownRecovery(captureRecovery()),
+                );
+                const retainCustody = artifact.retainSourceCustody.bind(artifact);
+                artifact.retainSourceCustody = markPluginSourceCaptureOperation(() => {
+                  const custody = retainCustody();
+                  ownRecovery(custody.source);
+                  return custody;
+                });
+                if (command.retainSourceCustody) {
+                  result = { sourceDigest: artifact.sourceDigest };
+                } else if (command.independentOperationSource) {
+                  if (!artifact.describeSourceCustody) {
+                    throw new Error("Plugin operation source custody is unavailable");
+                  }
+                  const transfer = artifact.describeSourceCustody();
+                  if (transfer.source.native) {
+                    own(transfer.source.native);
+                  }
+                  result = transfer;
+                } else {
+                  const custody = artifact.retainSourceCustody();
+                  failedCapture = custody.source;
+                  result = custody;
+                  await artifact.disposeAsync();
+                }
+              }
             }
           } else {
             if (command.asynchronous) {
@@ -392,27 +474,11 @@ function createPreparationSession(context: CaptureCommand) {
               );
             }
           }
-          const exception = failure instanceof Error ? failure : new Error(String(failure));
           return {
-            error: {
-              message: exception.message,
-              name: exception.name,
-              stack: exception.stack,
-              ...("code" in exception && typeof exception.code === "string"
-                ? { code: exception.code }
-                : {}),
-              ...("artifactPath" in exception && typeof exception.artifactPath === "string"
-                ? { artifactPath: exception.artifactPath }
-                : {}),
-              ...("modulePath" in exception && typeof exception.modulePath === "string"
-                ? { modulePath: exception.modulePath }
-                : {}),
-            },
-            ...((command.operation === "capture" ||
-              codec.isSourcePreparationCall(command.handle)) &&
-            isPluginSourceAcquisitionError(failure)
-              ? { sourceAcquisitionFailure: true as const }
-              : {}),
+            ...preparationFailure(
+              failure,
+              command.operation === "capture" || codec.isSourcePreparationCall(command.handle),
+            ),
             resources: resources.size - orphaned.size,
             released: codec.takeReleasedHandles(),
           };
@@ -426,6 +492,12 @@ function createPreparationSession(context: CaptureCommand) {
   callbacks?.unref();
   return {
     execute,
+    forkSourceCustody() {
+      if (!forkSourceCustody) {
+        throw new Error("Plugin preparation source custody is unavailable");
+      }
+      return forkSourceCustody();
+    },
     async close() {
       await scoped(close);
       callbacks?.close();
@@ -448,7 +520,30 @@ serveOwnedWorkerTasks<GenerationWorkerReply>(
     // SAFETY: The matching internal host submits only GenerationWorkerInput to this pool.
     const command = input as GenerationWorkerInput;
     if (command.operation === "capture") {
-      sessions.set(command.captureId, createPreparationSession(command));
+      try {
+        const { root: source } = await captureResource.request({
+          type: "source",
+          captureId: command.captureId,
+          storage: command.storage,
+          prefix: "plugin-preparation-",
+        });
+        if (!source) {
+          throw new Error("Plugin capture owner returned no source root");
+        }
+        sessions.set(
+          command.captureId,
+          createPreparationSession({
+            ...command,
+            scratch: source.directory,
+            managedRoot: source.managedRoot,
+          }),
+        );
+      } catch (error) {
+        if (!isPluginSourceAcquisitionError(error)) {
+          throw error;
+        }
+        return { ...preparationFailure(error, true), resources: 0 };
+      }
     }
     const session = sessions.get(command.captureId);
     if (!session) {

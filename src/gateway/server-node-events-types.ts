@@ -1,10 +1,8 @@
-// Defines the narrowed context and event envelope for node-originated handlers.
 import type { NodePairingGeneration } from "../infra/device-pairing.js";
 import type { NodeRegistry } from "./node-registry.js";
 import type { NodePresenceActivityUpdate } from "./node-registry.presence.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Runtime context available to node event handlers. */
 export type NodeEventContext = Pick<
   GatewayRequestContext,
   | "deps"
@@ -27,6 +25,7 @@ export type NodeEventContext = Pick<
       event: "exec.started" | "exec.finished" | "exec.denied";
     },
   ) => boolean | NonNullable<ReturnType<NodeRegistry["authorizeSystemRunEventWithState"]>>;
+  agentFinishedPushVersions?: NodeRegistry["agentFinishedPushVersions"];
   updateNodePresenceActivity?: (
     params: Omit<NodePresenceActivityUpdate, "observedAtMs">,
   ) => { lastActiveAtMs: number; presenceUpdatedAtMs: number } | null;
@@ -38,7 +37,6 @@ export type NodeEventContext = Pick<
   logGateway: { warn: (msg: string) => void };
 };
 
-/** Raw event envelope received from connected node clients. */
 export type NodeEvent = {
   event: string;
   payloadJSON?: string | null;
@@ -52,12 +50,14 @@ export type NodeEventHandleResult = {
 };
 
 export type NodeEventHandlerOptions = {
+  onResult?: (result: NodeEventHandleResult) => void;
   connId?: string;
   deviceId?: string;
   pairingGeneration?: NodePairingGeneration;
   presenceAllowed?: boolean;
   isConnectionCurrent?: () => boolean | Promise<boolean>;
   assertSessionEventCurrent?: () => void;
+  assertAgentTurnCurrent?: () => void;
   resolveApnsRegistrationGeneration?: () => string | null | Promise<string | null>;
   assertApnsRegistrationCurrent?: () => void;
 };

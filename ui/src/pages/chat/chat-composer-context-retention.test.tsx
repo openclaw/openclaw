@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { sanitizeSessionRow } from "../../lib/sessions/session-row-reconcile.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -11,6 +11,13 @@ import {
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
 import { projectChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
+
+const metrics = vi.hoisted(() => ({ started: false, ...Promise.withResolvers<void>() }));
+vi.mock("./components/chat-composer-quota-metrics.tsx", async (importOriginal) => {
+  metrics.started = true;
+  await metrics.promise;
+  return importOriginal();
+});
 
 afterEach(() => resetComposerFixture());
 
@@ -39,7 +46,6 @@ it("clears restored context usage after a live withdrawal and subsequent partial
     totalTokensFresh: false,
     contextTokens: 200_000,
   });
-  // Admission must hide the old ring even before its saved display is replaced.
   renderComposerInto(container, { ...props, selectedSession: unavailable });
   expect(container.querySelector(".context-ring")).toBeNull();
   const cleared = projectChatSessionStateSnapshot(state, unavailable, restored);
@@ -104,15 +110,19 @@ it("keeps the context counter exempt and usage-link focus during refreshes", asy
   const query = container.querySelector.bind(container);
   const details = query<HTMLDetailsElement>(".context-usage details")!;
   expect(details.querySelector(".context-usage__popover")).toBeNull();
+  expect(metrics.started).toBe(false);
   details.querySelector("summary")!.click();
   await waitForSolid(() =>
     expect(details.querySelector("[popover]")?.matches(":popover-open")).toBe(true),
   );
   const usageLink = query<HTMLAnchorElement>("[data-chat-provider-usage]")!;
+  await waitForSolid(() => expect(metrics.started).toBe(true));
+  expect(details.querySelectorAll(".context-usage__limit")).toHaveLength(1);
+  expect(details.querySelector('[role="progressbar"]')).toBeNull();
   usageLink.focus();
   expect(document.activeElement).toBe(usageLink);
   expect(query<HTMLElement>(".context-usage__context-value")!.translate).toBe(false);
-  expect(query<HTMLElement>(".context-usage__title")!.translate).toBe(true);
+  expect(query<HTMLElement>(".oc-menu-heading__label")!.translate).toBe(true);
 
   const current = usageProps(true);
   renderComposerInto(container, {
@@ -130,11 +140,17 @@ it("keeps the context counter exempt and usage-link focus during refreshes", asy
   expect(usageLink.textContent).toContain("Max");
   expect(query(".context-usage__context-value")?.textContent).toContain("190k / 200k");
   expect(query(".context-ring")?.classList).toContain("context-ring--warning");
+  metrics.resolve();
+  await waitForSolid(() =>
+    expect(query('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("61"),
+  );
+  expect(details.querySelectorAll(".context-usage__limit")).toHaveLength(1);
+  expect(document.activeElement).toBe(usageLink);
   expect(query(".context-usage__limit")?.getAttribute("aria-valuenow")).toBe("61");
   expect(
     query(".context-usage__identity .provider-brand-icon")?.getAttribute("data-provider-icon"),
   ).toBe("claude");
-  expect(query(".context-usage__stats")?.textContent).toContain("9k");
+  expect(query(".context-usage__usage")?.textContent).toContain("9k");
   details.querySelector("summary")!.click();
   flush();
   expect(details.open).toBe(false);

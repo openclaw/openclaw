@@ -2,8 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { verifyControlUiPluginCatalogs } from "../../scripts/control-ui-i18n-verify.ts";
-import { hashControlUiTranslationText } from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
-import type { TranslationMemoryEntry } from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
+import {
+  parseControlUiTranslationMemory,
+  prepareControlUiCatalogSource,
+} from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
 import {
   loadControlUiPluginCatalogs,
   materializeControlUiPluginTranslations,
@@ -193,35 +195,26 @@ describe("plugin Control UI locale verification", () => {
 });
 
 describe("plugin locale aggregate materialization", () => {
-  function memory(
-    locale: string,
-    key: string,
-    text: string,
-    translated: string,
-  ): Map<string, TranslationMemoryEntry> {
-    return new Map([
+  function memory(locale: string, key: string, text: string, translated: string) {
+    return parseControlUiTranslationMemory(
       [
-        key,
-        {
-          cache_key: key,
-          segment_id: key,
+        JSON.stringify({
           source_path: "extensions/example/browser/i18n/locales/en.ts",
           src_lang: "en",
-          text,
-          text_hash: hashControlUiTranslationText(text),
           tgt_lang: locale,
-          translated,
-          updated_at: "2026-01-01T00:00:00Z",
-        },
-      ],
-    ]);
+        }),
+        JSON.stringify([key, text, translated, "2026-01-01T00:00:00Z"]),
+      ].join("\n"),
+    );
   }
 
   it("combines independent locale memories without overwriting authored or historical copy", () => {
-    const source = new Map([
-      ["example.title", "Open"],
-      ["example.new", "New"],
-    ]);
+    const source = prepareControlUiCatalogSource(
+      new Map([
+        ["example.title", "Open"],
+        ["example.new", "New"],
+      ]),
+    );
     const authored = {
       fr: { example: { title: "Ouvrir", historical: "Conserver" } },
       de: { example: { title: "Öffnen" } },
@@ -251,10 +244,12 @@ describe("plugin locale aggregate materialization", () => {
 
   it("reports absent and stale memory instead of writing English as translated copy", () => {
     const result = materializeControlUiPluginTranslations(
-      new Map([
-        ["example.title", "Updated"],
-        ["example.missing", "Missing"],
-      ]),
+      prepareControlUiCatalogSource(
+        new Map([
+          ["example.title", "Updated"],
+          ["example.missing", "Missing"],
+        ]),
+      ),
       {},
       new Map([["fr", memory("fr", "example.title", "Old", "Ancien")]]),
     );
@@ -268,7 +263,7 @@ describe("plugin locale aggregate materialization", () => {
   it("refuses to replace a historical string ancestor with a generated subtree", () => {
     expect(() =>
       materializeControlUiPluginTranslations(
-        new Map([["example.child", "Child"]]),
+        prepareControlUiCatalogSource(new Map([["example.child", "Child"]])),
         { fr: { example: "Conserver" } },
         new Map([["fr", memory("fr", "example.child", "Child", "Enfant")]]),
       ),

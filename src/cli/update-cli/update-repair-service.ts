@@ -3,7 +3,16 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { tryProcessCwd } from "../../infra/safe-cwd.js";
+import { verifyUpdateStateConsistency } from "../../infra/update-data-at-risk.js";
 import { readBuiltGatewayBuildId } from "../../infra/update-git-runtime.js";
+import {
+  dataAtRiskVerifiedStep,
+  describeRecordedDataAtRisk,
+  findUnverifiedDataAtRisk,
+  listUnverifiedDataAtRisk,
+  type RecordedDataAtRisk,
+} from "../../infra/update-run-data-at-risk.js";
 import { findUpdateGatewayStop } from "../../infra/update-run-gateway-stop.js";
 import {
   getUpdateRun,
@@ -14,12 +23,14 @@ import {
 import type { UpdateRunRecord } from "../../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
+import { defaultRuntime } from "../../runtime.js";
 import { formatCliCommand } from "../command-format.js";
 import {
   renderRestartDiagnostics,
   waitForGatewayHealthyRestart,
 } from "../daemon-cli/restart-health.js";
 import { readPackageVersion } from "./shared.js";
+import { resolveServiceRefreshEnv } from "./update-command-service-env.js";
 import {
   assertGatewayServiceAdmissionUnchanged,
   GatewayServiceUpdateOwnershipError,
@@ -27,10 +38,111 @@ import {
   readGatewayServiceStateForUpdate,
   resolveUpdatedGatewayRestartPort,
 } from "./update-command-service-plan.js";
-import type { UpdateFinalizationPhase } from "./update-finalization-lifecycle.js";
+import {
+  formatDataAtRiskNextSteps,
+  formatDataAtRiskRefusal,
+  formatDataAtRiskResolved,
+  observeGatewayForGuidance,
+} from "./update-data-at-risk-guidance.js";
+import type {
+  UpdateFinalizationLifecycle,
+  UpdateFinalizationPhase,
+} from "./update-finalization-lifecycle.js";
 
 function stoppedGatewayGuidance(reason: string, env: NodeJS.ProcessEnv): string {
   return `Gateway service remains stopped: ${reason}. After resolving this, start it with \`${formatCliCommand("openclaw gateway start", env)}\`, then check \`${formatCliCommand("openclaw gateway status --deep", env)}\`.`;
+}
+
+export async function verifyRecordedDataAtRisk(params: {
+  marks: readonly RecordedDataAtRisk[];
+  repairRunId: string;
+  config?: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+  json: boolean;
+  phase: UpdateFinalizationPhase;
+  timeoutMs: number;
+  beforeMaintenance?: true;
+  writersExcluded?: true;
+}): Promise<string | undefined> {
+  const { env, phase, marks } = params;
+  const verification = await verifyUpdateStateConsistency({
+    env,
+    formatCommand: (command) => formatCliCommand(command, env),
+    marks,
+    writersExcluded: params.writersExcluded,
+    signal: phase.signal,
+  });
+  phase.assertCurrent();
+  if (params.beforeMaintenance && verification.status !== "consistent" && verification.finishable) {
+    return undefined;
+  }
+  if (verification.status !== "consistent") {
+    return formatDataAtRiskRefusal({
+      marks,
+      verification,
+      gateway: await observeGatewayForGuidance({
+        service: resolveGatewayService(),
+        env,
+        config: params.config,
+        timeoutMs: params.timeoutMs,
+      }),
+      outcome: `${params.beforeMaintenance ? "Repair left the Gateway as it was." : "Repair did not start or restart the Gateway after this check."} ${formatDataAtRiskNextSteps(verification, env)}`,
+    });
+  }
+  const resolved = formatDataAtRiskResolved({ marks, verification });
+  for (const { runId } of marks) {
+    recordUpdateRunStep(
+      params.repairRunId,
+      {
+        step: dataAtRiskVerifiedStep(runId),
+        status: "completed",
+        endedAtMs: Date.now(),
+        detail: resolved,
+      },
+      { env },
+    );
+  }
+  defaultRuntime[params.json ? "error" : "log"](resolved);
+  return undefined;
+}
+
+export function hasUnverifiedDataAtRisk(): boolean {
+  return listUnverifiedDataAtRisk(listUpdateRuns({ limit: 100 })).length > 0;
+}
+
+export async function verifyUnverifiedDataAtRisk(
+  params: Omit<Parameters<typeof verifyRecordedDataAtRisk>[0], "marks" | "env">,
+): Promise<string | undefined> {
+  const marks = listUnverifiedDataAtRisk(listUpdateRuns({ limit: 100 }));
+  return marks.length > 0
+    ? await verifyRecordedDataAtRisk({
+        ...params,
+        marks,
+        env: resolveServiceRefreshEnv(process.env, tryProcessCwd()),
+      })
+    : undefined;
+}
+
+export async function refuseUnverifiedDataAtRiskBeforeMaintenance(
+  lifecycle: Pick<UpdateFinalizationLifecycle, "run" | "budget">,
+  repairRunId: string,
+  json: boolean | undefined,
+): Promise<void> {
+  if (!hasUnverifiedDataAtRisk()) {
+    return;
+  }
+  const refusal = await lifecycle.run("preflight", (phase) =>
+    verifyUnverifiedDataAtRisk({
+      repairRunId,
+      json: Boolean(json),
+      phase,
+      timeoutMs: lifecycle.budget("preflight"),
+      beforeMaintenance: true,
+    }),
+  );
+  if (refusal) {
+    throw new Error(refusal);
+  }
 }
 
 export async function restoreRepairGateway(params: {
@@ -49,19 +161,23 @@ export async function restoreRepairGateway(params: {
 }> {
   const { env, phase, originalRunId } = params;
   const runIds = [originalRunId, params.repairRunId];
-  const original = () => getUpdateRun(originalRunId, { env });
-  const risk = () => {
-    const recovery = original()?.verification.recovery;
-    return recovery?.serviceRestartSafe === false ? recovery.dataAtRisk : undefined;
-  };
-  const warning = risk();
-  if (warning) {
-    return {
-      restart: false,
-      warning: `Gateway remains stopped: ${warning}. Run openclaw gateway status --deep.`,
-    };
-  }
+  const risk = () =>
+    findUnverifiedDataAtRisk(
+      getUpdateRun(originalRunId, { env }),
+      listUpdateRuns({ limit: 100 }, { env }),
+    );
   const service = resolveGatewayService();
+  const mark = risk();
+  const original = getUpdateRun(originalRunId, { env });
+  if (mark && original) {
+    const refusal = await verifyRecordedDataAtRisk({
+      ...params,
+      marks: [describeRecordedDataAtRisk(original, mark)],
+    });
+    if (refusal) {
+      return { restart: false, warning: refusal };
+    }
+  }
   return await withGatewayServiceOperationLock(env, async (assertNative) => {
     const readPendingStop = () => {
       const pending = findUpdateGatewayStop(listUpdateRuns({ limit: 100 }, { env }));
@@ -78,7 +194,7 @@ export async function restoreRepairGateway(params: {
       const dataAtRisk = risk();
       if (dataAtRisk) {
         throw new Error(
-          `Gateway remains stopped: ${dataAtRisk}. Run openclaw gateway status --deep.`,
+          `Update ${originalRunId} recorded data at risk (${dataAtRisk}) that this repair did not verify; the Gateway was not started. Run \`${formatCliCommand("openclaw update repair", env)}\` again.`,
         );
       }
     };
@@ -87,9 +203,10 @@ export async function restoreRepairGateway(params: {
     const verdict = await inspectManagedGatewayServiceBeforeUpdate({ root: params.root, state });
     assertCurrent();
     if (verdict.kind !== "owned") {
-      throw new Error(
-        "Recovered update's Gateway service ownership could not be verified. Run openclaw gateway status --deep.",
-      );
+      return {
+        restart: false,
+        warning: stoppedGatewayGuidance("its ownership could not be verified", env),
+      };
     }
     const port = await resolveUpdatedGatewayRestartPort({
       config: params.config,
@@ -140,7 +257,6 @@ export async function restoreRepairGateway(params: {
         beforeMutation,
       });
     }
-    // Keep startup evidence independent of readiness failures and later stopped snapshots.
     recordUpdateRunStep(
       params.repairRunId,
       {
@@ -186,8 +302,6 @@ export async function restoreRepairGateway(params: {
     if (hasCommandProcessCleanupError(error) || risk()) {
       throw error;
     }
-    // An unmanaged service (for example a non-default state dir) is not this
-    // repair's to start; name the next step instead of failing the repair.
     if (error instanceof GatewayServiceUpdateOwnershipError) {
       return { restart: false, warning: stoppedGatewayGuidance(error.message, env) };
     }

@@ -30,7 +30,6 @@ export type RelayOperationReference = {
   openTransport: () => Promise<ConnectOverCDPTransport>;
 };
 
-/** Client resources are leases on one socket and one proved listener lifetime. */
 export class RelayOwnerClient {
   private readonly pending = new Map<
     number,
@@ -128,10 +127,8 @@ export class RelayOwnerClient {
         timer = setTimeout(() => {
           this.pending.delete(id);
           reject(new Error("Relay owner response timed out"));
-          // A timed-out mutation cannot be reused as if it never happened.
           this.ws.terminate();
-        }, 15_000);
-        timer.unref?.();
+        }, 15_000).unref();
         this.ws.send(JSON.stringify({ id, op, ...fields }));
       });
     } finally {
@@ -282,7 +279,6 @@ export class RelayOwnerClient {
   }
 
   close(): Promise<void> {
-    // The daemon owns cleanup after socket loss; this dead lease cannot acknowledge it.
     if (this.closed || this.ws.readyState !== 1) {
       return Promise.resolve();
     }

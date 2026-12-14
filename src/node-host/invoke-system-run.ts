@@ -55,20 +55,16 @@ import {
 } from "../infra/host-env-security.js";
 import { buildExecRoutingEnv, SUBAGENT_EXEC_ENV_VAR } from "../infra/openclaw-exec-env.js";
 import {
-  APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   prepareSystemRunExecutableIdentityBinding,
-  revalidateSystemRunMutableFileBinding,
-  resolveMutableFileOperandSnapshotSync,
+  resolveMutableFileOperandSnapshot,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
 import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand, resolveSystemRunCommandRequest } from "../infra/system-run-command.js";
 import {
   APPROVAL_CWD_DRIFT_DENIED_MESSAGE,
-  captureApprovedCwdSnapshotSync,
-  revalidateApprovedCwdSnapshot,
+  captureApprovedCwdSnapshot,
 } from "../infra/system-run-cwd-binding.js";
-import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import { logWarn } from "../logger.js";
 import {
   evaluateSystemRunPolicy,
@@ -91,6 +87,7 @@ import {
 import {
   buildEnvOverrideRejectionMessage,
   hardenApprovedExecutionPaths,
+  revalidateApprovedExecutionPaths,
 } from "./invoke-system-run-plan.js";
 import type { ExecEventPayload, RunResult, SystemRunParams } from "./invoke-types.js";
 import type { SkillBinsProvider } from "./runtime-skill-bins.js";
@@ -145,7 +142,6 @@ type HandleSystemRunInvokeOptions = {
   skillBins: SkillBinsProvider;
   signal?: AbortSignal;
   runCommand: typeof runCommand;
-  /** Agent runs omit node exec lifecycle events; their own stream owns completion. */
   sendNodeEvent?: (event: string, payload: ExecEventPayload) => Promise<void>;
   sendInvokeResult: (result: SystemRunInvokeResult) => Promise<void>;
   preferMacAppExecHost: boolean;
@@ -220,7 +216,6 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   const sessionKey = requestedSessionKey ?? "node";
   const runId = normalizeOptionalString(opts.params.runId) ?? crypto.randomUUID();
   const cwd = readNonBlankString(opts.params.cwd);
-  // Node-host cwd preserves whitespace; see resolveExecWorkdir.
   const suppressNotifyOnExit = opts.params.suppressNotifyOnExit === true;
   const approvalSource = opts.params.approvalSource;
   if (
@@ -271,8 +266,6 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     overrides: envAssignmentOverrides,
     blockPathOverrides: true,
   });
-  // `extractEnvAssignmentKeysFromDispatchWrappers` only emits keys that satisfy
-  // `isEnvAssignment` and therefore portable env-key syntax by construction.
   if (envAssignmentDiagnostics.rejectedOverrideBlockedKeys.length > 0) {
     return invalid(
       `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${envAssignmentDiagnostics.rejectedOverrideBlockedKeys.join(", ")})`,
@@ -363,7 +356,7 @@ async function evaluateSystemRunPolicyPhase(
     : baseSecurity;
   const ask = fallbackRequest ? "off" : effectivePolicy.ask;
   const autoAllowSkills = approvals.agent.autoAllowSkills;
-  const { safeBins, safeBinProfiles, trustedSafeBinDirs } = resolveExecSafeBinRuntimePolicy({
+  const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await resolveExecSafeBinRuntimePolicy({
     global: cfg.tools?.exec,
     local: agentExec,
     onWarning: warnWritableTrustedDirOnce,
@@ -394,9 +387,6 @@ async function evaluateSystemRunPolicyPhase(
     agentExec?.strictInlineEval === true || cfg.tools?.exec?.strictInlineEval === true;
   const inlineEvalHit = strictInlineEval ? detectInlineEvalInSegments(segments) : null;
   const isWindows = process.platform === "win32";
-  // Detect Windows wrapper transport from the same shell-wrapper view used to
-  // derive the inner payload. That keeps `cmd.exe /c` approval-gated even when
-  // dispatch carriers like `env FOO=bar ...` wrap the shell invocation.
   const cmdDetectionArgv = resolveShellWrapperTransportArgv(parsed.argv) ?? parsed.argv;
   const cmdBase = normalizeLowercaseStringOrEmpty(
     path.win32.basename(cmdDetectionArgv[0]?.trim() ?? ""),
@@ -429,8 +419,6 @@ async function evaluateSystemRunPolicyPhase(
       approved,
       isWindows,
       cmdInvocation,
-      // Keep cmd.exe approval gating scoped to inline shell-wrapper transport.
-      // Env sanitization uses broader shell-wrapper detection in parse phase.
       shellWrapperInvocation: parsed.shellPayload !== null,
     });
   let policy = evaluatePolicy(parsed.approved);
@@ -456,7 +444,7 @@ async function evaluateSystemRunPolicyPhase(
       security === "allowlist" ||
       effectivePolicy.autoReview)
   ) {
-    const prepared = prepareSystemRunExecutableIdentityBinding({
+    const prepared = await prepareSystemRunExecutableIdentityBinding({
       segments,
       cwd: parsed.cwd,
       env: parsed.env,
@@ -474,7 +462,7 @@ async function evaluateSystemRunPolicyPhase(
     );
     const autoReviewEligibility = resolveUnpinnedAutoApprovalEligibility({
       authorizationPlan: await planExecAuthorization({
-        analysis: analyzeArgvCommand({ argv: parsed.argv, cwd: parsed.cwd, env: parsed.env }),
+        analysis: await analyzeArgvCommand({ argv: parsed.argv, cwd: parsed.cwd, env: parsed.env }),
         command: parsed.commandText,
         cwd: parsed.cwd,
         env: parsed.env,
@@ -495,7 +483,6 @@ async function evaluateSystemRunPolicyPhase(
       segments.length === 1 &&
       autoReviewSegment !== undefined &&
       autoReviewSegment.resolution?.policyBlocked !== true &&
-      // Check the reviewed inner command so safe node transport remains usable.
       !isBlockedShellWrapperCommand(autoReviewSegment.argv) &&
       directAutoReviewArgvMatchesRequest &&
       (parsed.shellPayload === null ||
@@ -573,12 +560,9 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny(autoReviewDeferredMessage ?? policy.errorMessage, policy.eventReason);
   }
 
-  // Fail closed if policy/runtime drift re-allows Windows shell wrappers.
   if (policy.shellWrapperBlocked && !policy.approvedByAsk && !durableApprovalSatisfied) {
     return parsed.deny("SYSTEM_RUN_DENIED: approval required");
   }
-  // Bind the commit to the normalized policy: Windows wrappers invalidate
-  // otherwise-valid raw allowlist matches before execution.
   const durableApprovalRequired =
     security === "allowlist" &&
     durableApprovalSatisfied &&
@@ -591,7 +575,7 @@ async function evaluateSystemRunPolicyPhase(
   });
 
   const approvalContextBound = policy.approvedByAsk || fallbackRequest;
-  const hardenedPaths = hardenApprovedExecutionPaths({
+  const hardenedPaths = await hardenApprovedExecutionPaths({
     approvedByAsk: approvalContextBound,
     argv: parsed.argv,
     shellCommand: parsed.shellPayload,
@@ -603,7 +587,7 @@ async function evaluateSystemRunPolicyPhase(
   let executionCwd = hardenedPaths.cwd;
   let approvedCwdSnapshot = approvalContextBound ? hardenedPaths.approvedCwdSnapshot : undefined;
   if (security === "allowlist" && !approvedCwdSnapshot) {
-    const capturedCwd = captureApprovedCwdSnapshotSync(executionCwd ?? process.cwd());
+    const capturedCwd = await captureApprovedCwdSnapshot(executionCwd ?? process.cwd());
     if (!capturedCwd.ok) {
       return parsed.deny(capturedCwd.message);
     }
@@ -653,35 +637,19 @@ async function evaluateSystemRunPolicyPhase(
 async function revalidateSystemRunApprovedPathBindings(
   phase: SystemRunPolicyPhase,
 ): Promise<boolean> {
-  if (phase.approvedCwdSnapshot && !revalidateApprovedCwdSnapshot(phase.approvedCwdSnapshot)) {
-    logWarn(`security: system.run approval cwd drift blocked (runId=${phase.runId})`);
-    await phase.deny(APPROVAL_CWD_DRIFT_DENIED_MESSAGE);
-    return false;
+  const failure = await revalidateApprovedExecutionPaths({
+    argv: phase.argv,
+    cwd: phase.cwd,
+    approvedCwdSnapshot: phase.approvedCwdSnapshot,
+    executableBinding: phase.executableBinding,
+    mutableFileOperand: phase.approvalPlan?.mutableFileOperand,
+  });
+  if (!failure) {
+    return true;
   }
-  if (
-    phase.approvalPlan?.mutableFileOperand &&
-    !revalidateApprovedMutableFileOperand({
-      snapshot: phase.approvalPlan.mutableFileOperand,
-      argv: phase.argv,
-      cwd: phase.cwd,
-    })
-  ) {
-    logWarn(`security: system.run approval script drift blocked (runId=${phase.runId})`);
-    await phase.deny(APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE);
-    return false;
-  }
-  if (phase.executableBinding) {
-    const revalidated = await revalidateSystemRunMutableFileBinding({
-      binding: phase.executableBinding,
-      cwd: phase.cwd,
-    });
-    if (!revalidated.ok) {
-      logWarn(`security: system.run approval executable drift blocked (runId=${phase.runId})`);
-      await phase.deny(revalidated.message);
-      return false;
-    }
-  }
-  return true;
+  logWarn(`security: system.run approval ${failure.kind} drift blocked (runId=${phase.runId})`);
+  await phase.deny(failure.message);
+  return false;
 }
 
 async function executeSystemRunPhase(
@@ -696,7 +664,7 @@ async function executeSystemRunPhase(
     (phase.policy.approvedByAsk ||
       phase.approvalSource !== undefined ||
       phase.security === "allowlist")
-      ? resolveMutableFileOperandSnapshotSync({
+      ? await resolveMutableFileOperandSnapshot({
           argv: phase.argv,
           cwd: phase.cwd,
           shellCommand: phase.shellPayload,
@@ -739,8 +707,6 @@ async function executeSystemRunPhase(
         : phase.approvalDecision;
     const execRequest: ExecHostRequest = {
       command: execArgv,
-      // Forward canonical display text so companion approval/prompt surfaces bind to
-      // the exact command context already validated on the node-host.
       rawCommand: execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
       cwd: phase.cwd ?? null,
       env: phase.envOverrides ?? null,
@@ -791,7 +757,7 @@ async function executeSystemRunPhase(
 
   const allowAlwaysDecision =
     phase.policy.approvalDecision === "allow-always"
-      ? resolveAllowAlwaysPersistenceDecision({
+      ? await resolveAllowAlwaysPersistenceDecision({
           segments: phase.segments,
           cwd: phase.cwd,
           env: phase.env,
@@ -827,21 +793,19 @@ async function executeSystemRunPhase(
       agentId: phase.agentId,
       matches: phase.allowlistMatches,
       command: phase.commandText,
-      resolvedPath: resolveApprovalAuditTrustPath(phase.segments[0]?.resolution ?? null, phase.cwd),
+      resolvedPath: await resolveApprovalAuditTrustPath(
+        phase.segments[0]?.resolution ?? null,
+        phase.cwd,
+      ),
       authorization,
       ...(allowAlwaysDecision ? { allowAlwaysDecision } : {}),
     });
   } catch {
-    // Approval state is part of the authorization boundary. Never execute after
-    // a failed durable grant or audit write, and consume the error in this
-    // fire-and-forget node invocation before it can terminate the host process.
     logWarn(`security: system.run approval state write failed (runId=${phase.runId})`);
     await phase.deny(APPROVAL_STATE_WRITE_FAILED_MESSAGE, "approval-state-write-failed");
     return;
   }
 
-  // Policy commit can yield to another invocation or process. Recheck the
-  // approval-bound cwd, executable identities, and mutable operands before local spawn.
   if (!(await revalidateSystemRunApprovedPathBindings(phase))) {
     return;
   }
@@ -868,9 +832,8 @@ async function executeSystemRunPhase(
       phase.timeoutMs,
       opts.signal,
       assertCurrent,
+      opts.params.pty === true,
     );
-    // Some launch adapters translate spawn errors into a RunResult. A revoked
-    // authorization still belongs on the denial route, never exec.finished.
     if (authorizationDenied) {
       throw new Error("Exec approval changed before execution");
     }
@@ -890,6 +853,7 @@ async function executeSystemRunPhase(
     phase.execution,
     result,
     JSON.stringify({
+      ...(result.pty ? { pty: true } : {}),
       exitCode: result.exitCode,
       timedOut: result.timedOut,
       success: result.success,
@@ -914,4 +878,3 @@ export async function handleSystemRunInvoke(opts: HandleSystemRunInvokeOptions):
   }
   await executeSystemRunPhase(opts, policyPhase);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

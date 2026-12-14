@@ -70,8 +70,6 @@ function inspectCreatedDockerMounts(containerName: string | undefined) {
   const escapePath = (value: string) =>
     value.replace(/[\\ \t\n]/g, (char) => `\\${char.charCodeAt(0).toString(8).padStart(3, "0")}`);
   const rootMode = create.args.includes("--read-only") ? "ro" : "rw";
-  // Model this fixture's ordinary, unstacked mounts from the actual create
-  // arguments so the real backend snapshot keeps the workspace visible.
   const mountinfo = [
     `1 1 0:1 / / ${rootMode} - overlay overlay ${rootMode}`,
     ...entries.map((entry) => {
@@ -89,7 +87,6 @@ function inspectCreatedDockerMounts(containerName: string | undefined) {
 
 async function spawnDockerProcess(commandAndArgs: string[]) {
   const [command = "", ...rawArgs] = commandAndArgs;
-  // Local Docker contexts pin subsequent commands to the captured daemon.
   const args = rawArgs[0] === "--host" ? rawArgs.slice(2) : rawArgs;
   spawnCalls.push({
     command,
@@ -102,8 +99,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
     command === "docker" &&
     args[0] === "inspect" &&
     args[1] === "-f" &&
-    args[2] ===
-      '{{.Id}}\n{{.State.Running}}\n{{.HostConfig.ReadonlyRootfs}}\n{{ index .Config.Labels "openclaw.configHash" }}';
+    args[2]?.includes('"State":{{json .State}}');
   const code = command === "docker" && !shouldFailContainerInspect ? 0 : 1;
   let stdout = "";
   if (command === "docker" && args[0] === "context" && args[1] === "inspect") {

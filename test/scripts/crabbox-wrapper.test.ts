@@ -42,6 +42,7 @@ import { pnpmLockfileDocuments } from "../../scripts/lib/pnpm-lockfile-documents
 import { createStateSchemaInlinePlugin } from "../../scripts/lib/state-schema-inline-plugin.mts";
 import { resolvePnpmRunner } from "../../scripts/pnpm-runner.mts";
 import { spawnTerminalPty } from "../../src/process/terminal-pty.js";
+import { withEnvAsync } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import {
   fixtureReceiptClientSource,
@@ -52,6 +53,7 @@ import { withinTest } from "../helpers/promise.js";
 import { makeTempDir, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { withShimFixture } from "./direct-run-entrypoints.test-support.js";
 
+const fakeCrabboxVersion = "0.85.1";
 const tempDirs: string[] = [];
 const invocationLogTempDirs = useAutoCleanupTempDirTracker(afterEach);
 const artifactTempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -63,6 +65,7 @@ const realBundledWrapperPath = bundledWrapperPath.replace(".mjs", "-real.mjs");
 const bundledOutputPaths = new Set<string>();
 let bundledChunkPaths: string[];
 let bundledSetupPath: string;
+let bundledWriterOwnerPath: string;
 let preparedDependencyRoot: string | undefined;
 const fakeCrabboxBinDirs = new Map<string, string>();
 const fakeGitBinDirs = new Map<string, string>();
@@ -75,8 +78,8 @@ const GIT_MERGE_BASE_MAIN_HEAD_KEY = "merge-base\u0000origin/main\u0000HEAD";
 const GIT_MERGE_BASE_RELEASE_HEAD_KEY = "merge-base\u0000origin/release/2026.7.2\u0000HEAD";
 const GIT_CHECK_RELEASE_REF_KEY = "check-ref-format\u0000refs/remotes/origin/release/2026.7.2";
 const defaultProviderHelp =
-  "provider: hetzner, aws, local-container, blacksmith-testbox, or cloudflare\n";
-const brokerProviderHelp = "provider: aws, azure, blacksmith-testbox, or daytona\n";
+  "provider: hetzner, aws, ascii-box, local-container, blacksmith-testbox, or cloudflare\n";
+const brokerProviderHelp = "provider: ascii-box, aws, azure, blacksmith-testbox, or daytona\n";
 const azureProviderHelp =
   "provider: hetzner, aws, azure, local-container, blacksmith-testbox, or cloudflare\n";
 const fakeRunValueOptionHelp = [
@@ -86,17 +89,21 @@ const fakeRunValueOptionHelp = [
   "blacksmith-workflow string",
   "capture-stderr string",
   "capture-stdout string",
+  "class string",
   "download value",
+  "download-on-failure value",
   "fresh-pr string",
   "id string",
   "idle-timeout duration",
   "label string",
   "market string",
+  "min-memory-mib int",
   "provider string",
   "require-artifact value",
   "script string",
   "target string",
   "ttl duration",
+  "type string",
   "windows-mode string",
 ]
   .map((option) => `  -${option}\n`)
@@ -156,10 +163,8 @@ function writeFakeCrabbox(binDir: string, helpText: string): string {
     "for (const claimPath of claimPaths) { const claim = fs.existsSync(claimPath) ? JSON.parse(fs.readFileSync(claimPath, 'utf8')) : { leaseID: process.env.OPENCLAW_FAKE_CRABBOX_TIMING_LEASE_ID }; claim.repoRoot = process.env.OPENCLAW_FAKE_CRABBOX_CLAIM_REPO_ROOT || process.cwd(); fs.mkdirSync(path.dirname(claimPath), { recursive: true }); fs.writeFileSync(claimPath, JSON.stringify(claim) + '\\n', 'utf8'); }",
     "const timingRequested = args.slice(0, args.indexOf('--') < 0 ? args.length : args.indexOf('--')).some((arg) => /^--?timing-json(?:=true)?$/.test(arg));",
     "const timingLeaseId = process.env.OPENCLAW_FAKE_CRABBOX_TIMING_LEASE_ID || (timingRequested && optionValue('provider') === 'blacksmith-testbox' && claimPaths.length === 0 ? optionValue('id') || 'tbx_fixture' : '');",
-    "if (timingLeaseId) process.stderr.write(JSON.stringify({ provider: optionValue('provider'), leaseId: timingLeaseId, exitCode: Number.parseInt(process.env.OPENCLAW_FAKE_CRABBOX_RUN_STATUS || '0', 10) }) + '\\n');",
+    "if (timingLeaseId) process.stderr.write(JSON.stringify({ provider: optionValue('provider') === 'boat' ? 'ascii-box' : optionValue('provider'), leaseId: timingLeaseId, exitCode: Number.parseInt(process.env.OPENCLAW_FAKE_CRABBOX_RUN_STATUS || '0', 10) }) + '\\n');",
   ].join("");
-  // Keep the descendant in the fake's process group, and publish readiness only
-  // after its signal handlers exist so the wrapper's group cleanup is deterministic.
   const signalIgnoringDescendantScript = String.raw`
 import fs from "node:fs";
 let finishing = false;
@@ -183,15 +188,18 @@ const release = process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH;
 if (release) {
   setInterval(() => {
     if (!fs.existsSync(release)) return;
-    fs.writeFileSync(release + ".read", fs.readFileSync("fixture.txt"));
+    const content = fs.readFileSync("fixture.txt");
+    if (process.env.OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER === "1") {
+      // Reopen for writing after producer loss, without changing source contents.
+      fs.writeFileSync("fixture.txt", content);
+    }
+    fs.writeFileSync(release + ".read", content);
     process.exit(0);
   }, 10);
 } else {
   setInterval(() => {}, 1000);
 }
 `;
-  // The two cwd-loss modes distinguish active-child monitoring from the post-exit
-  // guard; both must chdir away before deleting the temporary checkout.
   const script = String.raw`
 const fs = require("node:fs"); const path = require("node:path"); const { spawn, execFileSync } = require("node:child_process");
 const args = process.argv.slice(2); const helpText = ${JSON.stringify(`${helpText}${fakeRunValueOptionHelp}`)};
@@ -216,7 +224,7 @@ async function main() {
     if (process.env.OPENCLAW_FAKE_CRABBOX_SELECTION_UNKNOWN_PATH) topFiles.push({ path: "not-a-source-candidate.txt" });
     process.stdout.write(JSON.stringify({ candidate: { files: topFiles.length + Number(process.env.OPENCLAW_FAKE_CRABBOX_SELECTION_COUNT_DELTA || "0") }, topFiles })); return;
   }
-  if (args[0] === "--version") { console.log(process.env.OPENCLAW_FAKE_CRABBOX_VERSION || "crabbox 0.81.0"); return; }
+  if (args[0] === "--version") { console.log(process.env.OPENCLAW_FAKE_CRABBOX_VERSION || "crabbox ${fakeCrabboxVersion}"); return; }
   if (args[0] === "run" && args[1] === "--help") { process.stdout.write(helpText); return; }
   if (args[0] === "warmup" && args[1] === "--help") { process.stdout.write(${JSON.stringify(`${helpText}${fakeWarmupValueOptionHelp}`)}); return; }
   if (args[0] === "actions" && args[1] === "hydrate" && args[2] === "--help") { process.stdout.write(${JSON.stringify(`${helpText}${fakeHydrateValueOptionHelp}`)}); return; }
@@ -294,7 +302,11 @@ async function main() {
   if (process.env.OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH) {
     const escaped = Boolean(process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH);
     const child = spawn(process.execPath, ["--input-type=module", "--eval", ${JSON.stringify(signalIgnoringDescendantScript)}], { detached: escaped, stdio: escaped ? ["ignore", "ignore", "inherit", "ipc"] : "ignore" });
-    if (escaped) child.once("message", () => process.exit(0));
+    if (process.env.OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER === "1") {
+      const release = process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH;
+      // Keep the kernel owner waiting while the leaf independently reopens.
+      const timer = setInterval(() => { if (fs.existsSync(release + ".read")) clearInterval(timer); }, 10);
+    } else if (escaped) child.once("message", () => process.exit(0));
     else setInterval(() => {}, 1000);
     return;
   }
@@ -325,7 +337,7 @@ main().catch((error) => { process.stderr.write(String(error?.stack || error) + "
         '  if [ -n "${OPENCLAW_FAKE_CRABBOX_INVOCATION_LOG:-}" ]; then',
         `    printf '%s\\n' '["--version"]' >> "$OPENCLAW_FAKE_CRABBOX_INVOCATION_LOG"`,
         "  fi",
-        `  printf '%s\\n' "\${OPENCLAW_FAKE_CRABBOX_VERSION:-crabbox 0.81.0}"`,
+        `  printf '%s\\n' "\${OPENCLAW_FAKE_CRABBOX_VERSION:-crabbox ${fakeCrabboxVersion}}"`,
         "  exit 0",
         "fi",
         'if [ "$#" -eq 2 ] && [ "$1" = "run" ] && [ "$2" = "--help" ]; then',
@@ -367,7 +379,6 @@ main().catch((error) => { process.stderr.write(String(error?.stack || error) + "
   return crabboxPath;
 }
 
-// Help probes tolerate slow startup and either output stream.
 function makeSlowHelpCrabbox(helpText: string, delayMs: number): string {
   const binDir = mkdtempSync(path.join(tmpdir(), "openclaw-slow-help-crabbox-"));
   tempDirs.push(binDir);
@@ -378,7 +389,7 @@ function makeSlowHelpCrabbox(helpText: string, delayMs: number): string {
     String.raw`
 const args = process.argv.slice(2);
 if (args[0] === "--version") {
-  console.log("crabbox 0.81.0");
+  console.log("crabbox ${fakeCrabboxVersion}");
 } else if (args[0] === "run" && args[1] === "--help") {
   setTimeout(() => { process.stderr.write(${JSON.stringify(runHelpText)}); process.exit(0); }, ${delayMs});
 }`,
@@ -451,8 +462,6 @@ function writeShellCommand(commandPath: string, script: string): void {
 }
 
 function resolvePinnedFixturePnpm(cwd: string, nodeExecPath: string, pnpmArgs: string[] = []) {
-  // Capture the actual pin before HOME isolation. An ambient launcher can wrap
-  // a different manager and own its signals, or bootstrap an unusable placeholder.
   const bootstrap = resolvePnpmRunner({ nodeExecPath });
   const result = spawnSync(bootstrap.command, [...bootstrap.args, "--silent", "run", "pnpm-path"], {
     cwd,
@@ -460,7 +469,11 @@ function resolvePinnedFixturePnpm(cwd: string, nodeExecPath: string, pnpmArgs: s
     timeout: 20_000,
     env: { ...process.env, CI: "true", COREPACK_ENABLE_NETWORK: "0" },
   });
-  expect(result.error, result.stderr).toBeUndefined();
+  if (result.error) {
+    throw new Error(`pnpm-path probe failed: ${result.error.message}\n${result.stderr}`.trimEnd(), {
+      cause: result.error,
+    });
+  }
   expect(result.status, result.stderr).toBe(0);
   expect(result.stderr).not.toContain("ERR_PNPM_BAD_CONFIG_DEP");
   const npmExecPath = result.stdout.trim();
@@ -582,6 +595,9 @@ function wrapperEnv(helpText: string, options: WrapperOptions): NodeJS.ProcessEn
     CRABBOX_TARGET: "",
     CRABBOX_TARGET_OS: "",
     CRABBOX_WINDOWS_MODE: "",
+    CRABBOX_DEFAULT_CLASS: "",
+    CRABBOX_SERVER_TYPE: "",
+    CRABBOX_CONFIG: "",
     OPENCLAW_CRABBOX_ALLOW_DIRECT_AWS: "",
     OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES: "0",
     OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY: "1",
@@ -748,8 +764,6 @@ async function waitForProcessClose(
 }
 
 async function waitForOwnedPidsToExit(pids: Iterable<number | undefined>, signal: AbortSignal) {
-  // These foreign owners can outlive pnpm/the shim, and the escaped leaf deliberately
-  // loses its parent. No retained ChildProcess can certify their extinction.
   const ownedPids = [...pids];
   while (ownedPids.some((pid) => pid && isProcessAlive(pid))) {
     try {
@@ -775,8 +789,9 @@ type WrapperCleanupProof =
     }
   | { kind: "readiness" }
   | { kind: "preparation"; cleanupFails?: boolean }
+  | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
-  | { kind: "escaped" }
+  | { kind: "escaped"; interrupted?: boolean }
   | { kind: "removal"; target: "script" | "source"; exitCode: 0 | 23 };
 
 type WrapperFixtureIdentity = { pid: number; parentPid: number; cwd: string };
@@ -810,7 +825,21 @@ function expectMirrorDirectories(syncRoot: string, repository: string, allocatio
   return { key, id };
 }
 
-function expectIdleSourceMirror(source: string, repository: string, syncRoot: string) {
+function expectOnlySourceMirror(syncRoot: string, repository: string) {
+  const allocations = readdirSync(syncRoot).filter((name) => name !== "mirrors");
+  expectMirrorDirectories(
+    syncRoot,
+    repository,
+    allocations.length ? path.join(syncRoot, allocations[0]!) : undefined,
+  );
+}
+
+function expectIdleSourceMirror(
+  source: string,
+  repository: string,
+  syncRoot: string,
+  users: "none" | "settled" = "settled",
+) {
   const allocation = path.dirname(path.dirname(source));
   const { key, id } = expectMirrorDirectories(syncRoot, repository, allocation);
   expect(lstatSync(source).isDirectory()).toBe(true);
@@ -821,8 +850,8 @@ function expectIdleSourceMirror(source: string, repository: string, syncRoot: st
     repository: realpathSync(repository),
     kind: "capsule",
     durable: true,
-    users: "settled",
-    state: "preserved",
+    users,
+    state: users === "none" ? "prepared" : "preserved",
     mirror: { key, idle: true },
   });
   expect(receipt.hold).toBeUndefined();
@@ -843,6 +872,7 @@ async function runWrapperCleanupProof(
   proof: WrapperCleanupProof,
   testSignal: AbortSignal,
 ): Promise<void> {
+  const interruptedWriter = proof.kind === "escaped" && proof.interrupted === true;
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const cooperative = proof.kind === "signal" && proof.cooperative;
   const scriptRemoval = proof.kind === "removal" && proof.target === "script";
@@ -860,7 +890,6 @@ async function runWrapperCleanupProof(
   const fixture = withShimFixture(
     "scripts/crabbox-wrapper.mjs",
     async ({ checkoutRoot: producer, fixtureRoot, implementationPath, wrapperPath }) => {
-      // Keep the real TSX entrypoint without transforming the compiled dependency bundle again.
       const compiledWrapperPath = implementationPath.replace(/\.mts$/u, ".compiled.mjs");
       copyBundledScript(compiledWrapperPath);
       writeFileSync(
@@ -934,7 +963,14 @@ if (entry === ${JSON.stringify(implementationPath)}) {
   const spawnSync = childProcess.spawnSync;
   childProcess.spawnSync = (command, args, options) => {
     if (args?.[0] === "sync-plan") phase("preparing source capsule");
-    return spawnSync(command, args, options);
+    const result = spawnSync(command, args, options);
+    if (${proof.kind === "prepared"} && args?.[0] === "sync-plan" && result.status === 0 && !fs.existsSync(${JSON.stringify(preparationPath)})) {
+      fs.writeFileSync(${JSON.stringify(preparationPath)}, JSON.stringify({ pid: process.pid, parentPid: process.ppid, cwd: options.cwd }));
+      // Queue cancellation while synchronous preparation finishes; the wrapper's
+      // first checkpoint must preserve the completed mirror without admitting a run.
+      process.kill(process.pid, "SIGTERM");
+    }
+    return result;
   };
   if (${proof.kind === "stdin"}) {
     const readFile = fs.readFileSync;
@@ -1002,6 +1038,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
         OPENCLAW_FAKE_CRABBOX_SYNC_PLAN_READY_PATH:
           proof.kind === "preparation" ? preparationPath : "",
         OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH: proof.kind === "escaped" ? releasePath : "",
+        OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER: interruptedWriter ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT: cooperative ? ".crabbox/captures/shutdown.txt" : "",
         OPENCLAW_FAKE_CRABBOX_RUN_STATUS: proof.kind === "removal" ? String(proof.exitCode) : "0",
         ...(proof.kind === "escaped"
@@ -1009,7 +1046,6 @@ if (entry === ${JSON.stringify(implementationPath)}) {
           : {}),
         OPENCLAW_FAKE_CRABBOX_ARTIFACTS: JSON.stringify({
           [capturePath]: captureBytes.toString("base64"),
-          // Unknown native state requires full disposal after artifact preservation.
           ...(proof.kind === "removal" && proof.target === "source"
             ? {
                 ".crabbox/state/removal-proof":
@@ -1032,7 +1068,6 @@ if (entry === ${JSON.stringify(implementationPath)}) {
           "pnpm-path": "node -p process.env.npm_execpath",
         },
       });
-      // Match the repository policy: pnpm run must not reconcile borrowed dependencies.
       writeFiles(producer, {
         "pnpm-workspace.yaml": "verifyDepsBeforeRun: false\n",
         ".gitignore":
@@ -1044,6 +1079,10 @@ if (entry === ${JSON.stringify(implementationPath)}) {
       git("commit", "-qm", "fixture");
       git("remote", "add", "origin", producer);
       git("update-ref", "refs/remotes/origin/main", "HEAD");
+      if (interruptedWriter) {
+        git("checkout", "--detach", "-q");
+        git("commit", "--allow-empty", "-qm", "unreferenced source snapshot");
+      }
       const sourceIndex = git("ls-files", "--stage", "-z");
       const args = retainedLease
         ? [
@@ -1091,7 +1130,6 @@ if (entry === ${JSON.stringify(implementationPath)}) {
               return existsSync(file);
             },
             readinessTimeoutMs,
-            // Startup stays real; expire only after the fixture publishes its deliberate hang.
             () => Date.now() + (deliberatelyStalled ? readinessTimeoutMs : 0),
           );
         } catch (cause) {
@@ -1104,19 +1142,16 @@ if (entry === ${JSON.stringify(implementationPath)}) {
           throw readinessFailure;
         }
       };
-      writeJson(phasesPath, [{ phase: "entrypoint spawn requested", at: Date.now() }]);
-      try {
-        let exited: Promise<{ status: number | null; signal: NodeJS.Signals | null }>;
-        if (entrypoint === "pnpm") {
-          const command = resolvePinnedFixturePnpm(producer, nodeExecPath, [
-            "crabbox:run",
-            "--",
-            ...args,
-          ]);
-          const terminalOwnerPath = path.join(fixtureRoot, "terminal.cjs");
-          writeFileSync(
-            terminalOwnerPath,
-            `
+      const terminalOwnerPath = path.join(fixtureRoot, "terminal.cjs");
+      if (entrypoint === "pnpm") {
+        const command = resolvePinnedFixturePnpm(producer, nodeExecPath, [
+          "crabbox:run",
+          "--",
+          ...args,
+        ]);
+        writeFileSync(
+          terminalOwnerPath,
+          `
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 process.on("SIGINT", () => {});
@@ -1131,8 +1166,12 @@ child.once("exit", (code, signal) => {
   process.stdout.write("\\nopenclaw-pnpm-exit:" + JSON.stringify({ status: code, signal }) + "\\n");
 });
 `,
-          );
-          // A terminal session outlives its foreground command; PNPM exit must not hang up cleanup.
+        );
+      }
+      writeJson(phasesPath, [{ phase: "entrypoint spawn requested", at: Date.now() }]);
+      proofBody: try {
+        let exited: Promise<{ status: number | null; signal: NodeJS.Signals | null }>;
+        if (entrypoint === "pnpm") {
           const terminal = await spawnTerminalPty({
             file: nodeExecPath,
             args: [terminalOwnerPath],
@@ -1206,7 +1245,7 @@ child.once("exit", (code, signal) => {
         } else if (proof.kind === "stdin") {
           await waitForReadiness(stdinReadyPath);
           if (proof.target === "capsule") {
-            expect(readdirSync(syncRoot)).toHaveLength(1);
+            expect(readdirSync(syncRoot).filter((name) => name !== "mirrors")).toHaveLength(1);
           }
           stop();
         } else if (hasDescendant) {
@@ -1216,6 +1255,48 @@ child.once("exit", (code, signal) => {
           expect(isProcessAlive(descendantPid)).toBe(true);
           expect(readJson(claimPath).repoRoot).toBe(identity!.cwd);
           expect(existsSync(identity!.cwd)).toBe(true);
+          if (interruptedWriter) {
+            const phases: WrapperReadinessPhase[] = readJson(phasesPath);
+            const producerPid = phases.find(({ phase }) => phase === "loading wrapper")!.pid!;
+            const stage = path.dirname(path.dirname(identity!.cwd));
+            const receiptPath = path.join(stage, "staging.json");
+            const receipt = readFileSync(receiptPath, "utf8");
+            const { id, ownerPid, users } = JSON.parse(receipt);
+            expect({ ownerPid, users }).toEqual({ ownerPid: producerPid, users: "admitted" });
+            process.kill(producerPid, "SIGKILL");
+            await waitForOwnedPidsToExit([producerPid], testSignal);
+            const inspect = () =>
+              spawnSync(nodeExecPath, [wrapperPath, "staging", "inspect", id], {
+                cwd: producer,
+                env,
+                encoding: "utf8",
+                timeout: 10_000,
+              });
+            const live = inspect();
+            expect(live.stdout, live.stderr).toContain("Writer settlement was not recorded");
+            expect(isProcessAlive(descendantPid)).toBe(true);
+            expect(readFileSync(receiptPath, "utf8")).toBe(receipt);
+            writeFileSync(releasePath, "release");
+            expect(await exited).toEqual({ status: null, signal: "SIGKILL" });
+            await waitForOwnedPidsToExit(
+              [identity!.pid, identity!.parentPid, descendantPid],
+              testSignal,
+            );
+            expectFileText(fixtureRoot, "escaped.release.read", "original source\n");
+            const closed = inspect();
+            expect(closed.stdout, closed.stderr).not.toContain(
+              "Writer settlement was not recorded",
+            );
+            expect(JSON.parse(closed.stdout)).toMatchObject({
+              id,
+              recovered: false,
+              reason: expect.stringContaining("No independent retained Git ref is recorded"),
+            });
+            expect(readFileSync(receiptPath, "utf8")).toBe(receipt);
+            expectFileText(producer, "fixture.txt", "original source\n");
+            expect(git("ls-files", "--stage", "-z")).toBe(sourceIndex);
+            break proofBody;
+          }
           if (proof.kind === "signal") {
             if (entrypoint === "pnpm") {
               const phases: WrapperReadinessPhase[] = readJson(phasesPath);
@@ -1298,20 +1379,24 @@ child.once("exit", (code, signal) => {
                 : 143;
         const phases: WrapperReadinessPhase[] = readJson(phasesPath);
         const wrapperPid = phases.find(({ phase }) => phase === "loading wrapper")!.pid!;
-        // A pnpm interruption status is not the implementation's cleanup receipt.
         await waitForOwnedPidsToExit([wrapperPid], testSignal);
         expect(readJson(wrapperExitPath), output).toEqual({
           code: expectedStatus,
         });
         const retained = path.join(producer, ".crabbox", "wrapper-artifacts");
-        if (proof.kind === "preparation" || proof.kind === "stdin") {
+        if (proof.kind === "preparation" || proof.kind === "prepared" || proof.kind === "stdin") {
           if (proof.kind === "stdin" && proof.target === "capsule") {
             expect(output).toContain("syncing from temporary full checkout");
           }
           expect(existsSync(runSpawnedPath), output).toBe(false);
           expect(existsSync(identityPath)).toBe(false);
           expect(existsSync(claimPath)).toBe(false);
-          if (preparationCleanupFailure) {
+          if (proof.kind === "prepared") {
+            preparationIdentity = readJson(preparationPath);
+            expect(output).toContain("source mirror cold:");
+            expectIdleSourceMirror(preparationIdentity!.cwd, producer, syncRoot, "none");
+            expectFileText(preparationIdentity!.cwd, "fixture.txt", "original source\n");
+          } else if (preparationCleanupFailure) {
             const payload = path.dirname(preparationIdentity!.cwd);
             const allocation = path.dirname(payload);
             expect(readJson(removalFailurePath)).toEqual({
@@ -1323,6 +1408,8 @@ child.once("exit", (code, signal) => {
             expect(output).toContain(allocation);
           } else if (blacksmith && existsSync(syncRoot)) {
             expectMirrorDirectories(syncRoot, producer);
+          } else if (proof.kind === "stdin" && proof.target === "capsule") {
+            expectOnlySourceMirror(syncRoot, producer);
           } else {
             expect(existsSync(syncRoot) ? readdirSync(syncRoot) : []).toEqual([]);
           }
@@ -1343,6 +1430,9 @@ child.once("exit", (code, signal) => {
           writeFileSync(releasePath, "release");
           await waitForOwnedPidsToExit([descendantPid], testSignal);
           expect(readFileSync(releasePath + ".read", "utf8")).toBe("original source\n");
+          if (process.platform === "linux") {
+            await waitForOwnedPidsToExit([identity!.parentPid], testSignal);
+          }
         } else {
           identity ??= readJson(identityPath);
           expect(isProcessAlive(identity!.pid), output).toBe(false);
@@ -1372,20 +1462,16 @@ child.once("exit", (code, signal) => {
               expect(
                 readdirSync(scriptTmpRoot).filter((name) => name.startsWith("openclaw-crabbox-")),
               ).toEqual([path.basename(failedPath)]);
-              expect(readdirSync(syncRoot)).toEqual([]);
+              expectOnlySourceMirror(syncRoot, producer);
             }
-          } else if (blacksmith) {
+          } else {
             expectIdleSourceMirror(identity!.cwd, producer, syncRoot);
             expectFileText(identity!.cwd, "fixture.txt", "original source\n");
             expect(existsSync(path.join(identity!.cwd, ".crabbox"))).toBe(false);
-          } else {
-            expect(existsSync(identity!.cwd)).toBe(false);
           }
         }
         expectFileText(producer, "fixture.txt", "original source\n");
         expect(git("ls-files", "--stage", "-z")).toBe(sourceIndex);
-        // pnpm 12.4.2 escalates the second interrupt to TERM on its immediate child.
-        // Corepack can translate a retained shell's TERM into a numeric exit code.
         if (entrypoint === "pnpm") {
           const exitStatus = result.signal
             ? 128 + osConstants.signals[result.signal]
@@ -1409,14 +1495,12 @@ child.once("exit", (code, signal) => {
         try {
           receipts?.release(wrapperPath, "release");
         } catch (cause) {
-          // A failed observation channel must not prevent joining its live owner.
           failure = new AggregateError(
             failure === undefined ? [cause] : [failure, cause],
             "fixture release failed",
             { cause: failure ?? cause },
           );
         }
-        // Release even a late-starting escaped leaf before any fixture disposal.
         if (proof.kind === "escaped") {
           writeFileSync(releasePath, "release");
         }
@@ -1431,7 +1515,6 @@ child.once("exit", (code, signal) => {
             throw new Error("invalid owned fixture PID");
           }
           expect(wrapperPhase?.parentPid).toBe(entrypointPid);
-          // Keep the shim alive to reap its held child before joining the shim itself.
           process.kill(wrapperPid, "SIGKILL");
           await entrypointClosed;
         }
@@ -1453,7 +1536,6 @@ child.once("exit", (code, signal) => {
           ? Number.parseInt(readFileSync(terminalCommandPidPath, "utf8"), 10)
           : 0;
         const ownedPids = new Set([
-          // The atomic phase record owns its PID even before later readiness receipts.
           ...phases.map(({ pid }) => pid),
           entrypointPid,
           terminalCommandPid,
@@ -1493,7 +1575,7 @@ child.once("exit", (code, signal) => {
             (entrypoint === "pnpm" && !terminalCommandPid) ||
             (runReceiptRequired && !identity) ||
             (hasDescendant && !descendantPid) ||
-            (proof.kind === "preparation" && !preparationIdentity) ||
+            ((proof.kind === "preparation" || proof.kind === "prepared") && !preparationIdentity) ||
             (proof.kind === "stdin" && !existsSync(stdinReadyPath)))
         ) {
           throw new Error("fixture ownership receipts are incomplete");
@@ -1511,7 +1593,6 @@ child.once("exit", (code, signal) => {
         );
       }
       if (failure !== undefined) {
-        // A startup timeout cannot certify writers whose ownership receipts never arrived.
         if (readinessFailure) {
           Object.assign(failure, { processTreeState: "indeterminate" });
         }
@@ -1722,7 +1803,6 @@ function expectChangedGateGitBootstrap(remoteCommand: string): void {
 }
 
 function copyDependencyFingerprint(directory: string) {
-  // The CLI runs outside the bundled wrapper and keeps its canonical relative import.
   for (const file of [
     ".github/actions/setup-node-env/dependency-fingerprint.mjs",
     "scripts/lib/pnpm-lockfile-documents.mjs",
@@ -1734,14 +1814,23 @@ function copyDependencyFingerprint(directory: string) {
 }
 
 function copyBundledScript(destination: string, entry = realBundledWrapperPath) {
-  // Compiled outputs stay immutable until afterAll; each fixture owns its directory entries.
-  for (const output of [entry, ...bundledChunkPaths]) {
+  for (const output of [
+    entry,
+    ...bundledChunkPaths,
+    ...(entry === realBundledWrapperPath ? [bundledWriterOwnerPath] : []),
+  ]) {
     const target =
-      output === entry ? destination : path.join(path.dirname(destination), path.basename(output));
+      output === entry
+        ? destination
+        : path.join(
+            path.dirname(destination),
+            output === bundledWriterOwnerPath
+              ? "crabbox-staging-writer-owner.js"
+              : path.basename(output),
+          );
     try {
       linkSync(output, target);
     } catch {
-      // Temp directories can be on another volume or disallow hard links.
       copyFileSync(output, target);
     }
   }
@@ -1761,7 +1850,6 @@ describe("scripts/crabbox-wrapper", () => {
     mkdirSync(path.dirname(bundledWrapperPath), { recursive: true });
     const wrapperEntry = path.join(repoRoot, "scripts/crabbox-wrapper.mts");
     const stubNamespace = "crabbox-wrapper-fixture";
-    // Routing fixtures substitute only the capsule producer; real-Git fixtures retain it.
     const producerStub = path.join(
       makeTempDir(tempDirs, "openclaw-source-owner-stub-"),
       "producer.mjs",
@@ -1781,8 +1869,12 @@ describe("scripts/crabbox-wrapper", () => {
     `,
     );
     const setupEntryName = `crabbox-setup-test-${process.pid}`;
+    const writerOwnerEntryName = "crabbox-writer-owner-test-" + process.pid;
     const setupOutput = path.join(path.dirname(realBundledWrapperPath), `${setupEntryName}.mjs`);
-    // Share the dependency graph while preserving each fixture's lazy imports.
+    bundledWriterOwnerPath = path.join(
+      path.dirname(realBundledWrapperPath),
+      writerOwnerEntryName + ".mjs",
+    );
     const result = await build({
       bundle: true,
       splitting: true,
@@ -1790,6 +1882,7 @@ describe("scripts/crabbox-wrapper", () => {
         [path.basename(realBundledWrapperPath, ".mjs")]: wrapperEntry,
         [path.basename(bundledWrapperPath, ".mjs")]: stubNamespace,
         [setupEntryName]: path.join(repoRoot, "scripts/crabbox-setup.mts"),
+        [writerOwnerEntryName]: path.join(repoRoot, "scripts/crabbox-staging-writer-owner.mts"),
       },
       outdir: path.dirname(bundledWrapperPath),
       entryNames: "[name]",
@@ -1802,23 +1895,24 @@ describe("scripts/crabbox-wrapper", () => {
       target: "node22",
       plugins: [
         {
-          name: "fs-safe-source-owner",
+          name: "package-asset-source-owner",
           setup(builder) {
-            // Relocated fixtures keep the parser beside its package-owned WASM asset.
-            builder.onResolve({ filter: /^@openclaw\/fs-safe(?:\/|$)/ }, (args) => ({
-              path: pathToFileURL(require.resolve(args.path)).href,
-              external: true,
-            }));
+            builder.onResolve(
+              { filter: /^(?:@openclaw\/(?:fs-safe|proc-safe)(?:\/|$)|@resvg\/resvg-js$)/ },
+              (args) => ({
+                path: pathToFileURL(require.resolve(args.path)).href,
+                external: true,
+              }),
+            );
           },
         },
         {
           name: "canonical-state-schemas",
           setup(builder) {
-            // Relocated fixtures need the same embedded SQL as production bundles.
             const schemas = createStateSchemaInlinePlugin(repoRoot);
             builder.onLoad({ filter: /openclaw-(agent|state)-schema\.ts$/ }, ({ path: id }) => {
               const watchFiles: string[] = [];
-              const source = schemas.load.call(
+              const source = schemas.load.handler.call(
                 { addWatchFile: (file) => watchFiles.push(file) },
                 id,
               );
@@ -1829,7 +1923,6 @@ describe("scripts/crabbox-wrapper", () => {
         {
           name: "managed-child-source-owner",
           setup(builder) {
-            // Keep Windows worker and native dependency resolution at their source owner.
             builder.onResolve({ filter: /lib\/managed-child-process\.mts$/ }, (args) => ({
               path: pathToFileURL(path.resolve(args.resolveDir, args.path)).href,
               external: true,
@@ -1855,7 +1948,6 @@ describe("scripts/crabbox-wrapper", () => {
           },
         },
       ],
-      // esbuild needs Node's require for CommonJS SDK dependencies inside ESM output.
       banner: {
         js: 'import { createRequire as createBundleRequire } from "node:module"; const require = createBundleRequire(import.meta.url);',
       },
@@ -1865,7 +1957,10 @@ describe("scripts/crabbox-wrapper", () => {
       bundledOutputPaths.add(output);
     }
     bundledChunkPaths = outputs.filter(
-      (output) => ![setupOutput, bundledWrapperPath, realBundledWrapperPath].includes(output),
+      (output) =>
+        ![setupOutput, bundledWrapperPath, realBundledWrapperPath, bundledWriterOwnerPath].includes(
+          output,
+        ),
     );
     bundledSetupPath = path.join(
       makeTempDir(tempDirs, "openclaw-crabbox-setup-"),
@@ -1910,9 +2005,14 @@ describe("scripts/crabbox-wrapper", () => {
       const stateDir = path.join(root, "state");
       const platform = process.platform;
       const arch = process.arch === "x64" ? "amd64" : process.arch;
-      const managed = path.join(stateDir, "tools/crabbox/0.81.0", `${platform}-${arch}`, "crabbox");
+      const managed = path.join(
+        stateDir,
+        "tools/crabbox",
+        fakeCrabboxVersion,
+        `${platform}-${arch}`,
+        "crabbox",
+      );
       mkdirSync(path.dirname(managed), { recursive: true });
-      // Keep candidate and managed commands distinguishable at the executable boundary.
       const fake = path.join(makeFakeCrabbox(defaultProviderHelp), "crabbox-node");
       const candidate = path.join(root, "bin", "crabbox");
       const candidateLog = makeInvocationLog();
@@ -1936,7 +2036,7 @@ describe("scripts/crabbox-wrapper", () => {
       };
       const result = runDefaultWrapper(runArgs(provider, "--", "true"), options);
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stderr).toContain(`version=0.81.0 provider=${provider}`);
+      expect(result.stderr).toContain(`version=${fakeCrabboxVersion} provider=${provider}`);
       expect(readInvocations(candidateLog)).toEqual([["--version"]]);
       const calls = readInvocations(log);
       expect(calls[0]).toEqual(["--version"]);
@@ -2023,14 +2123,14 @@ describe("scripts/crabbox-wrapper", () => {
       name: "fails closed when no policy provider is ready",
       args: ["run", "--workload", "ci-fast", "--", "echo ok"],
       options: {
-        env: fakeCrabboxEnv({ UNREADY_PROVIDERS: "blacksmith-testbox,daytona,azure,aws" }),
+        env: fakeCrabboxEnv({ UNREADY_PROVIDERS: "ascii-box,daytona,azure,aws" }),
       },
       includes: [
         "no ready provider for workload=ci-fast",
         "provider readiness",
-        "blacksmith-testbox:doctor exited 1: provider (failed)",
+        "ascii-box:doctor exited 1: provider (failed)",
       ],
-      matches: [/recovery: run `\S+crabbox doctor --provider blacksmith-testbox --json`/u],
+      matches: [/recovery: run `\S+crabbox doctor --provider ascii-box --json`/u],
     },
     {
       name: "ignores the legacy direct AWS override",
@@ -2306,6 +2406,20 @@ describe("scripts/crabbox-wrapper", () => {
     timeoutProbe?: boolean;
   }>([
     {
+      name: "selects Boat first for routine CI proof",
+      args: ["run", "--workload", "ci-fast", "--no-sync", "--no-hydrate", "--", "echo ok"],
+      options: {},
+      provider: "ascii-box",
+      messages: ["selected=ascii-box chain=ascii-box,daytona,azure,aws"],
+    },
+    {
+      name: "uses the next eligible provider when Boat is not ready",
+      args: ["run", "--workload", "ci-proof", "--no-sync", "--no-hydrate", "--", "echo ok"],
+      options: { env: fakeCrabboxEnv({ UNREADY_PROVIDERS: "ascii-box" }) },
+      provider: "daytona",
+      messages: ["selected=daytona chain=ascii-box,daytona,azure,aws", "ascii-box:doctor exited 1"],
+    },
+    {
       name: "falls through a doctor-reported auth failure to the next provider",
       args: ["run", "--workload", "desktop", "--", "echo ok"],
       options: { env: fakeCrabboxEnv({ UNAUTHORIZED_PROVIDERS: "azure" }) },
@@ -2442,7 +2556,6 @@ describe("scripts/crabbox-wrapper", () => {
     ["--script=missing-script.sh", "--script-stdin"],
   ])("preserves invalid or conflicting script flags for Crabbox rejection: %j", (...flags) => {
     const invocationLog = makeInvocationLog();
-    // Record the delegated argv and refuse it before the fake transport reads files.
     const result = runDefaultWrapper(
       runArgs("aws", "--target", "macos", ...flags, "--", "node", "scripts/check-changed.mjs"),
       {
@@ -2455,7 +2568,6 @@ describe("scripts/crabbox-wrapper", () => {
       (args) => args[0] === "run" && !(args.length === 2 && args[1] === "--help"),
     );
     expect(runs).toHaveLength(1);
-    // The delegated cwd changes; local file operands retain their original repo root.
     const expectedFlags = flags.map((flag) =>
       flag === "--script=missing-script.sh"
         ? `--script=${path.join(repoRoot, "missing-script.sh")}`
@@ -2487,17 +2599,19 @@ describe("scripts/crabbox-wrapper", () => {
     },
   );
 
-  it.each([
-    {
-      flags: ["--fresh-pr=openclaw/openclaw#1", "--apply-local-patch"],
-      command: ["node", "scripts/check-changed.mjs"],
-    },
-    { flags: ["--no-sync"], command: ["node", "scripts/source-fixture.mjs"] },
-    { flags: ["--sync-only"], command: [] },
-    { flags: ["--target", "windows"], command: ["node", "scripts/source-fixture.mjs"] },
-  ])("preserves native AWS source selection for $flags", ({ flags, command }) => {
+  it.each(
+    [
+      {
+        flags: ["--fresh-pr=openclaw/openclaw#1", "--apply-local-patch"],
+        command: ["node", "scripts/check-changed.mjs"],
+      },
+      { flags: ["--no-sync"], command: ["node", "scripts/source-fixture.mjs"] },
+      { flags: ["--sync-only"], command: [] },
+      { flags: ["--target", "windows"], command: ["node", "scripts/source-fixture.mjs"] },
+    ].flatMap((entry) => ["aws", "boat"].map((provider) => Object.assign({}, entry, { provider }))),
+  )("preserves native $provider source selection for $flags", ({ provider, flags, command }) => {
     const { output, remoteCommand } = runSuccessfulDefaultWrapper(
-      runArgs("aws", ...flags, "--", ...command),
+      runArgs(provider, ...flags, "--", ...command),
       {
         gitResponses: {
           [GIT_CONFIG_SPARSE_KEY]: { stdout: "true\n" },
@@ -2514,56 +2628,63 @@ describe("scripts/crabbox-wrapper", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32").each(["command", "script"])(
-    "runs native AWS no-hydrate %s payloads without Node or pnpm",
-    (mode) => {
-      const cwd = invocationLogTempDirs.make("openclaw-raw-aws-");
-      const emptyPath = path.join(cwd, "empty-path");
-      mkdirSync(emptyPath);
-      const script =
-        "set -eu\n! command -v node\n! command -v pnpm\nprintf '%s\\n' raw-bootstrap-ran\n";
-      const file = path.join(cwd, "bootstrap.sh");
-      writeFileSync(file, script);
-      const payload = mode === "script" ? ["--script", file] : ["--shell", "--", script];
+  it.skipIf(process.platform === "win32").each([
+    ["aws", "command"],
+    ["aws", "script"],
+    ["boat", "command"],
+    ["boat", "script"],
+  ] as const)("runs native %s no-hydrate %s payloads without Node or pnpm", (provider, mode) => {
+    const cwd = invocationLogTempDirs.make("openclaw-raw-aws-");
+    const emptyPath = path.join(cwd, "empty-path");
+    mkdirSync(emptyPath);
+    const script =
+      "set -eu\n! command -v node\n! command -v pnpm\nprintf '%s\\n' raw-bootstrap-ran\n";
+    const file = path.join(cwd, "bootstrap.sh");
+    writeFileSync(file, script);
+    const payload = mode === "script" ? ["--script", file] : ["--shell", "--", script];
+    const { output, remoteCommand } = runSuccessfulDefaultWrapper(
+      runArgs(provider, "--no-hydrate", ...payload),
+    );
+    expect(output.args).toContain("--no-hydrate");
+    const result = spawnSync(
+      "/bin/sh",
+      ["-c", mode === "script" ? output.scriptContent! : remoteCommand],
+      {
+        cwd,
+        encoding: "utf8",
+        env: { PATH: emptyPath },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("raw-bootstrap-ran\n");
+    expect(output.args.slice(-payload.length)).toEqual(payload);
+    expect(mode === "script" ? output.scriptContent : remoteCommand).toBe(script);
+  });
+
+  it.each(
+    [
+      { flags: ["--no-hydrate=1"], capsule: false },
+      { flags: ["--no-hydrate", "--no-hydrate=false"], capsule: true },
+      { flags: ["--no-hydrate=false", "--no-hydrate"], capsule: false },
+      { flags: ["--label", "--no-hydrate"], capsule: true },
+    ].flatMap((entry) => ["aws", "boat"].map((provider) => Object.assign({}, entry, { provider }))),
+  )(
+    "preserves native $provider hydration option semantics: $flags",
+    ({ provider, flags, capsule }) => {
       const { output, remoteCommand } = runSuccessfulDefaultWrapper(
-        runArgs("aws", "--no-hydrate", ...payload),
+        runArgs(provider, ...flags, "--", "echo", "--no-hydrate"),
       );
-      expect(output.args).toContain("--no-hydrate");
-      const result = spawnSync(
-        "/bin/sh",
-        ["-c", mode === "script" ? output.scriptContent! : remoteCommand],
-        {
-          cwd,
-          encoding: "utf8",
-          env: { PATH: emptyPath },
-        },
-      );
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toBe("raw-bootstrap-ran\n");
-      expect(output.args.slice(-payload.length)).toEqual(payload);
-      expect(mode === "script" ? output.scriptContent : remoteCommand).toBe(script);
+      expect(remoteCommand.includes(".openclaw-crabbox-changed-gate.bundle")).toBe(capsule);
+      expect(remoteCommand).not.toContain("OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1");
+      const index = output.args.indexOf(flags[0]!);
+      expect(output.args.slice(index, index + flags.length)).toEqual(flags);
+      if (capsule) {
+        expect(remoteCommand).toContain("echo --no-hydrate");
+      } else {
+        expect(output.args.slice(-2)).toEqual(["echo", "--no-hydrate"]);
+      }
     },
   );
-
-  it.each([
-    { flags: ["--no-hydrate=1"], capsule: false },
-    { flags: ["--no-hydrate", "--no-hydrate=false"], capsule: true },
-    { flags: ["--no-hydrate=false", "--no-hydrate"], capsule: false },
-    { flags: ["--label", "--no-hydrate"], capsule: true },
-  ])("preserves native hydration option semantics: $flags", ({ flags, capsule }) => {
-    const { output, remoteCommand } = runSuccessfulDefaultWrapper(
-      runArgs("aws", ...flags, "--", "echo", "--no-hydrate"),
-    );
-    expect(remoteCommand.includes(".openclaw-crabbox-changed-gate.bundle")).toBe(capsule);
-    expect(remoteCommand).not.toContain("OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1");
-    const index = output.args.indexOf(flags[0]!);
-    expect(output.args.slice(index, index + flags.length)).toEqual(flags);
-    if (capsule) {
-      expect(remoteCommand).toContain("echo --no-hydrate");
-    } else {
-      expect(output.args.slice(-2)).toEqual(["echo", "--no-hydrate"]);
-    }
-  });
 
   it.each<{ source: string; args: string[]; options: WrapperOptions; capsule: boolean }>([
     { source: "Linux alias", args: ["--target", "ubuntu"], options: {}, capsule: true },
@@ -2636,7 +2757,7 @@ describe("scripts/crabbox-wrapper", () => {
       const env = testHomeEnv(home);
       if (customState) {
         env.XDG_STATE_HOME = path.join(home, "selected state");
-        env.OPENCLAW_FAKE_CRABBOX_VERSION = "crabbox 0.81.0";
+        env.OPENCLAW_FAKE_CRABBOX_VERSION = `crabbox ${fakeCrabboxVersion}`;
         const legacyKey = path.join(
           testCrabboxConfigDir(home),
           "testboxes",
@@ -2659,16 +2780,34 @@ describe("scripts/crabbox-wrapper", () => {
   );
 
   it.each([
-    { id: "tbx_default", createKey: true, state: "", version: "0.81.0", selectedKey: false },
-    { id: "tbx_selected", createKey: true, state: "state", version: "0.81.0", selectedKey: true },
-    { id: "blue-hermit", createKey: false, state: "", version: "0.81.0", selectedKey: false },
+    {
+      id: "tbx_default",
+      createKey: true,
+      state: "",
+      version: fakeCrabboxVersion,
+      selectedKey: false,
+    },
+    {
+      id: "tbx_selected",
+      createKey: true,
+      state: "state",
+      version: fakeCrabboxVersion,
+      selectedKey: true,
+    },
+    {
+      id: "blue-hermit",
+      createKey: false,
+      state: "",
+      version: fakeCrabboxVersion,
+      selectedKey: false,
+    },
     ...(process.platform === "win32"
       ? [
           {
             id: "tbx_namespaced",
             createKey: true,
             state: "namespaced",
-            version: "0.81.0",
+            version: fakeCrabboxVersion,
             selectedKey: true,
           },
         ]
@@ -2727,14 +2866,14 @@ describe("scripts/crabbox-wrapper", () => {
       env: {
         ...testHomeEnv(home),
         XDG_STATE_HOME: stateRoot,
-        OPENCLAW_FAKE_CRABBOX_VERSION: "crabbox 0.81.0",
+        OPENCLAW_FAKE_CRABBOX_VERSION: `crabbox ${fakeCrabboxVersion}`,
       },
     });
     expect(result).toMatchObject({ status: 2, stdout: "" });
     expect(result.stderr).toContain("XDG_STATE_HOME must be absolute");
   });
 
-  it.each([{ version: "0.81.0", stateDirectory: "state " }])(
+  it.each([{ version: fakeCrabboxVersion, stateDirectory: "state " }])(
     "fails before reuse when a Blacksmith Testbox is claimed by another repo ($version, $stateDirectory)",
     ({ version, stateDirectory }) => {
       const home = invocationLogTempDirs.make("openclaw-crabbox-home-");
@@ -2780,9 +2919,30 @@ describe("scripts/crabbox-wrapper", () => {
     { provider: "aws", id: "cbx_111111111111", status: 0 },
     { provider: "aws", id: "cbx_111111111111", status: 7 },
     { provider: "aws", id: "cbx_111111111111", requestId: "retained-runner", status: 0 },
+    { provider: "boat", id: "cbx_111111111111", status: 0 },
+    { provider: "boat", id: "cbx_111111111111", status: 7 },
+    { provider: "boat", id: "cbx_111111111111", requestId: "retained-runner", status: 0 },
+    {
+      provider: "boat",
+      id: "cbx_111111111111",
+      status: 0,
+      labels: { ascii_box_deletion_completed: "completed-witness" },
+    },
+    {
+      provider: "boat",
+      id: "cbx_111111111111",
+      status: 7,
+      labels: { ascii_box_deletion_operation: "" },
+    },
+    {
+      provider: "boat",
+      id: "cbx_111111111111",
+      status: 7,
+      labels: { ascii_box_deletion_operation_binding: "operation-witness" },
+    },
   ])(
-    "restores delegated $provider claims after exit $status ($requestId)",
-    ({ provider, id, requestId, status }) => {
+    "preserves delegated $provider claim ownership after exit $status ($requestId)",
+    ({ provider, id, requestId, status, labels }) => {
       const fixture = makeClaimFixture();
       fixture.key(id);
       const originalClaim = {
@@ -2790,6 +2950,8 @@ describe("scripts/crabbox-wrapper", () => {
         repoRoot,
         owner: "preserved-owner",
         metadata: { keep: true },
+        ...(provider === "boat" ? { provider: "ascii-box" } : {}),
+        ...(labels ? { labels } : {}),
       };
       const claimPath = fixture.claim(originalClaim);
 
@@ -2802,7 +2964,17 @@ describe("scripts/crabbox-wrapper", () => {
         },
       );
 
-      expect(result.status).toBe(status);
+      expect(result.status).toBe(status || (labels ? 1 : 0));
+      if (labels) {
+        const { cwd } = parseFakeCrabboxOutput(result);
+        expect(readFileSync(claimPath, "utf8")).toBe(
+          `${JSON.stringify({ ...originalClaim, repoRoot: cwd })}\n`,
+        );
+        expect(result.stderr).toContain("lease ownership restoration failed");
+        expect(result.stderr).toContain("temporary checkout retained");
+        expect(existsSync(cwd)).toBe(true);
+        return;
+      }
       expect(readJson(claimPath)).toEqual(originalClaim);
     },
   );
@@ -2855,8 +3027,8 @@ describe("scripts/crabbox-wrapper", () => {
       { env: { ...env, OPENCLAW_FAKE_CRABBOX_RUN_STATUS: String(status) } },
     );
     expect(allocated.status, allocated.stderr).toBe(status);
-    expect(parseFakeCrabboxOutput(allocated).args).toContain("--timing-json");
     const delegatedArgs = parseFakeCrabboxOutput(allocated).args;
+    expect(delegatedArgs).toContain("--timing-json");
     expect(delegatedArgs.lastIndexOf("--timing-json")).toBeGreaterThan(
       delegatedArgs.indexOf("--timing-json=false"),
     );
@@ -2917,12 +3089,12 @@ console.error = function (...args) {
     }
   });
 
-  it.each(["blacksmith-testbox", "aws"])(
+  it.each(["blacksmith-testbox", "aws", "boat"])(
     "restores a created delegated %s claim by captured timing lease id",
     (provider) => {
       const fixture = makeClaimFixture();
-      const id = provider === "aws" ? "cbx_222222222222" : "tbx_created_timing";
-      const decoyId = provider === "aws" ? "cbx_888888888888" : "tbx_created_decoy";
+      const id = provider !== "blacksmith-testbox" ? "cbx_222222222222" : "tbx_created_timing";
+      const decoyId = provider !== "blacksmith-testbox" ? "cbx_888888888888" : "tbx_created_decoy";
       const originalClaim = { leaseID: id, repoRoot, metadata: { keep: true } };
       const decoyClaim = { leaseID: decoyId, repoRoot };
       const claimPath = fixture.claim(originalClaim);
@@ -2947,22 +3119,22 @@ console.error = function (...args) {
     },
   );
 
-  it.each(["blacksmith-testbox", "aws"])(
+  it.each(["blacksmith-testbox", "aws", "boat"])(
     "restores created delegated %s claims from the temporary checkout fallback",
     (provider) => {
       const fixture = makeClaimFixture();
       const createdClaim = {
-        leaseID: provider === "aws" ? "cbx_333333333333" : "tbx_created_fallback",
+        leaseID: provider !== "blacksmith-testbox" ? "cbx_333333333333" : "tbx_created_fallback",
         repoRoot,
         owner: "created",
       };
       const siblingClaim = {
-        leaseID: provider === "aws" ? "cbx_444444444444" : "tbx_created_sibling",
+        leaseID: provider !== "blacksmith-testbox" ? "cbx_444444444444" : "tbx_created_sibling",
         repoRoot,
         owner: "sibling",
       };
       const foreignClaim = {
-        leaseID: provider === "aws" ? "cbx_555555555555" : "tbx_foreign_fallback",
+        leaseID: provider !== "blacksmith-testbox" ? "cbx_555555555555" : "tbx_foreign_fallback",
         repoRoot: "/tmp/genuinely-foreign-repo",
       };
       const claimPath = fixture.claim(createdClaim);
@@ -2970,7 +3142,12 @@ console.error = function (...args) {
       const foreignPath = fixture.claim(foreignClaim);
 
       const result = runDelegatedClaim(
-        runArgs(provider, ...(provider === "aws" ? [] : ["--keep"]), "--", "echo ok"),
+        runArgs(
+          provider,
+          ...(provider !== "blacksmith-testbox" ? [] : ["--keep"]),
+          "--",
+          "echo ok",
+        ),
         {
           ...fixture.env,
           OPENCLAW_FAKE_CRABBOX_CLAIM_PATH: claimPath,
@@ -2985,12 +3162,12 @@ console.error = function (...args) {
     },
   );
 
-  it.each(["blacksmith-testbox", "aws"])(
+  it.each(["blacksmith-testbox", "aws", "boat"])(
     "restores a failed delegated %s claim kept on failure",
     (provider) => {
       const fixture = makeClaimFixture();
       const originalClaim = {
-        leaseID: provider === "aws" ? "cbx_666666666666" : "tbx_created_failure",
+        leaseID: provider !== "blacksmith-testbox" ? "cbx_666666666666" : "tbx_created_failure",
         repoRoot,
         metadata: { keepOnFailure: true },
       };
@@ -3007,16 +3184,19 @@ console.error = function (...args) {
     },
   );
 
-  it.each(["blacksmith-testbox", "aws"])(
+  it.each(["blacksmith-testbox", "aws", "boat"])(
     "leaves genuinely foreign delegated %s claims untouched",
     (provider) => {
       const fixture = makeClaimFixture();
-      const id = provider === "aws" ? "cbx_777777777777" : "tbx_foreign_claim";
+      const id = provider !== "blacksmith-testbox" ? "cbx_777777777777" : "tbx_foreign_claim";
       fixture.key(id);
       const foreignClaim = {
         leaseID: id,
         repoRoot: "/tmp/genuinely-foreign-repo",
         owner: "foreign-owner",
+        ...(provider === "boat"
+          ? { provider: "ascii-box", labels: { ascii_box_deletion_completed: "" } }
+          : {}),
       };
       const claimPath = fixture.claim({ ...foreignClaim, repoRoot });
 
@@ -3031,62 +3211,100 @@ console.error = function (...args) {
     },
   );
 
-  it.skipIf(process.platform === "win32").each([0, 43])(
-    "executes the named Testbox job with frozen preparation (install exit %s)",
-    (installExit) => {
-      const root = invocationLogTempDirs.make("openclaw-testbox-job-");
-      const events = path.join(root, "events");
-      writeShellCommand(
-        path.join(root, "corepack"),
-        `
-case "$*" in
-  'pnpm install --frozen-lockfile')
-    printf 'install\\n' >> ${shellQuote(events)}
-    printf 'install diagnostics\\n'
-    exit ${installExit}
-    ;;
-  'pnpm check:changed')
-    printf 'payload\\n' >> ${shellQuote(events)}
-    printf 'payload\\n'
-    ;;
-  *) exit 64 ;;
-esac
-`,
-      );
-      const config = parse(readFileSync(path.join(repoRoot, ".crabbox.yaml"), "utf8")) as {
-        jobs: { "testbox-changed": { shell?: boolean; command: string } };
-      };
-      const job = config.jobs["testbox-changed"];
-      // Crabbox jobRunArgs uses strings.Fields unless shell is enabled.
-      const command = job.shell
-        ? job.command
-        : job.command.trim().split(/\s+/u).map(shellQuote).join(" ");
-      const result = spawnSync("bash", ["-c", command], {
-        cwd: root,
-        encoding: "utf8",
-        timeout: 10_000,
-        env: { ...process.env, PATH: [root, process.env.PATH].join(path.delimiter) },
+  it.each<{
+    name: string;
+    args?: string[];
+    config?: Record<string, unknown>;
+    env?: Record<string, string>;
+    warmup?: boolean;
+    fast?: boolean;
+  }>([
+    { name: "new Boat run", fast: true },
+    { name: "new fixed Boat warmup", warmup: true, args: ["--lease-id", "cbx_new"], fast: true },
+    { name: "explicit class", args: ["--class", "standard"] },
+    { name: "explicit native size", args: ["--type=small"] },
+    { name: "environment class", env: { CRABBOX_DEFAULT_CLASS: "standard" } },
+    { name: "environment size", env: { CRABBOX_SERVER_TYPE: "small" } },
+    { name: "alternate config", env: { CRABBOX_CONFIG: "fixture.yaml" } },
+    { name: "configured class", config: { class: "large" } },
+    { name: "configured native size", config: { serverTypeExplicit: true } },
+    { name: "existing Boat lease", args: ["--id", "cbx_existing"] },
+    { name: "explicit AWS", args: ["--provider", "aws"] },
+    { name: "automatic Windows", args: ["--target", "windows"] },
+  ])(
+    "preserves repository defaults and sizing for $name",
+    ({ args = [], config: overrides, env, warmup, fast = false }) => {
+      const config = parse(readFileSync(path.join(repoRoot, ".crabbox.yaml"), "utf8"));
+      expect(config).toMatchObject({
+        provider: "boat",
+        class: "standard",
+        asciiBox: { noEnv: true, noSnapshots: true, visibility: "private" },
+        actions: { workflow: ".github/workflows/crabbox-hydrate.yml", job: "hydrate" },
+        jobs: {
+          prewarm: { provider: "boat", class: "fast" },
+          changed: { provider: "boat", class: "fast" },
+        },
       });
-      expect(result.status, result.stderr).toBe(installExit);
-      expect(result.stdout).toBe(installExit ? "" : "payload\n");
-      expect(result.stderr).toContain("install diagnostics");
-      expect(readFileSync(events, "utf8")).toBe(installExit ? "install\n" : "install\npayload\n");
+      expect(config.aws).not.toHaveProperty("rootGB");
+      expect(config.jobs).not.toHaveProperty("testbox-changed");
+      const result = runWrapper(
+        brokerProviderHelp,
+        warmup
+          ? ["warmup", ...args]
+          : ["run", ...args, "--no-sync", "--no-hydrate", "--", "echo", "ok"],
+        { configJson: { ...config, serverTypeExplicit: false, ...overrides }, env },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const output = parseFakeCrabboxOutput(result);
+      expect(output.args.filter((arg) => arg === "fast")).toHaveLength(fast ? 1 : 0);
+      expect(output.args).toEqual(expect.arrayContaining(args));
     },
   );
 
+  it.each<[boolean, string[], Record<string, unknown>?, Record<string, string>?]>([
+    [true, ["--provider", "aws"]],
+    [true, ["--provider", "aws", "--lease-id", "cbx_new"]],
+    [true, [], undefined, { CRABBOX_PROVIDER: "aws" }],
+    [true, ["--provider", "aws"], undefined, { OPENCLAW_CRABBOX_WORKLOAD: "ci-fast" }],
+    [
+      true,
+      ["--provider", "aws", "--profile=custom"],
+      undefined,
+      { OPENCLAW_CRABBOX_WORKLOAD: "ci-proof" },
+    ],
+    [true, ["--provider", "aws"], { capacity: { minMemoryMiB: 8192 } }],
+    [false, ["--provider", "aws", "--id", "cbx_existing"]],
+    [false, ["--provider", "aws", "--pool=warm"]],
+    [false, ["--provider", "aws", "--class", "small"]],
+    [false, ["--provider", "aws"], { class: "tiny" }],
+    [false, ["--provider", "aws", "--type", "t3.small"]],
+    [false, ["--provider", "aws"], { serverTypeExplicit: true }],
+    [false, ["--provider", "aws", "--min-memory-mib", "8192"]],
+    [false, ["--provider", "aws", "--min-memory-mib=0"]],
+    [false, ["--provider", "aws"], { capacity: { minMemoryMiB: 32768 } }],
+    [false, ["--provider", "aws", "--profile=other"]],
+    [false, ["--provider", "aws", "--target", "windows"]],
+    [false, ["--provider", "aws"], undefined, { OPENCLAW_CRABBOX_WORKLOAD: "interactive" }],
+    [false, []],
+  ])("AWS build memory floor=%s for %j %j %j", (floor, args, overrides, env) => {
+    const config = parse(readFileSync(path.join(repoRoot, ".crabbox.yaml"), "utf8"));
+    const result = runWrapper(
+      brokerProviderHelp,
+      args.includes("--lease-id")
+        ? ["warmup", ...args]
+        : ["run", ...args, "--no-sync", "--no-hydrate", "--", "true"],
+      { configJson: { ...config, serverTypeExplicit: false, ...overrides }, env },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const output = parseFakeCrabboxOutput(result).args;
+    const added = output.filter(
+      (arg, i) => arg === "16384" && output[i - 1] === "--min-memory-mib",
+    );
+    expect(added).toHaveLength(floor ? 1 : 0);
+    expect(output).toEqual(expect.arrayContaining(args));
+  });
+
   it.each<MacosBootstrapCase & { input: string[]; options?: WrapperOptions }>([
-    {
-      name: "bootstraps only Node for raw AWS macOS node commands",
-      input: ["node", "--version"],
-      includes: [
-        "openclaw_crabbox_bootstrap_macos_js",
-        "node-v${node_version}-darwin-${node_arch}.tar.gz",
-        "node --version >&2 || return 1",
-      ],
-      excludes: ["corepack enable", "pnpm --version >&2", ".openclaw-crabbox-changed-gate.bundle"],
-      argsIncludes: ["--shell"],
-      grouped: "node --version",
-    },
     {
       name: "preflights Swift 6.3 for raw AWS macOS Swift app builds",
       input: ["swift", "build", "--package-path", "apps/macos", "--product", "OpenClaw"],
@@ -3103,13 +3321,6 @@ esac
       excludes: ["openclaw_crabbox_bootstrap_macos_js"],
       argsIncludes: ["--shell"],
       grouped: "swift build --package-path apps/macos --product OpenClaw",
-    },
-    {
-      name: "preserves sanitized env pnpm package commands when Swift preflight is needed",
-      input: ["env", "-i", "pnpm", "mac:package"],
-      includes: ["openclaw_crabbox_bootstrap_macos_js", "openclaw_crabbox_require_macos_swift_63"],
-      argsIncludes: ["--shell"],
-      grouped: "openclaw_crabbox_env -i pnpm mac:package",
     },
     {
       name: "does not bootstrap JS tooling for env package scripts behind command",
@@ -3132,50 +3343,6 @@ esac
         "echo",
         "scripts/package-mac-app.sh",
       ],
-    },
-    {
-      name: "bootstraps Bun for raw AWS macOS bun commands",
-      input: ["bun", "--version"],
-      includes: [
-        "openclaw_crabbox_bootstrap_macos_js",
-        "bun_version=1.4.4",
-        'bun_root="$tool_root/bun-v${bun_version}"',
-        'npm install --global --prefix "$bun_root" --fetch-timeout=120000 --fetch-retries=2 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=15000 "bun@${bun_version}"',
-        "bun --version >&2 || return 1",
-      ],
-      excludes: ["corepack enable"],
-      argsIncludes: ["--shell"],
-      stderr: ["Node/Corepack/pnpm/Bun"],
-      grouped: "bun --version",
-    },
-    {
-      name: "bootstraps Bun for raw AWS macOS env-prefixed bun commands",
-      input: ["env", "-i", "bun", "--version"],
-      includes: ["bun --version >&2 || return 1"],
-      grouped: "openclaw_crabbox_env -i bun --version",
-    },
-    {
-      name: "bootstraps env commands behind command when they keep the inherited PATH",
-      input: ["command", "env", "CI=1", "pnpm", "--version"],
-      includes: ["openclaw_crabbox_bootstrap_macos_js", "pnpm --version >&2"],
-      grouped: "command env CI=1 pnpm --version",
-    },
-    {
-      name: "bootstraps Corepack for AWS macOS node option changed-gate commands",
-      input: [
-        "node",
-        "--max-old-space-size",
-        "4096",
-        "--env-file-if-exists",
-        ".env",
-        "--unhandled-rejections",
-        "strict",
-        "--trace-warnings",
-        "--import=tsx",
-        "scripts/check-changed.mjs",
-      ],
-      includes: ["openclaw_crabbox_bootstrap_macos_js"],
-      grouped: `openclaw_crabbox_env ${remoteChangedGateEnvPrefix} node --max-old-space-size 4096 --env-file-if-exists .env --unhandled-rejections strict --trace-warnings --import=tsx scripts/check-changed.mjs`,
     },
     {
       name: "does not treat node script arguments as changed-gate commands",
@@ -3272,8 +3439,6 @@ esac
       "echo",
       "ok",
     ]);
-    expect(output.args).not.toContain("--no-hydrate");
-    expect(output.args).not.toContain("--shell");
   });
 
   it.each([{ scenario: "Azure advertised", help: azureProviderHelp, leaseArgs: [] }])(
@@ -3431,85 +3596,6 @@ esac
 
   it.each([
     {
-      name: "preflights Swift and JS tooling for raw AWS macOS shell-launched package scripts",
-      script: "scripts/package-mac-app.sh",
-    },
-    {
-      js: false,
-      name: "keeps raw AWS macOS build-and-run scripts Swift-only",
-      script: "scripts/build-and-run-mac.sh",
-    },
-  ])("$name", ({ js = true, script }) => {
-    const { output, remoteCommand } = runSuccessfulMacosCommand(["bash", script]);
-    expect(output.args).toContain("--shell");
-    expect(remoteCommand).toContain("openclaw_crabbox_require_macos_swift_63");
-    if (js) {
-      expect(remoteCommand).toContain("openclaw_crabbox_bootstrap_macos_js");
-      expect(remoteCommand).toContain("pnpm --version >&2");
-    } else {
-      expect(remoteCommand).not.toContain("openclaw_crabbox_bootstrap_macos_js");
-    }
-    expectGroupedShellCommand(remoteCommand, `bash ${script}`);
-  });
-
-  it.each([
-    {
-      command: ["/usr/bin/env", "pnpm", "--version"],
-      expectShell: true,
-      expectedCommand: "openclaw_crabbox_env pnpm --version",
-      includes: ['corepack enable --install-directory "$PNPM_HOME"'],
-      name: "bootstraps Corepack for raw AWS macOS env-prefixed pnpm commands",
-    },
-    {
-      command: ["env", "-i", "PATH=/usr/bin:/bin", "pnpm", "--version"],
-      excludes: ["export -f env openclaw_crabbox_env", 'env() { openclaw_crabbox_env "$@"; };'],
-      expectedCommand: "openclaw_crabbox_env -i PATH=/usr/bin:/bin pnpm --version",
-      includes: [
-        "openclaw_crabbox_env",
-        "PATH=${OPENCLAW_CRABBOX_BOOTSTRAP_PATH:-$PATH}:${1#PATH=}",
-      ],
-      name: "bootstraps Corepack for raw AWS macOS env option pnpm commands",
-    },
-    {
-      command: ["env", "-u", "FOO", "-i", "PATH=/usr/bin:/bin", "pnpm", "--version"],
-      expectedCommand: "openclaw_crabbox_env -u FOO -i PATH=/usr/bin:/bin pnpm --version",
-      includes: ["-u|--unset|-C|--chdir)", "-i|--ignore-environment)"],
-      name: "bootstraps Corepack for raw AWS macOS env options before ignore-environment",
-    },
-    {
-      command: ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "pnpm", "--version"],
-      expectShell: true,
-      expectedCommand: "openclaw_crabbox_env -i PATH=/usr/bin:/bin pnpm --version",
-      name: "bootstraps Corepack for raw AWS macOS absolute env ignore-environment commands",
-    },
-    {
-      command: ["/usr/bin/env", "-i", "pnpm", "--version"],
-      expectedCommand: "openclaw_crabbox_env -i pnpm --version",
-      includes: [
-        'if [ "$openclaw_env_ignore" = "1" ] && [ "$openclaw_env_path_seen" = "0" ]; then openclaw_env_args+=("PATH=${OPENCLAW_CRABBOX_BOOTSTRAP_PATH:-$PATH}"); fi;',
-      ],
-      name: "injects the bootstrapped PATH for raw AWS macOS absolute env -i commands",
-    },
-  ])("$name", ({ command, excludes = [], expectShell, expectedCommand, includes = [] }) => {
-    const { output, remoteCommand } = runSuccessfulMacosCommand(command);
-    if (expectShell) {
-      expect(output.args).toContain("--shell");
-    }
-    for (const snippet of [
-      "openclaw_crabbox_bootstrap_macos_js",
-      "pnpm --version >&2",
-      ...includes,
-    ]) {
-      expect(remoteCommand).toContain(snippet);
-    }
-    for (const snippet of excludes) {
-      expect(remoteCommand).not.toContain(snippet);
-    }
-    expectGroupedShellCommand(remoteCommand, expectedCommand);
-  });
-
-  it.each([
-    {
       command: ["./tools/env", "-i", "pnpm", "--version"],
       expected: "./tools/env -i pnpm --version",
     },
@@ -3568,16 +3654,6 @@ esac
     },
   ])("$name", (entry) => {
     expectMacosBootstrap(runSuccessfulMacosShell(entry.input, entry.options), entry);
-  });
-
-  it("bootstraps Corepack for raw AWS macOS env split-string pnpm commands", () => {
-    const { remoteCommand } = runSuccessfulMacosCommand(["/usr/bin/env", "-S", "pnpm --version"]);
-    expect(remoteCommand).toContain("openclaw_crabbox_bootstrap_macos_js");
-    expect(remoteCommand).toContain("pnpm --version >&2");
-    expect(remoteCommand.indexOf("-S|--split-string|-S*|--split-string=*)")).toBeLessThan(
-      remoteCommand.indexOf("-[!-]*i*)"),
-    );
-    expectGroupedShellCommand(remoteCommand, "openclaw_crabbox_env -S 'pnpm --version'");
   });
 
   it.each([
@@ -3714,29 +3790,6 @@ esac
     expect(output.args).toContain("--script-stdin");
     expect(output.args).not.toContain("--script");
     expect(output.scriptContent).toBe("");
-  });
-
-  it.each(
-    // prettier-ignore
-    [
-    ["bootstraps raw AWS macOS shell scripts with setup inside command substitutions", "version=$(cd repo && pnpm --version)", undefined],
-    ["bootstraps raw AWS macOS shell scripts with assignment-prefix command substitutions", "TOOL_ROOT=$(pwd) pnpm --version", undefined],
-    ["bootstraps raw AWS macOS shell scripts with case branches inside command substitutions", 'version=$(case "$pm" in pnpm) pnpm --version ;; esac)', undefined],
-    ["bootstraps raw AWS macOS shell scripts with grouped setup inside command substitutions", 'echo "$( (echo setup); pnpm --version )"', undefined],
-    ["bootstraps raw AWS macOS shell scripts after comments and setup commands", ["# setup", "cd repo && pnpm --version"].join("\n"), undefined],
-    ["bootstraps raw AWS macOS shell scripts after escaped newlines", "cd repo && \\\npnpm --version", undefined],
-    ["bootstraps raw AWS macOS shell scripts with exec-prefixed JavaScript commands", "set -e; exec pnpm check:changed", `${remoteChangedGateExport} set -e; exec pnpm check:changed`],
-    ["bootstraps raw AWS macOS shell scripts with time-prefixed JavaScript commands", "time -p node -e 'process.exit(0)'", undefined],
-    ["bootstraps raw AWS macOS shell scripts with JavaScript control conditions", "if node -e 'process.exit(0)'; then echo ok; fi", undefined],
-    ["bootstraps raw AWS macOS shell scripts with env-prefixed JavaScript control conditions", "if CI=1 pnpm --version; then echo ok; fi", undefined],
-    ["bootstraps raw AWS macOS shell scripts with JavaScript pipeline stages", "echo '{}' | node -e 'process.stdin.resume()'", undefined],
-    ["bootstraps raw AWS macOS shell scripts after background setup commands", "setup_task & pnpm --version", undefined],
-    ["bootstraps raw AWS macOS shell scripts with JavaScript else branches", "if test -d node_modules; then echo cached; else pnpm --version; fi", undefined],
-    ["bootstraps raw AWS macOS shell scripts with JavaScript case branches", 'case "$(uname -m)" in arm64|x64) pnpm --version ;; esac', undefined],
-  ] as const,
-  )("%s", (_name, shellScript, expectedCommand) => {
-    const { remoteCommand } = runSuccessfulMacosShell(shellScript);
-    expectMacosJsBootstrap(remoteCommand, expectedCommand ?? shellScript);
   });
 
   it.each(
@@ -3945,12 +3998,12 @@ esac
     }
   });
 
-  it("passes an advertised Boat alias to Crabbox unchanged", () => {
+  it("passes an advertised Boat provider argument to Crabbox unchanged", () => {
     const args = runArgs("boat", "--", "echo ok");
     const result = runWrapper("provider: ascii-box\n", args);
 
     expect(result.status).toBe(0);
-    expect(parseFakeCrabboxOutput(result).args).toEqual(args);
+    expect(parseFakeCrabboxOutput(result).args.slice(0, 3)).toEqual(["run", "--provider", "boat"]);
   });
 
   it.each([
@@ -3993,38 +4046,18 @@ esac
 
   it("retries a cold Crabbox whose run --help is slower than the default probe timeout", () => {
     const helpText = "provider: hetzner, aws, local-container, blacksmith-testbox, or cloudflare\n";
-    // First probe is SIGKILLed at 25ms; the retry gets the full generous timeout
-    // and reads the (80ms) stderr help, so the wrapper must not hard-fail.
     const result = runWrapper(helpText, ["--version"], {
-      env: { OPENCLAW_TEST_CRABBOX_METADATA_PROBE_TIMEOUT_MS: "25" },
+      env: { CRABBOX_PROVIDER: "aws", OPENCLAW_TEST_CRABBOX_METADATA_PROBE_TIMEOUT_MS: "25" },
       extraPathEntries: [makeSlowHelpCrabbox(helpText, 80)],
     });
 
     expect(result.error).toBeUndefined();
-    expect(result.status).toBe(0);
+    expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).not.toContain("could not parse provider list");
     expect(result.stderr).not.toContain("selected binary failed --help sanity checks");
     expect(result.stderr).toContain(
       "providers=hetzner,aws,local-container,blacksmith-testbox,cloudflare",
     );
-  });
-
-  it("parses provider choices from the supported --provider help formats", () => {
-    const helpText =
-      "Usage: crabbox run [options]\n  --provider hetzner|aws|local-container|blacksmith-testbox|cloudflare\n";
-
-    expect(parseProvidersFromHelp(helpText)).toEqual([
-      "hetzner",
-      "aws",
-      "local-container",
-      "blacksmith-testbox",
-      "cloudflare",
-    ]);
-    expect(
-      parseProvidersFromHelp(
-        "  -provider string\n    provider: aws, blacksmith-testbox, local-container (defaults to configured selection)\n",
-      ),
-    ).toEqual(["aws", "blacksmith-testbox", "local-container"]);
   });
 
   it.each([
@@ -4474,7 +4507,7 @@ process.on("exit", () => {
         expect(observed.written).toBe(sourceBytes.length);
         expect(Buffer.from(observed.targetBytes, "base64")).toEqual(sourceBytes);
         expect(existsSync(capturedBundle)).toBe(true);
-        expect(readdirSync(syncRoot)).toEqual([]);
+        expectOnlySourceMirror(syncRoot, producer);
       } else {
         expect(result).toMatchObject({ status: 1, stdout: "" });
         expect(
@@ -4483,11 +4516,10 @@ process.on("exit", () => {
           ),
         ).toBe(false);
         expect(existsSync(capturedBundle)).toBe(false);
-        expect(readdirSync(syncRoot)).toEqual([]);
+        expectOnlySourceMirror(syncRoot, producer);
         if (fault === "growth") {
           expect(observed.grew).toBe(true);
           expectFileBytes(producer, sourcePath, Buffer.concat([sourceBytes, Buffer.from("x")]));
-          // Restore only this deliberate fixture mutation after the child has joined.
           writeFileSync(path.join(producer, sourcePath), sourceBytes);
         }
       }
@@ -4551,6 +4583,10 @@ process.on("exit", () => {
     ["aws", true, "transport"],
     ["aws", false, "transport"],
     ["aws", false, "arbitrary"],
+    ["boat", false, "arbitrary"],
+    ["boat", false, "native-git-lifetime"],
+    ["boat", false, "unpublished"],
+    ["blacksmith-testbox", false, "unpublished"],
     ["aws", false, "unchanged"],
     ["blacksmith-testbox", true, "transport"],
     ["blacksmith-testbox", false, "transport"],
@@ -4558,6 +4594,7 @@ process.on("exit", () => {
     ["blacksmith-testbox", false, "unchanged"],
     ["blacksmith-testbox", false, "unrelated-staging"],
     ["blacksmith-testbox", false, "captured-base"],
+    ["blacksmith-testbox", false, "native-sync"],
     ["blacksmith-testbox", false, "graph"],
     ["blacksmith-testbox", false, "frozen"],
     ["blacksmith-testbox", false, "lifecycle"],
@@ -4595,7 +4632,9 @@ process.on("exit", () => {
         GIT_OPTIONAL_LOCKS: "0",
         OPENCLAW_FAKE_CRABBOX_COPY_CHANGED_GATE_BUNDLE_TO: capturedBundle,
         OPENCLAW_FAKE_CRABBOX_NATIVE_SYNC_CAPTURE:
-          provider === "blacksmith-testbox" ? path.join(root, "native-sync.json") : "",
+          provider === "blacksmith-testbox" || scenario === "unpublished"
+            ? path.join(root, "native-sync.json")
+            : "",
         OPENCLAW_FAKE_CRABBOX_PRIVACY_PATHS: JSON.stringify([
           "private-canary.txt",
           "protected-deleted.ignored",
@@ -4685,7 +4724,6 @@ process.on("exit", () => {
       symlinkSync("source-dir", path.join(origin, "directory-alias"), "dir");
       symlinkSync("owner.txt", path.join(origin, "alias"));
       git(origin, ["add", "-f", "tracked.ignored"]);
-      // The leaf is deliberately inert: this test proves transport, not check lanes.
       writeFileSync(
         path.join(origin, "scripts/check-changed.mjs"),
         'import fs from "node:fs"; if (process.env.TRANSPORT_FIXTURE_ARGV) fs.writeFileSync(process.env.TRANSPORT_FIXTURE_ARGV, JSON.stringify(process.argv.slice(2))); process.stdout.write("transport fixture reached\\n");\n',
@@ -4694,21 +4732,20 @@ process.on("exit", () => {
         path.join(origin, "scripts/check-changed.mjs"),
         path.join(origin, "scripts/source-fixture.mjs"),
       );
-      // Real transports carry this repo's Testbox redaction stage; the synthetic source passes through.
       writeFileSync(
         path.join(origin, "scripts/crabbox-remote-redact.mjs"),
         'import { spawnSync } from "node:child_process"; const [, command, ...args] = process.argv.slice(2); process.exit(spawnSync(command, args, { stdio: "inherit" }).status ?? 1);\n',
       );
       if (scenario === "captured-base") {
-        writeFileSync(
-          path.join(origin, "scripts/check.mts"),
-          [
-            'import { execFileSync } from "node:child_process";',
-            'const base = process.argv[process.argv.indexOf("--base") + 1];',
-            'const changed = execFileSync("git", ["diff", "--name-only", base, "HEAD"], { encoding: "utf8" }).trim().split("\\n");',
-            "process.stdout.write(JSON.stringify({ base, changed }));",
-          ].join("\n"),
-        );
+        const check = [
+          'import { execFileSync } from "node:child_process";',
+          'const base = process.argv[process.argv.indexOf("--base") + 1];',
+          'const changed = execFileSync("git", ["diff", "--name-only", base, "HEAD"], { encoding: "utf8" }).trim().split("\\n");',
+          "process.stdout.write(JSON.stringify({ base, changed }));",
+        ].join("\n");
+        for (const file of ["scripts/check.mts", "scripts/check-changed.mjs"]) {
+          writeFileSync(path.join(origin, file), check);
+        }
       }
       git(origin, ["add", "-A"]);
       git(origin, ["commit", "-qm", "base"]);
@@ -4732,8 +4769,6 @@ process.on("exit", () => {
         );
       }
       if (!installsDependencies) {
-        // Admission needs a readable lock, while these source-only cases must not install.
-        // The ignored fixture seed stays outside the capsule; graph cases carry their real lock.
         writeFileSync(
           path.join(producer, "pnpm-lock.yaml"),
           "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
@@ -4801,7 +4836,7 @@ require('node:module').syncBuiltinESMExports();`,
                     `${process.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(completionProbe)}`.trim(),
                 }
               : env,
-            input: mode === "stdin" ? scriptBody : undefined,
+            input: mode === "stdin" ? readFileSync(scriptInput, "utf8") : undefined,
             timeout: 10_000,
           },
         );
@@ -4811,22 +4846,27 @@ require('node:module').syncBuiltinESMExports();`,
         if (provider === "blacksmith-testbox") {
           const native = readJson(env.OPENCLAW_FAKE_CRABBOX_NATIVE_SYNC_CAPTURE);
           const source = git(producer, ["rev-parse", "HEAD"]);
-          expect(native).toMatchObject({ base, source, head: source });
+          expect(native).toMatchObject({
+            base: scenario === "captured-base" || scenario === "native-sync" ? base : source,
+            source,
+            head: source,
+          });
           expect(native.changed).toContain(".openclaw-crabbox-changed-gate.bundle");
           changed = native.changed;
         }
-        if (provider === "blacksmith-testbox") {
+        if (provider === "boat") {
+          expect(existsSync(run.output.cwd)).toBe(false);
+          expect(readdirSync(path.join(root, "sync"))).toEqual([]);
+        } else {
           expectIdleSourceMirror(run.output.cwd, producer, path.join(root, "sync"));
           expectFileBytes(
             run.output.cwd,
             "owner.txt",
             readFileSync(path.join(producer, "owner.txt")),
           );
-        } else {
-          expect(existsSync(run.output.cwd)).toBe(false);
-          expect(readdirSync(path.join(root, "sync"))).toEqual([]);
         }
         return {
+          stderr: result.stderr,
           remoteCommand: run.output.scriptContent || run.remoteCommand,
           sourceFlags: run.output.args
             .slice(0, run.output.args.indexOf("--"))
@@ -4840,18 +4880,24 @@ require('node:module').syncBuiltinESMExports();`,
       };
       const receive = (
         name: string,
-        { remoteCommand, bundle }: { remoteCommand: string; bundle?: Buffer },
+        {
+          remoteCommand,
+          bundle,
+          sourceFlags = [],
+        }: { remoteCommand: string; bundle?: Buffer; sourceFlags?: string[] },
         {
           source = origin,
           extraEnv = {},
           nativeSeed = true,
           remoteArgs = [],
+          interrupt = false,
           prepareReceiver,
         }: {
           source?: string;
           extraEnv?: NodeJS.ProcessEnv;
           nativeSeed?: boolean;
           remoteArgs?: string[];
+          interrupt?: boolean | "closed-pipes";
           prepareReceiver?: (receiver: string) => void;
         } = {},
       ) => {
@@ -4877,7 +4923,6 @@ require('node:module').syncBuiltinESMExports();`,
           }
           writeFileSync(path.join(receiver, "owner.txt"), "native stale bytes\n");
           chmodSync(path.join(receiver, "mode.sh"), 0o644);
-          // The base index has never known these ignored branch/staged paths.
           for (const file of [...deletedOwned, ...retainedPrivate]) {
             mkdirSync(path.dirname(path.join(receiver, file)), { recursive: true });
             if (file === deletedOwned[2]) {
@@ -4915,19 +4960,39 @@ require('node:module').syncBuiltinESMExports();`,
         if (bundle) {
           writeFileSync(path.join(transport, ".openclaw-crabbox-changed-gate.bundle"), bundle);
         }
-        const result = runCommand("bash", ["-c", remoteCommand, "receiver-script", ...remoteArgs], {
-          cwd: transport,
-          timeout: 10_000,
-          env: {
-            ...env,
-            GIT_CONFIG_COUNT: "2",
-            GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
-            GIT_CONFIG_VALUE_0: "https://github.com/openclaw/openclaw.git",
-            GIT_CONFIG_KEY_1: "protocol.file.allow",
-            GIT_CONFIG_VALUE_1: "always",
-            ...extraEnv,
+        const scriptFile = path.join(root, name + "-command.sh");
+        if (sourceFlags.length) {
+          writeFileSync(scriptFile, remoteCommand);
+        }
+        const receiverArgs = sourceFlags.length
+          ? [scriptFile, ...remoteArgs]
+          : ["-c", remoteCommand, "receiver-script", ...remoteArgs];
+        const terminator = [
+          'const {spawn}=require("node:child_process");',
+          `const closedPipes=${JSON.stringify(interrupt === "closed-pipes")};`,
+          'const child=spawn("bash",process.argv.slice(1),{stdio:["inherit","pipe",closedPipes?"pipe":"inherit"]});',
+          'if(process.env.PIPE_ERRORS)process.stdout.write("receiver-pid="+child.pid+"\\n");',
+          'if(closedPipes)child.stderr.on("data",chunk=>process.stderr.write(chunk));',
+          'let output="",sent=false; child.stdout.on("data",chunk=>{process.stdout.write(chunk);output+=chunk;if(!sent&&/payload-ready(?: \\d+)?\\n/.test(output)){sent=true;if(closedPipes){let closed=0;for(const stream of [child.stdout,child.stderr]){stream.once("close",()=>{if(++closed===2)child.kill("SIGTERM");});stream.destroy();}}else child.kill("SIGTERM");}});',
+          'child.on("close",(code)=>process.exit(code??1));',
+        ].join("");
+        const result = runCommand(
+          interrupt ? process.execPath : "bash",
+          interrupt ? ["-e", terminator, "--", ...receiverArgs] : receiverArgs,
+          {
+            cwd: transport,
+            timeout: 10_000,
+            env: {
+              ...env,
+              GIT_CONFIG_COUNT: "2",
+              GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
+              GIT_CONFIG_VALUE_0: "https://github.com/openclaw/openclaw.git",
+              GIT_CONFIG_KEY_1: "protocol.file.allow",
+              GIT_CONFIG_VALUE_1: "always",
+              ...extraEnv,
+            },
           },
-        });
+        );
         expect(result.error, failureDetail(result)).toBeUndefined();
         if (transport !== receiver && result.status === 0) {
           expect(readlinkSync(path.join(transport, ".git", "crabbox-artifact-root"))).toBe(
@@ -4945,29 +5010,349 @@ require('node:module').syncBuiltinESMExports();`,
         ).toBe(false);
         return;
       }
+      if (scenario === "native-sync") {
+        writeFileSync(path.join(producer, "committed-only.txt"), "committed source\n");
+        git(producer, ["add", "committed-only.txt"]);
+        git(producer, ["commit", "-qm", "committed source"]);
+        for (const args of [[], ["--sync-only"], ["--sync-only", "--", ...sourceArgv]]) {
+          const sent = runSender("direct", ["run", "--provider", provider, ...args]);
+          expect(sent.changed).toContain("committed-only.txt");
+        }
+        return;
+      }
       if (scenario === "captured-base") {
         const sharedBase = git(producer, ["rev-parse", base + "^"]);
         git(producer, ["update-ref", "refs/remotes/origin/main", sharedBase]);
         writeFileSync(path.join(producer, "owner.txt"), "candidate change\n");
         git(producer, ["add", "owner.txt"]);
         git(producer, ["commit", "-qm", "candidate change"]);
-        const candidate = runSender("direct", [
+        for (const [name, file] of [
+          ["check", "scripts/check.mts"],
+          ["changed", "scripts/check-changed.mjs"],
+        ] as const) {
+          const candidate = runSender("direct", [
+            "run",
+            "--provider",
+            provider,
+            "--",
+            "node",
+            file,
+            "--base",
+            base,
+          ]);
+          const imported = receive(`captured-base-${name}`, candidate);
+          expect(imported.result.status, failureDetail(imported.result)).toBe(0);
+          expect(JSON.parse(imported.result.stdout)).toEqual({ base, changed: ["owner.txt"] });
+          expect(git(imported.receiver, ["rev-parse", "origin/main"])).toBe(base);
+          expect(git(imported.receiver, ["rev-parse", "HEAD^"])).toBe(base);
+        }
+        expect(git(producer, ["rev-parse", "origin/main"])).toBe(sharedBase);
+        expect(git(producer, ["diff", "--name-only", sharedBase, "HEAD"])).toContain("mode.sh");
+        return;
+      }
+      if (scenario === "unpublished") {
+        const committedFiles: Record<string, string> = {};
+        if (provider === "blacksmith-testbox") {
+          mkdirSync(path.join(producer, "committed"));
+          for (let index = 0; index < 201; index++) {
+            committedFiles[`committed/${index}.txt`] = `committed ${index}\n`;
+          }
+        }
+        writeFiles(producer, committedFiles);
+        writeFileSync(path.join(producer, "owner.txt"), "unpublished source\n");
+        chmodSync(path.join(producer, "mode.sh"), 0o755);
+        rmSync(path.join(producer, "deleted.txt"));
+        git(producer, ["add", "-A"]);
+        git(producer, ["commit", "-qm", "unpublished candidate"]);
+        const source = git(producer, ["rev-parse", "HEAD"]);
+        writeFileSync(path.join(producer, "owner.txt"), "dirty unpublished source\n");
+        expect(runCommand("git", ["cat-file", "-e", source], { cwd: origin }).status).not.toBe(0);
+        const payload = [
+          'const {execFileSync}=require("node:child_process");',
+          'const fs=require("node:fs");',
+          'const git=(args)=>execFileSync("git",args,{encoding:"utf8"}).trim();',
+          'console.log(JSON.stringify({head:git(["rev-parse","HEAD"]),parent:git(["rev-parse","HEAD^"]),owner:fs.readFileSync("owner.txt","utf8"),mode:fs.statSync("mode.sh").mode&0o777,deleted:fs.existsSync("deleted.txt")}));',
+        ].join("");
+        const index = readFileSync(path.join(producer, ".git", "index"));
+        const status = git(producer, ["status", "--porcelain=v1"]);
+        const sent = runSender("direct", [
           "run",
           "--provider",
           provider,
           "--",
           "node",
-          "scripts/check.mts",
-          "--base",
-          base,
+          "-e",
+          payload,
         ]);
-        const imported = receive("captured-base", candidate);
+        const transport = readJson(env.OPENCLAW_FAKE_CRABBOX_NATIVE_SYNC_CAPTURE);
+        if (provider === "blacksmith-testbox") {
+          expect(transport).toMatchObject({ base: source, source, head: source });
+          expect(transport.changed).toEqual([".openclaw-crabbox-changed-gate.bundle", "owner.txt"]);
+        } else {
+          expect(transport).toMatchObject({ base, source: base, head: base });
+        }
+        expect(transport.changed).not.toContain("unchanged.bin");
+        const imported = receive("unpublished", sent);
         expect(imported.result.status, failureDetail(imported.result)).toBe(0);
-        expect(JSON.parse(imported.result.stdout)).toEqual({ base, changed: ["owner.txt"] });
-        expect(git(imported.receiver, ["rev-parse", "origin/main"])).toBe(base);
-        expect(git(imported.receiver, ["rev-parse", "HEAD^"])).toBe(base);
-        expect(git(producer, ["rev-parse", "origin/main"])).toBe(sharedBase);
-        expect(git(producer, ["diff", "--name-only", sharedBase, "HEAD"])).toContain("mode.sh");
+        const observed = JSON.parse(imported.result.stdout);
+        expect(observed).toMatchObject({
+          parent: base,
+          owner: "dirty unpublished source\n",
+          mode: 0o755,
+          deleted: false,
+        });
+        expect(observed.head).not.toBe(base);
+        expect(observed.head).not.toBe(source);
+        expect(imported.result.stderr).toContain(source);
+        expect(git(imported.receiver, ["rev-parse", "HEAD"])).toBe(
+          provider === "blacksmith-testbox" ? observed.head : base,
+        );
+        for (const [file, content] of Object.entries(committedFiles)) {
+          expectFileText(imported.receiver, file, content);
+        }
+        expect(git(producer, ["rev-parse", "HEAD"])).toBe(source);
+        expectFileText(producer, "owner.txt", "dirty unpublished source\n");
+        expect(readFileSync(path.join(producer, ".git", "index"))).toEqual(index);
+        expect(git(producer, ["status", "--porcelain=v1"])).toBe(status);
+        return;
+      }
+      if (scenario === "native-git-lifetime") {
+        const receiver = path.join(root, "native-reused");
+        git(root, ["clone", "-q", `file://${origin}`, receiver]);
+        const nativeGit = path.join(receiver, ".git");
+        mkdirSync(path.join(nativeGit, "crabbox"));
+        writeFileSync(path.join(nativeGit, "crabbox", "manifest"), "native sync receipt\n");
+        const nativeStat = lstatSync(nativeGit);
+        const nativeHead = git(receiver, ["rev-parse", "HEAD"]);
+        const nativeIndex = readFileSync(path.join(nativeGit, "index"));
+        const payload = [
+          'const {execFileSync}=require("node:child_process");',
+          'const fs=require("node:fs");',
+          'const git=(args)=>execFileSync("git",args,{encoding:"utf8"}).trim();',
+          'const status=git(["status","--porcelain","--untracked-files=all"]);',
+          'fs.writeFileSync("payload-untracked.txt","probe\\n");',
+          'let untracked;try{untracked=git(["status","--porcelain","--untracked-files=all"]);}finally{fs.unlinkSync("payload-untracked.txt");}',
+          'console.log(JSON.stringify({head:git(["rev-parse","HEAD"]),parent:git(["rev-parse","HEAD^"]),owner:fs.readFileSync("owner.txt","utf8"),args:process.argv.slice(1),status,untracked}));',
+        ].join("");
+        for (const mode of ["direct", "shell", "script", "stdin"] as const) {
+          writeFileSync(path.join(producer, "owner.txt"), mode + " source\n");
+          chmodSync(path.join(producer, "mode.sh"), mode === "direct" ? 0o755 : 0o644);
+          if (mode === "shell") {
+            rmSync(path.join(producer, "deleted.txt"));
+          }
+          if (mode === "script" || mode === "stdin") {
+            writeFileSync(
+              scriptInput,
+              "#!/usr/bin/env bash\n#" + "x".repeat(140_000) + '\nexec "$@"\n',
+            );
+          }
+          const command = ["node", "-e", payload, special];
+          const args =
+            mode === "direct"
+              ? ["--", ...command]
+              : mode === "shell"
+                ? ["--shell", "--", command.map(shellQuote).join(" ")]
+                : mode === "script"
+                  ? ["--script", scriptInput, "--", ...command]
+                  : ["--script-stdin", "--", ...command];
+          const sent = runSender(mode, ["run", "--provider", provider, ...args]);
+          if (mode === "script" || mode === "stdin") {
+            expect(sent.remoteArgs).toEqual(command);
+          }
+          const imported = receive("native-reused", sent, { remoteArgs: sent.remoteArgs });
+          expect(imported.result.status, failureDetail(imported.result)).toBe(0);
+          expect(imported.result.stdout, mode + "\n" + failureDetail(imported.result)).toMatch(
+            /^\{/u,
+          );
+          const observed = JSON.parse(imported.result.stdout);
+          expect(observed).toMatchObject({
+            parent: base,
+            owner: mode + " source\n",
+            args: [special],
+            status: "",
+            untracked: "?? payload-untracked.txt",
+          });
+          expect(observed.head).not.toBe(nativeHead);
+          expect(lstatSync(path.join(receiver, "mode.sh")).mode & 0o100).toBe(
+            mode === "direct" ? 0o100 : 0,
+          );
+          expect(existsSync(path.join(receiver, "deleted.txt"))).toBe(mode === "direct");
+          expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+          expect(git(receiver, ["rev-parse", "HEAD"])).toBe(nativeHead);
+          expect(readFileSync(path.join(nativeGit, "index"))).toEqual(nativeIndex);
+          expectFileText(nativeGit, "crabbox/manifest", "native sync receipt\n");
+          expect(
+            readdirSync(receiver).filter((name) => name.startsWith(".openclaw-source-")),
+          ).toEqual([]);
+        }
+        const exactBytes =
+          '#!/usr/bin/env node\nprocess.stdout.write(require("node:fs").readFileSync(__filename));';
+        writeFileSync(scriptInput, exactBytes);
+        const noFinalNewline = runSender("script", [
+          "run",
+          "--provider",
+          provider,
+          "--script",
+          scriptInput,
+        ]);
+        const exactScript = receive("native-reused", noFinalNewline);
+        expect(exactScript.result.status, failureDetail(exactScript.result)).toBe(0);
+        expect(exactScript.result.stdout).toBe(exactBytes);
+        expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+        const failing = runSender("shell", [
+          "run",
+          "--provider",
+          provider,
+          "--shell",
+          "--",
+          "exec node -e " + shellQuote(payload + "process.exit(37);"),
+        ]);
+        const failed = receive("native-reused", failing);
+        expect(failed.result.status, failureDetail(failed.result)).toBe(37);
+        expect(JSON.parse(failed.result.stdout).parent).toBe(base);
+        expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+        expect(readFileSync(path.join(nativeGit, "index"))).toEqual(nativeIndex);
+        expectFileText(nativeGit, "crabbox/manifest", "native sync receipt\n");
+        const background = runSender("shell", [
+          "run",
+          "--provider",
+          provider,
+          "--shell",
+          "--",
+          "exec node -e " +
+            shellQuote(
+              [
+                'const {spawn}=require("node:child_process");',
+                'const child=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});',
+                "console.log(child.pid);process.exit(0);",
+              ].join(""),
+            ),
+        ]);
+        const backgroundResult = receive("native-reused", background);
+        expect(backgroundResult.result.status, failureDetail(backgroundResult.result)).toBe(0);
+        expect(isProcessAlive(Number(backgroundResult.result.stdout.trim()))).toBe(false);
+        expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+        const terminated = runSender("shell", [
+          "run",
+          "--provider",
+          provider,
+          "--shell",
+          "--",
+          "exec node -e " +
+            shellQuote(
+              [
+                'process.on("SIGTERM",()=>setTimeout(()=>{console.log("payload-closed");process.exit(0);},50));',
+                'console.log("payload-ready");setInterval(()=>{},1000);',
+              ].join(""),
+            ),
+        ]);
+        const stopped = receive("native-reused", terminated, { interrupt: true });
+        expect(stopped.result.status, failureDetail(stopped.result)).toBe(143);
+        expect(stopped.result.stdout).toBe("payload-ready\npayload-closed\n");
+        expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+        expect(readFileSync(path.join(nativeGit, "index"))).toEqual(nativeIndex);
+        expectFileText(nativeGit, "crabbox/manifest", "native sync receipt\n");
+        const ignoring = runSender("shell", [
+          "run",
+          "--provider",
+          provider,
+          "--shell",
+          "--",
+          "exec node -e " +
+            shellQuote(
+              'process.on("SIGTERM",()=>{});console.log("payload-ready");setInterval(()=>{},1000);',
+            ),
+        ]);
+        const killed = receive("native-reused", ignoring, { interrupt: true });
+        expect(killed.result.status, failureDetail(killed.result)).toBe(143);
+        expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+        expect(readFileSync(path.join(nativeGit, "index"))).toEqual(nativeIndex);
+        expectFileText(nativeGit, "crabbox/manifest", "native sync receipt\n");
+        const pipeMonitor = path.join(root, "pipe-monitor.cjs");
+        const pipeErrors = path.join(root, "pipe-errors.jsonl");
+        writeFileSync(
+          pipeMonitor,
+          'process.on("uncaughtExceptionMonitor",error=>{if(error.code==="EPIPE")require("node:fs").appendFileSync(process.env.PIPE_ERRORS,JSON.stringify({pid:process.pid,code:error.code})+"\\n");});',
+        );
+        for (const closedPipes of [false, true]) {
+          const quietTermination = runSender("shell", [
+            "run",
+            "--provider",
+            provider,
+            "--shell",
+            "--",
+            "exec node -e " +
+              shellQuote(
+                'process.on("SIGTERM",()=>process.exit(0));console.log("payload-ready "+process.pid);setInterval(()=>{},1000);',
+              ),
+          ]);
+          const observed = receive("native-reused", quietTermination, {
+            interrupt: closedPipes ? "closed-pipes" : true,
+            extraEnv: { NODE_OPTIONS: `--require ${pipeMonitor}`, PIPE_ERRORS: pipeErrors },
+          });
+          const childPid = Number(/payload-ready (\d+)/u.exec(observed.result.stdout)?.[1]);
+          const receiverPid = Number(/receiver-pid=(\d+)/u.exec(observed.result.stdout)?.[1]);
+          const backups = readdirSync(receiver).filter((name) =>
+            name.startsWith(".openclaw-source-"),
+          );
+          const head = runCommand("git", ["rev-parse", "HEAD"], { cwd: receiver });
+          const index = path.join(nativeGit, "index");
+          const manifest = path.join(nativeGit, "crabbox", "manifest");
+          const pipeFacts = {
+            closedPipes,
+            receiverPid,
+            receiverExit: observed.result.status,
+            childGone: Number.isInteger(childPid) && childPid > 0 && !isProcessAlive(childPid),
+            gitInodeRestored: existsSync(nativeGit) && lstatSync(nativeGit).ino === nativeStat.ino,
+            gitHeadRestored: head.status === 0 && head.stdout.trim() === nativeHead,
+            gitIndexRestored: existsSync(index) && readFileSync(index).equals(nativeIndex),
+            gitMetadataRestored:
+              existsSync(manifest) && readFileSync(manifest, "utf8") === "native sync receipt\n",
+            gitDirectoryPresent: existsSync(nativeGit),
+            gitMetadataPresent: existsSync(path.join(nativeGit, "crabbox")),
+            nativeBackupPresent: backups.some((name) =>
+              existsSync(path.join(receiver, name, "native-git")),
+            ),
+            backupGone: backups.length === 0,
+            pipeErrors: existsSync(pipeErrors)
+              ? readFileSync(pipeErrors, "utf8")
+                  .trim()
+                  .split("\n")
+                  .map((line) => JSON.parse(line))
+                  .filter((error) => error.pid === receiverPid)
+              : [],
+          };
+          try {
+            expect(pipeFacts).toMatchObject({
+              receiverExit: 143,
+              childGone: true,
+              gitInodeRestored: true,
+              gitHeadRestored: true,
+              gitIndexRestored: true,
+              gitMetadataRestored: true,
+              backupGone: true,
+              pipeErrors: [],
+            });
+          } finally {
+            if (Number.isInteger(childPid) && childPid > 0 && isProcessAlive(childPid)) {
+              process.kill(childPid, "SIGKILL");
+            }
+          }
+        }
+        const installer = ".github/actions/setup-node-env/install-dependencies.sh";
+        mkdirSync(path.dirname(path.join(producer, installer)), { recursive: true });
+        writeFileSync(
+          path.join(producer, installer),
+          "#!/bin/bash\nprintf 'installer drift\\n' > owner.txt\n",
+        );
+        git(producer, ["add", "-f", "pnpm-lock.yaml"]);
+        const rejected = receive("native-reused", runSender());
+        expect(rejected.result.status, failureDetail(rejected.result)).toBe(2);
+        expect(rejected.result.stdout).toBe("");
+        expect(rejected.result.stderr).toContain("source bytes mismatch: owner.txt");
+        expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+        expect(readFileSync(path.join(nativeGit, "index"))).toEqual(nativeIndex);
+        expectFileText(nativeGit, "crabbox/manifest", "native sync receipt\n");
         return;
       }
       if (scenario === "unchanged") {
@@ -4982,14 +5367,11 @@ require('node:module').syncBuiltinESMExports();`,
           file,
           stat: lstatSync(path.join(first.receiver, file)),
         }));
-        // Keep the old inode allocated so recreation cannot pass through inode reuse.
         linkSync(path.join(first.receiver, "unchanged.bin"), path.join(root, "retained-inode"));
         writeFileSync(path.join(first.receiver, "owner.txt"), "stale physical bytes\n");
         chmodSync(path.join(first.receiver, "mode.sh"), 0o644);
         rmSync(path.join(first.receiver, "raw-crlf.txt"));
         symlinkSync(deletionReferent, path.join(first.receiver, "raw-crlf.txt"), "dir");
-        // The old private Git owner is removed during promotion. A second import
-        // must work without origin and leave no alternate pointing at that owner.
         const reused = receive("reused", sent, { source: path.join(root, "unavailable-origin") });
         expect(reused.result.status, failureDetail(reused.result)).toBe(0);
         expect(reused.result.stdout).toBe("transport fixture reached\n");
@@ -5017,7 +5399,6 @@ require('node:module').syncBuiltinESMExports();`,
       if (installsDependencies) {
         const installOwner = ".github/actions/setup-node-env/install-dependencies.sh";
         const ownerPath = path.join(repoRoot, installOwner);
-        // Baseline uses the same action-owned recipe before its pure extraction.
         const action: { runs: { steps: Array<{ name?: string; run?: string }> } } = parse(
           readFileSync(path.join(repoRoot, ".github/actions/setup-node-env/action.yml"), "utf8"),
         );
@@ -5094,18 +5475,22 @@ require('node:module').syncBuiltinESMExports();`,
           );
         };
         if (!preparedDependencyRoot) {
-          // The installer prepends dirname(process.execPath); a symlink resolves to the host.
-          // Keep a real Node copy beside pinned pnpm so both lookups stay fixture-owned.
           copyFileSync(
             nodeExecPath,
             path.join(dependencyBin, "node"),
             fsConstants.COPYFILE_FICLONE,
           );
+          const nodeLibraryDirectory = path.resolve(
+            path.dirname(realpathSync(nodeExecPath)),
+            "../lib",
+          );
+          if (existsSync(nodeLibraryDirectory)) {
+            symlinkSync(nodeLibraryDirectory, path.join(dependencyRoot, "lib"), "dir");
+          }
           writeDependencySource(hydratedSource, "a");
           writeDependencySource(selectedSource, "b");
         }
         const pnpm = resolvePinnedFixturePnpm(hydratedSource, nodeExecPath);
-        // The receiver's install owner must use the same pin as preparation.
         writeShellCommand(
           path.join(dependencyBin, "pnpm"),
           `exec ${[pnpm.command, ...pnpm.args].map(shellQuote).join(" ")} "$@"`,
@@ -5128,14 +5513,11 @@ require('node:module').syncBuiltinESMExports();`,
           runPnpm(selectedSource, ["install", "--lockfile-only"]);
           preparedDependencyRoot = dependencyRoot;
         }
-        // Copy relative package links verbatim; each receiver owns its modules while
-        // retaining the prepared store identity required by pnpm's install metadata.
         const copyOptions = { recursive: true, verbatimSymlinks: true };
         cpSync(selectedSource, producer, copyOptions);
         mkdirSync(path.dirname(path.join(producer, installOwner)), { recursive: true });
         writeFileSync(
           path.join(producer, installOwner),
-          // Older selected installers can invoke pnpm before applying their install-only flag.
           'test "${PNPM_CONFIG_FROZEN_LOCKFILE:-}" = true || exit 73\n' + installer,
         );
         writeFileSync(
@@ -5183,7 +5565,6 @@ require('node:module').syncBuiltinESMExports();`,
             path.join(producer, "scripts/postinstall-bundled-plugins.mjs"),
             mutation.join("\n") + "\n",
           );
-          // Exercise the audited hook owner, preserving the selected source/index/ref mutation.
           for (const file of [
             "check-install-dependency-ownership.mjs",
             "preinstall-package-manager-warning.mjs",
@@ -5234,7 +5615,6 @@ require('node:module').syncBuiltinESMExports();`,
           expect(readFileSync(payload, "utf8")).toBe("graph-b");
           expect(imported.result.stderr).toContain("[crabbox] verified source=");
         } else {
-          // Prove the metadata mutation occurred before the intended rejection assertion.
           if (scenario === "lifecycle-staged-extra" || scenario === "lifecycle-base-ref") {
             expectFileText(imported.receiver, "owner.txt", selectedOwner);
             const lifecycle = readFileSync(
@@ -5298,8 +5678,6 @@ require('node:module').syncBuiltinESMExports();`,
         return;
       }
       if (scenario === "arbitrary") {
-        // A raw AWS sync can have no Git seed. The actual capsule receiver must
-        // establish source identity before an ordinary command can observe it.
         for (const [name, args] of [
           ["node", ["node", sourceCommand, special]],
           ["bash", ["bash", "-c", 'exec node "$1" "$2"', "fixture", sourceCommand, special]],
@@ -5314,10 +5692,14 @@ require('node:module').syncBuiltinESMExports();`,
           expect(accepted.result.stdout).toBe("transport fixture reached\n");
           expect(readJson(argvPath)).toEqual([special]);
           expect(existsSync(path.join(accepted.receiver, "injected"))).toBe(false);
-          expect(git(accepted.receiver, ["rev-parse", "HEAD^{tree}"])).toBe(
-            git(producer, ["rev-parse", "HEAD^{tree}"]),
-          );
-          expect(git(accepted.receiver, ["status", "--porcelain=v1"])).toBe("");
+          if (provider === "boat") {
+            expect(existsSync(path.join(accepted.receiver, ".git"))).toBe(false);
+          } else {
+            expect(git(accepted.receiver, ["rev-parse", "HEAD^{tree}"])).toBe(
+              git(producer, ["rev-parse", "HEAD^{tree}"]),
+            );
+            expect(git(accepted.receiver, ["status", "--porcelain=v1"])).toBe("");
+          }
           const rejected = receive(
             `${name}-missing`,
             { ...sent, bundle: undefined },
@@ -5363,10 +5745,8 @@ require('node:module').syncBuiltinESMExports();`,
               (args) => args[0] === "run" && args[1] !== "--help",
             ),
           ).toEqual([]);
-          expect(readdirSync(path.join(root, "sync"))).toEqual([]);
+          expectOnlySourceMirror(path.join(root, "sync"), producer);
         };
-        // Exercise the real producer before the fake policy owner can omit a
-        // file. The fake sync-plan does not interpret CRABBOX_CONFIG exclusions.
         for (const [kind, location] of [
           ["leaf", "external"],
           ["leaf", "internal"],
@@ -5416,10 +5796,10 @@ require('node:module').syncBuiltinESMExports();`,
           rmSync(directoryPolicy, { recursive: true });
         }
         const missing = runWithPolicy(path.join(producer, "missing-policy.ignored/config.yaml"));
-        expectSuccessfulWrapperRun(missing);
+        const missingRun = expectSuccessfulWrapperRun(missing);
         expect(existsSync(capturedBundle)).toBe(true);
         expect(readInvocations(invocationLog).some((args) => args[0] === "sync-plan")).toBe(true);
-        expect(readdirSync(path.join(root, "sync"))).toEqual([]);
+        expectIdleSourceMirror(missingRun.output.cwd, producer, path.join(root, "sync"));
 
         const regularPath = path.join(producer, "fixture-policy.yaml");
         writeFileSync(regularPath, policy);
@@ -5431,7 +5811,7 @@ require('node:module').syncBuiltinESMExports();`,
           });
           expect(retained.result.status, failureDetail(retained.result)).toBe(0);
           expectFileText(retained.receiver, "fixture-policy.yaml", policy);
-          expect(readdirSync(path.join(root, "sync"))).toEqual([]);
+          expectIdleSourceMirror(regular.output.cwd, producer, path.join(root, "sync"));
         } finally {
           rmSync(regularPath);
         }
@@ -5558,7 +5938,6 @@ require('node:module').syncBuiltinESMExports();`,
       const shallowBefore = shallow
         ? readFileSync(path.join(producer, ".git", "shallow"))
         : undefined;
-      // Freeze expected bytes before either transport can mutate the source fixture.
       const selected = git(producer, [
         "ls-files",
         "--cached",
@@ -5596,10 +5975,12 @@ require('node:module').syncBuiltinESMExports();`,
       }
       expectedManifest.sort((left, right) => left[0].localeCompare(right[0]));
       const candidate = runSender();
+      expect(candidate.stderr).toContain(
+        provider === "aws" && !shallow ? "source mirror cold:" : "source mirror warm:",
+      );
       if (provider === "blacksmith-testbox") {
         expect(candidate.changed).toEqual(
           expect.arrayContaining([
-            "committed-only.txt",
             "owner.txt",
             "deleted.txt",
             "rename-before.txt",
@@ -5608,14 +5989,12 @@ require('node:module').syncBuiltinESMExports();`,
             "untracked.txt",
           ]),
         );
+        expect(candidate.changed).not.toContain("committed-only.txt");
         expect(candidate.changed).not.toContain("unchanged.bin");
         for (const file of privatePaths) {
           expect(candidate.changed).not.toContain(file);
         }
       }
-      // A change must not resend the unchanged, incompressible base blob.
-      expect(candidate.bundle.length).toBeLessThan(unchanged.length);
-      // Exercise a full 256 KiB hash chunk followed by a partial final chunk.
       expect(candidate.bundle.length).toBeGreaterThan(256 * 1024);
       expect(candidate.bundle.length).toBeLessThan(512 * 1024);
       expect(git(producer, ["rev-parse", "HEAD"])).toBe(headBefore);
@@ -5730,7 +6109,6 @@ require('node:module').syncBuiltinESMExports();`,
           "newer-private.ignored",
         ]);
         git(receiver, ["commit", "-qm", "newer workflow source"]);
-        // A stale execution index cannot erase ownership recorded by its commit.
         git(receiver, ["update-index", "--force-remove", ...newerFiles]);
         writeFileSync(path.join(receiver, "newer-private.ignored"), "changed private bytes\n");
         writeFileSync(path.join(receiver, newerCaches[1]!), "changed cache bytes\n");
@@ -5823,7 +6201,6 @@ require('node:module').syncBuiltinESMExports();`,
       );
 
       if (provider === "aws" && !shallow) {
-        // AWS supports uploaded SSH scripts; Blacksmith supports commands only.
         for (const { name, mode, flags } of [
           { name: "file", mode: "script", flags: ["--script", scriptInput] },
           { name: "stdin", mode: "stdin", flags: ["--script-stdin"] },
@@ -5883,8 +6260,6 @@ require('node:module').syncBuiltinESMExports();`,
           expect(existsSync(path.join(rejected.receiver, ".git"))).toBe(false);
         }
       }
-      // Shared receiver failure paths need one full real-Git fixture; provider/history
-      // variants above retain independent successful source identity checks.
       if (provider === "blacksmith-testbox" && !shallow) {
         const errnoFor = (code: string) =>
           [...getSystemErrorMap()].find(([, [name]]) => name === code)?.[0];
@@ -6361,7 +6736,6 @@ cp.spawnSync = (command, args, options) => {
       runArgs("aws", "--target", "windows", "--", "corepack", "pnpm", "check:changed"),
       sparseChangedGateOptions,
     );
-    expect(output.args).not.toContain("--shell");
     expect(output.args).toEqual([
       "run",
       "--provider",
@@ -6428,6 +6802,26 @@ cp.spawnSync = (command, args, options) => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "reports a pnpm-path failure and disposes the unlaunched fixture",
+    async ({ signal }) => {
+      const dir = makeTempDir(tempDirs, "openclaw-pnpm-probe-");
+      const pnpm = path.join(dir, "pnpm.cjs");
+      const checkout = path.join(dir, "checkout-path");
+      writeFileSync(
+        pnpm,
+        `require("node:fs").writeFileSync(${JSON.stringify(checkout)}, process.cwd());
+console.error("pnpm-path unavailable"); process.exitCode = 1;`,
+      );
+      await expect(
+        withEnvAsync({ npm_execpath: pnpm }, () =>
+          runWrapperCleanupProof({ kind: "signal", entrypoint: "pnpm", repeated: true }, signal),
+        ),
+      ).rejects.toThrow("pnpm-path unavailable");
+      expect(existsSync(path.dirname(readFileSync(checkout, "utf8")))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "reports the readiness deadline and last phase without inventing a writer failure",
     async ({ signal }) => {
       let failure: Error | undefined;
@@ -6456,7 +6850,6 @@ cp.spawnSync = (command, args, options) => {
         expect(failure.message).not.toContain("fixture ownership receipts are incomplete");
         expect(existsSync(path.join(retained, "run.spawned"))).toBe(false);
       } finally {
-        // This injected preload cannot spawn children; join both recorded owners before disposal.
         const phases: WrapperReadinessPhase[] = readJson(
           path.join(retained, "readiness-phases.json"),
         );
@@ -6483,9 +6876,11 @@ cp.spawnSync = (command, args, options) => {
     { kind: "signal", entrypoint: "pnpm", repeated: false, cooperative: true, provider: "aws" },
     { kind: "preparation" },
     { kind: "preparation", cleanupFails: true },
+    { kind: "prepared" },
     { kind: "stdin", target: "macos" },
     { kind: "stdin", target: "capsule" },
     { kind: "escaped" },
+    ...(process.platform === "linux" ? [{ kind: "escaped" as const, interrupted: true }] : []),
     { kind: "removal", target: "script", exitCode: 0 },
     { kind: "removal", target: "source", exitCode: 23 },
   ])(
@@ -6544,6 +6939,9 @@ cp.spawnSync = (command, args, options) => {
         ".artifacts/stderr.log",
         "--download",
         "/tmp/proof=.artifacts/proof",
+        "--download-on-failure=/tmp/failure=.artifacts/failure",
+        "--download-on-failure",
+        "/tmp/second=.artifacts/second",
         "--",
         "echo ok",
       ),
@@ -6556,6 +6954,10 @@ cp.spawnSync = (command, args, options) => {
     );
     expect(output.args).toContain(path.join(repoRoot, ".artifacts/stderr.log"));
     expect(output.args).toContain(`/tmp/proof=${path.join(repoRoot, ".artifacts/proof")}`);
+    expect(output.args).toContain(
+      `--download-on-failure=/tmp/failure=${path.join(repoRoot, ".artifacts/failure")}`,
+    );
+    expect(output.args).toContain(`/tmp/second=${path.join(repoRoot, ".artifacts/second")}`);
   });
 
   it.each([

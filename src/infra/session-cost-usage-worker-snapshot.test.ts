@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { ensureSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import {
   createUsageCheckpoint,
@@ -16,6 +17,7 @@ import {
   partitionUsageCostRollup,
   USAGE_COST_PARTITION_SCOPE,
   usageCostPartitionKey,
+  type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
@@ -48,7 +50,14 @@ vi.mock("../state/openclaw-agent-db-readonly.js", () => ({
 }));
 // mock-isolation: Avoid loading the worker's retained refresh state.
 vi.mock("./session-cost-usage-refresh-inputs.worker.js", () => ({
-  createUsageCostCollectionAccess: () => ({ inventory: fixture.inventory }),
+  createUsageCostCollectionAccess: () => ({
+    readFreshness: async () =>
+      (await fixture.inventory()).map((file) => ({
+        mtimeMs: file.mtimeMs,
+        generation: file.generation ?? null,
+      })),
+    readLiveForks: async (markers: readonly unknown[]) => markers.map(() => false),
+  }),
   usageRefreshInputs: vi.fn(),
 }));
 // mock-isolation: Supply captured metadata and aliases without opening a second native store.
@@ -57,12 +66,17 @@ vi.mock("./session-cost-usage-collection.js", async (importOriginal) => ({
   listUsageCountedTranscriptSources: fixture.inventory,
   readUsageCostTranscriptSourceStats: async (sources: UsageCostTranscriptFile[]) => sources,
   resolveUsageCostTranscriptFiles: fixture.selectedFiles,
+  resolveUsageCostTranscriptPaths: async (paths: string[]) => paths,
 }));
 
 afterEach(() => vi.resetAllMocks());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const timestamp = Date.UTC(2026, 8, 18);
+const SESSION_NODES_SQL = `CREATE TABLE session_nodes (
+  session_key TEXT NOT NULL PRIMARY KEY, current_session_id TEXT NOT NULL,
+  entry_json TEXT NOT NULL, updated_at INTEGER NOT NULL
+) STRICT`;
 const pricingFingerprint = "synthetic-pricing";
 function cacheDatabase() {
   const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
@@ -70,6 +84,17 @@ function cacheDatabase() {
     scope TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT, blob BLOB,
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
   )`);
+  db.exec(SESSION_NODES_SQL);
+  db.exec(`CREATE TABLE session_windows (
+    session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
+  ) STRICT;
+  CREATE TABLE transcript_events (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session_id, seq)
+  ) STRICT;
+  CREATE TABLE transcript_rewrite_watermarks (
+    session_id TEXT NOT NULL PRIMARY KEY, generation TEXT NOT NULL
+  ) STRICT;`);
+  ensureSessionUsageTables(db);
   return db;
 }
 function reportFile(filePath: string, inode: number): UsageCostTranscriptFile {
@@ -110,26 +135,49 @@ function reportEntry(file: UsageCostTranscriptFile, tokens: number): UsageCostRo
   });
 }
 
-/** Write a rollup with its month partitions and quarter rows, as the refresh owner does. */
-function writeReport(db: DatabaseSync, file: UsageCostTranscriptFile, entry: UsageCostRollupEntry) {
+function writeRollup(
+  db: DatabaseSync,
+  key: string,
+  encoded: { valueJson: string; blob: Uint8Array; partitions?: UsageCostPartition[] },
+) {
   const upsert = db.prepare(`INSERT INTO cache_entries (scope, key, value_json, blob, updated_at)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (scope, key) DO UPDATE SET
       value_json = excluded.value_json, blob = excluded.blob, updated_at = excluded.updated_at`);
-  const { valueJson, blob, partitions } = partitionUsageCostRollup(entry);
-  upsert.run(USAGE_COST_ROLLUP_SCOPE, file.filePath, valueJson, blob, timestamp);
-  for (const partition of partitions) {
-    const key = usageCostPartitionKey(file.filePath, partition.date);
-    upsert.run(USAGE_COST_PARTITION_SCOPE, key, partition.valueJson, partition.blob, timestamp);
-    upsert.run(
-      USAGE_COST_QUARTER_SCOPE,
-      key,
-      partition.quarters!.valueJson,
-      partition.quarters!.blob,
-      timestamp,
-    );
+  upsert.run(USAGE_COST_ROLLUP_SCOPE, key, encoded.valueJson, encoded.blob, timestamp);
+  const { source_id: sourceId } = db
+    .prepare(
+      `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at)
+     VALUES (?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET rollup_updated_at = excluded.rollup_updated_at
+     RETURNING source_id`,
+    )
+    .get(key, pricingFingerprint, timestamp) as { source_id: number };
+  for (const table of ["tools", "models", "quarters"]) {
+    db.prepare(`DELETE FROM session_usage_${table} WHERE source_id = ?`).run(sourceId);
+  }
+  for (const partition of encoded.partitions ?? []) {
+    const dated = usageCostPartitionKey(key, partition.date);
+    upsert.run(USAGE_COST_PARTITION_SCOPE, dated, partition.valueJson, partition.blob, timestamp);
+    const quarters = partition.quarters;
+    if (quarters) {
+      upsert.run(USAGE_COST_QUARTER_SCOPE, dated, quarters.valueJson, quarters.blob, timestamp);
+    }
+    for (const [table, rows] of Object.entries(partition.rows ?? {})) {
+      for (const row of rows) {
+        const columns = Object.keys(row);
+        db.prepare(
+          `INSERT INTO session_usage_${table} (source_id, ${columns.join(", ")})
+           VALUES (?, ${columns.map(() => "?").join(", ")})`,
+        ).run(sourceId, ...Object.values(row));
+      }
+    }
   }
 }
+const writeReport = (
+  db: DatabaseSync,
+  file: UsageCostTranscriptFile,
+  entry: UsageCostRollupEntry,
+) => writeRollup(db, file.filePath, partitionUsageCostRollup(entry));
 
 function borrowDatabase(db: DatabaseSync) {
   fixture.withRead.mockImplementation((read: (opened: { db: DatabaseSync }) => unknown) => ({
@@ -146,8 +194,17 @@ function execute(
     {
       kind: "usage-cost",
       location: { agentId: "main", databasePath: ":memory:", storePath: ":memory:", env: {} },
-      databases: [{ agentId: "main", path: ":memory:" }],
-      stores: [],
+      databases: [
+        { agentId: "main", path: ":memory:" },
+        { agentId: "main", path: "/synthetic/openclaw-agent.sqlite" },
+      ],
+      stores: [
+        {
+          agentId: "main",
+          storePath: "/synthetic/openclaw-agent.sqlite",
+          database: { agentId: "main", path: "/synthetic/openclaw-agent.sqlite" },
+        },
+      ],
       archiveStorePaths: [],
       operation,
     },
@@ -161,13 +218,41 @@ function execute(
   );
 }
 
+it("identifies a transcript deleted after full refresh selection", async () => {
+  const file = path.join(tempDirs.make("usage-disappeared-"), "gone.jsonl");
+  fs.writeFileSync(file, "{}\n");
+  const corrupt = path.join(path.dirname(file), "bad.jsonl.zst");
+  fs.writeFileSync(corrupt, "invalid");
+  const bad = { ...reportFile(corrupt, 2), stats: fs.statSync(corrupt) };
+  fixture.inventory.mockResolvedValue([bad, reportFile(file, 1)]);
+  const db = cacheDatabase();
+  borrowDatabase(db);
+  try {
+    const result = await execute({ kind: "refresh", pricingFingerprint }, async (request) => {
+      if (isRecord(request) && request.kind === "refresh-session" && fs.existsSync(file)) {
+        fs.unlinkSync(file);
+      }
+      return { input: undefined, consumed() {} };
+    });
+    expect(result).toMatchObject({
+      unreadableFiles: [{ sessionFile: corrupt }],
+      disappearedDuringScan: [file],
+    });
+  } finally {
+    db.close();
+  }
+});
+
 it.for([
-  { selected: false, scanMs: 11_000 },
-  { selected: true, scanMs: 11_000 },
-  { selected: true, scanMs: 0 },
+  { selected: false, scanMs: 11_000, loss: "none" },
+  { selected: false, scanMs: 11_000, loss: "scan" },
+  { selected: false, scanMs: 0, loss: "checkpoint" },
+  { selected: true, scanMs: 11_000, loss: "none" },
+  { selected: true, scanMs: 0, loss: "none" },
+  { selected: true, scanMs: 0, loss: "none", replayBytes: 12 * 1024 * 1024 },
 ])(
-  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms)",
-  async ({ selected, scanMs }) => {
+  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms, loss: $loss, bytes: $replayBytes)",
+  async ({ selected, scanMs, loss, replayBytes }) => {
     const root = tempDirs.make("usage-batch-quantum-");
     const entry = createUsageTranscriptEntry(7, { cost: 1 });
     Object.assign(entry.message.usage, { output: 3, totalTokens: 10 });
@@ -175,6 +260,9 @@ it.for([
     const files: UsageCostTranscriptFile[] = ["a", "b"].map((name) => {
       const filePath = path.join(root, `${name}.jsonl`);
       fs.writeFileSync(filePath, text);
+      if (replayBytes) {
+        fs.truncateSync(filePath, replayBytes);
+      }
       const stats = fs.statSync(filePath);
       return {
         kind: "jsonl",
@@ -186,6 +274,16 @@ it.for([
         inode: stats.ino,
       };
     });
+    const open = fs.promises.open;
+    using _ =
+      loss === "checkpoint"
+        ? vi.spyOn(fs.promises, "open").mockImplementation((file, ...args) => {
+            if (file === files[0]!.filePath) {
+              fs.unlinkSync(file);
+            }
+            return open(file, ...args);
+          })
+        : undefined;
     fixture.inventory.mockResolvedValue(files);
     const requested = [
       files[0]!,
@@ -205,6 +303,7 @@ it.for([
           kind: "refresh",
           pricingFingerprint,
           maxFiles: 50,
+          ...(replayBytes ? { background: true } : {}),
           sessionFiles: selected ? requested.map((file) => file.sourcePath) : undefined,
         },
         async (value) => {
@@ -218,6 +317,9 @@ it.for([
             }
             output = true;
           } else if (isRecord(value) && value.kind === "refresh-session") {
+            if (loss === "scan" && now === 0) {
+              fs.unlinkSync(files[0]!.filePath);
+            }
             now += scanMs;
           } else if (isRecord(value) && value.kind === "pricing" && Array.isArray(value.input)) {
             output = value.input.map(() => undefined);
@@ -225,12 +327,16 @@ it.for([
           return { input: output, consumed() {} };
         },
       );
-      expect(batches).toEqual(scanMs ? [1] : [2]);
-      expect(written).toEqual((scanMs ? files.slice(0, 1) : files).map((file) => file.filePath));
+      expect(now).toBe(scanMs);
+      const deferred = scanMs > 0 || replayBytes !== undefined;
+      const committed = files.slice(loss === "none" ? 0 : 1, deferred ? 1 : 2);
+      expect(batches).toEqual(committed.length ? [committed.length] : []);
+      expect(written).toEqual(committed.map((file) => file.filePath));
       expect(result).toEqual({
         kind: "refresh",
-        changed: true,
-        ...(scanMs
+        changed: committed.length > 0,
+        ...(loss !== "none" ? { disappearedDuringScan: [files[0]!.sourcePath] } : {}),
+        ...(deferred
           ? {
               remainingFiles: (selected ? requested.slice(1) : files.slice(1)).map((file) => ({
                 sessionFile: file.sourcePath,
@@ -250,7 +356,6 @@ it("spends the shared decoded budget on complete reports after preparing the sna
   const entries = [17, 23].map((tokens) => {
     const file = reportFile(`/synthetic/report-${tokens}.jsonl`, tokens);
     const entry = reportEntry(file, tokens);
-    // Untimestamped tool counts remain in the body, not its dated partitions.
     appendSessionUsageRollupContribution(entry.rollup, {
       toolNames: Array.from({ length: 32 }, (_, index) => `synthetic-unattributed-tool-${index}`),
       toolResultCounts: { total: 0, errors: 0 },
@@ -311,7 +416,6 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
   const file = reportFile("/synthetic/report.jsonl", 2);
   const write = (tokens: number) => writeReport(db, file, reportEntry(file, tokens));
   write(3);
-  // Borrow one native connection so an independent job can use it while discovery waits.
   borrowDatabase(db);
   const discovering = createDeferredCore();
   const resume = createDeferredCore();
@@ -321,6 +425,7 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
     return [file];
   });
   fixture.inventory.mockResolvedValue([file]);
+  fixture.selectedFiles.mockResolvedValue([file]);
   const report = () =>
     execute({
       kind: "summary",
@@ -353,7 +458,6 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
 it("refreshes a usage.cost cache written before a shorter SQLite transcript rewrite", async () => {
   const db = cacheDatabase();
   const filePath = "sqlite:main:usage-rewritten:/synthetic/openclaw-agent.sqlite";
-  // The rewrite rotated the generation and left fewer events than the cached checkpoint.
   const file: UsageCostTranscriptFile = {
     kind: "sqlite",
     filePath,
@@ -393,6 +497,101 @@ it("refreshes a usage.cost cache written before a shorter SQLite transcript rewr
       summary: { totals: { totalTokens: 0 }, cacheStatus: { staleFiles: 1 } },
       staleSessionFiles: [filePath],
     });
+  } finally {
+    db.close();
+  }
+});
+
+it("rebuilds a usage rollup published by an older accounting version", async () => {
+  const at = (second: number) => new Date(timestamp + second * 1_000).toISOString();
+  const filePath = path.join(tempDirs.make("usage-cache-version-"), "side-cursor.jsonl");
+  fs.writeFileSync(
+    filePath,
+    [
+      { type: "message", id: "u1", parentId: null, timestamp: at(0), message: { role: "user" } },
+      {
+        ...createUsageTranscriptEntry(10, { cost: 1, timestamp: at(1) }),
+        id: "a1",
+        parentId: "u1",
+      },
+      { type: "custom", id: "s", parentId: "u1", appendMode: "side", timestamp: at(2) },
+      { type: "leaf", id: "cut", parentId: "s", targetId: null },
+    ]
+      .map((event) => `${JSON.stringify(event)}\n`)
+      .join(""),
+  );
+  const stats = fs.statSync(filePath);
+  const file: UsageCostTranscriptFile = {
+    kind: "jsonl",
+    filePath,
+    sourcePath: filePath,
+    size: stats.size,
+    mtimeMs: stats.mtimeMs,
+    device: stats.dev,
+    inode: stats.ino,
+  };
+  const db = cacheDatabase();
+  writeReport(db, file, {
+    ...reportEntry(file, 0),
+    version: 11,
+    checkpoint: {
+      ...createUsageCheckpoint(stats.size, stats.mtimeMs, stats.ino),
+      device: stats.dev,
+    },
+  });
+  borrowDatabase(db);
+  fixture.inventory.mockResolvedValue([file]);
+  fixture.selectedFiles.mockResolvedValue([file]);
+  const summary = {
+    kind: "summary",
+    pricingFingerprint,
+    startMs: timestamp,
+    endMs: timestamp + 15 * 60 * 1000 - 1,
+    dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+  } as const;
+  try {
+    expect(await execute(summary)).toMatchObject({
+      summary: { totals: { totalTokens: 0 }, cacheStatus: { staleFiles: 1 } },
+    });
+    await execute({ kind: "refresh", pricingFingerprint, maxFiles: 50 }, async (value) => {
+      let output: unknown;
+      if (isRecord(value) && value.kind === "write" && Array.isArray(value.input)) {
+        for (const row of value.input as Array<{ value: Uint8Array; blob: Uint8Array }>) {
+          writeRollup(db, filePath, { ...row, valueJson: new TextDecoder().decode(row.value) });
+        }
+        output = true;
+      } else if (isRecord(value) && value.kind === "pricing" && Array.isArray(value.input)) {
+        output = value.input.map(() => undefined);
+      }
+      return { input: output, consumed() {} };
+    });
+    expect(await execute(summary)).toMatchObject({
+      summary: { totals: { totalTokens: 10 }, cacheStatus: { staleFiles: 0 } },
+    });
+  } finally {
+    db.close();
+  }
+});
+
+it("adds rollup facts to report tables created before them, again after a rollback", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec(`CREATE TABLE session_usage_sources (
+      source_id INTEGER PRIMARY KEY, rollup_key TEXT NOT NULL UNIQUE,
+      pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
+    ) STRICT`);
+    db.exec(SESSION_NODES_SQL);
+    const columns = () =>
+      db
+        .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")
+        .all()
+        .map((column) => column.name);
+    db.exec("BEGIN");
+    ensureSessionUsageTables(db);
+    db.exec("ROLLBACK");
+    expect(columns()).not.toContain("rollup_facts");
+    ensureSessionUsageTables(db);
+    expect(columns()).toContain("rollup_facts");
   } finally {
     db.close();
   }

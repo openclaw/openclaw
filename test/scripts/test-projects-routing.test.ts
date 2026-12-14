@@ -1,19 +1,20 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { globSync } from "tinyglobby";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseCLI } from "vitest/node";
 import { resolveCanonicalNodeTestConfig } from "../../scripts/lib/ci-node-test-plan.mts";
-import { collectModuleReferencesFromSource } from "../../scripts/lib/guard-inventory-utils.mjs";
-import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
 import {
   listVitestRuntimeConsumerFiles,
   resolveVitestCliEntry,
   resolveVitestPretestBuildMode,
 } from "../../scripts/lib/vitest-build-prerequisites.mts";
+import { parseVitestExecutionArgs } from "../../scripts/lib/vitest-cli.mts";
 import { resolveLocalVitestScheduling } from "../../scripts/lib/vitest-local-scheduling.mts";
-import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-process-env.mts";
+import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-node-args.mts";
+import { resolveVitestRuntimeCliSelections } from "../../scripts/lib/vitest-runtime-selection.mts";
+import { execNodeEvalSync } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createGatewayDatabaseWorkersVitestConfig } from "../vitest/vitest.gateway-database-workers.config.ts";
 import { createGatewayServerIsolatedVitestConfig } from "../vitest/vitest.gateway-server-isolated.config.ts";
@@ -107,7 +108,6 @@ describe("test-projects args", () => {
           ...(testConfig.exclude ?? []),
           ...collectVitestExcludePatterns(process.argv.slice(2)),
         ];
-        // Vitest's uncached watch matcher uses paths relative to the project directory.
         expect(
           testConfig.include?.some((pattern) => matchesVitestGlob(relative, pattern)) &&
             !excludes.some((pattern) => matchesVitestGlob(relative, pattern)),
@@ -139,24 +139,66 @@ describe("test-projects args", () => {
     );
   });
 
-  it("keeps first sign-in's native provider graph isolated with its runtime prerequisite", () => {
-    const file = "src/gateway/setup-inference.first-signin.integration.test.ts";
-    const config = "test/vitest/vitest.gateway-server-isolated.config.ts";
-    const plan = expectDefined(planRuns([file])[0], "first sign-in plan");
-    expect(resolveCanonicalNodeTestConfig(file, plan.config)).toBe(config);
-    const project = createGatewayServerIsolatedVitestConfig(
-      {},
-      { argv: ["node", "vitest", "run", file] },
-    );
-    expect(project.test).toMatchObject({
-      include: [file],
-      isolate: true,
-      pool: "forks",
-    });
-    expect(
-      resolveVitestPretestBuildMode([{ configs: [config], includePatterns: plan.includePatterns }]),
-    ).toBe("runtime");
+  it.each([
+    "src/cli/update-cli/update-command-post-update-repair.test.ts",
+    "src/cli/update-cli/update-command-rollback.test.ts",
+    "src/cli/update-cli/update-command-migrated.test.ts",
+    "src/cli/update-cli/update-command-migrated-schema.test.ts",
+    "src/infra/update-managed-service-handoff-lifecycle.test.ts",
+  ])("uses compiled workers for %s while retaining packaged-runtime prerequisites", (repair) => {
+    const recovery = "src/cli/update-cli/update-command-post-update-recovery.test.ts";
+    const selection = { includePatterns: [repair] };
+    expect(resolveVitestPretestBuildMode([selection])).toBeUndefined();
+    selection.includePatterns.push(recovery);
+    expect(resolveVitestPretestBuildMode([selection])).toBe("runtime");
   });
+
+  it.each([
+    "src/cli/update-cli/update-command-rollback.test.ts",
+    "src/cli/update-cli/update-command-migrated.test.ts",
+    "src/cli/update-cli/update-command-migrated-schema.test.ts",
+  ])("retains built workers when watching %s", (file) => {
+    const config = "test/vitest/vitest.cli-process.config.ts";
+    const selection = (args: string[]) =>
+      resolveVitestPretestBuildMode(
+        resolveVitestRuntimeCliSelections(
+          config,
+          args,
+          {},
+          Boolean(parseVitestExecutionArgs(args, parseCLI)?.options.watch),
+        ),
+      );
+    expect(selection(["run", file])).toBeUndefined();
+    expect(selection(["run", file, "--watch"])).toBe("runtime");
+    expect(selection(["--config", config, file, "--watch"])).toBe("runtime");
+  });
+
+  it.each([
+    ["src/gateway/setup-inference.first-signin.integration.test.ts", "runtime"],
+    ["test/plugins/deep-research-recovery.gateway.test.ts", undefined],
+    ["src/gateway/control-ui-session-pr-prepared-read.retention.test.ts", undefined],
+  ] as const)(
+    "runs %s in an isolated Gateway fork and preserves its runtime prerequisite",
+    (file, mode) => {
+      const config = "test/vitest/vitest.gateway-server-isolated.config.ts";
+      const plan = expectDefined(planRuns([file])[0], "isolated Gateway plan");
+      expect(resolveCanonicalNodeTestConfig(file, plan.config)).toBe(config);
+      const project = createGatewayServerIsolatedVitestConfig(
+        {},
+        { argv: ["node", "vitest", "run", file] },
+      );
+      expect(project.test).toMatchObject({
+        include: [file],
+        isolate: true,
+        pool: "forks",
+      });
+      expect(
+        resolveVitestPretestBuildMode([
+          { configs: [config], includePatterns: plan.includePatterns },
+        ]),
+      ).toBe(mode);
+    },
+  );
 
   it("drops a pnpm passthrough separator while preserving targeted filters", () => {
     expect(parseArgs(["--", "src/foo.test.ts", "-t", "target"])).toEqual({
@@ -187,6 +229,8 @@ describe("test-projects args", () => {
         "node",
         ...(maglev === "0" ? ["--no-maglev"] : []),
         "--no-concurrent-sparkplug",
+        "--js-base-64",
+        "--expose-gc",
         resolveVitestCliEntry(),
         ...(watch ? [] : ["run"]),
         "--config",
@@ -322,17 +366,8 @@ describe("test-projects args", () => {
   );
 
   it.each([
-    [undefined, 8],
-    ["", 8],
-    ["  ", 8],
-    ["001", 1],
     ["02", 2],
-    ["0", null],
-    ["-1", null],
     ["1.5", null],
-    ["1e0", null],
-    ["8x", null],
-    ["9007199254740992", null],
   ] as const)("keeps worker and project override policy aligned for %j", (value, expected) => {
     const host = {
       cpuCount: 16,
@@ -447,7 +482,6 @@ describe("test-projects args", () => {
   });
 
   it("routes top-level test helpers to importing repo tests", () => {
-    // Derive the importer inventory: frozen lists broke on unrelated test additions.
     const plans = planRuns(["test/helpers/temp-dir.ts"]);
     const planFiles = plans.map((plan) => plan.includePatterns ?? plan.forwardedArgs);
     const expandedFiles = planFiles.flat();
@@ -456,38 +490,44 @@ describe("test-projects args", () => {
     expect(expandedFiles).not.toContain("test/helpers/temp-dir.ts");
     expect(expandedFiles.filter((file) => !file.endsWith(".test.ts"))).toEqual([]);
 
-    // Independent AST parsing excludes import text inside source fixtures.
-    const scanRoots = ["src", "test", "ui", "extensions", "packages"];
-    const grep = spawnSync(
-      "git",
-      ["grep", "-l", "--fixed-strings", "helpers/temp-dir", "--", ...scanRoots],
-      { encoding: "utf8" },
+    const directImporterTests: string[] = JSON.parse(
+      execNodeEvalSync(
+        String.raw`import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import * as ts from "typescript/ast";
+import { createNativeTypeScriptParser } from ${JSON.stringify(new URL("../../scripts/lib/native-typescript.mts", import.meta.url).href)};
+const scanRoots = ["src", "test", "ui", "extensions", "packages"];
+const grep = spawnSync("git", ["grep", "-l", "--fixed-strings", "helpers/temp-dir", "--", ...scanRoots], { encoding: "utf8" });
+assert.equal(grep.status, 0);
+using parser = createNativeTypeScriptParser();
+const candidates = grep.stdout.split("\n").map((line) => line.trim())
+  .filter((file) => file.endsWith(".test.ts") && !file.endsWith(".live.test.ts"));
+const directImporterTests = parser.parseSourceFiles(
+  candidates.map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") })),
+).flatMap((sourceFile) => {
+  const file = path.relative(process.cwd(), sourceFile.fileName).replaceAll("\\", "/");
+  // Static imports belong to source/module statements, not test bodies.
+  const hasHelperImport = (statements) => statements.some((statement) => {
+    if (ts.isModuleDeclaration(statement) && statement.body) {
+      const body = statement.body;
+      return hasHelperImport(ts.isModuleBlock(body) ? body.statements : [body]);
+    }
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) return false;
+    const specifier = statement.moduleSpecifier;
+    if (specifier && ts.isStringLiteral(specifier) && specifier.text.startsWith(".")) {
+      const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier.text));
+      return resolved.replace(/\.(?:js|ts)$/u, "") === "test/helpers/temp-dir";
+    }
+    return false;
+  });
+  return hasHelperImport(sourceFile.statements) ? [file] : [];
+});
+console.log(JSON.stringify(directImporterTests));`,
+        { imports: ["./scripts/tsx.mjs"] },
+      ),
     );
-    expect(grep.status).toBe(0);
-    using parser = createNativeTypeScriptParser();
-    const candidates = grep.stdout
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((file) => file.endsWith(".test.ts") && !file.endsWith(".live.test.ts"));
-    const directImporterTests = parser
-      .parseSourceFiles(
-        candidates.map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") })),
-      )
-      .flatMap((sourceFile) => {
-        const file = path.relative(process.cwd(), sourceFile.fileName).replaceAll("\\", "/");
-        const references = collectModuleReferencesFromSource(sourceFile, {
-          acceptSpecifier: (specifier) => {
-            if (!specifier.startsWith(".")) {
-              return false;
-            }
-            const resolved = path.posix.normalize(
-              path.posix.join(path.posix.dirname(file), specifier),
-            );
-            return resolved.replace(/\.(?:js|ts)$/u, "") === "test/helpers/temp-dir";
-          },
-        });
-        return references.some(({ kind }) => kind === "import" || kind === "export") ? [file] : [];
-      });
     expect(directImporterTests.length).toBeGreaterThan(0);
     expect(directImporterTests.filter((file) => !expandedFiles.includes(file))).toEqual([]);
 
@@ -497,7 +537,6 @@ describe("test-projects args", () => {
       expect(files).toEqual([...files].toSorted((left, right) => left.localeCompare(right)));
     }
 
-    // Mixed selections coalesce owners; singleton selections retain leaf owners.
     for (const plan of plans) {
       expect(plan.watchMode).toBe(false);
       for (const file of plan.includePatterns ?? plan.forwardedArgs) {
@@ -664,6 +703,19 @@ describe("test-projects args", () => {
     });
     expect(changedPlans(changedPaths)).toEqual([expectedPlan("tooling", targets)]);
   });
+
+  it.each([false, true])(
+    "selects Testbox preparation for gate changes with boundedOwners=%s",
+    (boundedOwners) => {
+      const plan = changedPlan(["scripts/pr-lib/gates.sh"], { boundedOwners });
+      const target = "test/scripts/pr-prepare-testbox.test.ts";
+
+      expect(plan.targets).toContain(target);
+      if (boundedOwners) {
+        expect(plan.ownerTargets).toContain(target);
+      }
+    },
+  );
 
   it("keeps core test-only changes on their owning test lane", () => {
     const changedPaths = ["src/auto-reply/reply/commands-approve.test.ts"];

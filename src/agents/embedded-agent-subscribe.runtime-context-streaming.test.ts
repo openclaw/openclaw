@@ -4,7 +4,6 @@ import * as updates from "./embedded-agent-subscribe.handlers.messages.test-help
 import { createOpenAiResponsesTextEvent } from "./embedded-agent-subscribe.openai-responses.test-helpers.js";
 import * as runtimeContext from "./internal-runtime-context.js";
 
-// Projections cache their filters, so keep both spies installed across deltas.
 const scrub = vi.spyOn(runtimeContext, "stripInternalRuntimeContext");
 const parse = vi.spyOn(replyDirectives, "parseReplyDirectives");
 beforeEach(vi.clearAllMocks);
@@ -31,7 +30,15 @@ async function stream(text: string, size: number, inspect?: (visible: string) =>
   }
   return ctx.state.assistantStream?.text ?? "";
 }
-it.each(["", "MEDIA: ./chart.png\n", "See [[N]]. ", "x=[[1,2],[3,4]]; ", "a[[0]] "])(
+it.each([
+  "",
+  "MEDIA: ./chart.png\n",
+  "See [[N]]. ",
+  "x=[[1,2],[3,4]]; ",
+  "a[[0]] ",
+  "[[reply_to_current]]",
+  "[[audio_as_voice]]",
+])(
   "bounds stream work: %j",
   async (prefix) => {
     const text = prefix + source;

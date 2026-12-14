@@ -17,7 +17,6 @@ import {
 
 const dirs = useTestTempDirs();
 
-// Register the production tool adapter with an isolated store and host workspace.
 async function fixture() {
   const base = dirs.make("knowledge-attach-file-");
   const { root, config } = await createVault(base);
@@ -101,9 +100,22 @@ it("rejects workspace escapes, symbolic links, hardlinks and sandbox host-path c
   await writeFile(outside, f.bytes);
   await symlink(outside, path.join(f.workspace, "alias.bin"));
   await link(outside, path.join(f.workspace, "hard.bin"));
-  for (const filePath of [outside, "../outside.bin", "alias.bin", "hard.bin"]) {
-    await expect(f.invoke({ ...f.input, filePath })).rejects.toThrow(/workspace|alias|file/i);
+  const outsideError = `Source file is outside the authorized workspace: ${f.workspace}. Choose a file inside this workspace.`;
+  for (const filePath of [
+    outside,
+    "../outside.bin",
+    path.join(f.base, "missing.bin"),
+    "../missing.bin",
+    `${f.workspace}-other/missing.bin`,
+  ]) {
+    await expect(f.invoke({ ...f.input, filePath })).rejects.toEqual(new Error(outsideError));
   }
+  for (const filePath of ["alias.bin", "hard.bin"]) {
+    await expect(f.invoke({ ...f.input, filePath })).rejects.toThrow(/alias checks/);
+  }
+  await expect(f.invoke({ ...f.input, filePath: "missing.bin" })).rejects.toThrow(
+    `Source file not found: ${path.join(f.workspace, "missing.bin")}. Authorized workspace: ${f.workspace}`,
+  );
   await expect(f.invoke(f.input, { sandboxed: true })).rejects.toThrow(/sandbox/i);
   await expect(f.invoke(f.input, { workspaceDir: undefined })).rejects.toThrow(/workspace/i);
 });
@@ -123,7 +135,6 @@ it("does not finalize changed source bytes or cancelled invocations", async () =
   ).rejects.toThrow("revoked");
 });
 
-// Interrupt after an acknowledged durable chunk, then resume via the public tool.
 it("resumes interrupted durable uploads without changing source bytes or request identity", async () => {
   const f = await fixture();
   const controller = new AbortController();
@@ -161,7 +172,6 @@ it("honors the host-pinned root and retains empty files", async () => {
   );
 });
 
-// Keep the source-change check at the transfer/storage composition boundary.
 it("does not install an original when the source changes after an acknowledged chunk", async () => {
   const f = await fixture();
   const context = { ...toolContext(f.api), tool: f.context };

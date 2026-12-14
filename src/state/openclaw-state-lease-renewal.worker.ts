@@ -20,8 +20,7 @@ function identityKey(identity: OpenClawStateLeaseIdentity): string {
   return JSON.stringify([identity.scope, identity.key, identity.owner]);
 }
 
-/** One deadline and one conditional write serve the physical database's due leases. */
-export function createStateLeaseRenewalScheduler(db: EngineConnection) {
+export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnection) {
   const pending = new Map<StateLeaseRenewal, number>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;
@@ -52,7 +51,8 @@ export function createStateLeaseRenewalScheduler(db: EngineConnection) {
     }
     running = true;
     try {
-      first.execute(() => {
+      const expiries = first.execute(() => {
+        const db = getDatabase();
         const renewedAt = Date.now();
         const query = getNodeSqliteKysely<Pick<DB, "state_leases">>(db)
           .updateTable("state_leases")
@@ -98,16 +98,16 @@ export function createStateLeaseRenewalScheduler(db: EngineConnection) {
         const rows = isPostgresSqlConnection(db)
           ? renew()
           : runWithSqliteBusyTimeout(db, 0, renew, { lockFailureReporting: "suppress" });
-        const expiries = new Map(
+        return new Map(
           rows.map((row) => [
             identityKey({ scope: row.scope, key: row.lease_key, owner: row.owner }),
             row.expires_at ?? undefined,
           ]),
         );
-        for (const entry of due) {
-          entry.complete({ expiresAt: expiries.get(identityKey(entry.identity)) });
-        }
       });
+      for (const entry of due) {
+        entry.complete({ expiresAt: expiries.get(identityKey(entry.identity)) });
+      }
     } catch (error) {
       for (const entry of due) {
         entry.complete({ error });
@@ -121,7 +121,6 @@ export function createStateLeaseRenewalScheduler(db: EngineConnection) {
   return {
     schedule(entry: StateLeaseRenewal, expiresAt: number) {
       let deadline = Math.min(expiresAt, expiresAt - entry.leaseMs + entry.intervalMs);
-      // Joining an existing cadence can renew once early, never late.
       for (const [sibling, siblingDeadline] of pending) {
         if (sibling.intervalMs === entry.intervalMs) {
           deadline = Math.min(deadline, siblingDeadline);

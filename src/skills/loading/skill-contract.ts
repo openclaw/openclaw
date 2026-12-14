@@ -3,34 +3,29 @@ import type { SourceInfo } from "../../agents/sessions/source-info.js";
 import { decodeXml, escapeXml } from "../../shared/xml.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
 
+export type SkillResourceRootIdentity = { realPath: string; dev: string; ino: string };
+
 export interface Skill {
   name: string;
-  /** Human-readable title from the first Markdown H1, falling back to the identifier. */
   displayName?: string;
   description: string;
-  /** Additional loading guidance rendered with the location in full and compact catalogs. */
   locationNote?: string;
-  /** Prepared instructions for transferred bundles or non-filesystem locators such as node://. */
   readContent?: string;
-  /** Prepared runtime identity of instruction bytes, or the complete delivered bundle tree. */
   contentHash?: string;
+  resourceRootIdentity?: SkillResourceRootIdentity | { error: string };
   filePath: string;
   baseDir: string;
-  /** Discovery provenance for collision diagnostics, never read authority. */
   discoveryRoot?: { path: string; worktree: boolean };
-  /** Assigned by Gateway discovery, never accepted from the workspace provider. */
   fileHost?: "gateway" | "workspace";
   /** @deprecated Ignored; retained for API compatibility until the next Plugin SDK major. */
   promptVersion?: string;
   sourceInfo: SourceInfo;
   disableModelInvocation: boolean;
-  // Preserve legacy source reads while keeping the canonical upstream shape.
   source: string;
 }
 
 export { createSyntheticSourceInfo } from "../../agents/sessions/source-info.js";
 
-// Preserve the names and signatures in SDK-reachable namespace declarations.
 export function escapeSkillXml(str: string): string {
   return escapeXml(str);
 }
@@ -52,7 +47,6 @@ function truncateSkillDescription(description: string, maxChars: number): string
   return `${truncateUtf16Safe(normalized, maxChars - 3).trimEnd()}...`;
 }
 
-/** Project descriptions for a model without changing admitted identities or loading instructions. */
 export function compactSkillsPromptForContext(prompt: string, contextTokenBudget?: number): string {
   if (!contextTokenBudget || !Number.isFinite(contextTokenBudget) || contextTokenBudget <= 0) {
     return prompt;
@@ -75,8 +69,6 @@ export function compactSkillsPromptForContext(prompt: string, contextTokenBudget
         `<description>${escapeXml(truncateSkillDescription(decodeXml(description), maxChars))}</description>`,
     ) +
     prompt.slice(end);
-  // Names, mapped locations and loading notes are an identity floor, not optional prose.
-  // Keep a short matching description even when that floor exceeds the model's share.
   let lo = 64;
   let hi = COMPACT_DESCRIPTION_MAX_CHARS;
   let result = render(lo);
@@ -127,7 +119,6 @@ function formatSkillCatalog(
   return lines.join("\n");
 }
 
-/** Render the full catalog without importing the session runtime or reapplying visibility. */
 export function formatSkillsForPromptCore(skills: Skill[]): string {
   return formatSkillCatalog(
     skills,
@@ -136,7 +127,6 @@ export function formatSkillsForPromptCore(skills: Skill[]): string {
   );
 }
 
-/** Compact prompt catalog with descriptions bounded independently from identities. */
 export function formatSkillsCompactForPrompt(
   skills: Skill[],
   opts?: { descriptionMaxChars?: number },

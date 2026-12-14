@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
@@ -12,11 +13,11 @@ import {
   createTestGatewayClient,
 } from "../test-helpers/gateway-client.ts";
 import { createModalDialogTestFixture, submitInputDialog } from "../test-helpers/modal-dialog.ts";
-import { createSessionGroup } from "./session-organizer-menu.runtime.ts";
+import { createSessionGroup, runSessionAction } from "./session-organizer-menu.runtime.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import "./app-sidebar.tsx";
 
-async function mountFamily() {
+async function mountFamily(options: { activeParent?: boolean; beforePatch?: Promise<void> } = {}) {
   const row = (id: string, updatedAt: number, extra: Partial<GatewaySessionRow>) => ({
     key: `agent:main:${id}`,
     sessionId: `${id}-id`,
@@ -28,7 +29,7 @@ async function mountFamily() {
     parent: row("parent", 1, {
       label: "Archived parent",
       childSessions: ["agent:main:child"],
-      archived: true,
+      archived: !options.activeParent,
     }),
     child: row("child", 2, {
       label: "Surviving child",
@@ -37,33 +38,30 @@ async function mountFamily() {
     }),
   };
   const patches: Record<string, unknown>[] = [];
-  const request = createGatewayRequestMock(async (method, params) => {
-    const query = isRecord(params) ? params : {};
+  const request = createGatewayRequestMock(async (method, raw) => {
+    const params = isRecord(raw) ? raw : {};
     const { parent, child } = family;
     if (method === "sessions.list") {
       return { ...sessionsResult([parent, child], child.updatedAt ?? 1), groups: ["Projects"] };
     }
     if (method === "sessions.describe") {
-      return { session: query?.key === parent.key ? parent : child };
+      return { session: params.key === parent.key ? parent : child };
     }
     if (method === "sessions.groups.list" || method === "sessions.groups.put") {
       return { groups: [{ name: "Projects", position: 0 }], sectionOrder: [] };
     }
-    if (method === "sessions.groups.defaults") {
-      return { defaults: [] };
-    }
     if (method === "sessions.patch") {
-      const patch = query;
-      patches.push(patch);
+      patches.push(params);
+      await options.beforePatch;
       family.child = {
         ...child,
-        ...(typeof patch.sidebarRoot === "boolean" ? { sidebarRoot: patch.sidebarRoot } : {}),
-        category: typeof patch.category === "string" ? patch.category : undefined,
+        ...(typeof params.sidebarRoot === "boolean" ? { sidebarRoot: params.sidebarRoot } : {}),
+        category: typeof params.category === "string" ? params.category : undefined,
         updatedAt: (child.updatedAt ?? 1) + 1,
       };
       return { ok: true, key: child.key, path: "", entry: { ...family.child } };
     }
-    return {};
+    return method === "sessions.groups.defaults" ? { defaults: [] } : {};
   });
   const gateway = createGatewayHarness(createTestGatewayClient(request));
   const sessionKey = family.child.key;
@@ -79,16 +77,40 @@ async function mountFamily() {
   return { sidebar, sessions, family, patches };
 }
 
-function expectHistoryIdentity({
-  parent,
-  child,
-}: Awaited<ReturnType<typeof mountFamily>>["family"]) {
-  expect(child).toMatchObject({
-    sessionId: "child-id",
-    parentSessionKey: parent.key,
-    spawnedBy: parent.key,
+it("moves only the held child before the receipt without enabling Pin, then restores it on refusal", async () => {
+  const pending = Promise.withResolvers<void>();
+  const refusal = "This session could not be moved.";
+  const { sidebar, sessions, family, patches } = await mountFamily({
+    activeParent: true,
+    beforePatch: pending.promise,
   });
-}
+  const selector = '.sidebar-recent-session[data-session-key="' + family.child.key + '"]';
+  const rendered = () => [...sidebar.querySelectorAll(selector)];
+  const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
+  expect(row.isChild).toBe(true);
+  const move = runSessionAction(sidebar.sessionOrganizer, row, { kind: "move-to-top-level" });
+  try {
+    await expect.poll(() => patches.length).toBe(1);
+    await sidebar.updateComplete;
+    expect(rendered()).toHaveLength(1);
+    expect(rendered()[0]?.classList.contains("sidebar-recent-session--child")).toBe(false);
+    expect(rendered()[0]?.querySelector("[data-sidebar-session-pin]:enabled")).toBeNull();
+    const held = sessions.state.result?.sessions.find(({ key }) => key === family.child.key);
+    expect(held).toMatchObject({
+      sessionId: family.child.sessionId,
+      parentSessionKey: family.parent.key,
+      spawnedBy: family.parent.key,
+    });
+    expect(held?.sidebarRoot).not.toBe(true);
+  } finally {
+    pending.reject(new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message: refusal }));
+    await move;
+  }
+  await sidebar.updateComplete;
+  expect(rendered()).toHaveLength(1);
+  expect(rendered()[0]?.classList.contains("sidebar-recent-session--child")).toBe(true);
+  expect(sidebar.sessionData.sessionMutationError).toBe(refusal);
+});
 
 it.each(["existing group", "new group"])(
   "keeps an archived parent's child independent after moving to a %s",
@@ -116,7 +138,11 @@ it.each(["existing group", "new group"])(
         isChild: false,
         sidebarRoot: true,
       });
-      expectHistoryIdentity(family);
+      expect(family.child).toMatchObject({
+        sessionId: "child-id",
+        parentSessionKey: family.parent.key,
+        spawnedBy: family.parent.key,
+      });
       sidebar.sidebarEntries = [];
       sidebar.onUpdateSidebarEntries = (entries) => {
         sidebar.sidebarEntries = entries;
@@ -134,3 +160,19 @@ it.each(["existing group", "new group"])(
     }
   },
 );
+
+it("moves a demoted saved child out of Pinned without forgetting its pin", async () => {
+  const { sidebar, sessions, family } = await mountFamily();
+  const key = family.child.key;
+  sidebar.sidebarEntries = [`session:${key}`];
+  const placementsAfter = async (sidebarRoot: boolean) => {
+    await sessions.patch(key, { sidebarRoot });
+    await sidebar.updateComplete;
+    return [...sidebar.querySelectorAll(`.sidebar-recent-session[data-session-key="${key}"]`)].map(
+      (row) => row.closest<HTMLElement>("[data-session-section]")?.dataset.sessionSection,
+    );
+  };
+  expect(await placementsAfter(true)).toEqual(["pinned"]);
+  expect(await placementsAfter(false)).toEqual(["ungrouped"]);
+  expect(await placementsAfter(true)).toEqual(["pinned"]);
+});

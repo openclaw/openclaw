@@ -14,7 +14,7 @@ import {
   type CompactSessionMenuView,
 } from "./session-menu-compact.ts";
 import { EMPTY_SESSION_MENU_DATA } from "./session-menu-data.ts";
-import { SessionMenuShortcut, useSessionMenuEntries } from "./session-menu-view.tsx";
+import { useSessionMenuEntries } from "./session-menu-view.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { pointMenuTriggerAttributes } from "./solid/menu-trigger.tsx";
 import {
@@ -25,14 +25,11 @@ import {
   type MenuHandle,
 } from "./solid/menu.tsx";
 
-/** Only resolved local worktree destinations are offered by the menu host. */
 export type SessionMenuWork = {
-  pullRequestUrl: string | null;
   worktreePath: string | null;
 };
 export type SessionMenuAction =
   | SessionManagementAction
-  | { kind: "open-pr"; url: string }
   | { kind: "plugin"; id: string }
   | { kind: "stop-cloud-worker" };
 export type SessionMenuActionKind = SessionMenuAction["kind"];
@@ -50,6 +47,11 @@ type SessionMenuProps = {
   trigger: HTMLElement | null;
   disabled: boolean;
   actionDisabledReasons: Partial<Record<SessionMenuActionKind, string>>;
+  nestedSession: {
+    creating: boolean;
+    disabledReason?: string;
+    onCreate: () => void;
+  } | null;
   forkDisabled: boolean;
   forkFromLastCompleted: boolean;
   archiveAllowed: boolean;
@@ -139,7 +141,6 @@ function SessionMenuContent(
     content: <div class="session-menu__separator" role="separator" />,
   });
   const primaryDivider = separator("primary-divider");
-  const prDivider = separator("pr-divider");
   const advancedDivider = separator("advanced-divider");
   const items = createMemo((): MenuEntry[] => {
     if (props.compact && compactView() !== "root") {
@@ -147,6 +148,31 @@ function SessionMenuContent(
     }
     return [
       ...view.primary(),
+      ...(!batch() && props.nestedSession
+        ? [
+            {
+              id: "new-nested-session",
+              label: t(
+                props.nestedSession.creating
+                  ? "sessionsView.creatingNestedSession"
+                  : "sessionsView.newNestedSession",
+              ),
+              class: "session-menu__item",
+              labelClass: "session-menu__text",
+              disabled:
+                props.disabled ||
+                props.nestedSession.creating ||
+                Boolean(props.nestedSession.disabledReason),
+              attributes: { title: props.nestedSession.disabledReason },
+              icon: (
+                <span class="session-menu__icon" aria-hidden="true">
+                  <Icon name="plus" />
+                </span>
+              ),
+              closeOnSelect: false,
+            },
+          ]
+        : []),
       primaryDivider,
       ...view.organization(),
       ...(!batch()
@@ -164,30 +190,6 @@ function SessionMenuContent(
             ),
             closeOnSelect: false,
           }))
-        : []),
-      ...(!batch() && props.work?.pullRequestUrl
-        ? [
-            prDivider,
-            {
-              id: "open-pr",
-              label: t("sessionsView.openPullRequest"),
-              class: "session-menu__item",
-              labelClass: "session-menu__text",
-              disabled: props.disabled,
-              attributes: {
-                "data-new-tab-action": "",
-                "data-shortcut": "g",
-                "aria-keyshortcuts": "G",
-              },
-              icon: (
-                <span class="session-menu__icon" aria-hidden="true">
-                  <Icon name="gitPullRequest" />
-                </span>
-              ),
-              details: <SessionMenuShortcut shortcut="g" />,
-              closeOnSelect: false,
-            },
-          ]
         : []),
       advancedDivider,
       ...(!batch() && props.cloudWorkerStopAllowed
@@ -217,10 +219,8 @@ function SessionMenuContent(
     const value = item.id;
     const nextView = compactSessionMenuViewForValue(value);
     if (nextView) {
+      view.prepareView(nextView);
       setCompactView(nextView);
-      if (nextView === "icon") {
-        view.appearance.prepare();
-      }
       onSettled(() => actions.focusCurrentView());
       return;
     }
@@ -234,10 +234,13 @@ function SessionMenuContent(
       if (action && props.selectionCount === 1 && !actionDisabled("plugin", action.disabled)) {
         runAction({ kind: "plugin", id: action.id });
       }
+    } else if (value === "new-nested-session") {
+      const nested = props.nestedSession;
+      if (nested && !props.disabled && !nested.creating && !nested.disabledReason) {
+        nested.onCreate();
+      }
     } else if (value === "stop-cloud-worker") {
       runAction({ kind: value });
-    } else if (value === "open-pr" && props.work?.pullRequestUrl) {
-      runAction({ kind: "open-pr", url: props.work.pullRequestUrl });
     }
   };
   const closed = () => {
@@ -260,10 +263,7 @@ function SessionMenuContent(
       label={label()}
       items={items()}
       onSelect={select}
-      triggerAttributes={pointMenuTriggerAttributes({
-        x: Math.max(8, Math.min(anchor.x, window.innerWidth - 248)),
-        y: Math.max(8, Math.min(anchor.y, window.innerHeight - 468)),
-      })}
+      triggerAttributes={pointMenuTriggerAttributes(anchor)}
       ref={(handle) => {
         menu = handle;
         if (props.trigger) {
@@ -282,7 +282,6 @@ function SessionMenuContent(
         if (actions.handleKeydown(event, view.appearance)) {
           return true;
         }
-        // Shared Menu owns child dismissal and clearing a nonempty search.
         if (
           [...(menu?.overlay.children ?? [])].some((child) => child.open) ||
           (event.target instanceof HTMLInputElement &&
@@ -325,6 +324,7 @@ export const SessionMenu = defineSolidBridge<SessionMenuProps>(
       trigger: { default: null, attribute: false },
       disabled: { default: false, attribute: false },
       actionDisabledReasons: { default: {}, attribute: false },
+      nestedSession: { default: null, attribute: false },
       forkDisabled: { default: false, attribute: false },
       forkFromLastCompleted: { default: false, attribute: false },
       archiveAllowed: { default: false, attribute: false },

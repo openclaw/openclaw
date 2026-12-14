@@ -3,7 +3,8 @@ import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { browse } from "./browse-view.js";
 import { browserContract } from "./browser-contract.js";
 import { coalesceChanges } from "./change-refresh.js";
-import type { contract } from "./contract.js";
+import type { FullOutputContract } from "./contract.js";
+import { bindLocale, t } from "./i18n/index.js";
 import { agentDisplayName } from "./knowledge-presentation.js";
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
@@ -21,46 +22,43 @@ import { settings } from "./settings-view.js";
 import { viewingClient } from "./store-view-client.js";
 import { storeBar, storeLabel, storeNotice, storeOf, type SettingsSection } from "./stores-view.js";
 import { icon } from "./ui-icons.js";
-import { commitContent, prepareLoading, showLoadingFailure } from "./view-frame.js";
 import "./control-ui.css";
+import { commitContent, prepareLoading, showLoadingFailure } from "./view-frame.js";
 
 export default defineControlUiPlugin({
   id: browserContract.pluginId,
   activate(host) {
+    bindLocale(host);
     const removeSessionPanel = registerSessionPanel(host);
     const removeNavigation = host.ui.registerNavigation({
       id: "knowledge",
-      label: "Knowledge",
+      label: t("knowledge.common.knowledge"),
       page: { id: "overview" },
-      icon: "book",
+      icon: "knowledge",
     });
     const removePage = host.ui.registerPage({
       id: "overview",
-      label: "Knowledge",
+      label: t("knowledge.common.knowledge"),
       mount(container, initialContext) {
         const s = createPageState(initialContext, readLocation(initialContext.props));
-        // Store settings and the viewing selector. Every other call goes through
-        // `feature`, which reads as the selected agent's effective store.
-        const base = createFeatureClient<typeof contract>(browserContract, s.context.host);
+        const base = createFeatureClient<FullOutputContract>(browserContract, s.context.host);
         const feature = viewingClient(base, () => ({
           agent: s.viewing,
           defaultAgent: s.storesSnapshot?.defaultAgent,
         }));
-        // Agent-dependent copy stays hidden, with its space reserved, until the first scope check.
         const root = el("section", undefined, "knowledge-page knowledge-copy-pending"),
           header = el("header", undefined, "knowledge-header"),
           title = el("div"),
           actions = el("div", undefined, "knowledge-actions");
         const subtitle = el("p", undefined, "knowledge-subtitle");
-        title.append(el("h1", "Knowledge"), subtitle);
-        // Silent until there is something to report: loading placeholders already say so.
+        title.append(el("h1", t("knowledge.common.knowledge"), "plugin-page-title"), subtitle);
         const status = el("span", "", "knowledge-status");
         status.hidden = true;
         status.setAttribute("role", "status");
         status.setAttribute("aria-live", "polite");
         const settingsButton = button("", () => openSettings("stores"), "knowledge-icon-button");
-        settingsButton.setAttribute("aria-label", "Settings");
-        settingsButton.title = "Stores, vocabulary and vault status";
+        settingsButton.setAttribute("aria-label", t("knowledge.common.settings"));
+        settingsButton.title = t("knowledge.page.settingsHint");
         settingsButton.append(icon("settings"));
         actions.append(status, settingsButton);
         const storeContext = el("div", undefined, "knowledge-store-slot");
@@ -80,13 +78,22 @@ export default defineControlUiPlugin({
         announcer.setAttribute("role", "status");
         announcer.setAttribute("aria-live", "polite");
         const nav = el("nav", undefined, "knowledge-tabs");
-        nav.setAttribute("aria-label", "Knowledge views");
-        // These are text navigation tabs, not host .btn controls. Theme-specific
-        // .btn rules otherwise reintroduce filled backgrounds in light mode.
-        const recentTab = button("Recent", () => navigate("recent"), "knowledge-tab"),
-          browseTab = button("Browse", () => navigate("browse"), "knowledge-tab"),
-          scribesTab = button("Scribes", () => navigate("scribes"), "knowledge-tab");
-        // Count slots are reserved so the centered tabs barely move when the counts arrive.
+        nav.setAttribute("aria-label", t("knowledge.page.views"));
+        const recentTab = button(
+            t("knowledge.page.tabs.recent"),
+            () => navigate("recent"),
+            "knowledge-tab",
+          ),
+          browseTab = button(
+            t("knowledge.page.tabs.browse"),
+            () => navigate("browse"),
+            "knowledge-tab",
+          ),
+          scribesTab = button(
+            t("knowledge.page.tabs.scribes"),
+            () => navigate("scribes"),
+            "knowledge-tab",
+          );
         for (const tab of [browseTab, scribesTab]) {
           const pending = el("span", undefined, "knowledge-tab-count knowledge-tab-count-pending");
           pending.setAttribute("aria-hidden", "true");
@@ -95,7 +102,9 @@ export default defineControlUiPlugin({
         nav.append(recentTab, browseTab, scribesTab);
         const banner = el("p", "", "knowledge-notice"),
           toolbar = el("div", undefined, "knowledge-toolbar"),
-          content = el("div", undefined, "knowledge-content");
+          content = el("section", undefined, "knowledge-content");
+        content.setAttribute("aria-label", t("knowledge.common.knowledge"));
+        content.tabIndex = -1;
         banner.hidden = true;
         header.append(title, nav, actions);
         const body = el("div", undefined, "knowledge-page-body");
@@ -129,15 +138,19 @@ export default defineControlUiPlugin({
         const recentBack: RecentCursor[] = [];
         const recentExpanded = new Set<number | string>();
         const agentName = (id = s.agentId) => agentDisplayName(id, s.context.host.agents.rows);
-        const askLabel = () => `Ask ${agentName() ?? "your agent"}`;
+        const askLabel = () =>
+          t("knowledge.page.ask", { agent: agentName() ?? t("knowledge.common.yourAgent") });
         const searchPlaceholder = () =>
-          `Find a person, project, or anything ${agentName() ?? "your agent"} saved…`;
-        // Header copy names the configured agent; rerun when its identity or name changes.
+          t("knowledge.page.searchPlaceholder", {
+            agent: agentName() ?? t("knowledge.common.yourAgent"),
+          });
         const renderAgentCopy = () => {
           subtitle.textContent =
             s.storesSnapshot && storeOf(s.storesSnapshot, viewedAgent())?.kind === "named"
-              ? "Knowledge saved here, and where it came from."
-              : `What ${agentName() ?? "your agent"} has saved, and where it came from.`;
+              ? t("knowledge.page.subtitleNamed")
+              : t("knowledge.page.subtitle", {
+                  agent: agentName() ?? t("knowledge.common.yourAgent"),
+                });
           const input = root.querySelector<HTMLInputElement>(
             ".knowledge-search:not(.knowledge-search-compact) input",
           );
@@ -210,7 +223,7 @@ export default defineControlUiPlugin({
           if (s.routeKey === key) {
             return;
           }
-          s.routeKey = key; // The host echoes navigation through update; do not reload twice.
+          s.routeKey = key;
           s.context.host.navigation.openPage(
             { id: "overview", params: locationParams(state) },
             { replace },
@@ -285,7 +298,6 @@ export default defineControlUiPlugin({
           renderToolbar();
           void load();
         }
-        /** Applying date filters restarts search pagination. */
         function applyTemporal(next: TemporalSelection) {
           ({ since: s.since, until: s.until, timeField: s.timeField } = next);
           s.offset = 0;
@@ -294,7 +306,6 @@ export default defineControlUiPlugin({
           renderToolbar();
           void load();
         }
-        /** Host roster names first; agent IDs are never shown when a name exists. */
         const displayName = (id: string) =>
           agentDisplayName(id, s.context.host.agents.rows) ??
           s.storesSnapshot?.agents.find((a) => a.id === id)?.name ??
@@ -364,7 +375,6 @@ export default defineControlUiPlugin({
           }
           renderAgentCopy();
         }
-        /** Switch the viewed agent. Store-bound state resets; nothing is provisioned. */
         function selectAgent(agent: string) {
           if (agent === viewedAgent()) {
             return;
@@ -387,7 +397,12 @@ export default defineControlUiPlugin({
           content.replaceChildren();
           const entry = s.storesSnapshot && storeOf(s.storesSnapshot, agent);
           announce(
-            `Viewing ${displayName(agent)}’s knowledge${entry ? `: ${storeLabel(entry, displayName)}` : ""}.`,
+            entry
+              ? t("knowledge.page.viewingStore", {
+                  agent: displayName(agent),
+                  store: storeLabel(entry, displayName),
+                })
+              : t("knowledge.page.viewing", { agent: displayName(agent) }),
           );
           renderStoreContext();
           s.tab = s.tab === "settings" || s.tab === "scribes" ? s.tab : "recent";
@@ -418,7 +433,6 @@ export default defineControlUiPlugin({
           toolbar.replaceChildren();
           ++s.suggestGeneration;
           clearTimeout(s.timer);
-          // Nothing to search until the viewed store is ready.
           if (
             s.selectedId ||
             s.tab === "settings" ||
@@ -454,8 +468,6 @@ export default defineControlUiPlugin({
           if (!background) {
             s.connectionPages = 1;
           }
-          // Stage incoming data while the destination frame stays mounted.
-          // Same-view requests retain readable rows until the newest response commits.
           const target = el("div");
           s.staging = target;
           s.loadingGeneration = n;
@@ -466,11 +478,8 @@ export default defineControlUiPlugin({
             await (async () => {
               if (s.scopeMismatch) {
                 target.replaceChildren(
-                  empty(
-                    "This link belongs to a different knowledge store",
-                    "The selected agent no longer uses the store named in this link. No page from another store has been opened.",
-                  ),
-                  button("Open current store", () => {
+                  empty(t("knowledge.page.otherStoreTitle"), t("knowledge.page.otherStoreBody")),
+                  button(t("knowledge.page.openCurrentStore"), () => {
                     s.expectedVault = "";
                     s.scopeChecked = false;
                     s.scopeMismatch = false;
@@ -486,11 +495,9 @@ export default defineControlUiPlugin({
               if (s.tab === "settings") {
                 return await settings(ui, n, target);
               }
-              // Scribes are conversations and automations, readable before the store exists.
               if (s.tab === "scribes") {
                 return await scribes(ui, n, target);
               }
-              // A store that isn't ready has nothing to read; say why instead.
               if (s.storeState !== "ready") {
                 target.replaceChildren(
                   storeNotice(
@@ -498,8 +505,7 @@ export default defineControlUiPlugin({
                       ? storeOf(s.storesSnapshot, viewedAgent())
                       : undefined,
                     s.storeState,
-                    s.storeMessage,
-                    agentName() ?? "your agent",
+                    agentName() ?? t("knowledge.common.yourAgent"),
                     displayName,
                     () => openSettings("stores"),
                     () => void refresh(),
@@ -522,7 +528,6 @@ export default defineControlUiPlugin({
               return false;
             }
             if (background) {
-              // Read state after the requests: interactions while checking still win.
               let reading = captureReadingState(content);
               const retained = new Map(
                 [...content.querySelectorAll<HTMLElement>("[data-preserve-signature]")].map(
@@ -557,8 +562,6 @@ export default defineControlUiPlugin({
             } else {
               const reading = captureReadingState(content);
               commitContent(ui, target);
-              // Preserve list-option focus, but never carry a collapsed preview
-              // into a standalone detail where evidence is open by default.
               if (s.displayScreen === nextScreen) {
                 reading.restore(content);
               }
@@ -571,10 +574,14 @@ export default defineControlUiPlugin({
           } catch (error) {
             if (live(n) && n === s.generation) {
               if (background) {
-                status.textContent = "Refresh unavailable";
+                status.textContent = t("knowledge.page.refreshFailed");
                 status.hidden = false;
               } else {
+                const restorePaneFocus = document.activeElement === content;
                 showLoadingFailure(ui, error, () => {
+                  if (restorePaneFocus) {
+                    content.focus();
+                  }
                   void load();
                 });
               }

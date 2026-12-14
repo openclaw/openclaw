@@ -25,13 +25,16 @@ import {
   publishPreparedSessionStateArchives,
   publishSessionStateArchivesInWorker,
 } from "./session-archive-publication.js";
-import { ARCHIVE_RETENTION_BATCH_SIZE } from "./session-history-archive-pruning.types.js";
+import {
+  ARCHIVE_RETENTION_BATCH_SIZE,
+  type SessionArchivePruningSource,
+} from "./session-history-archive-pruning.types.js";
 
-/** Publishes derived archive files after their canonical rows and deletions commit. */
 export async function publishSessionStateArchives(
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "ownerStorePath" | "path">,
   requested: readonly SessionLifecycleArchivedTranscript[],
   assertSourceCurrent?: () => void,
+  recoverySessionKeys?: readonly string[],
 ): Promise<SessionLifecycleArchivedTranscript[]> {
   assertSourceCurrent?.();
   const databaseOptions = resolveSessionReclamationDatabaseOptions(toDatabaseOptions(scope));
@@ -58,7 +61,6 @@ export async function publishSessionStateArchives(
             return [...requested];
           }
         } catch {
-          // Uncertain reads retain the canonical writable preparation path.
           assertCurrent();
         }
       }
@@ -66,6 +68,7 @@ export async function publishSessionStateArchives(
         return publishSessionStateArchivesInWorker({
           scope: { ...scope, path: databaseOptions.path },
           requested,
+          recoverySessionKeys,
           assertCurrent,
           signal,
         });
@@ -113,6 +116,7 @@ export async function publishSessionStateArchives(
                   materializedPlans: [],
                   archiveDirectory: resolveSqliteTranscriptArchiveDirectory(scope),
                   requested: requestedForPass,
+                  recoverySessionKeys,
                 },
               });
               assertOwnerCurrent();
@@ -123,7 +127,6 @@ export async function publishSessionStateArchives(
                 ) {
                   throw new Error("SQLite archive preparation changed its retained database owner");
                 }
-                // Reclamation uses the native filename; the archive session retains the caller's spelling.
                 plan.databasePath = databaseOptions.path;
                 plan.databaseIdentity =
                   typeof retainedIdentity.identity === "string"
@@ -147,6 +150,7 @@ export async function publishSessionStateArchives(
             },
           },
           signal,
+          recoverySessionKeys !== undefined,
         );
       } catch (operationError) {
         try {
@@ -166,12 +170,13 @@ export async function publishSessionStateArchives(
   });
 }
 
-/** The archive owner expires published files and rows together, preserving live references. */
 export async function prunePublishedSessionArchivesByRetention(params: {
   nowMs?: number;
   rules: readonly { olderThanMs: number; reason: "deleted" | "reset" }[];
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">;
   assertCurrent?: () => void;
+  source?: SessionArchivePruningSource;
+  signal?: AbortSignal;
 }): Promise<number> {
   const rules = new Map(
     params.rules
@@ -185,12 +190,12 @@ export async function prunePublishedSessionArchivesByRetention(params: {
     toDatabaseOptions(params.scope),
     async (_reclaim, assertCurrent, _options, archives) => {
       const now = params.nowMs ?? Date.now();
+      const createdBefore = now - Math.min(...rules.values());
       const archiveDirectory = resolveSqliteTranscriptArchiveDirectory(params.scope);
       let removed = 0;
       let offset = 0;
-      // Drain bounded pages so an older retained prefix cannot starve later eligible rows.
       while (true) {
-        const candidates = await archives.readRetentionCandidates(offset);
+        const candidates = await archives.readRetentionCandidates({ offset, createdBefore });
         assertCurrent();
         if (candidates.length === 0) {
           break;
@@ -200,7 +205,6 @@ export async function prunePublishedSessionArchivesByRetention(params: {
           return olderThanMs !== undefined && now - row.created_at > olderThanMs;
         });
         let removedFromPage = 0;
-        // Small reference sets use narrowed rechecks; each batch returns FIFO custody.
         for (let batch = 0; batch < removable.length; batch += 16) {
           if (batch > 0) {
             await setImmediate();
@@ -214,7 +218,6 @@ export async function prunePublishedSessionArchivesByRetention(params: {
           });
         }
         removed += removedFromPage;
-        // Remaining rows shift forward; skip only the intentionally retained prefix.
         offset += candidates.length - removedFromPage;
         if (candidates.length < ARCHIVE_RETENTION_BATCH_SIZE) {
           break;
@@ -239,5 +242,7 @@ export async function prunePublishedSessionArchivesByRetention(params: {
       return removed;
     },
     params.assertCurrent,
+    params.source,
+    params.signal,
   );
 }

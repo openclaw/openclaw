@@ -2,18 +2,19 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { vi } from "vitest";
 import type { SessionGitHubPublicationPublished } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import type { GatewaySchedulerClock } from "../../infra/gateway-scheduler.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { admitScheduledOccurrence } from "../execution-context-admission.js";
 import { createCronServiceWithStateForTest, createNoopLogger } from "../service.test-harness.js";
 import type { CronServiceDeps } from "../service/state.js";
 import { runCronSessionTurn } from "../session-run.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import type { runCronIsolatedAgentTurn } from "./run.js";
 
-/** The fixture uses the same session and detached execution owners as the Gateway. */
 export function createOperatorContinuationService(params: {
   config: OpenClawConfig;
   stateDir: string;
@@ -44,6 +45,8 @@ export function createOperatorContinuationService(params: {
           "explicit continuation session target",
         ),
       }),
+    admitScheduledOccurrence: ({ job }) =>
+      admitScheduledOccurrence({ cfg: params.config, job, agentId: "main", trigger: "cron" }),
     runIsolatedAgentJob: (request) =>
       params.runIsolated({
         ...request,
@@ -53,6 +56,27 @@ export function createOperatorContinuationService(params: {
         sessionKey: `cron:${request.job.id}`,
       }),
   });
+}
+export function prepareContinuationRoleConfig(config: OpenClawConfig, enabled: boolean) {
+  if (enabled) {
+    config.gateway = {
+      ...config.gateway,
+      roles: {
+        default: "writer",
+        definitions: {
+          writer: { scopes: ["operator.admin"], agents: "*", sessions: { others: "write" } },
+        },
+      },
+    };
+  }
+  if (config.gateway?.roles) {
+    config.gateway.roles.definitions.blocked = {
+      scopes: [],
+      agents: [],
+      sessions: { others: "none" },
+    };
+  }
+  setRuntimeConfigSnapshot(config);
 }
 
 export const publication: SessionGitHubPublicationPublished = {
@@ -65,7 +89,6 @@ export const publication: SessionGitHubPublicationPublished = {
   publisher: { source: "agent-override", accountId: 42, login: "roboclaw-bot" },
 };
 
-/** Synthetic GitHub response; the test retains authorization and effect assertions. */
 export function publicationCommandResult(merged: boolean) {
   return {
     code: 0,

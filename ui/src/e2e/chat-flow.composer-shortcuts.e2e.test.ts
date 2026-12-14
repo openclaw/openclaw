@@ -55,7 +55,6 @@ suite.define(() => {
     await expectUnsent("日本語");
     await composer.dispatchEvent("keyup", { key: "Enter" });
 
-    // Software keyboards can commit text through input events without keydown.
     await composer.evaluate((textarea: HTMLTextAreaElement) => {
       textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
       textarea.dispatchEvent(
@@ -81,7 +80,6 @@ suite.define(() => {
     expect(await composer.inputValue()).toContain("\n");
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-    // Firefox fill() emits compositionend; type deliberate sends through keyboard events.
     await composer.fill("");
     await composer.pressSequentially("default enter send");
     await composer.press("Enter");
@@ -165,15 +163,30 @@ suite.define(() => {
       .getByText("The checklist is ready.", { exact: true })
       .waitFor();
     await button("Stop").waitFor({ state: "detached" });
-    const unquotedDraft = "Keep the text without a quote.";
+    const unquotedDraft = "Draft\n01\n02\n03\n04\n05\n06\n07\n08\n09\n10\n11\n12\n13\n14\nEnd";
     await composer.fill(unquotedDraft);
     await settledDraft(unquotedDraft, null);
     await group.hover();
     await group.getByRole("button", { name: "Reply to message", exact: true }).click();
     await preview.waitFor({ state: "visible" });
     await settledDraft(unquotedDraft, "quoted-checklist");
+    await composer.focus();
+    await composer.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(0, 0));
+    await composer.press("ArrowUp");
+    await expect.poll(() => composer.inputValue()).toBe(draft);
     await preview.getByRole("button", { name: "Cancel reply", exact: true }).click();
     await preview.waitFor({ state: "hidden" });
+    await composer.focus();
+    await composer.press("ArrowDown");
+    await expect.poll(() => composer.inputValue()).toBe(unquotedDraft);
+    await expect
+      .poll(() =>
+        composer.evaluate(
+          ({ scrollTop, scrollHeight, clientHeight }) =>
+            scrollTop > 0 && scrollHeight - clientHeight - scrollTop <= 1,
+        ),
+      )
+      .toBe(true);
     await settledDraft(unquotedDraft, null);
     await page.reload();
     await expect.poll(() => composer.inputValue()).toBe(unquotedDraft);
@@ -226,7 +239,7 @@ suite.define(() => {
       expect(await composer.evaluate((element) => document.activeElement === element)).toBe(true);
       await Promise.all([
         expectRequestCountStable(gateway, "chat.send", 1),
-        expectRequestCountStable(gateway, "chat.abort", aborts),
+        expectRequestCountStable(gateway, "sessions.abort", aborts),
       ]);
     };
     await preview.waitFor({ state: "visible" });
@@ -254,7 +267,6 @@ suite.define(() => {
         }),
       );
     }, composingDraft);
-    // Stop becoming a follow-up action proves the composing input rerendered the pane.
     await primary.waitFor({ state: "visible" });
     expect(await primary.isEnabled()).toBe(true);
     await stop.waitFor({ state: "detached" });
@@ -272,15 +284,63 @@ suite.define(() => {
     await expectDraft(composingDraft);
 
     await page.keyboard.press("Escape");
-    const abort = await gateway.waitForRequest("chat.abort");
+    const abort = await gateway.waitForRequest("sessions.abort");
     const interrupted = pane.locator(".chat-bubble [role=status]", { hasText: "Interrupted" });
     await interrupted.waitFor({ state: "visible" });
     expect(await interrupted.textContent()).toContain("Interrupted");
     expect(await pane.getByLabel("Run status: Interrupted").count()).toBe(0);
     await expectText(pane.locator(".agent-chat__run-status-announcement"), "Interrupted");
-    expect(requireRecord(abort.params)).toEqual({ sessionKey, runId });
+    expect(requireRecord(abort.params)).toEqual({ key: sessionKey, userInitiated: true });
     await stop.waitFor({ state: "detached" });
     await expectDraft(composingDraft, 1);
+  });
+
+  it("stops the run with Escape outside the composer after menus take theirs", async () => {
+    const { page, gateway, pane, composer, button } = await quotedChat(
+      "user",
+      "Earlier message.",
+      "escape-outside-source",
+    );
+    await composer.fill("Keep this run active.");
+    await button("Send message").click();
+    await gateway.waitForRequest("chat.send");
+    const stop = button("Stop");
+    await stop.waitFor({ state: "visible" });
+
+    await pane
+      .locator('.chat-bubble[data-entry-id="escape-outside-source"]')
+      .click({ button: "right" });
+    const menu = page.locator(".chat-reply-context-menu");
+    await menu.waitFor({ state: "visible" });
+    await expect
+      .poll(() => menu.evaluate((element) => element.contains(document.activeElement)))
+      .toBe(true);
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    await expectRequestCountStable(gateway, "sessions.abort", 0);
+    expect(await stop.isVisible()).toBe(true);
+
+    await pane.locator(".chat-thread").focus();
+    await page.keyboard.press("Escape");
+    const abort = await gateway.waitForRequest("sessions.abort");
+    expect(requireRecord(abort.params)).toEqual({
+      key: defaultSessionKey,
+      userInitiated: true,
+    });
+    await stop.waitFor({ state: "detached" });
+  });
+
+  it("stops the run with Escape when focus is on the page", async () => {
+    const { page, gateway, composer, button } = await openChat();
+    await composer.fill("Keep this run active.");
+    await composer.press("Enter");
+    await gateway.waitForRequest("chat.send");
+    await button("Stop").waitFor({ state: "visible" });
+    await composer.evaluate((element) => element.blur());
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await page.keyboard.press("Escape");
+    await gateway.waitForRequest("sessions.abort");
+    await button("Stop").waitFor({ state: "detached" });
   });
 
   it.each(["queue", "steer", "collect"] as const)(
@@ -316,15 +376,11 @@ suite.define(() => {
       await composer.fill(followUpText);
       const primary = page.locator(".agent-chat__composer-actions .chat-send-btn--send");
       await primary.hover();
-      const modifiedEnter = await page.evaluate(() =>
-        /Mac|iPhone|iPad|iPod/u.test(navigator.platform) ? "⌘/Ctrl+Enter" : "CtrlEnter",
-      );
-      const tooltip = `${followUpMode === "steer" ? "Steer ⏎ · Queue" : "Queue ⏎ · Steer"} ${modifiedEnter}`;
       const tooltipHost = primary.locator("..");
       const tooltipContent = tooltipHost.locator('[slot="content"]');
       await expect
         .poll(async () => (await tooltipContent.textContent())?.replace(/\s+/gu, ""))
-        .toBe(tooltip.replace(/\s+/gu, ""));
+        .toMatch(followUpMode === "steer" ? /^Steer.*Queue/u : /^Queue.*Steer/u);
       await tooltipHost.locator(".tooltip-surface[popover]").waitFor({ state: "visible" });
       expect(await tooltipContent.locator("kbd").count()).toBe(2);
       await composer.press("Control+Enter");

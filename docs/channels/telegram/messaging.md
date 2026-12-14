@@ -76,7 +76,7 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 
     - `channels.telegram.streaming` is `off | partial | block | progress` (default: `progress`); set `mode: "partial"` to stream answer text into the preview instead of a status draft
     - short initial answer previews are debounced, then materialized after a bounded delay if the run is still active
-    - `progress` keeps one editable status draft, shows the stable status label when answer activity arrives before tool progress, clears it at completion, and sends the final answer as a normal message. By default the draft is quiet: status headline, commentary, plan milestones, and approval requests. Intermediate tool failures and nonzero command exits are hidden; terminal task errors still use normal error delivery. `streaming.progress.toolProgress: true` adds the rolling tool log, including tool failures.
+    - `progress` keeps one editable status draft, shows the stable status label when answer activity arrives before tool progress, clears it at completion, and sends the final answer as a normal message. New status drafts, including those for queued follow-ups, are sent silently; final replies keep their usual notification behavior. By default the draft shows only: status headline, commentary, plan milestones, and approval requests. Intermediate tool failures and nonzero command exits are hidden; terminal task errors still use normal error delivery. `streaming.progress.toolProgress: true` adds the rolling tool log, including tool failures.
     - `streaming.preview.toolProgress` controls whether tool/progress updates reuse the same edited preview message in `partial` and `block` modes (default: `true` when preview streaming is active)
     - `streaming.preview.commandText` controls command/exec detail inside those lines: `status` (default, tool label only) or `raw` (explicit command text)
     - completed assistant preambles update the status headline by default; a new preamble keeps the previous readable status until it finishes
@@ -85,6 +85,8 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
     - legacy `channels.telegram.streamMode`, boolean `streaming` values, and retired native draft preview keys are detected; run `openclaw doctor --fix` to migrate them
 
     Tool-progress lines are the short status updates shown while tools run (command execution, file reads, planning updates, patch summaries, Codex preamble/commentary in app-server mode). `partial` and `block` previews show them by default; the `progress` draft shows them only with `streaming.progress.toolProgress: true`. Compaction status follows the same settings and appears as soon as compaction starts, including before the first model output.
+
+    In the rolling log, each tool row keeps its tool/category icon and separates a bold operation label from regular context with `·`. Running, failed, and other non-completed states remain visible as italic status text; completed operations omit the redundant status word. These statuses describe the operation, not whether the overall task is verified. Successful catalog dispatchers collapse into their recorded operation when its result is accepted, instead of lingering as a second operation until the agent turn ends.
 
     In default `progress` mode, `/verbose on` sends separate tool summaries and `/verbose full` also sends completed tool output. An explicit `toolProgress: false` wins over `/verbose`; `streaming.mode: "off"` also suppresses these diagnostics.
 
@@ -155,6 +157,8 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
   <Accordion title="Native commands and custom commands">
     Telegram's command menu is registered at startup with `setMyCommands`. `commands.native: "auto"` enables native commands for Telegram.
 
+    In groups, a trailing mention of the bot addresses a native command without becoming part of its arguments. For example, `/goal read me @your_bot` saves `read me`. Other mentions, mentions inside code, and mentions followed by more text remain part of the arguments.
+
     Add custom command menu entries:
 
 ```json5
@@ -210,6 +214,8 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 
     When reply threading is enabled and the original text/caption is available, OpenClaw adds a native quote excerpt automatically. Telegram caps native quote text at 1024 UTF-16 code units; longer messages are quoted from the start and fall back to a plain reply if Telegram rejects the quote.
 
+    With `all`, if you quote selected text from another person’s message and send `/followup` while a turn is running, the queued answer replies to that selection rather than to the `/followup` command.
+
     `off` disables implicit reply threading only; explicit `[[reply_to_*]]` tags are still honored.
 
     In partial streaming mode, a final reply that targets a different message replaces the preview instead of editing it in place. Telegram does not allow edits to change a message's reply target.
@@ -260,9 +266,37 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 
   </Accordion>
 
+  <Accordion title="DM topic auto-naming">
+    For private chats with bot topics enabled, OpenClaw can generate a topic name from the first eligible non-command message. `channels.telegram.autoTopicLabel` is enabled by default; it does not rename group forum topics.
+
+    - `false` disables automatic naming.
+    - `true` uses the built-in naming prompt.
+    - `{ enabled: false }` also disables naming; `{ prompt: "..." }` enables it with a custom prompt.
+
+    Account settings use `channels.telegram.accounts.<accountId>.autoTopicLabel`. A per-chat `direct.<chatId>.autoTopicLabel` setting overrides the account setting. For example, disable naming by default and enable it for one DM:
+
+```json5
+{
+  channels: {
+    telegram: {
+      autoTopicLabel: false,
+      direct: {
+        "123456789": {
+          autoTopicLabel: { prompt: "Name this topic in 2-4 words, without emoji." },
+        },
+      },
+    },
+  },
+}
+```
+
+    Naming runs in the background without delaying reply delivery. An empty result or a naming failure leaves the topic name unchanged.
+
+  </Accordion>
+
   <Accordion title="Limits and CLI targets">
     - `channels.telegram.textChunkLimit` default 4000; `streaming.chunkMode="newline"` prefers paragraph boundaries (blank lines) before length splitting.
-    - `channels.telegram.mediaMaxMb` (default 100) caps inbound and outbound media size.
+    - `channels.telegram.mediaMaxMb` caps inbound and outbound media size. When it is not set, outbound media uses 100 MB and downloads use the cloud Bot API's 20 MB `getFile` limit, or 100 MB with a custom `apiRoot`. `agents.defaults.mediaMaxMb` also applies to downloads. On the cloud Bot API, a value above 20 MB does not raise the download limit.
     - Inbound albums in one chat or topic reach the agent in arrival order, and an album waiting behind an earlier one keeps its delivery claim alive while the earlier album is still being processed.
     - When an inbound attachment cannot be downloaded and the message proceeds to the agent, its body includes a `[media unavailable: ...]` notice. Oversize notices include the effective size limit; partial albums include the failed and total attachment counts. This also applies to admitted channel posts, even when their separate chat warning is suppressed.
     - automatic group context uses `channels.telegram.historyLimit` or `messages.groupChat.historyLimit` (default 50); `0` disables the automatic window, not retained history.
@@ -300,3 +334,23 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
   </Accordion>
 </AccordionGroup>
+
+## Receive OpenClaw notifications
+
+OpenClaw can send its [inbox notifications](/web/notifications#receive-notifications-in-chat-apps) (agent finished, questions, approval requests, mentions, OpenClaw ID owner alerts) as Telegram direct messages from your bot. Notifications only ever go to your DM with the bot, never to a group or topic.
+
+1. **Start the bot.** Telegram refuses to let a bot message anyone who hasn't opened it and pressed **Start**, or sent it a message.
+2. **Link your Telegram account to your profile.** Any of these works:
+   - An administrator approves your [DM pairing request](/channels/pairing) in the Control UI and links it to you.
+   - In the Control UI, open **Profile → Channel accounts**, choose **Connect** for the Telegram bot account, and send the bot the `link` code it shows, for example `link ABCD-EFGH`. Send the code on its own, in a DM with the bot.
+   - An administrator links your numeric Telegram user ID to your profile. Link the numeric ID, not your `@username`: bots can't open a DM by username.
+
+   Linking through a DM, by pairing or with a code, also proves you started the bot.
+
+3. **Turn the account on** in **Settings → Notifications → Chat apps**. A linked account stays off until you do.
+
+Each Telegram bot account is linked and switched on separately. In a multi-account setup, notifications for an account come from that account's bot, so start that bot too.
+
+Messages arrive with a bold title that links into the Control UI. A reply that the agent already sent to this DM does not also arrive as a notification here.
+
+If Telegram refuses a notification, nothing retries it. **Settings → Notifications → Chat apps** shows why next to the account, such as an unstarted or blocked bot, until a later notification gets through. See [A chat app account says Not delivered](/web/notifications#a-chat-app-account-says-not-delivered).

@@ -1,4 +1,3 @@
-// Resolver ownership ends before delivery-only after-clear work.
 import { AsyncResource } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
@@ -60,7 +59,7 @@ import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { bindReplySourceInput } from "./reply-source-binding.js";
 import { buildTestCtx } from "./test-ctx.js";
 
-let listActiveReplyRunSessionKeys: typeof import("../../sessions/session-controller.queries.js").listActiveReplyRunSessionKeys;
+let listActiveSessionRunKeys: typeof import("../../sessions/session-controller.queries.js").listActiveSessionRunKeys;
 let runAfterReplyOperationClear: typeof import("../../sessions/session-controller.js").runAfterReplyOperationClear;
 let resetSessionControllerForTest: typeof import("../../sessions/session-controller.test-support.js").testing.resetSessionControllerForTest;
 let resetInboundDedupe: typeof import("./inbound-dedupe.js").resetInboundDedupe;
@@ -103,8 +102,7 @@ function blockCompletion(options: InternalGetReplyOptions | undefined) {
 
 beforeAll(async () => {
   await globalBeforeAll0();
-  ({ listActiveReplyRunSessionKeys } =
-    await import("../../sessions/session-controller.queries.js"));
+  ({ listActiveSessionRunKeys } = await import("../../sessions/session-controller.queries.js"));
   ({ runAfterReplyOperationClear } = await import("../../sessions/session-controller.js"));
   ({ resetInboundDedupe } = await import("./inbound-dedupe.js"));
   const { testing } = await import("../../sessions/session-controller.test-support.js");
@@ -401,7 +399,6 @@ describe("dispatchReplyFromConfig owner settlement", () => {
         await resolver.entered;
         predecessor?.complete();
         if (queued) {
-          // Queued preparation owns cleanup without projecting as an executing turn.
           sourceSettlement = captureSessionControllerSettlement(scope);
           expect(sourceSettlement).toBeDefined();
           void sourceSettlement?.then(sourceSettled, sourceSettled);
@@ -432,7 +429,7 @@ describe("dispatchReplyFromConfig owner settlement", () => {
                 ...work,
                 kind: "delete",
                 policy: "preempt",
-                preempt: { activeRun: "abort", waitingInputs: "cancel" },
+                preempt: { cause: "delete", activeRun: "abort", waitingInputs: "cancel" },
               })
             : runSessionMutation(work);
         });
@@ -775,7 +772,7 @@ describe("dispatchReplyFromConfig owner settlement", () => {
             releaseSessionControllerClaim(successorClaim);
             await successorClaim.settlement.promise;
           }
-          expect(listActiveReplyRunSessionKeys()).toEqual([]);
+          expect(listActiveSessionRunKeys()).toEqual([]);
         }
       },
     );

@@ -12,7 +12,7 @@ export function CopyButton(props: {
   ref?: (element: HTMLButtonElement) => void;
   idleLabel?: string;
   bare?: boolean;
-  /** Icon-only surfaces show failure as an icon and report outcomes in the tooltip. */
+  class?: string;
   iconFeedback?: boolean;
   buttonAttributes?: SolidJSX.ButtonHTMLAttributes<HTMLButtonElement> & {
     [name: `data-${string}`]: string | number | boolean | undefined;
@@ -25,10 +25,16 @@ export function CopyButton(props: {
         let feedback!: HTMLSpanElement;
         const [outcome, setOutcome] = createSignal<string>();
         return (
-          <openclaw-tooltip prop:content={(props.iconFeedback && outcome()) || label()}>
+          <openclaw-tooltip
+            prop:content={(props.iconFeedback && outcome()) || label()}
+            prop:describe={false}
+          >
             <button
               {...props.buttonAttributes}
-              class={props.bare ? "chat-copy-btn" : "btn btn--xs chat-copy-btn"}
+              class={[
+                props.bare ? "chat-copy-btn" : "btn btn--xs chat-copy-btn",
+                props.class ?? "",
+              ]}
               type="button"
               aria-label={label()}
               ref={[

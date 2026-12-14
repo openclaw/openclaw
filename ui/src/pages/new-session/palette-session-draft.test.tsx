@@ -17,6 +17,7 @@ import { NewSessionDraftPersistence } from "./draft-persistence.ts";
 import {
   backgroundCreateOptions,
   createDraftFixture,
+  resetSubmissionMocks,
 } from "./draft-submission-flow.test-support.ts";
 import { PALETTE_PREFERENCE_KEY, PREFS_MIGRATION_KEY } from "./preferences.ts";
 
@@ -59,10 +60,7 @@ async function preservePrompt(host: PaletteDraftHost) {
 
 afterEach(() => {
   cleanupSolid();
-  document.body.replaceChildren();
-  localStorage.clear();
-  sessionStorage.clear();
-  vi.restoreAllMocks();
+  resetSubmissionMocks();
 });
 
 describe("PaletteSessionDraft", () => {
@@ -105,7 +103,6 @@ describe("PaletteSessionDraft", () => {
     policy.resolve({ sessionPlacement: { requiredProfile: profile } });
     await context.agents.refreshList();
     await host.coldOutcome.promise;
-    // The cold Send starts once and releases the launcher to its own draft.
     expect(host.paletteOpen).toBe(false);
     expect(host.draft).toMatchObject({ submitting: false, messageLocked: false, error: null });
     await submitted.promise;
@@ -242,7 +239,7 @@ describe("PaletteSessionDraft", () => {
     await select("local", "registered");
     await select("runtime:agentsapi");
     expect(setting(host, "workspace")?.textContent).toContain("Hosted workspace");
-    expect(setting(host, "workspace")?.textContent).toContain("OpenAI (Agents API)");
+    expect(setting(host, "workspace")?.getAttribute("aria-label")).toContain("OpenAI (Agents API)");
     expect(setting(host, "worktree")).toBeNull();
     await select("local", "registered");
     expect(setting(host, "workspace")?.textContent).toContain("Local project");
@@ -312,7 +309,6 @@ describe("PaletteSessionDraft", () => {
       initialRun: { status: "started", runId: "retried-run" },
     });
     notice?.onAction?.();
-    // A retry while the first attempt is still settling must not start twice.
     notice?.onAction?.();
     await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(3));
     expect(create.mock.calls[2]?.[0]?.message).toBe("Start this while I keep working");
@@ -325,6 +321,28 @@ describe("PaletteSessionDraft", () => {
     await secondSubmission;
     expect(create).toHaveBeenCalledTimes(3);
     expect(host.draft.message).toBe("");
+  });
+
+  it.each([
+    { status: "started", message: "Session started" },
+    { status: "idle", message: "Session created" },
+  ] as const)("confirms $status session creation", async ({ status, message }) => {
+    const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    const { host, create } = await mount();
+    create.mockResolvedValue({
+      key: "agent:main:dashboard:created",
+      initialRun: { status },
+    });
+    host.draft.setMessage("Start a new session");
+    await vi.waitFor(() => expect(host.draft.canSubmit).toBe(true));
+    await host.draft.submit();
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      message,
+      dedupeKey: "session-create:main:agent:main:dashboard:created",
+      severity: "success",
+      actionLabel: "Open session",
+      onAction: expect.any(Function),
+    });
   });
 
   it.each(["unchanged", "connection", "account"] as const)(
@@ -366,7 +384,6 @@ describe("PaletteSessionDraft", () => {
         await submission;
       }
       expect(create).toHaveBeenCalledOnce();
-      // Release closes the launcher once; acceptance never closes a newer prompt.
       expect(host.started).toHaveBeenCalledOnce();
       expect(host.paletteOpen).toBe(true);
       expect(context.navigateAndWait).not.toHaveBeenCalled();
@@ -384,10 +401,13 @@ describe("PaletteSessionDraft", () => {
         initialRun: { status: "rejected", error: "Initial turn rejected" },
       });
       await submit(host, "Keep the rejected task recoverable");
-      // The destination session owns the rejected prompt and its retry.
       expect(host.draft.message).toBe("");
       const notice = showToast.mock.calls.at(-1)?.[0];
-      expect(notice?.message).toContain("Initial turn rejected");
+      expect(notice).toMatchObject({
+        message: "OpenClaw created the session but couldn’t finish starting it.",
+        dedupeKey: "session-create:main:agent:main:dashboard:rejected",
+        severity: "error",
+      });
       context.gateway.snapshot.phase = "reconnecting";
       publish();
       context.gateway.snapshot.client = createDraftFixture().context.gateway.snapshot.client;
@@ -515,7 +535,6 @@ async function mountPreferences(initial: Record<string, unknown> = {}) {
   const select = () => agent(host);
   const worktree = () =>
     expectDefined(host.querySelector<HTMLButtonElement>('[role="switch"]'), "worktree");
-  // Wait out cold preference imports, then flush their queued presentation updates.
   await fixture.host.settingsReady.promise;
   await waitForSolid(() => {
     expect(remember().disabled).toBe(false);
@@ -721,7 +740,6 @@ describe("palette-only remembered settings", () => {
     reopen(host);
     await vi.waitFor(() => expect(select().value).toBe("other"));
     expect(remember().checked).toBe(true);
-    // The concurrently mounted full-page owner keeps writing only its ordinary key.
     place.applyFolder("/updated-default");
     await vi.waitFor(() => expect(gateway.readPreference("main")?.folder).toBe("/updated-default"));
     expect(entries[PALETTE_PREFERENCE_KEY]).toMatchObject({ agentId: "other" });
@@ -827,13 +845,7 @@ describe("palette-only remembered settings", () => {
     "leaves workspace-search composition keys untouched: %j",
     async (composition) => {
       const { host } = await mountPreferences();
-      setting(host, "trigger")!.click();
       expectDefined(setting(host, "workspace"), "workspace picker").click();
-      await host.updateComplete;
-      expectDefined(
-        host.querySelector<HTMLButtonElement>(".header-search__toggle"),
-        "workspace search toggle",
-      ).click();
       await host.updateComplete;
       const search = expectDefined(
         host.querySelector<HTMLInputElement>(".palette-session-settings__search"),

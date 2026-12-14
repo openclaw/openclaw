@@ -5,7 +5,6 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
-  formatToolDetail,
   isCommandBearingToolCall,
   isShellToolDisplayName,
   resolveToolDisplay,
@@ -17,10 +16,9 @@ import type {
   ChannelStreamingCommandTextMode,
   ChannelStreamingProgressConfig,
   StreamingMode,
-  TextChunkMode,
 } from "../config/types.base.js";
 import { isAgentPlanProgressToolName } from "../session-cards/progress-card-input.js";
-import { selectProgressLabel } from "../shared/progress-labels.js";
+import { fnv1aUtf16 } from "../shared/fnv1a.js";
 import { compactProgressText } from "../shared/text-truncate.js";
 import { escapeMarkdownText } from "../shared/text/escape-markdown.js";
 import { asBoolean } from "../utils/boolean.js";
@@ -61,8 +59,6 @@ export type {
   TextChunkMode,
 } from "../config/types.base.js";
 
-// Runtime reads are nested-only; doctor migrates legacy streaming spellings.
-
 function parsePreviewStreamingMode(value: unknown): StreamingMode | null {
   const normalized = normalizeOptionalLowercaseString(value);
   if (
@@ -84,9 +80,8 @@ function asCommandTextMode(value: unknown): ChannelStreamingCommandTextMode | un
   return value === "raw" || value === "status" ? value : undefined;
 }
 
+const DEFAULT_PROGRESS_DRAFT_LABELS = ["Working"] as const;
 const DEFAULT_PROGRESS_DRAFT_MAX_LINE_CHARS = 120;
-// Narration is a short paragraph, not a compact tool line; it gets its own
-// budget so the utility-model text is not mid-word truncated at line width.
 const PROGRESS_DRAFT_NARRATION_MAX_CHARS = 280;
 
 const NON_WORK_PROGRESS_TOOL_NAMES = new Set([
@@ -107,13 +102,9 @@ export function isChannelProgressDraftWorkToolName(name: string | null | undefin
 }
 
 export type ChannelProgressLineOptions = {
-  /** Whether generated tool details should use Markdown formatting. */
   markdown?: boolean;
-  /** Detail shape for tool arguments shown in progress drafts. */
   detailMode?: "explain" | "raw";
-  /** Whether command progress should show raw command text or status-only copy. */
   commandText?: ChannelStreamingCommandTextMode;
-  /** Prefix tool rows with their text glyph; channels opt in, default plain. */
   toolIcons?: boolean;
 };
 
@@ -130,20 +121,14 @@ function isAgentPlanStepStatus(value: unknown): value is AgentPlanStepStatus {
   return value === "pending" || value === "in_progress" || value === "completed";
 }
 
-/**
- * TODO(remove): normalizes the pre-2026.7.2 string plan-step wire shape to
- * pending typed steps. Bundled producers all emit typed steps, and
- * @openclaw/codex is force-updated with core, so this only covers a plugin
- * pinned against an update. Delete once that cannot happen.
- */
 export function normalizeAgentPlanSteps(value: unknown): AgentPlanStep[] | undefined {
   if (!Array.isArray(value)) {
     return undefined;
   }
   return value.flatMap((entry) => {
     if (typeof entry === "string") {
-      const step = entry.trim();
-      return step ? [{ step, status: "pending" as const }] : [];
+      const legacyStep = entry.trim();
+      return legacyStep ? [{ step: legacyStep, status: "pending" as const }] : [];
     }
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       return [];
@@ -238,17 +223,6 @@ function compactStrings(values: readonly (string | undefined | null)[]): string[
     .filter((value): value is string => Boolean(value));
 }
 
-function inferToolMeta(
-  name: string | undefined,
-  args: Record<string, unknown> | undefined,
-  detailMode: "explain" | "raw" = "explain",
-) {
-  if (!name || !args) {
-    return undefined;
-  }
-  return formatToolDetail(resolveToolDisplay({ name, args, detailMode }));
-}
-
 function buildNamedProgressLine(
   kind: ChannelProgressDraftLineKind,
   name: string | undefined,
@@ -259,12 +233,11 @@ function buildNamedProgressLine(
     commandDetailCandidate?: string;
     id?: string;
     status?: string;
+    label?: string;
   },
 ): ChannelProgressDraftLine {
   const normalizedName = name?.trim() || "tool_call";
   const compactMetas = compactStrings(metas ?? []);
-  // The formatter owns both halves: taking the detail from it keeps the line's
-  // structured fields and its rendered text describing the same thing.
   const { text, detail } = formatToolAggregateParts(
     normalizedName,
     compactMetas.length ? compactMetas : undefined,
@@ -274,9 +247,8 @@ function buildNamedProgressLine(
   const line = {
     ...(fields?.id ? { id: fields.id } : {}),
     kind,
-    text,
-    label: display.label,
-    // Plan and approval rows keep their plain status shape.
+    text: fields?.label ?? text,
+    label: fields?.label ?? display.label,
     ...(options?.toolIcons && kind !== "plan" && kind !== "approval"
       ? { icon: PROGRESS_TOOL_GLYPHS[display.icon] }
       : {}),
@@ -285,6 +257,9 @@ function buildNamedProgressLine(
     toolName: display.name,
   };
   setProgressDraftLineMetadata(line, fields?.correlationKey, fields?.commandDetailCandidate);
+  if (fields?.label) {
+    line.text = getProgressDraftLineText(line);
+  }
   return line;
 }
 
@@ -305,7 +280,6 @@ function copyProgressDraftLineMetadata(
   previous?: ChannelProgressDraftLine,
 ): void {
   const metadata = progressDraftLineMetadata.get(source);
-  // Only correlation may fall back: the candidate belongs to the incoming output.
   setProgressDraftLineMetadata(
     target,
     metadata?.correlationKey ??
@@ -379,8 +353,6 @@ function buildCommandOutputProgressLine(
   const name = input.name ?? "exec";
   const correlationKey = resolveCommandProgressCorrelationKey(input);
   const detail = options?.commandText === "raw" ? compactStrings([input.title]) : [];
-  // Compare a possible restatement before the formatter moves flags or adds Markdown.
-  // Keep the actual title intact unless it matches an already displayed command.
   const commandMeta = detail[0]?.match(/^command\s+(.+)$/i)?.[1];
   const commandDetailCandidate = commandMeta
     ? formatToolAggregateParts(name, [commandMeta], { markdown: options?.markdown }).detail
@@ -419,7 +391,12 @@ export function buildChannelProgressDraftLineForEntry(
     ...options,
     commandText: options?.commandText ?? resolveChannelStreamingPreviewCommandText(entry),
   });
-  if (line?.toolName && input.event === "item" && line.label === input.title?.trim()) {
+  if (
+    line?.toolName &&
+    input.event === "item" &&
+    !isCommandProgressItem(input) &&
+    line.label === input.title?.trim()
+  ) {
     const labelChars = Array.from(line.label).length;
     const surroundingChars = Array.from(line.text).length - labelChars;
     const labelLimit = Math.max(
@@ -448,26 +425,29 @@ export function buildChannelProgressDraftLine(
 ): ChannelProgressDraftLine | undefined {
   switch (input.event) {
     case "tool": {
-      // Plan/card tools publish one authoritative plan event after a successful
-      // write. Generic argument rows would duplicate it and expose card markup.
       if (isAgentPlanProgressToolName(input.name)) {
         return undefined;
       }
       const itemId = input.itemId ?? (input.toolCallId ? `tool:${input.toolCallId}` : undefined);
       const commandBearing = isCommandBearingToolCall(input.name, input.args);
+      const display = resolveToolDisplay({
+        name: input.name,
+        args: input.args,
+        detailMode: options?.detailMode ?? "explain",
+      });
+      const { detail } = display.progress ?? display;
       return buildNamedProgressLine(
         input.event,
         input.name,
         [
-          options?.commandText !== "raw" && commandBearing
-            ? undefined
-            : inferToolMeta(input.name, input.args, options?.detailMode),
+          options?.commandText !== "raw" && commandBearing ? undefined : detail,
           input.phase && !input.name ? input.phase : undefined,
         ],
         options,
         {
           correlationKey: commandBearing ? resolveCommandProgressCorrelationKey(input) : undefined,
           id: itemId,
+          label: display.progress?.label,
         },
       );
     }
@@ -497,9 +477,9 @@ export function buildChannelProgressDraftLine(
           correlationKey: commandBearing ? resolveCommandProgressCorrelationKey(input) : undefined,
           id: resolveProgressDraftLineId(input),
           status: input.status,
+          label: commandBearing ? undefined : input.title?.trim(),
         });
         if (input.title?.trim() && !commandBearing) {
-          line.label = input.title.trim();
           line.detail =
             input.progressText ??
             input.summary ??
@@ -581,13 +561,6 @@ export function buildChannelProgressDraftLine(
   return undefined;
 }
 
-export function resolveChannelStreamingChunkMode(
-  entry: StreamingCompatEntry | null | undefined,
-): TextChunkMode | undefined {
-  const mode = getChannelStreamingConfigObject(entry)?.chunkMode;
-  return mode === "length" || mode === "newline" ? mode : undefined;
-}
-
 export function resolveChannelStreamingBlockEnabled(
   entry: StreamingCompatEntry | null | undefined,
 ): boolean | undefined;
@@ -609,8 +582,6 @@ export function resolveChannelStreamingBlockEnabled(
   if (typeof explicitBlockStreaming === "boolean" || !previewPolicy) {
     return explicitBlockStreaming;
   }
-  // Explicit channel choices beat the inherited agent default. Keep availability
-  // in the decision so a turn that cannot render a preview may still use blocks.
   const explicitPreviewMode = parsePreviewStreamingMode(
     getChannelStreamingConfigObject(entry)?.mode,
   );
@@ -638,20 +609,9 @@ export function resolveChannelStreamingPreviewChunk(
   return (chunk as BlockStreamingChunkConfig | null) ?? undefined;
 }
 
-/**
- * The shipped SDK default keeps tool rows visible. Bundled callers pass their
- * mode-specific default so progress drafts can stay quiet.
- */
 export function resolveChannelStreamingPreviewToolProgress(
   entry: StreamingCompatEntry | null | undefined,
   defaultValue = true,
-  /**
-   * The channel's resolved stream mode. Only the caller knows it: channels pick
-   * their own default when `streaming.mode` is unset (Telegram uses "progress",
-   * Discord uses "off", and Slack uses "progress"), and this helper has no
-   * channel identity to guess with. Omitting it reads the configured mode and
-   * treats unset as "partial".
-   */
   mode?: StreamingMode,
 ): boolean {
   const config = getChannelStreamingConfigObject(entry);
@@ -669,13 +629,6 @@ export function resolveChannelStreamingPreviewToolProgress(
 export function resolveChannelStreamingProgressCommentary(
   entry: StreamingCompatEntry | null | undefined,
   defaultValue = false,
-  /**
-   * The channel's resolved stream mode, for the same reason
-   * resolveChannelStreamingPreviewToolProgress takes one: only the caller knows
-   * which default applies when `streaming.mode` is unset. Guessing "partial"
-   * here made `progress.commentary: true` a silent no-op on the progress-draft
-   * channels, such as Telegram, whose own default is "progress".
-   */
   mode?: StreamingMode,
 ): boolean {
   const config = getChannelStreamingConfigObject(entry);
@@ -687,8 +640,6 @@ export function resolveChannelStreamingProgressCommentary(
   return asBoolean(progress?.commentary) ?? defaultValue;
 }
 
-// Pure toggle: progress-mode gating stays with the caller because channels
-// resolve their own default stream mode.
 export function resolveChannelStreamingProgressNarration(
   entry: StreamingCompatEntry | null | undefined,
   defaultValue = true,
@@ -766,12 +717,17 @@ export function resolveChannelProgressDraftLabel(params: {
     return progress.label.trim();
   }
   const labels = normalizeTrimmedStringList(progress.labels);
-  const label = selectProgressLabel({
+  const selection = {
     labels: labels.length > 0 ? labels : undefined,
     seed: params.seed,
     random: params.random,
-  });
-  return label;
+  };
+  const candidates = selection.labels ?? DEFAULT_PROGRESS_DRAFT_LABELS;
+  const index =
+    selection.seed && selection.seed.length > 0
+      ? fnv1aUtf16(selection.seed) % candidates.length
+      : Math.floor(Math.max(0, Math.min(0.999999, selection.random?.() ?? 0)) * candidates.length);
+  return candidates[index] ?? candidates[0];
 }
 
 export function resolveChannelProgressDraftMaxLines(
@@ -837,7 +793,6 @@ export function compactChannelProgressDraftLine(line: string, maxChars: number):
   if (!normalized) {
     return "";
   }
-  // Two UTF-16 units per code point retain the full budget plus an overflow sentinel.
   const chars = Array.from(sliceUtf16Safe(normalized, 0, (Math.max(0, maxChars) + 1) * 2));
   if (chars.length <= maxChars) {
     return normalized;
@@ -852,8 +807,6 @@ export function compactChannelProgressDraftLine(line: string, maxChars: number):
     if (detailLimit < 8) {
       return undefined;
     }
-    // Keep the stable tool label/icon visible while trimming volatile command
-    // detail; this reduces progress draft edit churn in chat UIs.
     return repairCompactedProgressMarkdown(
       `${prefix}${compactProgressLineDetail(detail, detailLimit)}`,
     );
@@ -889,7 +842,6 @@ export function selectPlanChecklistSteps(
   const activeStep =
     availableSteps > 0 ? pendingSteps.find((entry) => entry.status === "in_progress") : undefined;
   const pendingSlots = Math.max(0, availableSteps - (activeStep ? 1 : 0));
-  // slice(-0) would return the whole array and blow past the line cap.
   const pendingTail =
     pendingSlots === 0
       ? []
@@ -943,7 +895,6 @@ export function mergeChannelProgressDraftLine<TLine extends string | ChannelProg
   line: TLine,
   params: { maxLines: number },
 ): TLine[] {
-  // The shipped SDK lacks the compositor's effective preview mode and keeps its attention policy.
   return mergeProgressDraftLine(lines, line, params.maxLines, isChannelProgressAttentionLine);
 }
 
@@ -998,15 +949,12 @@ function limitProgressDraftLines<TLine extends string | ChannelProgressDraftLine
 ): TLine[] {
   let attentionSlots = maxLines;
   let ordinarySlots = Math.max(0, maxLines - lines.filter(isPriorityLine).length);
-  // Keep attention through tool/commentary bursts without changing arrival order.
   return lines
     .toReversed()
     .filter((line) => (isPriorityLine(line) ? attentionSlots-- > 0 : ordinarySlots-- > 0))
     .toReversed();
 }
 
-// Preserve a matching command description, including after its terminal item.
-// Titleless recovery must still replace terminal failure text rather than retain it.
 function mergeProgressDraftLineUpdate<TLine extends string | ChannelProgressDraftLine>(
   previous: TLine,
   line: TLine,
@@ -1044,13 +992,6 @@ function mergeProgressDraftLineUpdate<TLine extends string | ChannelProgressDraf
   return replacement;
 }
 
-/**
- * A line keeps the id it was created with. The agent keys one tool call's
- * item families separately (`tool:<call>`, `command:<call>`) and correlation
- * merges them into one line; a channel that keys native rows on the line id
- * (Slack task cards) would otherwise open a new row when a later family
- * takes the line over. Later events still match through the correlation key.
- */
 function keepProgressDraftLineId<TLine extends string | ChannelProgressDraftLine>(
   previous: TLine,
   replacement: TLine,
@@ -1080,26 +1021,16 @@ function resolveProgressDraftLineMergeKeys(line: string | ChannelProgressDraftLi
 type ChannelProgressDraftTextParams = {
   /** @deprecated v2026.9.1 SDK presentation; retain until a breaking SDK release. */
   presentation?: "summary";
-  /** Channel streaming config source for progress label and bounds. */
   entry?: StreamingCompatEntry | null;
-  /** Ordered progress lines to render. */
   lines: Array<string | ChannelProgressDraftLine>;
-  /** Stable seed used when choosing automatic progress labels. */
   seed?: string;
-  /** Random source used when choosing automatic progress labels. */
   random?: () => number;
-  /** Optional formatter applied after line compaction. */
   formatLine?: (line: string) => string;
-  /** Literal transport encoding, applied after compaction to prepared plain text. */
   formatPlainText?: (text: string) => string;
-  /** Exposes the same ordered blocks to native renderers without parsing composed text. */
   onPreparedBlocks?: (blocks: Array<{ text: string; format: "plain" | "markdown" }>) => void;
-  /** Prefix used for plain progress lines that lack their own icon. */
   bullet?: string;
-  /** Status headline rendered above the plan and activity rows. */
   narration?: string;
   narrationFormat?: "plain";
-  /** Latest full plan snapshot, rendered independently from rolling tool lines. */
   plan?: readonly AgentPlanStep[];
   diffStat?: ChannelProgressDraftDiffStat;
 };
@@ -1139,8 +1070,6 @@ function formatProgressDraftText(
     random: params.random,
     narration,
   });
-  // The status headline sits above the rolling lines instead of replacing them:
-  // a headline-only draft reads as "the agent is quiet" even while tools run.
   const statusHeadline = narration
     ? params.narrationFormat === "plain"
       ? (params.formatPlainText ?? escapeMarkdownText)(narration)
@@ -1148,7 +1077,6 @@ function formatProgressDraftText(
     : "";
   const bullet = params.bullet ?? "•";
   const toolLineBudget = planLines.length > 0 ? Math.max(0, maxLines - planLines.length) : maxLines;
-  // Attention owns capacity before plans and routine progress consume the window.
   const visibleLines = [...params.lines.filter((line) => !isPriorityLine(line)), ...attention];
   const renderedToolLines = visibleLines
     .map((line) => {
@@ -1183,14 +1111,11 @@ function formatProgressDraftText(
       return prefix && !EMOJI_PREFIX_RE.test(text) ? `${bullet} ${formatted}` : formatted;
     })
     .filter((line): line is string => Boolean(line));
-  // Budget 0 is handled before the slice: slice(-0) returns every line.
   const rollingLines = toolLineBudget === 0 ? [] : renderedToolLines.slice(-toolLineBudget);
   const diffStat =
     rollingLines.length + planLines.length < maxLines
       ? formatChannelProgressDraftDiffStat(params.diffStat)
       : undefined;
-  // The label is a block, not a line: it yields its slot once real work lines
-  // fill the window, which is why a busy draft shows work instead of a title.
   const labelBlock =
     resolvedLabel && (planLines.length > 0 || rollingLines.length + (diffStat ? 1 : 0) < maxLines)
       ? compactChannelProgressDraftLine(resolvedLabel, maxLineChars)
@@ -1216,4 +1141,3 @@ function formatProgressDraftText(
   params.onPreparedBlocks?.(blocks);
   return [labelBlock, statusHeadline, rollingBlock].filter(Boolean).join("\n\n");
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

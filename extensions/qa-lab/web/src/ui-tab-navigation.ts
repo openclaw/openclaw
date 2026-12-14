@@ -9,8 +9,6 @@ function revealTab(tab: HTMLElement) {
   const tabRect = tab.getBoundingClientRect();
   const left = navRect.left + nav.clientLeft;
   const right = left + nav.clientWidth;
-  // Native focus can leave a tab partly clipped. Move only this scrollport;
-  // scrollIntoView would also move ancestors and the page.
   if (tabRect.left < left) {
     nav.scrollLeft += tabRect.left - left;
   } else if (tabRect.right > right) {

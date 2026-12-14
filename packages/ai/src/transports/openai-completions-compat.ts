@@ -1,9 +1,3 @@
-/**
- * OpenAI-completions compatibility defaults.
- *
- * Provider transports use these helpers to derive OpenAI-compatible request
- * behavior from endpoint attribution without scattering provider-specific flags.
- */
 import type { Model, OpenAICompletionsCompat } from "@openclaw/llm-core";
 import { normalizeOpenRouterModelFamilyId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
 import type { AiProviderRequestCapabilities, AiProviderRequestPolicyInput } from "../host.js";
@@ -11,7 +5,7 @@ import {
   resolveOpenAIReasoningEffortMapping,
   supportsOpenAIReasoningEffort,
 } from "../providers/openai-reasoning-effort.js";
-import { isKnownOpenAIJsonSchemaModelId } from "../providers/openai-response-format.js";
+import { lacksOpenAIJsonSchemaSupport } from "../providers/openai-response-format.js";
 import {
   resolveProviderEndpoint,
   resolveProviderRequestCapabilities as resolveModelProviderRequestCapabilities,
@@ -20,12 +14,15 @@ import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 
 type OpenAICompletionsSessionAffinity = "none" | "openai" | "openrouter";
 
+type OpenAICompletionsSeedField = "seed" | "random_seed";
+
 type OpenAICompletionsCompatDefaults = {
   supportsStore: boolean;
   supportsDeveloperRole: boolean;
   supportsReasoningEffort: boolean;
   supportsUsageInStreaming: boolean;
   maxTokensField: "max_completion_tokens" | "max_tokens";
+  seedField: OpenAICompletionsSeedField;
   thinkingFormat: "openai" | "openrouter" | "deepseek" | "together" | "zai";
   emitsDsmlToolCalls: boolean;
   visibleReasoningDetailTypes: string[];
@@ -36,6 +33,7 @@ type OpenAICompletionsCompatDefaults = {
   requiresNonEmptyUserOrAssistantMessage: boolean;
   cacheControlFormat?: OpenAICompletionsCompat["cacheControlFormat"];
   cacheControlSystemOnly: boolean;
+  cacheControlSharedSystem: boolean;
   sessionAffinityFormat: Exclude<OpenAICompletionsSessionAffinity, "none">;
   supportsLongCacheRetention: boolean;
 };
@@ -47,25 +45,22 @@ export type ResolvedOpenAICompletionsCompat = Omit<
   | "sendSessionAffinityHeaders"
   | "reasoningEffortMap"
   | "supportedReasoningEfforts"
+  | "seedField"
 > &
   Pick<OpenAICompletionsCompat, "reasoningEffortMap" | "supportedReasoningEfforts"> & {
     cacheControlFormat?: OpenAICompletionsCompat["cacheControlFormat"];
-    cacheControlSystemOnly: boolean;
     openRouterRouting?: OpenAICompletionsCompat["openRouterRouting"];
     sessionAffinity: OpenAICompletionsSessionAffinity;
     visibleReasoningDetailTypes: string[];
-    emitsDsmlToolCalls: boolean;
-    requiresNonEmptyUserOrAssistantMessage: boolean;
-    requiresTypedUnionBranches: boolean;
     configuredSupportsLongCacheRetention?: boolean;
     thinkingOffControlUndeclared: boolean;
+    seedField?: OpenAICompletionsSeedField;
   };
 
 function isDefaultRouteProvider(provider: string | undefined, ...ids: string[]) {
   return provider !== undefined && ids.includes(provider);
 }
 
-/** Native OpenAI defaults never apply to a configured proxy endpoint. */
 export function isNativeOpenAIEndpoint(model: { provider?: string; baseUrl?: string }): boolean {
   const baseUrl = model.baseUrl?.trim();
   if (!baseUrl) {
@@ -78,7 +73,6 @@ export function isNativeOpenAIEndpoint(model: { provider?: string; baseUrl?: str
   );
 }
 
-/** Model-name defaults apply only on a known OpenAI endpoint. */
 export function isKnownOpenAIEndpoint(model: { provider?: string; baseUrl?: string }): boolean {
   if (!model.baseUrl?.trim() || isNativeOpenAIEndpoint(model)) {
     return true;
@@ -145,7 +139,6 @@ export function resolveOpenAIPromptCacheKeySupport(model: {
   );
 }
 
-/** Detects endpoint capabilities and defaults for an OpenAI-completions model. */
 export function detectOpenAICompletionsCompat(
   model: Pick<Model<"openai-completions">, "provider" | "baseUrl" | "id" | "reasoning"> & {
     compat?: { supportsStore?: boolean } | null;
@@ -219,9 +212,12 @@ export function detectOpenAICompletionsCompat(
       isDefaultRouteProvider(provider, "cerebras", "chutes", "deepseek", "opencode", "xai"));
   const isOpenRouterLike = provider === "openrouter" || endpointClass === "openrouter";
   const openRouterModelId = normalizeOpenRouterModelFamilyId(modelId);
+  const isVerifiedOpenRouterRoute =
+    endpointClass === "openrouter" || (isDefaultRoute && provider === "openrouter");
   const isOpenRouterGemini =
-    (endpointClass === "openrouter" || (isDefaultRoute && provider === "openrouter")) &&
-    openRouterModelId?.startsWith("google/gemini") === true;
+    isVerifiedOpenRouterRoute && openRouterModelId?.startsWith("google/gemini") === true;
+  const isOpenRouterAnthropic =
+    isVerifiedOpenRouterRoute && openRouterModelId?.startsWith("anthropic/") === true;
   const isLocalEndpoint = endpointClass === "local";
   const isMistral = knownProviderFamily === "mistral" || endpointClass === "mistral-public";
   const modelStudioEndpoint = isModelStudioLike ? URL.parse(baseUrl ?? "") : null;
@@ -253,6 +249,7 @@ export function detectOpenAICompletionsCompat(
           !usesConfiguredNonOpenAIEndpoint ||
           supportsNativeStreamingUsageCompat)),
     maxTokensField: usesMaxTokens ? "max_tokens" : "max_completion_tokens",
+    seedField: isMistral ? "random_seed" : "seed",
     emitsDsmlToolCalls: isDeepSeek || isXiaomi || /(?:^|\/)deepseek(?:[-/]|$)/i.test(modelId ?? ""),
     thinkingFormat:
       isDeepSeek || isXiaomi
@@ -266,24 +263,26 @@ export function detectOpenAICompletionsCompat(
               : "openai",
     visibleReasoningDetailTypes: isOpenRouterLike ? ["response.output_text", "response.text"] : [],
     supportsStrictMode:
-      !isZai && (!usesConfiguredNonOpenAIEndpoint || endpointClass === "openrouter"),
+      endpointClass === "openai-public" ||
+      endpointClass === "azure-openai" ||
+      endpointClass === "openrouter" ||
+      (isDefaultRoute && isDefaultRouteProvider(provider, "openai")),
     requiresTypedUnionBranches: isMoonshot,
     supportsJsonSchemaResponseFormat:
       (endpointClass === "openai-public" ||
         (isDefaultRoute && isDefaultRouteProvider(provider, "openai"))) &&
-      isKnownOpenAIJsonSchemaModelId(modelId),
+      !lacksOpenAIJsonSchemaSupport(modelId),
     requiresReasoningContentOnAssistantMessages: isDeepSeek || isXiaomi,
     requiresNonEmptyUserOrAssistantMessage: isModelStudioLike,
     cacheControlFormat:
       isOpenRouterGemini ||
       (isModelStudioLike && endpointClass !== "custom") ||
-      (openRouterModelId?.startsWith("anthropic/") === true &&
-        (endpointClass === "openrouter" ||
-          (isDefaultRoute && provider === "openrouter") ||
-          provider === "deepinfra"))
+      isOpenRouterAnthropic ||
+      (openRouterModelId?.startsWith("anthropic/") === true && provider === "deepinfra")
         ? "anthropic"
         : undefined,
     cacheControlSystemOnly: isOpenRouterGemini,
+    cacheControlSharedSystem: isOpenRouterAnthropic,
     sessionAffinityFormat: isOpenRouterLike ? "openrouter" : "openai",
     supportsLongCacheRetention:
       !isOpenRouterGemini &&
@@ -316,7 +315,6 @@ function resolveSessionAffinity(
   return "openai";
 }
 
-/** Applies explicit model overrides once on top of the canonical transport defaults. */
 export function resolveOpenAICompletionsCompat(
   model: Pick<
     Model<"openai-completions">,
@@ -346,6 +344,7 @@ export function resolveOpenAICompletionsCompat(
     supportsUsageInStreaming:
       configured?.supportsUsageInStreaming ?? defaults.supportsUsageInStreaming,
     maxTokensField: configured?.maxTokensField ?? defaults.maxTokensField,
+    seedField: configured?.seedField ?? defaults.seedField,
     requiresToolResultName: configured?.requiresToolResultName ?? false,
     requiresAssistantAfterToolResult: configured?.requiresAssistantAfterToolResult ?? false,
     requiresThinkingAsText: configured?.requiresThinkingAsText ?? false,
@@ -353,17 +352,21 @@ export function resolveOpenAICompletionsCompat(
       configured?.requiresReasoningContentOnAssistantMessages ??
       defaults.requiresReasoningContentOnAssistantMessages,
     thinkingFormat,
-    // Explicit DeepSeek-format aliases retain their existing response contract.
-    emitsDsmlToolCalls: configured?.thinkingFormat === "deepseek" || defaults.emitsDsmlToolCalls,
+    emitsDsmlToolCalls:
+      configured?.emitsDsmlToolCalls ??
+      (configured?.thinkingFormat === "deepseek" || defaults.emitsDsmlToolCalls),
     openRouterRouting: configured?.openRouterRouting,
     vercelGatewayRouting: configured?.vercelGatewayRouting ?? {},
     zaiToolStream: configured?.zaiToolStream ?? false,
     supportsStrictMode: configured?.supportsStrictMode ?? defaults.supportsStrictMode,
-    requiresTypedUnionBranches: defaults.requiresTypedUnionBranches,
+    requiresTypedUnionBranches:
+      configured?.requiresTypedUnionBranches ?? defaults.requiresTypedUnionBranches,
     supportsJsonSchemaResponseFormat:
       configured?.supportsJsonSchemaResponseFormat ?? defaults.supportsJsonSchemaResponseFormat,
     cacheControlFormat: configured?.cacheControlFormat ?? defaults.cacheControlFormat,
-    cacheControlSystemOnly: defaults.cacheControlSystemOnly,
+    cacheControlSystemOnly: configured?.cacheControlSystemOnly ?? defaults.cacheControlSystemOnly,
+    cacheControlSharedSystem:
+      configured?.cacheControlSharedSystem ?? defaults.cacheControlSharedSystem,
     sessionAffinity: resolveSessionAffinity(model, defaults.sessionAffinityFormat),
     supportsPromptCacheKey: resolveOpenAIPromptCacheKeySupport(model),
     supportsLongCacheRetention:
@@ -375,6 +378,8 @@ export function resolveOpenAICompletionsCompat(
         ? ((configured as { visibleReasoningDetailTypes?: string[] }).visibleReasoningDetailTypes ??
           defaults.visibleReasoningDetailTypes)
         : defaults.visibleReasoningDetailTypes,
-    requiresNonEmptyUserOrAssistantMessage: defaults.requiresNonEmptyUserOrAssistantMessage,
+    requiresNonEmptyUserOrAssistantMessage:
+      configured?.requiresNonEmptyUserOrAssistantMessage ??
+      defaults.requiresNonEmptyUserOrAssistantMessage,
   };
 }

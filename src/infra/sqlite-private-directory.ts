@@ -1,4 +1,3 @@
-// Creates private SQLite staging directories without pulling higher-level runtime modules.
 import { createHash, randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -29,7 +28,6 @@ export function resolvePrivateSqliteSnapshotStagingRoot(
   try {
     return resolveSnapshotStagingRoot(env);
   } catch (error) {
-    // Only root allocation capacity is disposable; admission and permissions stay blocking.
     if (error instanceof Error && hasSqliteSnapshotCapacityCode(error)) {
       throw new SqliteSnapshotCapacityError(
         `SQLite snapshot staging root is unavailable: ${error.message}; free disk space/quota`,
@@ -41,8 +39,6 @@ export function resolvePrivateSqliteSnapshotStagingRoot(
 }
 
 function resolveSnapshotStagingRoot(env: NodeJS.ProcessEnv): string {
-  // Shipped update drivers already give their candidate helpers a private TMPDIR.
-  // Keep disposable inspection images there, not beside retained recovery backups.
   const updateTmp = env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ? env.TMPDIR?.trim() : undefined;
   if (updateTmp && path.isAbsolute(updateTmp)) {
     return resolvePreferredOpenClawTmpDir({
@@ -56,18 +52,19 @@ function resolveSnapshotStagingRoot(env: NodeJS.ProcessEnv): string {
   const cacheRoot =
     [env.XDG_CACHE_HOME?.trim(), appData].find((root) => root && path.isAbsolute(root)) ??
     path.join(resolveRequiredOsHomeDir(env), platformRoot);
-  // Cache roots can serve several installations. Only this namespace is eligible
-  // for automatic retirement; older shared-cache staging remains operator-owned.
-  const installation = createHash("sha256").update(resolveStateDir(env)).digest("hex").slice(0, 24);
-  // Admission needs the preferred root's parent; otherwise only the first
-  // allocation falls back and its abandoned copies disappear from later sweeps.
+  const stateDir = resolveStateDir(env);
+  const installation = createHash("sha256").update(stateDir).digest("hex").slice(0, 24);
   fsSync.mkdirSync(cacheRoot, { recursive: true, mode: SQLITE_DIRECTORY_MODE });
   const admittedRoot = resolvePreferredOpenClawTmpDir({
     preferredDir: path.join(cacheRoot, "openclaw"),
     tmpdir: () => cacheRoot,
   });
-  // Apply the namespace after root admission, including Windows and safe fallbacks.
-  const directory = path.join(admittedRoot, `sqlite-${installation}`);
+  const [enclosing = "", ...inside] = path.relative(admittedRoot, stateDir).split(path.sep);
+  const namespace =
+    inside.length > 0 && /^sqlite-[a-f0-9]{24}$/u.test(enclosing)
+      ? enclosing
+      : `sqlite-${installation}`;
+  const directory = path.join(admittedRoot, namespace);
   fsSync.mkdirSync(directory, { recursive: true, mode: SQLITE_DIRECTORY_MODE });
   const stat = fsSync.lstatSync(directory);
   if (

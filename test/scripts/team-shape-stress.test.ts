@@ -69,7 +69,6 @@ it("checks continuous workload receipts when a background fanout crosses the tim
   measuring = true;
   receive(1, "cron", "background");
   receive(1, "foreground", "answer");
-  // A message may be republished with updated contents; compare delivery multiplicity.
   for (const client of [0, 1]) {
     receive(client, "foreground", "answer");
     receipts.observe(client, "sessions.changed", {
@@ -79,11 +78,9 @@ it("checks continuous workload receipts when a background fanout crosses the tim
     });
     receive(client, "churn", "committed");
   }
-  // The publication can precede the RPC response that names the committed message.
   receipts.expectInjection("churn", "committed");
   expect(timedMessages).toEqual([2, 4]);
   expect(() => receipts.assertComplete()).not.toThrow();
-  // A successful checkpoint consumes receipts; a prior round cannot satisfy a later one.
   receipts.trackForeground(["foreground"]);
   expect(() => receipts.assertComplete()).toThrow("missing foreground session.message");
 });
@@ -92,7 +89,6 @@ it.each([false, true])(
   "checks early native child receipts selected after spawn acceptance (missing: %s)",
   (missing) => {
     const receipts = createTeamStressFanoutReceipts(2, []);
-    // Setup publishes before all subscribers connect; collection starts with the workload.
     receipts.observe(0, "sessions.changed", { sessionKey: "parent", reason: "created" });
     receipts.trackForeground(["parent"], false);
     for (const client of [0, 1]) {
@@ -107,7 +103,6 @@ it.each([false, true])(
       return;
     }
     expect(() => receipts.assertComplete()).not.toThrow();
-    // Retired children and an idle parent are not mandatory in the next workload.
     receipts.observe(0, "session.message", { sessionKey: "next-child", messageId: "next" });
     receipts.observe(1, "session.message", { sessionKey: "next-child", messageId: "next" });
     receipts.trackForeground(["next-child"], false);
@@ -135,7 +130,6 @@ it.each([false, true])(
     const receipts = createTeamStressFanoutReceipts(2, ["churn"]);
     receipts.expectInjection("churn", "committed");
     const pending = ['["churn","committed"]'];
-    // No recent subscriber event is needed for a successful RPC to leave publication pending.
     expect(receipts.pendingInjections()).toEqual(pending);
     const payload = { sessionKey: "churn", messageId: "committed" };
     receipts.observe(0, "session.message", payload);
@@ -285,41 +279,44 @@ it("loads each built entry's own package exports despite controller source alias
   }
 });
 
-it("counts built policy preparation only inside the diagnostic measurement window", async () => {
-  const root = temporary.make("team-stress-policy-counts-");
-  fs.writeFileSync(
-    path.join(root, "operator-model-policy-fixture.mjs"),
-    `export function prepareOperatorModelPolicy(value) { prepareRefs(); return value; }
-     export function restoreOperatorModelPolicySnapshot(value) { return value; }
-     function prepareRefs() {}`,
-  );
-  const entry = path.join(root, "entry.mjs");
-  fs.writeFileSync(
-    entry,
-    `import {prepareOperatorModelPolicy, restoreOperatorModelPolicySnapshot} from "./operator-model-policy-fixture.mjs";
+it.each([" {", "{"])(
+  "counts built policy preparation inside its measurement window (%s)",
+  async (brace) => {
+    const root = temporary.make("team-stress-policy-counts-");
+    fs.writeFileSync(
+      path.join(root, "operator-model-policy-fixture.mjs"),
+      `export function prepareOperatorModelPolicy(value)${brace} prepareRefs(); return value; }
+     export function restoreOperatorModelPolicySnapshot(value)${brace} return value; }
+     function prepareRefs()${brace}}`,
+    );
+    const entry = path.join(root, "entry.mjs");
+    fs.writeFileSync(
+      entry,
+      `import {prepareOperatorModelPolicy, restoreOperatorModelPolicySnapshot} from "./operator-model-policy-fixture.mjs";
      prepareOperatorModelPolicy("outside");
      process.emit("message", {channel: "team-shape-stress", action: "start"});
      if (prepareOperatorModelPolicy("inside") !== "inside") throw new Error("changed output");
      restoreOperatorModelPolicySnapshot({});
      process.emit("message", {channel: "team-shape-stress", action: "stop", output: ${JSON.stringify(root)}});`,
-  );
-  const loader = new URL("../../scripts/perf/team-shape-stress-loader.mjs", import.meta.url);
-  await executeFile(resolveTestNodeExecPath(), ["--import", loader.href, entry], {
-    cwd: root,
-    env: { ...process.env, OPENCLAW_BENCH_OPERATOR_MODEL_POLICY_COUNTS: "1" },
-    timeout: 15_000,
-  });
-  const result = JSON.parse(
-    fs.readFileSync(path.join(root, "operator-model-policy-counts.json"), "utf8"),
-  );
-  expect(result.counts).toEqual({
-    prepareOperatorModelPolicy: 1,
-    restoreOperatorModelPolicySnapshot: 1,
-    prepareRefs: 1,
-    prepareSessionRowRecipient: 0,
-  });
-  expect(result.installed).toHaveLength(3);
-});
+    );
+    const loader = new URL("../../scripts/perf/team-shape-stress-loader.mjs", import.meta.url);
+    await executeFile(resolveTestNodeExecPath(), ["--import", loader.href, entry], {
+      cwd: root,
+      env: { ...process.env, OPENCLAW_BENCH_OPERATOR_MODEL_POLICY_COUNTS: "1" },
+      timeout: 15_000,
+    });
+    const result = JSON.parse(
+      fs.readFileSync(path.join(root, "operator-model-policy-counts.json"), "utf8"),
+    );
+    expect(result.counts).toEqual({
+      prepareOperatorModelPolicy: 1,
+      restoreOperatorModelPolicySnapshot: 1,
+      prepareRefs: 1,
+      prepareSessionRowRecipient: 0,
+    });
+    expect(result.installed).toHaveLength(3);
+  },
+);
 
 it.each([false, true])(
   "counts main-isolate receipt restoration only when guarded assignment succeeds (candidate: %s)",
@@ -626,7 +623,6 @@ it.each(["timing", "allocation", "retention"])(
     if (mode === "retention") {
       expect(summary.sampledAllocatedBytes).toBeNull();
       expect(summary.sampledSurvivorBytes).toBeGreaterThanOrEqual(0);
-      // No periodic profile materialization should perturb survivor measurements.
       expect(windows.every((window) => window.sampledSurvivorBytes === null)).toBe(true);
       const retained = JSON.parse(
         fs.readFileSync(path.join(output, "stress-retention.json"), "utf8"),
@@ -776,7 +772,7 @@ it.each([false, true])("keeps partial worker evidence (%s)", (worktreeToolChurn)
   }
 });
 
-it.each(["//#region", "//"])(
+it.each(["//#region ", "// ", "//!"])(
   "ranks allocating self bytes across stacks and preserves source-mapping uncertainty (%s)",
   async (label) => {
     const root = temporary.make("survivor-leaf-rank-");
@@ -789,7 +785,7 @@ it.each(["//#region", "//"])(
     const built = path.join(root, "dist/owner.js");
     fs.writeFileSync(
       built,
-      `${label} src/owner.ts\nfunction allocate() {}\n${label === "//#region" ? "//#endregion" : "// src/other.ts"}\n`,
+      `${label}src/owner.ts\nfunction allocate() {}\n${label.startsWith("//#region") ? "//#endregion" : `${label}src/other.ts`}\n`,
     );
     const mapped = path.join(root, "dist/mapped.js");
     fs.writeFileSync(mapped, "function mapped() {}\n//# sourceMappingURL=mapped.js.map\n");

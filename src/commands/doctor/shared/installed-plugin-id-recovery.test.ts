@@ -52,13 +52,11 @@ it.each(["repaired", "not-repaired", "different-root", "record-drift"] as const)
         return;
       }
       await expect(validate()).resolves.toBeUndefined();
-      // Even the refreshed receipt must reject drift after Doctor's own repair.
       await fs.appendFile(path.join(repaired.root, "openclaw.plugin.json"), "\n");
       await expect(validate()).rejects.toThrow("Plugin ownership changed");
     }),
 );
 
-// Model a catalog-declared alias; catalog ingestion has separate owner coverage.
 vi.mock("../../../plugins/official-external-plugin-catalog.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../../plugins/official-external-plugin-catalog.js")>();
@@ -119,6 +117,7 @@ it.each([
       const cfg = { agents: { defaults: { workspace: state.path("workspace") } }, plugins };
       await state.writeConfig({
         ...cfg,
+        meta: { migrations: { skillWorkshopPlugin: true } },
         gateway: {
           mode: "local",
           auth: rotatesEnv ? { mode: "token", token: "${ROOT_VALUE}" } : undefined,

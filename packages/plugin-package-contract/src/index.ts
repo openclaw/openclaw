@@ -1,11 +1,8 @@
-// External code plugin package.json compatibility and validation contracts.
 import { isRecord } from "../../normalization-core/src/record-coerce.js";
 import { normalizeOptionalString } from "../../normalization-core/src/string-coerce.js";
 
-/** JSON object shape accepted by package contract helpers. */
 export type JsonObject = Record<string, unknown>;
 
-/** Compatibility metadata extracted from an external plugin package. */
 export type ExternalPluginCompatibility = {
   pluginApiRange?: string;
   builtWithOpenClawVersion?: string;
@@ -13,19 +10,16 @@ export type ExternalPluginCompatibility = {
   minGatewayVersion?: string;
 };
 
-/** One validation issue for an external plugin package. */
 export type ExternalPluginValidationIssue = {
   fieldPath: string;
   message: string;
 };
 
-/** Validation result plus any normalized compatibility metadata. */
 export type ExternalCodePluginValidationResult = {
   compatibility?: ExternalPluginCompatibility;
   issues: ExternalPluginValidationIssue[];
 };
 
-/** Required package.json field paths for external code plugin packages. */
 export const EXTERNAL_CODE_PLUGIN_REQUIRED_FIELD_PATHS = [
   "openclaw.compat.pluginApi",
   "openclaw.build.openclawVersion",
@@ -33,12 +27,12 @@ export const EXTERNAL_CODE_PLUGIN_REQUIRED_FIELD_PATHS = [
 
 export {
   MAX_PLUGIN_RECOMMENDED_PROMPTS,
+  MAX_PLUGIN_RECOMMENDED_PROMPT_LENGTH,
   validatePluginRecommendedPrompts,
 } from "./recommended-prompts.js";
 export { PLUGIN_CATEGORY_SLUGS, validatePluginCategories } from "./categories.js";
 export type { PluginCategorySlug, PluginCategoriesValidationResult } from "./categories.js";
 
-/** Read OpenClaw package.json blocks without trusting caller input shape. */
 function readOpenClawBlock(packageJson: unknown) {
   const root = isRecord(packageJson) ? packageJson : undefined;
   const openclaw = isRecord(root?.openclaw) ? root.openclaw : undefined;
@@ -48,7 +42,6 @@ function readOpenClawBlock(packageJson: unknown) {
   return { root, openclaw, compat, build, install };
 }
 
-/** Normalize compatibility metadata from an external plugin package.json. */
 export function normalizeExternalPluginCompatibility(
   packageJson: unknown,
 ): ExternalPluginCompatibility | undefined {
@@ -72,7 +65,6 @@ export function normalizeExternalPluginCompatibility(
   return Object.keys(compatibility).length > 0 ? compatibility : undefined;
 }
 
-/** List missing required field paths for an external code plugin package.json. */
 export function listMissingExternalCodePluginFieldPaths(packageJson: unknown): string[] {
   const { compat, build } = readOpenClawBlock(packageJson);
   const missing: string[] = [];
@@ -85,7 +77,6 @@ export function listMissingExternalCodePluginFieldPaths(packageJson: unknown): s
   return missing;
 }
 
-/** Validate an external code plugin package.json against required compatibility fields. */
 export function validateExternalCodePluginPackageJson(
   packageJson: unknown,
 ): ExternalCodePluginValidationResult {

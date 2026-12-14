@@ -26,11 +26,9 @@ const restore = (
 ) => restoreGitBackupDirectory({ sourcePath: outputPath, targetPath: target, expectedIdentity });
 
 it("restores historical agent data without migration and rejects incompatible version manifests", async () => {
-  // Latest stable 2026.10.2 persisted schema 24; pin the shipped data contract.
   const version = 24;
   withDatabase(sourcePath, (source) => {
     ensureOpenClawAgentSchema(source, "main", sourcePath, version);
-    // Deployed schema-24 backups used this older index order (2026.10.2).
     source.exec(`
         DROP INDEX idx_agent_trajectory_runtime_run;
         CREATE INDEX idx_agent_trajectory_runtime_run
@@ -64,6 +62,7 @@ it("preserves TEXT, storage classes, key order, quoted DDL, and CASE triggers", 
     ["\0leading", "text\0suffix", "text\0suffix"],
     ["\nline", "", ""],
     [" space", null, null],
+    ["line\u2028separator", "paragraph\u2029separator", "paragraph\u2029separator"],
     ["shared\0left", 9_223_372_036_854_775_806n, { $int: "9223372036854775806" }],
     ["shared\0right", Buffer.from([0, 1, 2, 255]), { $hex: "000102ff" }],
     ["雪🦀\0尾", 1.25, 1.25],
@@ -125,4 +124,26 @@ it("preserves TEXT, storage classes, key order, quoted DDL, and CASE triggers", 
     restoreGitBackupDirectory({ sourcePath: outputPath, targetPath: refusedTarget }),
   ).rejects.toThrow(/incomplete input/iu);
   await expect(fs.stat(refusedTarget)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("refuses schema entries that carry statements past the first", async () => {
+  const bystanderPath = path.join(root, "bystander.sqlite");
+  withDatabase(bystanderPath, (database) => database.exec("CREATE TABLE marks (value TEXT)"));
+  createGlobalDatabase(sourcePath);
+  await dump({ role: "global" });
+  const schemaPath = path.join(outputPath, "schema.sql");
+  const smuggled = [
+    'CREATE TABLE probe AS SELECT $probe(") AS c;',
+    `ATTACH DATABASE '${bystanderPath.replaceAll("'", "''")}' AS bystander;`,
+    "INSERT INTO bystander.marks VALUES ('smuggled');",
+    "DETACH DATABASE bystander;",
+    "DROP TABLE probe;",
+    '-- "',
+    ";",
+  ].join("\n");
+  await fs.writeFile(schemaPath, `${smuggled}\n${await fs.readFile(schemaPath, "utf8")}`);
+
+  await expect(restore({ role: "global" })).rejects.toThrow(/not a single SQL statement/u);
+  await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expectDatabaseRows(bystanderPath, { "SELECT value FROM marks": [] });
 });

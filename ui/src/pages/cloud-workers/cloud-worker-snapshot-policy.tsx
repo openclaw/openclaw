@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createStore, For } from "solid-js";
 import { parseDurationMs } from "../../../../src/cli/parse-duration.js";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsRow, SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
@@ -94,6 +95,11 @@ export function CloudWorkerSnapshotPolicy() {
         <For each={["refreshAfter", "retainUnused"] as const}>
           {(key) => (
             <SettingsRow
+              setting={
+                key === "refreshAfter"
+                  ? "cloudWorkersPage.warmImages.refreshAfter"
+                  : "cloudWorkersPage.warmImages.retainUnused"
+              }
               title={t(`cloudWorkersPage.snapshots.${key}`)}
               control={
                 <input
@@ -109,6 +115,7 @@ export function CloudWorkerSnapshotPolicy() {
           )}
         </For>
         <SettingsSelectRow
+          setting="cloudWorkersPage.warmImages.keepPrevious"
           title={t("cloudWorkersPage.snapshots.keepPrevious")}
           value={values().keepPrevious}
           disabled={!canSave()}
@@ -119,6 +126,7 @@ export function CloudWorkerSnapshotPolicy() {
           ]}
         />
         <SettingsRow
+          info
           title=""
           control={
             <button
@@ -132,9 +140,9 @@ export function CloudWorkerSnapshotPolicy() {
           }
         />
         {saveState().error ? (
-          <div class="callout warning" role="alert">
+          <InlineAlert tone="warning" role="alert">
             {saveState().error}
-          </div>
+          </InlineAlert>
         ) : null}
         {saveState().notice ? (
           <div class="callout" role="status">

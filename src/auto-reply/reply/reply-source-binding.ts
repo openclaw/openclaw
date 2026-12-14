@@ -1,8 +1,10 @@
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../../config/sessions/paths.js";
+import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -12,6 +14,7 @@ import {
   retireSessionControllerInput,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
+import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
@@ -27,7 +30,6 @@ type SourceWithPreparationRetry = SessionControllerInput & {
   [sourcePreparationRetry]?: ReplySourcePreparationRetry;
 };
 
-/** Gateway-owned retry policy follows its exact source without expanding public option types. */
 export function bindReplySourcePreparationRetry(
   input: SessionControllerInput,
   retry: ReplySourcePreparationRetry,
@@ -49,7 +51,6 @@ export function bindReplySourceInput<T extends object>(
   return Object.assign(carrier, { [replySource]: input });
 }
 
-/** Participants reserve their own physical source rather than inheriting the group root. */
 export function clearReplySourceInput<T extends object>(carrier: T & ReplySourceBinding): T {
   delete carrier[replySource];
   return carrier;
@@ -67,14 +68,13 @@ export function readReplySourceInput(
   return direct[replySource] ?? lifecycle?.[replySource];
 }
 
-/** Capture only an actual physical source scope, before asynchronous preparation. */
 export async function prepareReplySourceInput(
   ctx: MsgContext,
   cfg: OpenClawConfig,
   options: InternalGetReplyOptions | undefined,
 ): Promise<{ options: InternalGetReplyOptions; input?: SessionControllerInput; created: boolean }> {
   const prepared = { ...options };
-  const sessionKey = ctx.SessionKey?.trim() || ctx.CommandTargetSessionKey?.trim();
+  const sourceSessionKey = ctx.SessionKey?.trim() || ctx.CommandTargetSessionKey?.trim();
   const existing = readReplySourceInput(prepared);
   if (existing) {
     const signal = existing.claim?.operation?.abortSignal ?? existing.abortSignal;
@@ -84,16 +84,32 @@ export async function prepareReplySourceInput(
         : signal;
     return { options: bindReplySourceInput(prepared, existing), input: existing, created: false };
   }
-  if (!sessionKey) {
+  if (!sourceSessionKey) {
     return { options: prepared, created: false };
   }
-  const agentId = resolveSessionAgentId({ sessionKey, config: cfg, fallbackAgentId: ctx.AgentId });
+  const agentId = resolveSessionAgentId({
+    sessionKey: sourceSessionKey,
+    config: cfg,
+    fallbackAgentId: ctx.AgentId,
+  });
+  const sessionKey = canonicalizeMainSessionAlias({
+    cfg,
+    agentId,
+    sessionKey: resolveSessionKey(
+      cfg.session?.scope ?? "per-sender",
+      { ...ctx, SessionKey: sourceSessionKey },
+      cfg.session?.mainKey,
+      agentId,
+    ),
+  });
   const storePath =
-    resolveExplicitSessionStorePathForScope({ agentId, sessionKey }) ??
+    resolveExplicitSessionStorePathForScope({ agentId, sessionKey: sourceSessionKey }) ??
     resolveSessionStorePathCore(cfg.session?.store, { agentId });
-  const policy = resolveQueueSettingsCore({ cfg, channel: ctx.Provider ?? ctx.Surface });
-  // Ambient events may not preempt a user turn. Full directive
-  // resolution refines policy on this same input before queue publication.
+  const policy = resolveQueueSettingsCore({
+    cfg,
+    channel: ctx.Provider ?? ctx.Surface,
+    chatType: ctx.ChatType,
+  });
   if (ctx.InboundEventKind === "room_event") {
     policy.mode = "followup";
   }
@@ -102,11 +118,14 @@ export async function prepareReplySourceInput(
   );
   const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   if (signal?.aborted) {
-    // Dispatch owns the skipped outcome for input cancelled before admission.
     return { options: { ...prepared, abortSignal: signal }, created: false };
   }
   signal?.throwIfAborted();
-  options?.operatorAuthority?.assertCurrent();
+  const preparation = waitForAgentInputAdmission(agentId, { cfg, sessionKey, signal });
+  if (preparation) {
+    await preparation;
+    signal?.throwIfAborted();
+  }
   const input = reserveSessionControllerSource(sessionKey, {
     sourceTurnId: readChannelSourceTurnId(ctx),
     protocolRunId: options?.runId,
@@ -114,12 +133,14 @@ export async function prepareReplySourceInput(
     target: captureSessionTarget({
       storeScope: storePath,
       sessionKey,
+      aliases: [sourceSessionKey],
       agentId,
       incarnation: options?.expectedExistingSessionId,
     }),
     adapter: {
       signal,
       authority: options?.operatorAuthority,
+      initiatingPersonalOperator: options?.operatorAuthority,
     },
   });
   prepared.abortSignal = input.abortSignal;
@@ -139,7 +160,6 @@ export function bindReplySourceToFollowup(
   return input;
 }
 
-/** Only a resolved native/explicit command continuation may leave its source. */
 export function retargetReplySourceForExecution(params: {
   ctx: MsgContext;
   options: InternalGetReplyOptions | undefined;
@@ -174,7 +194,6 @@ export function retargetReplySourceForExecution(params: {
   );
 }
 
-/** Non-turn/failed preparation retires only its source, never a queued or raw owner. */
 export function retireUnadoptedReplySource(input: SessionControllerInput | undefined): void {
   if (input && !input.claim && !input.custody.enqueued && !input.injection) {
     retireSessionControllerInput(input);

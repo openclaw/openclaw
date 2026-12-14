@@ -1,8 +1,3 @@
-// Agent job tracking owns terminal run state and `agent.wait` resolution.
-// Gateway dedupe retains response payloads only for idempotent RPC replay.
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAgentRunTerminalDeliverySnapshot } from "../../agents/agent-run-terminal-delivery.js";
 import {
   AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
@@ -19,12 +14,12 @@ import {
 } from "../../agents/agent-run-terminal-reply.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
-import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
-import { isNonTerminalAgentRunStatus } from "../../shared/agent-run-status.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { setSafeTimeout } from "../../utils/timer-delay.js";
 import type { DedupeEntry } from "../server-shared.js";
+import { parseDedupeObservation } from "./agent-job-dedupe-observation.js";
 import type { AgentJobObservation, AgentJobSession, AgentJobTerminalSnapshot } from "./types.js";
 
 const AGENT_RUN_CACHE_TTL_MS = 10 * 60_000;
@@ -52,10 +47,6 @@ type AgentJobRecord = {
   snapshotsBySource: Map<AgentJobSource, AgentRunSnapshot>;
 };
 type AgentJobWaiter = (lifecycleReset?: boolean) => void;
-type DedupeObservation =
-  | { state: "active" }
-  | { state: "terminal"; snapshot: StoredAgentJobSnapshot }
-  | { state: "untracked" };
 
 type AgentJobState = {
   jobs: Map<string, AgentJobRecord>;
@@ -113,7 +104,6 @@ export function captureAgentJobSession(
   };
 }
 
-/** Retained routing locates a current sharing check; it never keeps execution authority alive. */
 export function getAgentJobSession(
   runId: string,
   source?: "chat",
@@ -202,8 +192,6 @@ function mergeSnapshot(
   );
   const terminalDelivery = incoming.terminalDelivery ?? existing.terminalDelivery;
   const terminalReceipt = incoming.terminalReceipt ?? existing.terminalReceipt;
-  // Terminal status precedence and producer reply evidence are independent;
-  // a late sticky timeout must not erase the final reply (or vice versa).
   return {
     ...canonical,
     ...(terminalDelivery ? { terminalDelivery } : {}),
@@ -231,13 +219,31 @@ function recordAgentRunSnapshot(
     cachedAt: entry.cachedAt,
     snapshotsBySource,
   });
-  // A lower bound remains safe when a write refreshes or eviction removes the oldest job.
-  // Recompute only once that bound can expire, without changing insertion-order eviction.
   agentJobState.oldestCachedAt = Math.min(agentJobState.oldestCachedAt, entry.cachedAt);
   enforceAgentRunCacheMaxEntries();
   for (const waiter of agentRunWaiters.get(entry.runId) ?? []) {
     waiter();
   }
+}
+
+export function recordYieldedAgentJobStop(
+  chat: ChatRef,
+  event: Pick<AgentEventPayload, "runId" | "sessionId" | "lifecycleGeneration" | "data">,
+) {
+  const session = getAgentJobSession(event.runId) ?? captureAgentJobSession({ ...chat, ...event });
+  if (
+    session?.sessionKey !== chat.sessionKey ||
+    (session.agentId && session.agentId !== chat.agentId)
+  ) {
+    return;
+  }
+  const snapshot = createSnapshotFromLifecycleEvent({
+    runId: event.runId,
+    phase: "end",
+    data: event.data,
+    session,
+  });
+  recordAgentRunSnapshot(snapshot, snapshot.version);
 }
 
 function clearPendingAgentRunTerminals(runId: string) {
@@ -265,7 +271,6 @@ function schedulePendingAgentRunTerminal(
 ) {
   const terminalSnapshot = mergePendingAgentRunTerminal(snapshot);
   if (terminalSnapshot !== snapshot) {
-    // Keep its original retry deadline while exposing the newer event to fresh waiters.
     terminalSnapshot.version = snapshot.version;
     return;
   }
@@ -321,8 +326,6 @@ function createSnapshotFromLifecycleEvent(params: {
     startedAt,
     endedAt,
   });
-  // agent.wait historically treats a bare abort flag as a retryable timeout.
-  // Modern explicit stop reasons keep the canonical cancellation projection.
   const legacyBareAbort =
     !hasExecutionSettlement(data) &&
     terminalOutcome.reason === "aborted" &&
@@ -397,84 +400,6 @@ function ensureAgentRunListener() {
   });
 }
 
-function parseDedupeObservation(
-  entry: DedupeEntry,
-  executionTiming?: Pick<AgentJobTerminalSnapshot, "status" | "startedAt" | "endedAt">,
-): DedupeObservation {
-  const payload = asOptionalRecord(entry.payload);
-  const status = typeof payload?.status === "string" ? payload.status : undefined;
-  if (isNonTerminalAgentRunStatus(status)) {
-    return { state: "active" };
-  }
-
-  const terminalStatus =
-    status === "completed"
-      ? "ok"
-      : status === "ok" || status === "timeout" || status === "error"
-        ? status
-        : entry.ok
-          ? undefined
-          : "error";
-  if (!terminalStatus) {
-    return { state: "untracked" };
-  }
-
-  const resultMeta = asOptionalRecord(asOptionalRecord(payload?.result)?.meta);
-  const terminalReply = normalizeAgentRunTerminalReplySnapshot(
-    payload?.terminalReply ?? resultMeta?.terminalReply,
-  );
-  const startedAt = asFiniteNumber(payload?.startedAt) ?? executionTiming?.startedAt;
-  // A later publication failure has its own terminal time. Only successful
-  // publication confirms the earlier execution outcome without changing it.
-  const endedAt =
-    asFiniteNumber(payload?.endedAt) ??
-    (terminalStatus === "ok" && executionTiming?.status === "ok"
-      ? executionTiming.endedAt
-      : undefined) ??
-    entry.ts;
-  const stopReason =
-    readNonBlankString(payload?.stopReason) ?? readNonBlankString(resultMeta?.stopReason);
-  const livenessState =
-    readNonBlankString(payload?.livenessState) ?? readNonBlankString(resultMeta?.livenessState);
-  const errorMessage =
-    typeof payload?.error === "string"
-      ? payload.error
-      : typeof payload?.summary === "string"
-        ? payload.summary
-        : entry.error?.message;
-  const terminalOutcome = buildAgentRunTerminalOutcome({
-    status: terminalStatus,
-    startedAt,
-    endedAt,
-    // RPC errors stay native for retry policy; agent.wait is an operator-facing projection.
-    error:
-      errorMessage === undefined
-        ? undefined
-        : formatErrorMessageForDisplay(entry.error, errorMessage),
-    stopReason,
-    livenessState,
-    timeoutPhase: payload?.timeoutPhase ?? resultMeta?.timeoutPhase,
-    providerStarted: payload?.providerStarted ?? resultMeta?.providerStarted,
-  });
-  return {
-    state: "terminal",
-    snapshot: {
-      status: terminalOutcome.status,
-      startedAt,
-      endedAt,
-      error: terminalOutcome.status === "ok" ? undefined : terminalOutcome.error,
-      stopReason,
-      livenessState,
-      ...(payload?.yielded === true || resultMeta?.yielded === true ? { yielded: true } : {}),
-      ...(terminalOutcome.timeoutPhase ? { timeoutPhase: terminalOutcome.timeoutPhase } : {}),
-      ...(terminalOutcome.providerStarted !== undefined
-        ? { providerStarted: terminalOutcome.providerStarted }
-        : {}),
-      ...(terminalReply ? { terminalReply } : {}),
-    },
-  };
-}
-
 function parseDedupeKey(key: string): { runId: string; source: "agent" | "chat" } | undefined {
   const separator = key.indexOf(":");
   if (separator === -1) {
@@ -492,20 +417,17 @@ export function setGatewayDedupeEntry(params: {
   dedupe: Map<string, DedupeEntry>;
   key: string;
   entry: DedupeEntry;
-  /** Admission owns a new attempt; retain request identity while retiring its old terminal. */
   startNewAttempt?: true;
   session?: Readonly<AgentJobSession>;
 }) {
   pruneAgentRunCache();
   const key = parseDedupeKey(params.key);
   const lifecycle = key && agentJobs.get(key.runId)?.snapshotsBySource.get("lifecycle");
-  // Replay publication can follow execution cleanup. Its cache timestamp must
-  // not replace producer timing or invalidate an already prepared completion.
-  const executionTiming =
+  const execution =
     lifecycle && sameAgentJobSession(lifecycle.session, params.session) ? lifecycle : undefined;
   const existing = params.dedupe.get(params.key);
   const existingObservation = existing ? parseDedupeObservation(existing) : undefined;
-  const incomingObservation = parseDedupeObservation(params.entry, executionTiming);
+  const incomingObservation = parseDedupeObservation(params.entry, execution);
   const existingOutcome =
     existingObservation?.state === "terminal"
       ? buildAgentRunTerminalOutcome(existingObservation.snapshot)
@@ -524,7 +446,6 @@ export function setGatewayDedupeEntry(params: {
     return;
   }
 
-  // Terminal writers own outcomes, not request identity; never erase the admission binding.
   const entry = existing?.requestIdentity
     ? { ...params.entry, requestIdentity: existing.requestIdentity }
     : params.entry;
@@ -534,7 +455,6 @@ export function setGatewayDedupeEntry(params: {
   }
   if (incomingObservation.state === "active") {
     beginAgentJob(key.runId);
-    // Queue custody can become observable after an RPC wait has already begun.
     for (const waiter of agentRunWaiters.get(key.runId) ?? []) {
       waiter();
     }
@@ -547,7 +467,6 @@ export function setGatewayDedupeEntry(params: {
       lifecycle?.status === "ok" &&
       lifecycle.yielded === true
     ) {
-      // Chat completion closes delivery, not the runtime's yielded execution.
       incomingObservation.snapshot.yielded = true;
       incomingObservation.snapshot.livenessState = lifecycle.livenessState;
     }
@@ -569,7 +488,6 @@ function mergeAgentRunSnapshotsByFreshness(
   if (!left || !right) {
     return left ?? right;
   }
-  // Freshness cannot bypass the canonical sticky run outcome.
   return right[clock] > left[clock] ? mergeSnapshot(left, right) : mergeSnapshot(right, left);
 }
 
@@ -584,8 +502,6 @@ function getCanonicalAgentRunSnapshot(
         snapshotsBySource.get("chat"),
         "recordedAt",
       );
-  // RPC completion includes replay publication, after execution and delivery settle.
-  // Lifecycle events and another RPC source cannot close that publication barrier.
   if (source && !dedupe) {
     return undefined;
   }
@@ -632,6 +548,7 @@ export function projectAgentJobObservation(snapshot: AgentJobObservation): Agent
     timeoutPhase: snapshot.timeoutPhase,
     providerStarted: snapshot.providerStarted,
     ...(snapshot.terminalDelivery ? { terminalDelivery: snapshot.terminalDelivery } : {}),
+    payloads: snapshot.payloads,
     terminalReceipt: snapshot.terminalReceipt,
     terminalReply: snapshot.terminalReply,
   };
@@ -641,7 +558,8 @@ export async function waitForAgentJob(params: {
   runId: string;
   timeoutMs: number;
   source?: "agent" | "chat";
-  /** A caller-owned nonterminal observation can finish this wait without ending the run. */
+  canRestoreCompletion?: () => boolean;
+  readRestoredCompletion?: () => Promise<AgentJobObservation | undefined> | undefined;
   stopWaiting?: () => boolean;
 }): Promise<AgentJobObservation | null> {
   ensureAgentRunListener();
@@ -650,8 +568,32 @@ export async function waitForAgentJob(params: {
     return projectAgentJobObservation(cached);
   }
   const signal = getAsyncWorkSignal();
-  if (params.timeoutMs <= 0 || signal?.aborted) {
+  if (signal?.aborted) {
     return null;
+  }
+  const mayRestore = () =>
+    params.canRestoreCompletion?.() &&
+    !pendingAgentRunTerminals.has(params.runId) &&
+    !agentRunStarts.has(params.runId);
+  const readRecovery = () => (mayRestore() ? params.readRestoredCompletion?.() : undefined);
+  const currentRecovery = (restored: AgentJobObservation | undefined) => {
+    const published = getAgentRunSnapshot(params);
+    return published
+      ? projectAgentJobObservation(published)
+      : restored && mayRestore()
+        ? restored
+        : null;
+  };
+  if (params.timeoutMs <= 0) {
+    let restored: AgentJobObservation | undefined;
+    try {
+      const recovery = readRecovery();
+      if (!recovery) {
+        return null;
+      }
+      restored = await recovery;
+    } catch {}
+    return currentRecovery(restored);
   }
 
   return await new Promise((resolve) => {
@@ -667,11 +609,9 @@ export async function waitForAgentJob(params: {
       removeWaiter();
       resolve(snapshot);
     };
-    // Closing this Gateway retires only its observation, never the run or another waiter.
     const onClose = () => finish(null);
     const onWake = (lifecycleReset = false) => {
       if (lifecycleReset) {
-        // The lifecycle interrupted this wait; do not cache it as a terminal run outcome.
         finish({ status: "timeout", timeoutPhase: "gateway_draining" });
         return;
       }
@@ -710,6 +650,19 @@ export async function waitForAgentJob(params: {
       onClose();
     } else {
       onWake();
+      if (!settled) {
+        void readRecovery()?.then(
+          (restored) => {
+            if (!settled) {
+              const snapshot = currentRecovery(restored);
+              if (snapshot) {
+                finish(snapshot);
+              }
+            }
+          },
+          () => {},
+        );
+      }
     }
   });
 }

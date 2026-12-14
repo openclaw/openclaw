@@ -20,7 +20,6 @@ export type ComposerActivityLayout = {
 type TranscriptRowGeometry = { key: string; revision?: string };
 const projectedRows = createTranscriptMemo<readonly TranscriptRowGeometry[]>();
 
-/** Match ResizeObserver's fractional border box without pane transition transforms. */
 export function unscaledBorderBox(element: HTMLElement, style = getComputedStyle(element)) {
   const borderBox = style.boxSizing === "border-box";
   const dimension = (size: "width" | "height", start: "Left" | "Top", end: "Right" | "Bottom") =>
@@ -37,10 +36,10 @@ export function unscaledBorderBox(element: HTMLElement, style = getComputedStyle
   };
 }
 
-/** The native scroll range changes only at these viewport and content writes. */
 export class TranscriptLayoutOwner {
+  readonly rowHeights = new WeakMap<Element, number>();
   ready = false;
-  /** Row-column offset held back from scrollTop while iOS momentum is running. */
+  private initialSubmission = false;
   rowShift = 0;
   private rowGeometry: readonly TranscriptRowGeometry[] = [];
   rowLayout?: ChatWidgetLayout;
@@ -55,15 +54,18 @@ export class TranscriptLayoutOwner {
   }
 
   set rows(rows: readonly TranscriptRowGeometry[]) {
-    // Geometry survives rendered bodies; structural types alone do not discard payloads.
     this.rowGeometry = projectedRows(rows, [], () =>
       rows.map(({ key, revision }) => ({ key, revision })),
     );
   }
 
+  get canYieldInitialPlacement(): boolean {
+    return !this.initialSubmission && this.rows.length > 1;
+  }
+
   configureRows(props: ChatThreadProps, avatarPlacement: string, transient: boolean): void {
     this.ready = !props.loading;
-    // Expanded and filtered rows are transient; the snapshot cannot restore them.
+    this.initialSubmission = props.initialSubmission === true;
     this.rowLayout = transient ? undefined : props.widgetLayout;
     const theme = props.applicationContext?.theme;
     const font = theme?.settings;
@@ -82,6 +84,7 @@ export class TranscriptLayoutOwner {
       font?.customTheme,
       props.showThinking,
       props.showToolCalls,
+      props.inlineCommands,
       props.persistCommentary,
       typeof window === "undefined" ? 1 : window.devicePixelRatio,
       ...getExpandedToolCards(props.sessionKey),
@@ -90,16 +93,16 @@ export class TranscriptLayoutOwner {
     this.rowPresentation = `${presentation.length}:${fnv1aUtf16(presentation)}`;
   }
 
-  private rowLayoutKey(index: number, width = this.rowWidth): string | undefined {
+  private rowLayoutKey(index: number): string | undefined {
     const row = this.rows[index];
-    return width > 0 && this.paneWidth > 0 && row?.revision
-      ? `row:v1:${width}:${this.paneWidth}:${window.innerHeight}:${this.rowGutter}:${this.rowPresentation}:${row.revision}:${JSON.stringify(row.key)}`
+    return this.rowWidth > 0 && this.paneWidth > 0 && row?.revision
+      ? `row:v1:${this.rowWidth}:${this.paneWidth}:${window.innerHeight}:${this.rowGutter}:${this.rowPresentation}:${row.revision}:${JSON.stringify(row.key)}`
       : undefined;
   }
 
-  readonly rowMinimum = (index: number): number => {
-    const key = this.rowLayoutKey(index);
-    return key ? (this.rowLayout?.read(key) ?? 0) : 0;
+  readonly rowMinimum = (index: number, heights = this.rowLayout?.readRows()): number => {
+    const key = heights && this.rowLayoutKey(index);
+    return key ? (heights[key] ?? 0) : 0;
   };
 
   restoreRows(
@@ -116,8 +119,7 @@ export class TranscriptLayoutOwner {
       return;
     }
     this.rows.forEach((row, index) => {
-      const key = this.rowLayoutKey(index);
-      const minimum = key ? (heights[key] ?? 0) : 0;
+      const minimum = this.rowMinimum(index, heights);
       if (minimum > (instance.itemSizeCache.get(row.key) ?? 0)) {
         instance.resizeItem(index, minimum);
       }
@@ -125,7 +127,7 @@ export class TranscriptLayoutOwner {
   }
 
   readonly measureRow: typeof measureTranscriptRow = (element, entry, instance) => {
-    const size = measureTranscriptRow(element, entry, instance);
+    const size = measureTranscriptRow(element, entry, instance, this.rowHeights);
     return Math.max(size, this.rowMinimum(instance.indexFromElement(element)));
   };
 
@@ -137,38 +139,36 @@ export class TranscriptLayoutOwner {
     const cancel = () =>
       idle === undefined ? cancelAnimationFrame(frame) : globalThis.cancelIdleCallback(idle);
     const write = () => {
-      // A retired callback must not write or clear a replacement task after reconnect.
       if (this.cancelRowWrite !== cancel) {
         return;
       }
       this.cancelRowWrite = null;
-      if (!this.viewport?.isConnected || !this.ready || instance.scrollElement !== this.viewport) {
+      if (
+        !this.viewport?.isConnected ||
+        !this.ready ||
+        !this.rowLayout ||
+        instance.scrollElement !== this.viewport
+      ) {
         return;
       }
-      this.rowLayout?.writeRows(
-        Object.fromEntries(
-          [...instance.elementsCache].flatMap(([id, element]) => {
-            if (!element.isConnected) {
-              return [];
-            }
-            const key = this.rowLayoutKey(instance.indexFromElement(element));
-            const size = instance.itemSizeCache.get(id) ?? 0;
-            // Local disclosure state is not restored on reload.
-            if (
-              !key ||
-              !(size > 0 && size <= 8000) ||
-              element.matches(
-                ":has(details[open], .chat-tool-card__raw-toggle[aria-expanded='true'], .code-block-wrapper:is(.is-expanded, .is-wrapped, .is-json-raw))",
-              )
-            ) {
-              return [];
-            }
-            return [[key, size]];
-          }),
-        ),
-      );
+      const heights: Record<string, number> = {};
+      for (const [id, element] of instance.elementsCache) {
+        const size = instance.itemSizeCache.get(id) ?? 0;
+        if (!element.isConnected || !(size > 0 && size <= 8000)) {
+          continue;
+        }
+        const key = this.rowLayoutKey(instance.indexFromElement(element));
+        if (
+          key &&
+          !element.matches(
+            ":has(details[open], .chat-tool-card__raw-toggle[aria-expanded='true'], .code-block-wrapper:is(.is-expanded, .is-wrapped, .is-json-raw))",
+          )
+        ) {
+          heights[key] = size;
+        }
+      }
+      this.rowLayout.writeRows(heights);
     };
-    // The reveal owner admits this work; reuse measured sizes after paint.
     let frame = requestAnimationFrame(() => {
       if (this.cancelRowWrite !== cancel) {
         return;
@@ -241,7 +241,6 @@ export class TranscriptLayoutOwner {
         this.sync(entry?.borderBoxSize[0], true);
       }
     };
-    // Padding and viewport size can change independently; neither box covers both.
     this.observers = (["content-box", "border-box"] as const).map((box) => {
       const observer = new ResizeObserver(resize);
       observer.observe(slot, { box });
@@ -337,8 +336,6 @@ export class TranscriptLayoutOwner {
     return { bounds, viewport, overlap: Math.max(0, viewport.bottom - bounds.top) };
   }
 
-  // The existing resize/strip-scroll notifications refresh this footprint.
-  // Transcript updates reuse it instead of measuring every activity button.
   private measureActivityFootprint(origin?: DOMRect): void {
     const activity = this.activityLayout;
     this.activityFootprint = null;
@@ -378,38 +375,39 @@ export class TranscriptLayoutOwner {
       : style.paddingBottom;
   }
 
-  commitRange(element: HTMLElement, rangeHeight: number): void {
-    // The shifted column starts above its header; the native end stays where the rows end.
+  commitRange(element: HTMLElement, rangeHeight: number): boolean {
     const height = rangeHeight - this.rowShift;
     const previous = this.rangeHeights.get(element);
     if (previous === height) {
-      return;
+      return false;
     }
     const shrinking =
-      element.parentElement === this.viewport && previous !== undefined && height < previous;
+      this.viewport?.contains(element) && previous !== undefined && height < previous;
     const before = shrinking ? this.viewport?.scrollTop : undefined;
+    const staysInRange =
+      before !== undefined && before >= 0 && height - this.viewport!.clientHeight > before + 1;
     this.rangeHeights.set(element, height);
     element.style.height = `${height}px`;
-    if (before !== undefined) {
-      this.publishResize(before);
+    if (before !== undefined && !staysInRange) {
+      return this.publishResize(before);
     }
+    return false;
   }
 
-  private publishResize(before: number): void {
+  private publishResize(before: number): boolean {
     const viewport = this.viewport;
     if (!viewport) {
-      return;
+      return false;
     }
-    // Publish the native clamp before another measurement can move the anchor.
     const measuredViewport = readTranscriptViewport(viewport);
     const after = measuredViewport.scrollTop;
-    // Padding can move the end without clamping the offset; its anchor still needs reconciliation.
     this.onLayoutChange(before, after);
     publishTranscriptScroll(viewport, {
       type: "resize",
       viewport: measuredViewport,
       ...(before !== after ? { scrollCorrection: { before, after } } : {}),
     });
+    return before !== after;
   }
 
   disconnect(): void {

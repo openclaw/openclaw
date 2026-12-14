@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as toOptionalTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -13,8 +14,14 @@ type NpmPackageTargetStatus = {
   version: string | null;
   nodeEngine: string | null;
   schemaVersions?: OpenClawSchemaVersions;
+  unpackedSize?: number;
   error?: string;
+  versionMissing?: boolean;
 };
+
+function readUnpackedSize(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
 
 export type NpmMetadataCommandRunner = (
   argv: string[],
@@ -40,7 +47,6 @@ function parseNpmPackageTargetMetadata(
   } catch (err) {
     throw new Error(`npm view returned invalid JSON: ${String(err)}`, { cause: err });
   }
-  // npm 12 wraps `npm view --json` results in a singleton array.
   const entry = Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed;
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
     return { version: null, nodeEngine: null };
@@ -57,10 +63,14 @@ function parseNpmPackageTargetMetadata(
       ? { schemaVersions: rec["openclaw.schemaVersions"] }
       : rec.openclaw,
   });
+  const unpackedSize = readUnpackedSize(
+    rec["dist.unpackedSize"] ?? (isRecord(rec.dist) ? rec.dist.unpackedSize : undefined),
+  );
   return {
     version: toOptionalTrimmedString(rec.version),
     nodeEngine,
     ...(schemaVersions ? { schemaVersions } : {}),
+    ...(unpackedSize ? { unpackedSize } : {}),
   };
 }
 
@@ -69,7 +79,6 @@ const PUBLIC_NPM_PACKAGE_NAME = "openclaw";
 
 class NpmRegistryHttpError extends Error {}
 
-/** Reads one registry document, retaining the deadline until its body is consumed. */
 export async function fetchRegistryPackageDocument<T = unknown>(params: {
   target: string;
   registryUrl?: string;
@@ -91,6 +100,7 @@ export async function fetchRegistryPackageDocument<T = unknown>(params: {
     signal: params.signal,
     operation: params.operation ?? "npm-registry-update-check",
     url,
+    logTimeout: false,
   });
   let res: Response | undefined;
   try {
@@ -111,6 +121,34 @@ export async function fetchRegistryPackageDocument<T = unknown>(params: {
   }
 }
 
+const UNPUBLISHED_NPM_VERSION =
+  /^(?:npm (?:ERR!|error) (?:404|notarget) )?No (?:match found for version|matching version found for) /u;
+
+function parseNpmViewFailure(
+  stdout: string,
+  stderr: string,
+): Pick<NpmPackageTargetStatus, "error" | "versionMissing"> {
+  let json: unknown;
+  try {
+    json = JSON.parse(stdout);
+  } catch {}
+  const jsonError = isRecord(json) && isRecord(json.error) ? json.error : undefined;
+  const summary = toOptionalTrimmedString(jsonError?.summary);
+  const lines = (stderr.trim() || stdout.trim())
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const reason = summary ?? lines.find((line) => UNPUBLISHED_NPM_VERSION.test(line));
+  const code = summary
+    ? toOptionalTrimmedString(jsonError?.code)
+    : lines.find((line) => /^npm (?:ERR!|error) code E(?:404|TARGET)\b/u.test(line));
+  const raw = (reason ? [code, reason].filter(Boolean) : lines.slice(-3)).join("\n");
+  return {
+    error: raw ? `npm view failed: ${raw}` : "npm view failed",
+    ...(reason && UNPUBLISHED_NPM_VERSION.test(reason) ? { versionMissing: true } : {}),
+  };
+}
+
 export async function fetchNpmPackageTargetStatus(params: {
   target: string;
   timeoutMs?: number;
@@ -121,7 +159,6 @@ export async function fetchNpmPackageTargetStatus(params: {
   runCommand?: NpmMetadataCommandRunner;
   registryUrl?: string;
   packageName?: string;
-  /** Aborts registry reads; command runners own their own cancellation. */
   signal?: AbortSignal;
 }): Promise<NpmPackageTargetStatus> {
   const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
@@ -131,15 +168,18 @@ export async function fetchNpmPackageTargetStatus(params: {
         version?: unknown;
         engines?: { node?: unknown };
         openclaw?: { schemaVersions?: unknown };
+        dist?: { unpackedSize?: unknown };
       }>(params);
       const schemaVersions = parsePackageOpenClawSchemaVersions({
         ...json,
         name: params.packageName ?? PUBLIC_NPM_PACKAGE_NAME,
       });
+      const unpackedSize = readUnpackedSize(json.dist?.unpackedSize);
       return {
         version: toOptionalTrimmedString(json.version),
         nodeEngine: toOptionalTrimmedString(json.engines?.node),
         ...(schemaVersions ? { schemaVersions } : {}),
+        ...(unpackedSize ? { unpackedSize } : {}),
       };
     }
     const runCommand = params.runCommand ?? runCommandWithTimeout;
@@ -152,6 +192,7 @@ export async function fetchNpmPackageTargetStatus(params: {
         "version",
         "engines.node",
         "openclaw.schemaVersions",
+        "dist.unpackedSize",
         "--json",
         "--global",
       ],
@@ -163,11 +204,10 @@ export async function fetchNpmPackageTargetStatus(params: {
       },
     );
     if (res.code !== 0) {
-      const raw = (res.stderr.trim() || res.stdout.trim()).split("\n").slice(-3).join("\n");
       return {
         version: null,
         nodeEngine: null,
-        error: raw ? `npm view failed: ${raw}` : "npm view failed",
+        ...parseNpmViewFailure(res.stdout, res.stderr),
       };
     }
     return parseNpmPackageTargetMetadata(

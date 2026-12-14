@@ -1,10 +1,10 @@
-// Daemon status print tests cover user-facing service status formatting.
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtraGatewayService } from "../../daemon/inspect.js";
 import { createServiceRuntimeInspectionFailure } from "../../daemon/service-runtime.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js";
+import type { GatewayCrashRecord } from "../../infra/gateway-crash.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { withEnv } from "../../test-utils/env.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
@@ -111,11 +111,6 @@ vi.mock("./shared.js", async (importOriginal) => ({
   safeDaemonEnv: () => [],
 }));
 
-vi.mock("./status.gather.js", () => ({
-  renderPortDiagnosticsForCli: () => [],
-  resolvePortListeningAddresses: () => ["127.0.0.1:18789"],
-}));
-
 const service: DaemonStatus["service"] = {
   label: "LaunchAgent",
   loaded: true,
@@ -158,6 +153,35 @@ describe("printDaemonStatus", () => {
     renderSystemdUnavailableHintsMock.mockReset().mockReturnValue([]);
     isWSLEnvMock.mockClear();
   });
+
+  it.each([false, true])(
+    "renders real port diagnostics and listening addresses (RPC ok=%s)",
+    (rpcOk) => {
+      printDaemonStatus({
+        service: runningService,
+        gateway,
+        port: {
+          port: 18789,
+          status: "busy",
+          listeners: [
+            { pid: 42, command: "synthetic", address: "TCP 127.0.0.1:18789 (LISTEN)" },
+            { pid: 42, command: "synthetic", address: "127.0.0.1:18789" },
+            { pid: 42, command: "synthetic", address: "TCP [::1]:18789 (LISTEN)" },
+          ],
+          hints: ["synthetic port hint"],
+        },
+        rpc: { ok: rpcOk },
+      });
+
+      expect(output(runtime.error).includes("Port 18789 is already in use.")).toBe(!rpcOk);
+      expect(output(runtime.error).includes("synthetic port hint")).toBe(!rpcOk);
+      expect(
+        output()
+          .split("\n")
+          .filter((line) => line.startsWith("Listening:")),
+      ).toEqual(["Listening: 127.0.0.1:18789, [::1]:18789"]);
+    },
+  );
 
   it("preserves Gateway metadata and input while redacting private definitions in JSON", () => {
     const server = { version: "2026.5.6", buildId: "build-2026.5.6", connId: "conn-1" };
@@ -352,10 +376,10 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("Listed lifecycle jobs may be responsible");
   });
 
-  it("prints stale updater launchd job guidance", () => {
-    printDaemonStatus({
-      service: {
-        runtime: { status: "running", pid: 8000 },
+  it.each([
+    {
+      label: "detected jobs",
+      serviceState: {
         staleUpdateLaunchdJobs: [
           {
             label: "ai.openclaw.update.2026.5.12",
@@ -367,14 +391,35 @@ describe("printDaemonStatus", () => {
           },
         ],
       },
+      expected: [
+        "Stale OpenClaw updater launchd job(s) detected.",
+        "ai.openclaw.update.2026.5.12",
+        "ai.openclaw.manual-update.1717168800",
+        "launchctl remove <label>",
+        formatCliCommand("openclaw gateway restart"),
+      ],
+    },
+    {
+      label: "failed inspection",
+      serviceState: {
+        staleLaunchdInspectionError: "launchctl list failed (exit 1): Operation not permitted",
+      },
+      expected: [
+        "Could not inspect stale OpenClaw updater launchd jobs",
+        "launchctl list failed (exit 1): Operation not permitted",
+        "NOT checked",
+        formatCliCommand("openclaw doctor"),
+      ],
+    },
+  ])("prints stale updater $label guidance", ({ serviceState, expected }) => {
+    printDaemonStatus({
+      service: { runtime: { status: "running", pid: 8000 }, ...serviceState },
       gateway,
     });
 
-    expectMockLineContains(runtime.error, "Stale OpenClaw updater launchd job(s) detected.");
-    expectMockLineContains(runtime.error, "ai.openclaw.update.2026.5.12");
-    expectMockLineContains(runtime.error, "ai.openclaw.manual-update.1717168800");
-    expectMockLineContains(runtime.error, "launchctl remove <label>");
-    expectMockLineContains(runtime.error, formatCliCommand("openclaw gateway restart"));
+    for (const line of expected) {
+      expectMockLineContains(runtime.error, line);
+    }
   });
 
   it("points macOS launchd stdout and stderr at one log when gateway is not listening", () => {
@@ -557,6 +602,8 @@ describe("printDaemonStatus", () => {
   registerServiceInspectionHintTests({
     renderHints: renderGatewayServiceCleanupHintsMock,
     output,
+    errors: () => output(runtime.error),
+    jsonValue: () => runtime.writeJson.mock.calls.at(-1)?.[0],
   });
 
   it.each([
@@ -628,7 +675,7 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("expected 2026.9.4");
     expectMockLineContains(
       runtime.log,
-      `Fix: ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway restart")}.`,
+      `Fix: ${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway start")}.`,
     );
   });
 
@@ -665,7 +712,52 @@ describe("printDaemonStatus", () => {
     expectMockLineContains(runtime.error, "HTTP 404");
     const combinedOutput = [output(), output(runtime.error)].join("\n");
     expect(combinedOutput).not.toContain("openclaw plugins update");
-    expect(combinedOutput).not.toContain("openclaw gateway restart");
+    expect(combinedOutput).not.toContain("openclaw gateway stop");
+  });
+  it("withholds the stop procedure while another drift target is unresolved", () => {
+    printDaemonStatus(
+      {
+        service: runningService,
+        pluginVersionDrift: {
+          gatewayVersion: "2026.9.4",
+          drifts: [
+            {
+              pluginId: "whatsapp",
+              installedVersion: "2026.9.2",
+              gatewayVersion: "2026.9.4",
+              source: "clawhub",
+              targetResolution: {
+                status: "resolved",
+                requestedTarget: "latest",
+                packageName: "@openclaw/whatsapp",
+                version: "2026.9.4",
+              },
+            },
+            {
+              pluginId: "brave",
+              installedVersion: "2026.9.1-beta.2",
+              gatewayVersion: "2026.9.4",
+              source: "npm",
+              packageName: "@openclaw/brave-plugin",
+              spec: "@openclaw/brave-plugin@2026.9.1-beta.2",
+              targetResolution: {
+                status: "unresolved",
+                packageName: "@openclaw/brave-plugin",
+                requestedTarget: "2026.9.4",
+                error: "npm registry did not resolve @openclaw/brave-plugin@2026.9.4: HTTP 404",
+              },
+            },
+          ],
+        },
+      },
+      { json: false, deep: true },
+    );
+
+    expectMockLineContains(runtime.error, "Plugin repair target resolution failed");
+    expectMockLineContains(runtime.log, formatCliCommand("openclaw plugins update whatsapp"));
+    const combinedOutput = [output(), output(runtime.error)].join("\n");
+    expect(combinedOutput).not.toContain("openclaw gateway stop");
+    expect(combinedOutput).not.toContain("openclaw gateway start");
   });
   it("reports an admitted probe timeout as event-loop saturation instead of failed connectivity", () => {
     printDaemonStatus(
@@ -700,6 +792,21 @@ describe("printDaemonStatus", () => {
     expect(errors).not.toContain("Connectivity check: failed");
     expect(logs).not.toContain("not a warm-up delay");
   });
+  it("does not recommend reinstalling an overridden launcher for a reachable newer Gateway", () => {
+    printDaemonStatus({
+      cli: { version: "2026.11.1" },
+      gateway: { ...gateway, version: "2026.11.2" },
+      service: {
+        command: {
+          programArguments: ["node", "/service/dist/index.js", "gateway"],
+          managedOverrides: { launcher: "command" },
+        },
+      },
+    });
+    expect(output(runtime.error)).toContain("running Gateway is version 2026.11.2");
+    expect(output(runtime.error)).not.toContain("or reinstall the Gateway service");
+    expect(output(runtime.error)).toContain("CLI matching the running Gateway");
+  });
   it("does not warn about the service install when it matches the CLI version", () => {
     printDaemonStatus({
       cli: { version: "2026.6.35", entrypoint: "/home/ops/.local/bin/openclaw" },
@@ -714,5 +821,26 @@ describe("printDaemonStatus", () => {
     });
     expectMockLineContains(runtime.log, "Gateway service version: 2026.6.35");
     expect(output(runtime.error)).not.toContain("installed Gateway service is version");
+  });
+  it("prints recorded crashes even when the successor is running", () => {
+    const crash: GatewayCrashRecord = {
+      bootId: "previous-run",
+      pid: 42,
+      startedAtMs: 1_000,
+      detectedAtMs: 3_000,
+      signal: "SIGSEGV",
+      version: "2026.11.6",
+    };
+    printDaemonStatus({ service: runningService, gateway: { ...gateway, recentCrashes: [crash] } });
+    expect(output(runtime.error)).toContain("Previous Gateway run ended unexpectedly");
+    expect(output(runtime.error)).toContain("SIGSEGV");
+    expect(output(runtime.error)).toContain("2026.11.6");
+    printDaemonStatus(
+      { service: runningService, gateway: { ...gateway, recentCrashes: [crash] } },
+      { json: true },
+    );
+    expect(runtime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({ gateway: expect.objectContaining({ recentCrashes: [crash] }) }),
+    );
   });
 });

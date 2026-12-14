@@ -58,14 +58,14 @@ export function isBotMentioned(
 
   const normalizedBotShip = normalizeShip(botShipName);
   const escapedShip = escapeRegExp(normalizedBotShip);
-  const mentionPattern = new RegExp(`(^|\\s)${escapedShip}(?=\\s|$)`, "i");
+  const mentionPattern = new RegExp(`(^|[\\s*~])${escapedShip}(?=$|[\\s*~,.!?;:])`, "i");
   if (mentionPattern.test(messageText)) {
     return true;
   }
 
   if (nickname) {
     const escapedNickname = escapeRegExp(nickname);
-    const nicknamePattern = new RegExp(`(^|\\s)${escapedNickname}(?=\\s|$|[,!?.])`, "i");
+    const nicknamePattern = new RegExp(`(^|[\\s*~])${escapedNickname}(?=$|[\\s*~,.!?;:])`, "i");
     if (nicknamePattern.test(messageText)) {
       return true;
     }
@@ -89,7 +89,6 @@ export function extractDmPartnerShip(whom: unknown): string {
         ? whom.ship
         : "";
   const normalized = normalizeShip(raw);
-  // Keep DM routing strict: accept only patp-like values.
   return /^~?[a-z-]+$/i.test(normalized) ? normalized : "";
 }
 
@@ -172,12 +171,9 @@ export function isGroupInviteAllowed(
   }).allowed;
 }
 
-// Inline styles can nest arbitrarily deeply in remote content. Stop rendering past
-// this depth and degrade to truncated plain text rather than recursing until the
-// call stack overflows; legitimate inline markup never approaches this bound.
 const MAX_INLINE_DEPTH = 100;
 
-function renderInlineItem(item: unknown, topLevel = false, depth = 0): string {
+function renderInlineItem(item: unknown, topLevel = false, depth = 0, omitCode = false): string {
   if (typeof item === "string") {
     return item;
   }
@@ -203,13 +199,19 @@ function renderInlineItem(item: unknown, topLevel = false, depth = 0): string {
   }
   const code = readStringField(record, "inline-code") || readStringField(record, "code");
   if (code) {
-    return `\`${code}\``;
+    return omitCode ? " " : `\`${code}\``;
   }
   const link = asNullableRecord(record.link);
   const linkHref = link ? readStringField(link, "href") : undefined;
   if (link && linkHref) {
     const linkContent = readStringField(link, "content");
     return topLevel ? linkHref : linkContent || linkHref;
+  }
+  const task = asNullableRecord(record.task);
+  if (task && Array.isArray(task.content)) {
+    return depth >= MAX_INLINE_DEPTH
+      ? ""
+      : `[${task.checked === true ? "x" : " "}] ${extractInlineText(task.content, depth + 1, omitCode)}`;
   }
   const bold = Array.isArray(record.bold) ? record.bold : undefined;
   const italics = Array.isArray(record.italics) ? record.italics : undefined;
@@ -222,7 +224,7 @@ function renderInlineItem(item: unknown, topLevel = false, depth = 0): string {
   if (depth >= MAX_INLINE_DEPTH) {
     return "";
   }
-  const inner = extractInlineText(nested, depth + 1);
+  const inner = extractInlineText(nested, depth + 1, omitCode);
   if (bold) {
     return `**${inner}**`;
   }
@@ -235,11 +237,35 @@ function renderInlineItem(item: unknown, topLevel = false, depth = 0): string {
   return `> ${inner}`;
 }
 
-function extractInlineText(items: readonly unknown[], depth = 0): string {
-  return items.map((item) => renderInlineItem(item, false, depth)).join("");
+function extractInlineText(items: readonly unknown[], depth: number, omitCode: boolean): string {
+  return items.map((item) => renderInlineItem(item, false, depth, omitCode)).join("");
 }
 
-export function extractMessageText(content: unknown): string {
+function renderListing(value: unknown, depth: number, omitCode: boolean): string {
+  const listing = asNullableRecord(value);
+  if (!listing) {
+    return "";
+  }
+  if (Array.isArray(listing.item)) {
+    return extractInlineText(listing.item, depth, omitCode);
+  }
+  const list = asNullableRecord(listing.list);
+  if (!list || depth >= MAX_INLINE_DEPTH) {
+    return "";
+  }
+  const contents = Array.isArray(list.contents)
+    ? extractInlineText(list.contents, depth + 1, omitCode)
+    : "";
+  const items = Array.isArray(list.items) ? list.items : [];
+  const children = items.map((item, index) => {
+    const text = renderListing(item, depth + 1, omitCode);
+    const marker = list.type === "ordered" ? `${index + 1}. ` : "- ";
+    return text ? `${marker}${text.replace(/\n/g, `\n${" ".repeat(marker.length)}`)}` : "";
+  });
+  return [contents, ...children].filter(Boolean).join("\n");
+}
+
+export function extractMessageText(content: unknown, omitCode = false): string {
   if (!Array.isArray(content)) {
     return "";
   }
@@ -252,7 +278,7 @@ export function extractMessageText(content: unknown): string {
       }
 
       if (Array.isArray(verseRecord.inline)) {
-        return verseRecord.inline.map((item) => renderInlineItem(item, true)).join("");
+        return verseRecord.inline.map((item) => renderInlineItem(item, true, 0, omitCode)).join("");
       }
 
       const block = asNullableRecord(verseRecord.block);
@@ -269,7 +295,7 @@ export function extractMessageText(content: unknown): string {
         }
 
         const codeBlock = asNullableRecord(block.code);
-        if (codeBlock) {
+        if (codeBlock && !omitCode) {
           const lang = readStringField(codeBlock, "lang") ?? "";
           const code = readStringField(codeBlock, "code") ?? "";
           let fenceLength = 3;
@@ -277,7 +303,12 @@ export function extractMessageText(content: unknown): string {
             fenceLength = Math.max(fenceLength, match[0].length + 1);
           }
           const fence = "`".repeat(fenceLength);
-          return `\n${fence}${lang}\n${code}\n${fence}\n`;
+          const body = code && !code.endsWith("\n") ? `${code}\n` : code;
+          return `\n${fence}${lang}\n${body}${fence}\n`;
+        }
+
+        if (block.listing) {
+          return renderListing(block.listing, 0, omitCode);
         }
 
         const header = asNullableRecord(block.header);
@@ -294,7 +325,6 @@ export function extractMessageText(content: unknown): string {
           if (chanCite) {
             const nest = readStringField(chanCite, "nest");
             const where = readStringField(chanCite, "where");
-            // where is typically /msg/~author/timestamp
             const whereMatch = where?.match(/\/msg\/(~[a-z-]+)\/(.+)/);
             if (whereMatch) {
               const [, author, _postId] = whereMatch;
@@ -346,11 +376,6 @@ export function isSummarizationRequest(messageText: string): boolean {
   return patterns.some((pattern) => pattern.test(messageText));
 }
 
-/**
- * Formats channel history for a summarization request. Each entry is rendered
- * through the shared inbound envelope so timestamps honor the configured user
- * timezone instead of the host process zone (matches Mattermost/Feishu).
- */
 export function formatSummarizationHistoryText(
   history: ReadonlyArray<{ author: string; content: string; timestamp: number }>,
   cfg?: OpenClawConfig,

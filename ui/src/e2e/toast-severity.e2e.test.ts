@@ -64,7 +64,6 @@ suite.define(() => {
           const row = page.locator('.sidebar-recent-session[data-session-key="' + otherKey + '"]');
           await expect.poll(() => row.count()).toBe(1);
           for (const failed of [false, true]) {
-            // Copy transport is the external boundary; the real menu and toast owner stay mounted.
             await page.evaluate((deny) => {
               Object.defineProperty(navigator, "clipboard", {
                 configurable: true,
@@ -90,7 +89,7 @@ suite.define(() => {
             await expect.poll(() => toast.count()).toBe(1);
             await expect
               .poll(() => toast.textContent())
-              .toContain(failed ? "Copy failed" : "Copied");
+              .toContain(failed ? "Couldn’t copy. Try again." : "Copied");
             await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
             await toast.locator("button").last().focus();
             await toast.hover();

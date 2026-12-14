@@ -1,10 +1,3 @@
-/**
- * Prompt-project owner only; no Gateway/model/DB activity.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/prompt-repository-measure.ts
- *   --root <synthetic-workspace> [--owner <baseline-prompt-projects.ts>]
- * Five interleaved A/B/A batches; --delay-ms 100 injects latency per marker stat.
- * Use --allocations separately. A turn calls preparation for its hook and runtime.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import asyncFs from "node:fs/promises";
@@ -14,6 +7,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -84,12 +78,7 @@ const inspector = new Session();
 try {
   global.gc();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 1024);
   }
   const hostLoad = loadavg();
   const totalStart = process.cpuUsage();

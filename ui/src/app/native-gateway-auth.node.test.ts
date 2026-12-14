@@ -191,7 +191,6 @@ describe("native authenticated Control UI", () => {
       location,
       localStorage: storage,
       OpenClawNativeGatewayAuth: bridge,
-      // Shipped legacy secrets must stay ignored even on bridge refusal/timeout.
       __OPENCLAW_NATIVE_CONTROL_AUTH__: {
         gatewayUrl,
         token: "legacy-bootstrap-token",
@@ -255,7 +254,6 @@ describe("native authenticated Control UI", () => {
       const deliver = (source: unknown, origin: string, target = gatewayUrl) =>
         deliverPort(channel.port2, source, origin, target);
       if (arrival === "before challenge") {
-        // Startup owns the listener, before the Gateway opens or sends a challenge.
         const startup = createGateway();
         expect(startup.nativeClient?.nativeConnectAuth).toBeTypeOf("function");
         deliver(null, "");
@@ -266,7 +264,6 @@ describe("native authenticated Control UI", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(socket.sent).toEqual([]);
         expect(localStorage.getItem(identityKey)).toBeNull();
-        // Page/iframe messages and a port for another route cannot select the transport.
         deliver(window, window.location.origin);
         deliver(null, "https://foreign.example");
         deliver(null, "", "wss://gateway.example/other/");
@@ -354,8 +351,41 @@ describe("native authenticated Control UI", () => {
     },
   );
 
+  it("connects an ingress-authenticated native session without a reusable Gateway credential", async () => {
+    const ready = vi.fn();
+    window.addEventListener("openclaw:native-gateway-auth-ready", ready, { once: true });
+    Object.assign(window, {
+      OpenClawNativeGatewayAuth: undefined,
+      webkit: {
+        messageHandlers: {
+          OpenClawNativeGatewayAuth: {
+            postMessage: async (challenge: Challenge) => {
+              const reply = nativeAuthorization(challenge);
+              return { ...reply, result: { ...reply.result, auth: {} } };
+            },
+          },
+        },
+      },
+    });
+    createGateway();
+    expect(ready).toHaveBeenCalledOnce();
+    gateway!.connect();
+    const socket = currentSocket();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gateway!.snapshot.lastError).toBeFalsy();
+    expect(socket.sent).toHaveLength(1);
+    const frame = await socket.connect.promise;
+    expectNativeGrant(frame.params, {});
+    expect(frame.params.device).toEqual({ ...nativeProof, nonce: "challenge-1", signedAt });
+    expect(bridge.postMessage).not.toHaveBeenCalled();
+    socket.hello(frame.id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gateway!.snapshot.phase).toBe("connected");
+    expectNoStoredCredentials(identityKey, authKey);
+  });
+
   type Rejection =
-    | { kind: "credential"; auth: Record<string, string> }
+    | { kind: "credential"; auth: unknown }
     | { kind: "target"; target: string }
     | { kind: "unavailable"; failure: "missing bridge" | "wrong challenge" | "subframe" }
     | { kind: "challenge"; challenge: { nonce: string; ts: number } };
@@ -363,6 +393,10 @@ describe("native authenticated Control UI", () => {
     { kind: "credential", auth: { bootstrapToken: "not-a-reusable-native-grant" } },
     { kind: "credential", auth: { token: "shared", deviceToken: "ambiguous-second-method" } },
     { kind: "credential", auth: { token: "" } },
+    { kind: "credential", auth: undefined },
+    { kind: "credential", auth: null },
+    { kind: "credential", auth: [] },
+    { kind: "credential", auth: "invalid" },
     { kind: "target", target: "wss://other.example/work/" },
     { kind: "target", target: "wss://gateway.example/other/" },
     { kind: "target", target: "wss://gateway.example/work/?tenant=other" },
@@ -398,18 +432,35 @@ describe("native authenticated Control UI", () => {
     );
     await expectRejected(socket);
     if (scenario.kind === "credential") {
-      expect(gateway!.snapshot.lastError).toContain("invalid Gateway credential");
+      const expected =
+        scenario.auth !== null && typeof scenario.auth === "object" && !Array.isArray(scenario.auth)
+          ? "The app sent Gateway sign-in details OpenClaw couldn’t use. Reconnect in the app."
+          : "The app returned an invalid Gateway credential. Reconnect in the app.";
+      expect(gateway!.snapshot.lastError).toBe(expected);
     } else if (scenario.kind === "target") {
       expect(bridge.postMessage).not.toHaveBeenCalled();
-      expect(gateway!.snapshot.lastError).toContain("different Gateway");
+      expect(gateway!.snapshot.lastError).toBe(
+        "This window was opened for a different Gateway address. Select the Gateway in the app.",
+      );
     } else {
       expect(gateway!.snapshot.lastError).toBeTruthy();
       await vi.advanceTimersByTimeAsync(30_000);
       expect(wsInstances).toHaveLength(1);
+      if (scenario.kind === "unavailable" && scenario.failure === "missing bridge") {
+        expect(gateway!.snapshot.lastError).toBe(
+          "This window can’t get Gateway authorization from the app. Reopen it in the app.",
+        );
+      }
       if (scenario.kind === "challenge") {
         expect(bridge.postMessage).not.toHaveBeenCalled();
-        expect(gateway!.snapshot.lastError).toContain("valid native authentication challenge");
+        expect(gateway!.snapshot.lastError).toBe(
+          "OpenClaw couldn’t use the Gateway’s request to verify this connection.",
+        );
         expect(vi.getTimerCount()).toBe(0);
+      } else if (scenario.failure === "wrong challenge") {
+        expect(gateway!.snapshot.lastError).toBe(
+          "OpenClaw couldn’t use the app’s response to authorize this window. Reconnect in the app.",
+        );
       }
     }
     expect(socket.sent).toEqual([]);
@@ -441,13 +492,15 @@ describe("native authenticated Control UI", () => {
       );
       const first = connect();
       if (failure.startsWith("silent bridge")) {
-        // Stop at the authorization deadline, before the local close's retry fires.
+        await vi.waitFor(() => expect(bridge.postMessage).toHaveBeenCalledOnce());
         await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS / 2);
       }
       await expectRejected(first);
       expect(gateway!.snapshot.lastError).toBeTruthy();
       if (failure.startsWith("silent bridge")) {
-        expect(gateway!.snapshot.lastError).toContain("did not authorize");
+        expect(gateway!.snapshot.lastError).toBe(
+          "The app didn’t authorize this window in time. If it keeps happening, reconnect in the app.",
+        );
       }
       if (failure === "silent bridge stopped") {
         expect(wsInstances).toHaveLength(1);
@@ -475,10 +528,41 @@ describe("native authenticated Control UI", () => {
     },
   );
 
+  it("slows reconnects after ten consecutive native refusals until a grant", async () => {
+    bridge.postMessage.mockImplementation(refuse("Native grant unavailable"));
+    let socket = connect();
+    for (let attempt = 1; attempt < 10; attempt += 1) {
+      await expectRejected(socket);
+      await vi.advanceTimersByTimeAsync(15_000);
+      socket = currentSocket(`refused-${attempt}`, signedAt + attempt);
+    }
+    await expectRejected(socket);
+    expect(wsInstances).toHaveLength(10);
+    expect(gateway!.snapshot.phase).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(60_000);
+    gateway!.connect();
+    await expectRejected(currentSocket("activated", signedAt + 10));
+    expect(wsInstances).toHaveLength(11);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+    expect(wsInstances).toHaveLength(11);
+    authorizeWith("recovered-native-grant");
+    await vi.advanceTimersByTimeAsync(1);
+    const recovered = currentSocket("recovered", signedAt + 11);
+    const frame = await recovered.connect.promise;
+    recovered.hello(frame.id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gateway!.snapshot.phase).toBe("connected");
+
+    bridge.postMessage.mockImplementation(refuse("Native grant unavailable"));
+    recovered.emitClose(1006, "");
+    await vi.advanceTimersByTimeAsync(800);
+    await expectRejected(currentSocket("after-grant", signedAt + 12));
+    await vi.advanceTimersByTimeAsync(1_360);
+    expect(wsInstances).toHaveLength(14);
+  });
+
   it("preserves the shipped iOS nonpersistent identity handoff", async () => {
     const deviceFamily = "iPhone";
-    // The existing iOS host seeds its nonpersistent WKWebView, rather than
-    // exposing a signing bridge. Exercise that shipped input with real signing.
     Object.assign(window, {
       __OPENCLAW_NATIVE_CONTROL_AUTH__: {
         gatewayUrl,

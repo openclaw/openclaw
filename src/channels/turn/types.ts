@@ -11,8 +11,10 @@ import type {
 import type { GetReplyFromConfig } from "../../auto-reply/reply/get-reply.types.js";
 import type { HistoryEntry, HistoryMediaEntry } from "../../auto-reply/reply/history.types.js";
 import type { DispatchReplyWithBufferedBlockDispatcher } from "../../auto-reply/reply/provider-dispatcher.types.js";
-import type { ReplyDispatcherWithTypingOptions } from "../../auto-reply/reply/reply-dispatcher.js";
-import type { ReplyDispatchRuntimeInfo } from "../../auto-reply/reply/reply-dispatcher.types.js";
+import type {
+  ReplyDispatchRuntimeInfo,
+  ReplyDispatcherWithTypingOptions,
+} from "../../auto-reply/reply/reply-dispatcher.types.js";
 import type {
   FinalizedMsgContext,
   InboundSourceModality,
@@ -164,24 +166,20 @@ export type { ChannelDeliveryOutcome, ChannelDeliveryResult } from "./delivery-o
 
 export type ChannelTurnDurableDeliveryOptions = Pick<
   DeliverOutboundPayloadsParams,
-  | "deps"
-  | "formatting"
-  | "identity"
-  | "mediaAccess"
-  | "replyToMode"
-  | "retryAmbiguousFinalText"
-  | "silent"
-  | "threadId"
+  "deps" | "formatting" | "identity" | "mediaAccess" | "replyToMode" | "silent" | "threadId"
 > & {
-  /** Validate the admitted sender or restore its account view from current Gateway config. */
   prepareRuntimeHandoff?: (cfg: OpenClawConfig) => OpenClawConfig;
   to?: string | null;
   replyToId?: string | null;
   requiredCapabilities?: DurableFinalDeliveryRequirements;
+  /**
+   * @deprecated Ignored. Core marks every durable final itself; an ordinary final text is
+   * resent once after an unconfirmed send on every channel that cannot reconcile it.
+   */
+  retryAmbiguousFinalText?: true;
 };
 
 type ChannelDeliveryAdapterBase = {
-  /** Return null when channel policy intentionally suppresses this logical payload. */
   preparePayload?: (
     payload: ReplyPayload,
     info: ChannelDeliveryInfo,
@@ -191,7 +189,6 @@ type ChannelDeliveryAdapterBase = {
     info: ChannelDeliveryInfo,
     result: ChannelDeliveryResult | void,
   ) => Promise<void> | void;
-  /** Let core emit the one canonical `message_sent` after non-durable provider settlement. */
   observeMessageSent?: true;
   onError?: (err: unknown, info: { kind: string }) => void;
 };
@@ -201,7 +198,6 @@ export type ChannelCoreManagedTurnDeliveryAdapter = ChannelDeliveryAdapterBase &
     payload: ReplyPayload,
     info: ChannelCoreManagedDeliveryInfo,
   ) => Promise<ChannelDeliveryResult | void>;
-  /** Receives an explicitly prepared plan without interpreting its text as directives. */
   deliverPrepared?: (
     plan: OutboundPayloadPlan,
     info: ChannelCoreManagedDeliveryInfo,
@@ -218,15 +214,9 @@ export type ChannelCoreManagedTurnDeliveryAdapter = ChannelDeliveryAdapterBase &
         | Promise<false | ChannelTurnDurableDeliveryOptions>);
 };
 
-/** Delivery adapter used by legacy caller-assembled channel turns. */
 export type ChannelEventDeliveryAdapter = ChannelCoreManagedTurnDeliveryAdapter;
 
 export type ChannelProviderOwnedMessageSendingDeliveryAdapter = ChannelDeliveryAdapterBase & {
-  /**
-   * Provider funnel that owns `message_sending` after its native payload preparation.
-   * Use only when delivery cannot declare its durable/direct branch before entering the
-   * provider funnel; core still owns `reply_payload_sending` for this routed turn.
-   */
   deliverWithProviderMessageSending: (
     payload: ReplyPayload,
     info: ChannelProviderOwnedDeliveryInfo,
@@ -240,7 +230,6 @@ export type ChannelProviderOwnedMessageSendingDeliveryAdapter = ChannelDeliveryA
   durable?: never;
 };
 
-/** Delivery adapter used by modern routed channel turns. */
 export type ChannelTurnDeliveryAdapter =
   | (ChannelCoreManagedTurnDeliveryAdapter & {
       deliverWithProviderMessageSending?: never;
@@ -249,10 +238,6 @@ export type ChannelTurnDeliveryAdapter =
   | ChannelProviderOwnedMessageSendingDeliveryAdapter;
 
 export type ChannelTurnRecordOptions = {
-  /**
-   * Override the session used for metadata and transcript context.
-   * Must be non-empty and contain no surrounding whitespace.
-   */
   sessionKey?: string;
   groupResolution?: GroupKeyResolution | null;
   createIfMissing?: boolean;
@@ -284,14 +269,12 @@ type ChannelTurnContext = {
   storePath: string;
   ctxPayload: FinalizedMsgContext;
   recordInboundSession: RecordInboundSession;
-  /** Current channel authority at record and dispatch initiation, after awaited preparation. */
   assertAuthority?: () => void;
   afterRecord?: () => void | Promise<void>;
   record?: ChannelTurnRecordOptions;
   history?: ChannelTurnHistoryFinalizeOptions;
   admission?: Extract<ChannelTurnAdmission, { kind: "dispatch" | "observeOnly" }>;
   botLoopProtection?: ChannelBotLoopProtectionFacts;
-  /** Transport-defined outbound source identity, such as a webhook id. */
   outboundEchoSourceId?: string;
   log?: (event: ChannelTurnLogEvent) => void;
   messageId?: string;
@@ -311,25 +294,20 @@ export type AssembledChannelTurn = ChannelTurnContext & {
     "deliver" | "deliverPrepared" | "onError"
   >;
   toolsAllow?: string[];
-  /** Reply options plus the opaque native command ownership decision carried by channel turns. */
   replyOptions?: Omit<GetReplyOptions, "onBlockReply" | "onPreparedBlockReply"> &
     PluginCommandReplyOptions;
   replyResolver?: GetReplyFromConfig;
-  /** Instance-bound reply dispatcher supplied by the owning plugin runtime. */
   dispatchReplyFromConfig?: DispatchReplyFromConfig;
   sessionInitRetry?: {
     delaysMs: readonly number[];
     signal?: AbortSignal;
     sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   };
-  /** Canonical adoption lifecycle threaded into replyOptions. */
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
 };
 
 type PreparedChannelTurnDispatchLifecycle = {
-  /** Exact adoption lifecycle captured by runDispatch, or undefined for non-durable turns. */
   turnAdoptionLifecycle: TurnAdoptionLifecycle | undefined;
-  /** Releases resources that runDispatch would otherwise settle when dispatch is skipped. */
   onDispatchSkipped: (
     reason: "botLoopProtection" | "observeOnly" | "outboundEcho",
   ) => void | Promise<void>;
@@ -338,7 +316,6 @@ type PreparedChannelTurnDispatchLifecycle = {
 export type PreparedChannelTurn<TDispatchResult = DispatchFromConfigResult> = ChannelTurnContext & {
   onPreDispatchFailure?: (err: unknown) => void | Promise<void>;
   runDispatch: () => Promise<TDispatchResult>;
-  /** Optional for the legacy direct prepared runner; inbound adapters use the stricter type. */
   runDispatchLifecycle?: PreparedChannelTurnDispatchLifecycle;
   observeOnlyDispatchResult?: TDispatchResult;
 };
@@ -439,6 +416,5 @@ export type RunChannelTurnParams<
     onFinalize?: (result: ChannelTurnResult<TDispatchResult>) => Promise<void> | void;
   };
   log?: (event: ChannelTurnLogEvent) => void;
-  /** Canonical adoption lifecycle for this turn. */
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
 };

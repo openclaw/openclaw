@@ -6,7 +6,7 @@ import { resolveConfiguredAgentDatabaseTargets } from "../config/sessions/target
 import { formatErrorMessage } from "../infra/errors.js";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { resolveAgentDeletionRecoveryHolds } from "../state/agent-deletion-journal-recovery.js";
@@ -64,7 +64,6 @@ async function inspectOwner(pathname: string, agentId: string) {
   return producer;
 }
 
-/** Restore configured, verified stores after journal loss; quarantine still needs explicit consent. */
 export async function restoreDoctorMissingJournalStores(params: {
   env: NodeJS.ProcessEnv;
   held: readonly HeldAgentDatabase[];
@@ -155,8 +154,6 @@ export async function restoreDoctorMissingJournalStores(params: {
     }
   };
   assertCurrent();
-  // Configured ownership and missing-table provenance permit restoration, even after
-  // an upgrade changed the producer stamp. Preserve a verified rollback group first.
   const backups = await backupDoctorSqliteDatabases({
     env: params.env,
     pendingDatabasePaths: eligible.map((target) => target.path),
@@ -247,7 +244,6 @@ export async function restoreDoctorMissingJournalStores(params: {
       }
       expectedConfigHash = result.configHash ?? expectedConfigHash;
     }
-    // Check the selected owner actually resolved each hold before reporting recovery.
     for (const target of targets) {
       const stillHeld = withExistingOpenClawStateDatabaseCurrentReadOnly(
         (database) =>

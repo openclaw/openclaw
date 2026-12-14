@@ -1,6 +1,7 @@
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { getSpawnBroker, runWithSpawnBroker } from "../../process/spawn-broker/context.js";
 import {
   GatewayRetainedWorkScope,
   isAsyncWorkScopeActiveHere,
@@ -18,6 +19,9 @@ const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
 const HOUSEKEEPING_INTERVAL_MS = 5 * 60 * 1000;
 const log = createSubsystemLogger("sandbox");
 
+export type SandboxPruneCursor = { afterContainerName?: string; dockerCleanupDeferred?: boolean };
+type Housekeeping = (cursor: SandboxPruneCursor) => Promise<void>;
+
 type RuntimeUseTarget =
   | { scopeKey: string; workspaceDir?: string }
   | { scopeKey?: string; workspaceDir: string };
@@ -27,12 +31,11 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const key = admission.identity.canonicalPath;
   const work = new GatewayRetainedWorkScope();
   const slots = new Map<string, RuntimeSlot>();
+  const pruneCursor: SandboxPruneCursor = {};
   let housekeeping: Promise<void> | undefined;
   let housekeepingRequested = false;
   let lastHousekeepingAtMs = -Infinity;
-  let recurringHousekeeping:
-    | { run: () => Promise<void>; onError: (error: unknown) => void }
-    | undefined;
+  let recurringHousekeeping: { run: Housekeeping; onError: (error: unknown) => void } | undefined;
   let housekeepingTimer: ReturnType<typeof setInterval> | undefined;
   const stopHousekeepingTimer = () => {
     clearInterval(housekeepingTimer);
@@ -96,7 +99,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       if (work.isClosing && !isAsyncWorkScopeActiveHere(work.scope)) {
         return Promise.reject(new Error("Sandbox registry admission is closed"));
       }
-      // Accepted removal owns its persistence signal across scheduler cancellation.
       return work.scope.track(run);
     },
     async acquire(target: RuntimeUseTarget): Promise<Disposable> {
@@ -104,7 +106,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         throw new Error("Sandbox registry admission is closed");
       }
       const selected = selectSlots(target);
-      // Reserve before waiting so a later prune cannot overtake an admitted start.
       for (const { slot } of selected) {
         slot.reservations++;
       }
@@ -169,7 +170,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           pending.resolve();
         });
     },
-    maybeRunHousekeeping(run: () => Promise<void>): Promise<void> {
+    maybeRunHousekeeping(run: Housekeeping): Promise<void> {
       if (housekeeping) {
         return housekeeping;
       }
@@ -181,28 +182,31 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         return Promise.resolve();
       }
       lastHousekeepingAtMs = now;
+      const broker = getSpawnBroker();
       housekeeping = runInDetachedAsyncContext(() =>
-        work.scope.track(async () => {
-          do {
-            housekeepingRequested = false;
-            await run();
-          } while (housekeepingRequested);
-        }),
+        runWithSpawnBroker(broker, () =>
+          work.scope.track(async () => {
+            do {
+              housekeepingRequested = false;
+              await run(pruneCursor);
+            } while (housekeepingRequested);
+          }),
+        ),
       ).finally(() => {
         housekeeping = undefined;
       });
       return housekeeping;
     },
-    startHousekeeping(
-      run: () => Promise<void>,
-      onError: (error: unknown) => void,
-      request = false,
-    ): void {
+    startHousekeeping(run: Housekeeping, onError: (error: unknown) => void, request = false): void {
       if (work.isClosing && !isAsyncWorkScopeActiveHere(work.scope)) {
         throw new Error("Sandbox registry admission is closed");
       }
       if (!recurringHousekeeping) {
-        recurringHousekeeping = { run, onError };
+        const broker = getSpawnBroker();
+        recurringHousekeeping = {
+          run: (cursor) => runWithSpawnBroker(broker, () => run(cursor)),
+          onError,
+        };
         armHousekeepingTimer();
       }
       housekeepingRequested ||= request;
@@ -213,7 +217,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     stopHousekeepingTimer();
     await work.beginDrainAll();
     if (work.hasGateways) {
-      // Read admission may retire while the Gateway still owns the close prelude.
       work.reopen();
       armHousekeepingTimer();
     } else {
@@ -248,14 +251,13 @@ export function prepareSandboxRegistryClose() {
   const owner = lifetime(context);
   const gateway = owner.retainGateway();
   owner.startHousekeeping(
-    async () =>
-      (await import("./prune.js")).runSandboxPrune(() => context.admission.assertCurrent()),
+    async (cursor) =>
+      (await import("./prune.js")).runSandboxPrune(() => context.admission.assertCurrent(), cursor),
     (error) => log.error(`Sandbox recovery failed: ${String(error)}`),
   );
   return gateway;
 }
 
-/** A context holds its runtime scope; managed preparation also holds its exact projection. */
 export async function acquireSandboxRuntimeUse(
   target: RuntimeUseTarget,
   context = captureOpenClawStateWorkerContext(),
@@ -271,7 +273,6 @@ export async function acquireSandboxRuntimeUse(
   }
 }
 
-/** Pruning owns admission through removal; same-slot starts wait before using the runtime. */
 export function withSandboxRuntimePrune(
   entry: Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">,
   run: (assertPruneCurrent: () => void) => Promise<void>,
@@ -284,18 +285,16 @@ export function withSandboxRuntimePrune(
   );
 }
 
-/** Background housekeeping has state-root lifetime, not the initiating turn's async context. */
 export function maybeRunSandboxRegistryHousekeeping(
-  run: () => Promise<void>,
+  run: Housekeeping,
   context = captureOpenClawStateWorkerContext(),
 ): Promise<void> {
   context.admission.assertCurrent();
   return lifetime(context).maybeRunHousekeeping(run);
 }
 
-/** Revisit idle runtimes even when no later turn arrives to request another pass. */
 export function startSandboxRegistryHousekeeping(
-  run: () => Promise<void>,
+  run: Housekeeping,
   onError: (error: unknown) => void,
   context = captureOpenClawStateWorkerContext(),
   request = false,
@@ -304,7 +303,6 @@ export function startSandboxRegistryHousekeeping(
   lifetime(context).startHousekeeping(run, onError, request);
 }
 
-/** Provider-confirmed removal keeps only exact terminal cleanup authority after read admission closes. */
 export async function finishSandboxRegistryRemoval(
   context: OpenClawStateWorkerContext,
   identity: DatabasePathIdentity,

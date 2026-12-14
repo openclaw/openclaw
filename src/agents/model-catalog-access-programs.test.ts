@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import {
   projectModelCatalogAccessPrograms,
+  resolveCyberAccessProgramForProvider,
   resolveModelCatalogAccessPrograms,
 } from "./model-catalog-access-programs.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -87,6 +88,18 @@ it("never reuses program entitlement across accounts, models, runtimes, routes o
   ).toEqual([]);
 });
 
+it("ignores another provider's failed refresh but never grants on this provider's stale rows", () => {
+  const failed = (failures: ModelCatalogSnapshot["refreshFailures"]) =>
+    resolve({ snapshot: { ...snapshot, refreshFailed: true, refreshFailures: failures } });
+  expect(failed([{ acquisition: "provider", provider: "anthropic" }])).toEqual([
+    "standard",
+    "daybreak_blue",
+  ]);
+  expect(failed([{ acquisition: "provider", provider: "OpenAI" }])).toBeUndefined();
+  expect(failed([{ acquisition: "native", provider: "openai" }])).toBeUndefined();
+  expect(failed([{ acquisition: "provider" }])).toBeUndefined();
+});
+
 it("uses native-owned observations only while native account ownership is current", () => {
   const nativeSnapshot = {
     ...snapshot,
@@ -156,3 +169,50 @@ it.each(["openclaw", "codex"])(
     ).toEqual({});
   },
 );
+
+it("keeps Standard as default and never escalates to Daybreak Red", () => {
+  const project = (
+    cyber: (typeof observation)["cyber"] | readonly ["daybreak_red"] | readonly [],
+    config: Parameters<typeof projectModelCatalogAccessPrograms>[0]["config"] = {},
+  ) =>
+    projectModelCatalogAccessPrograms({
+      snapshot: {
+        ...snapshot,
+        providerOutcomes: [{ ...outcome, modelAccessPrograms: [{ ...observation, cyber }] }],
+      },
+      entry,
+      evaluation,
+      runtimeId: "openclaw",
+      isCurrent: () => true,
+      config,
+    }).cyberAccessProgramDefault;
+  expect(project(["daybreak_red"])).toBe("standard");
+  expect(project(["standard", "daybreak_blue"])).toBe("standard");
+  expect(project([])).toBe("standard");
+  expect(
+    project(["daybreak_red"], {
+      agents: { defaults: { params: { accessPrograms: { cyber: "standard" } } } },
+    }),
+  ).toBe("standard");
+  expect(
+    project(["daybreak_red"], {
+      agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_red" } } } },
+    }),
+  ).toBe("daybreak_red");
+  expect(
+    project(["standard", "daybreak_blue"], {
+      agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_red" } } } },
+    }),
+  ).toBe("daybreak_blue");
+});
+
+it.each([
+  ["daybreak_blue", "anthropic", "standard"],
+  ["daybreak_red", "claude-cli", "standard"],
+  ["daybreak_blue", "OpenAI", "daybreak_blue"],
+  ["daybreak_blue", "codex-cli", "daybreak_blue"],
+  ["standard", "anthropic", "standard"],
+  [undefined, "anthropic", undefined],
+] as const)("applies saved Access %s on %s as %s", (program, provider, expected) => {
+  expect(resolveCyberAccessProgramForProvider(program, provider).program).toBe(expected);
+});

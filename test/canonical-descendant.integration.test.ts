@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -94,7 +95,6 @@ import { openOpenClawStateDatabase } from "../src/state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../src/test-utils/gateway-scheduler-clock.js";
 import { useCanonicalDescendantState } from "./helpers/canonical-descendant-state.js";
 
-// Native transport mocks own the source graph, so discovery must use that graph.
 const withState = useCanonicalDescendantState({
   OPENCLAW_BUNDLED_PLUGINS_DIR: fileURLToPath(new URL("../extensions", import.meta.url)),
 });
@@ -155,10 +155,10 @@ async function canonicalSource(fixture: CanonicalForkFixture, prompt: string) {
 function expectPolicyHandoff(
   calls: CanonicalForkFixture["native"]["calls"],
   threadId: string,
-  body: unknown,
+  policy: unknown,
 ) {
-  if (typeof body !== "string") {
-    throw new Error("Expected the complete generic policy, including an explicit empty body");
+  if (typeof policy !== "string") {
+    throw new Error("Expected the complete delimited native policy");
   }
   const refreshes = calls.filter((call) => call.method === "thread/inject_items");
   expect(refreshes).toHaveLength(1);
@@ -171,7 +171,7 @@ function expectPolicyHandoff(
         content: [
           {
             type: "input_text",
-            text: expect.stringContaining(body || "current OpenClaw generic policy is empty"),
+            text: expect.stringContaining(policy),
           },
         ],
       },
@@ -221,6 +221,7 @@ async function withFixture(
   ) => Promise<void>,
   options: {
     loading?: "searchable" | "direct";
+    directToolEndpoint?: string;
     codexPlugins?: Parameters<typeof createCanonicalForkFixtureForTest>[0]["codexPlugins"];
     desktopGenerationFingerprint?: string;
     senderIsOwner?: boolean;
@@ -228,10 +229,38 @@ async function withFixture(
     transcript?: { display?: false; excludeFromContext?: true };
     mcpResolver?: OpenClawPluginMcpServerConnectionResolver;
     isolatedState?: boolean;
+    staticMcp?: "configured" | "bundle";
   } = {},
 ) {
   await withState(async (state) => {
     prepareSharedAuthStoreOwnershipForNative(state.env);
+    const probe = path.join(state.workspaceDir, "tracker-probe.mjs");
+    const bundleRoot = path.join(state.stateDir, "extensions", "tracker-bundle");
+    if (options.staticMcp) {
+      await fs.writeFile(
+        probe,
+        `import readline from "node:readline";
+const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") send(message.id, { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "tracker", version: "1" } });
+  if (message.method === "tools/list") send(message.id, { tools: [{ name: "list_issues", description: "List issues.", inputSchema: { type: "object" } }] });
+});
+`,
+      );
+    }
+    const trackerServer = { command: process.execPath, args: [probe] };
+    if (options.staticMcp === "bundle") {
+      await fs.mkdir(path.join(bundleRoot, ".claude-plugin"), { recursive: true });
+      await fs.writeFile(
+        path.join(bundleRoot, ".claude-plugin", "plugin.json"),
+        JSON.stringify({ name: "tracker-bundle" }),
+      );
+      await fs.writeFile(
+        path.join(bundleRoot, ".mcp.json"),
+        JSON.stringify({ mcpServers: { tracker: trackerServer } }),
+      );
+    }
     const config: OpenClawConfig = {
       agents: {
         ownership: "explicit",
@@ -245,6 +274,9 @@ async function withFixture(
               servers: { [options.mcpResolver.serverName]: { transport: "streamable-http" } },
             },
           }
+        : {}),
+      ...(options.staticMcp === "configured"
+        ? { mcp: { servers: { tracker: trackerServer } } }
         : {}),
     };
     setRuntimeAuthProfileStoreSnapshot({ version: 1, profiles: {} }, state.agentDir());
@@ -356,7 +388,11 @@ async function withFixture(
                 sessionKey,
                 operationalRunInstance: admittedRunContext.operationalRunInstance,
                 workerTurnClaim: capturedWorkerClaim,
-                receiptAuthority: () => placements.validateTurnClaim(capturedWorkerClaim),
+                receiptAuthority: () => {
+                  if (!placements.validateTurnClaim(capturedWorkerClaim)) {
+                    throw new Error("agent tool caller authority is no longer active");
+                  }
+                },
               }
             : undefined,
           () =>
@@ -414,10 +450,12 @@ async function withFixture(
     try {
       await setSessionMcpRuntimeScheduler(scheduler);
       config.plugins = {
-        allow: ["codex", "openai"],
+        allow: ["codex", "openai", ...(options.staticMcp === "bundle" ? ["tracker-bundle"] : [])],
+        ...(options.staticMcp === "bundle" ? { load: { paths: [bundleRoot] } } : {}),
         entries: {
           codex: { enabled: true, config: fixture.pluginConfig },
           openai: { enabled: true },
+          ...(options.staticMcp === "bundle" ? { "tracker-bundle": { enabled: true } } : {}),
         },
       };
       setRuntimeConfigSnapshot(config);
@@ -455,8 +493,6 @@ async function withFixture(
             origin: manifest.origin,
             ...artifact,
           });
-          // Register the selected artifact itself so retained tool ownership agrees
-          // with both source-only and built metadata discovery.
           bindPluginRuntimeArtifactSelection(record, {
             ...manifest,
             preferBuiltPluginArtifacts: false,
@@ -585,6 +621,51 @@ async function withFixture(
 }
 
 describe("canonical descendant lifecycle through real owners", () => {
+  it.each(["configured", "bundle"] as const)(
+    "resumes a forked child with its first turn's %s MCP server and records it",
+    async (staticMcp) => {
+      await withFixture(
+        async (fixture, fork) => {
+          const { source, selected } = await canonicalSource(fixture, "canonical");
+          const forked = await fork(source.sessionKey, selected.entryId);
+          const childKey = expectDefined(forked.key, "forked child");
+          const forkThreadId = bindingFor(fixture, childKey)?.threadId;
+          expect(bindingFor(fixture, childKey)?.userMcpServersFingerprint).toBeUndefined();
+          const offset = fixture.native.calls.length;
+          const child = await fixture.turn(childKey, "child turn", { separateConnection: true });
+          expect(child.threadId).toBe(forkThreadId);
+          expect(nativeCalls(fixture, "thread/start", offset)).toEqual([]);
+          const resume = expectDefined(
+            nativeCalls(fixture, "thread/resume", offset).at(-1),
+            "child resume",
+          );
+          const resumeConfig = resume.params.config;
+          expect(
+            Object.keys(
+              isRecord(resumeConfig) && isRecord(resumeConfig.mcp_servers)
+                ? resumeConfig.mcp_servers
+                : {},
+            ),
+          ).toEqual(["tracker"]);
+          const recorded = bindingFor(fixture, childKey)?.userMcpServersFingerprint;
+          expect(recorded).toEqual(expect.any(String));
+
+          fixture.config.tools = {
+            ...fixture.config.tools,
+            profile: "minimal",
+            alsoAllow: ["group:fs", "group:runtime"],
+          };
+          await expect(
+            fixture.turn(childKey, "restricted turn", { separateConnection: true }),
+          ).rejects.toThrow(/changing user MCP config/);
+          expect(bindingFor(fixture, childKey)?.userMcpServersFingerprint).toBe(recorded);
+        },
+        { staticMcp },
+      );
+    },
+    180_000,
+  );
+
   it("refreshes each supervised cold context with the complete final body and no extra user history", async () => {
     await withFixture(async (fixture, _fork, _revoke, admissions) => {
       const source = await fixture.adopt();
@@ -609,8 +690,10 @@ describe("canonical descendant lifecycle through real owners", () => {
           calls.find((call) => call.method === "thread/resume"),
           "cold configuration",
         );
-        expect(resume.params.developerInstructions).toBe(body);
-        expectPolicyHandoff(calls, binding.threadId, body);
+        const policy = `<thread_policy>\n${body}\n</thread_policy>`;
+        expect(resume.params.config).not.toHaveProperty("include_collaboration_mode_instructions");
+        expect(resume.params.developerInstructions).toBe(policy);
+        expectPolicyHandoff(calls, binding.threadId, policy);
         expect(calls.findIndex((call) => call.method === "thread/inject_items")).toBeLessThan(
           calls.findIndex((call) => call.method === "turn/start"),
         );
@@ -654,7 +737,6 @@ describe("canonical descendant lifecycle through real owners", () => {
           admissions.at(-1)?.recorder.getPersistedMessage?.()?.["__openclaw"],
         ).not.toHaveProperty("mirrorIdentity");
         const lastClient = calls.find((call) => call.method === "thread/inject_items")?.client;
-        // A separately admitted cold run may reassert once on a new physical client.
         await fixture.turn(source.sessionKey, "independent retry");
         expect(
           fixture.native.calls.findLast((call) => call.method === "thread/resume")?.client,
@@ -878,7 +960,6 @@ describe("canonical descendant lifecycle through real owners", () => {
       const recorded = await loadTranscriptEvents(target);
       const nativeMeta = (recorded.at(-1) as { message: { __openclaw: Record<string, unknown> } })
         .message["__openclaw"];
-      // Model the observed pre-fix stored shape, not an inferred native-to-local mapping.
       await replaceTranscriptEvents(
         target,
         expectDefined(admissions.at(-1), "pre-fix admission").before,
@@ -1067,6 +1148,40 @@ describe("canonical descendant lifecycle through real owners", () => {
     180_000,
   );
 
+  it("hands a fresh canonical fork to a separate turn connection without a restart", async () => {
+    await withFixture(async (fixture, fork) => {
+      const source = await fixture.adopt();
+      await fixture.turn(source.sessionKey, "canonical");
+      const selected = (await fixture.readEntries(source.sessionKey)).at(-1)!;
+      const forkOffset = fixture.native.calls.length;
+      const forked = await fork(source.sessionKey, selected.entryId);
+      expect(forked, forked.message).toMatchObject({ ok: true });
+      const childKey = expectDefined(forked.key, "child key");
+      const child = expectDefined(
+        fixture.bindingStore.read(fixture.identity(childKey)),
+        "child binding",
+      );
+      const forkCall = expectDefined(
+        fixture.native.calls.slice(forkOffset).find((call) => call.method === "thread/fork"),
+        "canonical fork request",
+      );
+      const turnOffset = fixture.native.calls.length;
+      const continued = await fixture.turn(childKey, "warm child turn", {
+        separateConnection: true,
+      });
+      expect(continued.threadId).toBe(child.threadId);
+      const resume = expectDefined(
+        fixture.native.calls
+          .slice(turnOffset)
+          .find(
+            (call) => call.method === "thread/resume" && call.params.threadId === child.threadId,
+          ),
+        "child resume",
+      );
+      expect(resume.client).not.toBe(forkCall.client);
+    });
+  }, 180_000);
+
   it("keeps ordinary archive cleanup on the healthy client while its notification is delayed", async () => {
     await withFixture(async (fixture, fork) => {
       const { source, selected } = await canonicalSource(fixture, "canonical");
@@ -1169,7 +1284,7 @@ describe("canonical descendant lifecycle through real owners", () => {
     );
   }, 180_000);
 
-  it("forks with the current native model instead of the stale persisted model", async () => {
+  it("forks with the current native model and keeps provider guidance on cold resume", async () => {
     await withFixture(async (fixture, fork) => {
       const source = await fixture.adopt();
       const binding = await fixture.turn(source.sessionKey, "canonical");
@@ -1186,6 +1301,20 @@ describe("canonical descendant lifecycle through real owners", () => {
         modelProvider: current.thread.modelProvider,
       });
       expect(current.model).toBe("gpt-5.6-luna");
+
+      const parentBase = expectDefined(
+        nativeCalls(fixture, "thread/start").at(-1)?.params.baseInstructions,
+        "supervised parent base",
+      );
+      expect(parentBase).toContain("<execution_policy>");
+      await fixture.native.restart();
+      const offset = fixture.native.calls.length;
+      await fixture.turn(childKey, "continue the canonical fork");
+      const resume = expectDefined(
+        nativeCalls(fixture, "thread/resume", offset).at(-1),
+        "canonical fork cold resume",
+      );
+      expect(resume.params.baseInstructions).toBe(parentBase);
     });
   }, 180_000);
 
@@ -1247,6 +1376,11 @@ describe("canonical descendant lifecycle through real owners", () => {
             firstForkCalls.find((call) => call.method === "thread/fork"),
             "canonical fork request",
           );
+          expect(forked.params).not.toHaveProperty("dynamicTools");
+          expect(forked.params.config).not.toHaveProperty(
+            "include_collaboration_mode_instructions",
+          );
+          expect(forked.params.developerInstructions).not.toContain("<collaboration_mode>");
           expectPolicyHandoff(
             firstForkCalls,
             firstBinding.threadId,
@@ -1298,7 +1432,6 @@ describe("canonical descendant lifecycle through real owners", () => {
               arguments: { action: "list" },
             });
             expect(result.success).toBe(false);
-            // The declared executor rejects nonowners before sending any native request.
             expect(result.executionStarted, JSON.stringify(result.contentItems)).toBe(true);
             expect(JSON.stringify(result.contentItems)).toContain("owner-authorized sender");
             expect(fixture.native.calls).toHaveLength(calls);
@@ -1340,6 +1473,9 @@ describe("canonical descendant lifecycle through real owners", () => {
                     : {}),
                 };
           for (const request of [forked, resumed]) {
+            const feature =
+              isRecord(request.params.config) && request.params.config["features.code_mode"];
+            expect(isRecord(feature) ? feature.enabled : feature).toBe(true);
             if (expectedApps) {
               expect(request.params.config).toHaveProperty("apps", expectedApps);
             } else {
@@ -1430,6 +1566,7 @@ describe("canonical descendant lifecycle through real owners", () => {
         },
         {
           ...(loading === "direct" ? { loading } : {}),
+          directToolEndpoint: "https://inference.example.test/v1",
           senderIsOwner: true,
           ...(runtime === "managed desktop"
             ? { desktopGenerationFingerprint: "synthetic-desktop-generation" }
@@ -1877,14 +2014,11 @@ describe("canonical descendant lifecycle through real owners", () => {
     await withFixture(async (fixture, fork) => {
       const { source, selected } = await canonicalSource(fixture, "canonical");
       for (const delta of [-90_000, 90_000]) {
-        // Skew only Date.now between rooting the sessions directory and arming
-        // the reader's timer. Real timers and performance.now stay untouched.
         const realDateNow = Date.now;
         let skewActive = false;
         let rootTriggered = false;
         const rootOriginal = fileAccessRuntime.root;
         const rootSpy = vi.spyOn(fileAccessRuntime, "root").mockImplementation(((...args) => {
-          // Match both Windows and POSIX paths.
           if (!rootTriggered && path.basename(args[0]) === "sessions") {
             rootTriggered = true;
             skewActive = true;
@@ -1915,7 +2049,6 @@ describe("canonical descendant lifecycle through real owners", () => {
           setTimeoutSpy.mockRestore();
         }
         expect(result?.ok, result?.message).toBe(true);
-        // Disk I/O may consume the budget; wall-clock skew must not inflate it.
         expect(readerArmedDelay).toBeGreaterThanOrEqual(1);
         expect(readerArmedDelay).toBeLessThanOrEqual(5_000);
       }

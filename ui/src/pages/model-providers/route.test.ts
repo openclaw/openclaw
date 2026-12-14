@@ -47,7 +47,6 @@ function createModelsRouter(selectedId: string | null = "main") {
     .spyOn(store.gateway.snapshot.client!, "request")
     .mockImplementation(responseFor);
   store.current().testOptions.onHello?.({ ...modelsHello });
-  // Match bootstrap's subscription order; the roster publishes before selection reconciles.
   const agents = createAgentCapability(store.gateway);
   const chatSelection = createAgentSelectionCapability(store.gateway, agents);
   const selection = createAgentSelectionCapability(store.gateway, agents, undefined, undefined, {
@@ -57,6 +56,7 @@ function createModelsRouter(selectedId: string | null = "main") {
   const context = Object.freeze({
     gateway: store.gateway,
     agents,
+    agentSelection: chatSelection,
     settingsAgentSelection: selection,
   }) satisfies Parameters<NonNullable<typeof page.loader>>[0];
   const router = createRouter<RouteId, typeof context, null, ModelProvidersRouteData>({
@@ -135,7 +135,6 @@ async function atBoundary(boundary: Boundary, change: (h: ModelsHarness) => void
   if (boundary === "roster") {
     await held.started.promise;
   }
-  // Invoke before awaiting: cached imports still have to observe the owner change.
   await change(h);
   held.response.resolve();
   await loading;
@@ -188,6 +187,20 @@ it.each([true, false])("preserves provider deep links when connected=%s", async 
     provider: "openai",
     client: connected ? h.gateway.snapshot.client : null,
   });
+});
+
+it.each([
+  ["?firstRun=1", "research"],
+  ["", "main"],
+])("loads credentials for the agent that owns %s", async (search, agentId) => {
+  const h = createModelsRouter("main");
+  h.chatSelection.set("research");
+  await h.router.navigateLocation(
+    { pathname: "/settings/model-providers", search, hash: "" },
+    h.context,
+  );
+  expect(h.data()).toMatchObject({ agentId, firstRun: search !== "" });
+  expect(h.modelCalls("models.authStatus").at(-1)?.[1]).toMatchObject({ agentId });
 });
 
 it.each<[OwnerChange, Boundary]>([
@@ -275,7 +288,6 @@ it.each(["navigation", "preload"] as const)(
     if (kind === "preload") {
       expect(h.modelCalls()).toHaveLength(modelMethods.length);
     } else {
-      // The cancelled route releases its subscription; the connection-owned auth read survives.
       expect(h.modelCalls("models.authStatus")).toHaveLength(1);
       expect(h.modelCalls("models.list")).toHaveLength(2);
       expect(h.catalog()).toEqual(catalog);
@@ -283,3 +295,22 @@ it.each(["navigation", "preload"] as const)(
     expect(h.data()?.data.authStatus).toEqual(authStatus);
   },
 );
+
+it("adopts auth rows without waiting for a pending catalog", async () => {
+  const h = createModelsRouter();
+  const { started, response } = holdRequests(h, ["models.list"]);
+  const navigation = h.navigate();
+  await started.promise;
+  try {
+    await vi.waitFor(() => {
+      expect(h.data()?.data.authStatus).toEqual(authStatus);
+    });
+    expect(h.catalog()).toBeUndefined();
+    expect(h.data()?.catalog?.promise).toBeInstanceOf(Promise);
+  } finally {
+    response.resolve();
+    await navigation;
+  }
+  expect(await h.data()?.catalog?.promise).toMatchObject({ catalogError: null });
+  expect(h.catalog()).toEqual(catalog);
+});

@@ -14,7 +14,10 @@ is a separate immediate-squash admission, not a fallback from auto/queue or a
 failed request. It verifies a prior successful CI attempt and its PR/head
 provenance, binds the reviewed prior-to-prepared delta and scoped-check
 attestations, and revalidates active organization/repository-admin authority and
-effective review rules. For attributed pre-existing failures only, it also
+effective review rules. The selected run's `head_sha` binds its tested commit;
+its associated PR number and base repository bind PR provenance. GitHub can
+refresh the nested PR head after a later push, so that snapshot does not identify
+the historical tested commit. For attributed pre-existing failures only, it also
 accepts repository write access plus active organization membership and the
 actual writer's live `always`/`pull_requests_only` bypass of every effective
 repository-owned CI-only ruleset. The ruleset must contain only GitHub Actions
@@ -129,9 +132,15 @@ minutes and 32 rounds, reporting each round's elapsed time. A round must finish
 before that deadline. Persistent mergeability recalculation has a separate
 60-second settle window from the first UNKNOWN projection, with 2-second,
 4-second, then 8-second backoff. Exhausting
-either bound stops before retaining intent or dispatching a merge. In-flight
-reads may finish after the deadline, but cannot admit a merge or start another
-round.
+either bound during admission stops before intent. A fork admin merge reserves
+one of the 32 rounds to recheck its fork proof and admin authority after intent.
+If that final check refuses, the wrapper records a local refusal before sending
+a merge request. An operator can recover the same head from the exact refusal
+receipt with fresh evidence. Recovery starts qualification again: it may
+materialize a verified forward main before establishing fresh authority, but
+it never carries the old authority across that change. An interruption without
+a refusal receipt remains uncertain. In-flight reads may finish after the
+deadline, but cannot admit a merge or start another round.
 
 Every round refreshes required checks and suites, review and security authority,
 writer membership and bypass, and main. Independent GitHub reads run concurrently

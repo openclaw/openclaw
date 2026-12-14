@@ -1,21 +1,3 @@
-/**
- * Run unchanged on base/candidate in counterbalanced order:
- * node --import ./scripts/tsx.mjs scripts/perf/worker-lifecycle-message-measure.ts timing
- * node --import ./scripts/tsx.mjs scripts/perf/worker-lifecycle-message-measure.ts allocation
- *
- * Census: one real supervisor and 48 real synthetic echo workers, labeled with
- * Team's worker mix (7 transcript, 9 code-mode, 5 git, 3 sqlite-store, 24 other).
- * These labels do not load the corresponding domain implementations. Validate
- * 100 ordered 1-KiB echoes per worker, then capture actual terminal receipts.
- *
- * Owner replay: five 5k-retirement passes in waves of 48 fresh NativeWorker
- * handles. Replay the observed receipts through a real loopback MessageChannel
- * and synchronous native-port reads. Includes handle creation, cloning, sends,
- * owner receipt handling, and release; excludes real worker startup and event
- * callback wakeups. This is owner cost, not whole-Gateway throughput or a live
- * Team rate. Allocation sampling is a separate pass and includes collected
- * objects. GC timing is authoritative only in untraced timing mode.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
@@ -31,6 +13,7 @@ import type {
   NativeWorkerRequest,
   NativeWorkerRuntime,
 } from "../../src/infra/worker-native-lifecycle.types.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 assert(mode === "timing" || mode === "allocation");
@@ -238,12 +221,7 @@ try {
   await replay(iterations);
   await setImmediate();
   if (mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   observer.observe({ entryTypes: ["gc"] });
   const runs = [];

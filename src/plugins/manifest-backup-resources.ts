@@ -39,7 +39,6 @@ function listPluginInstallRoots(env: NodeJS.ProcessEnv | undefined): string[] {
   }
 }
 
-/** Resolves effective plugin-owned backup policy without importing or activating plugin runtime. */
 export function resolveActivatedPluginBackupInventory(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -122,11 +121,10 @@ export function resolveActivatedPluginBackupInventory(params: {
           config: params.config,
         });
       for (const resource of plugin.backupResources ?? []) {
-        // Retained databases still need matched capture when their plugin is disabled.
         if (!activated && !postgresFamilies.has(resource.databaseFamily ?? plugin.id)) {
           continue;
         }
-        const key = `${plugin.id}\0${resource.scope}\0${resource.relativePath}\0${resource.disposition}\0${resource.databaseFamily ?? ""}`;
+        const key = `${plugin.id}\0${resource.scope}\0${resource.relativePath}\0${resource.disposition}\0${resource.databaseFamily ?? ""}\0${resource.profile ?? ""}`;
         if (!resources.has(key)) {
           resources.set(key, { pluginId: plugin.id, ...resource });
         }

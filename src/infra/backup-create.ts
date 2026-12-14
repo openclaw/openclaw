@@ -1,4 +1,4 @@
-// Creates backup archives while filtering volatile runtime state.
+import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -52,51 +52,55 @@ import {
   writeArchiveStreamToFile,
 } from "./backup-create-stream.js";
 import {
+  createLegacyAuditStateSnapshotPlan,
+  type BackupStateSnapshotPlan,
+} from "./backup-legacy-audit-snapshot.js";
+import type { ReportBackupProgress } from "./backup-progress.js";
+import {
   createBackupScratchDirectory,
   finishBackupScratch,
   maintainBackupScratch,
 } from "./backup-scratch.js";
 import {
+  BackupSqliteSourceAppearedError,
+  withBackupSqliteDiscoveryRetry,
+} from "./backup-sqlite-discovery-retry.js";
+import {
   classifyBackupSqliteSource,
-  createBackupSqliteSnapshotPlan,
-  createLegacyAuditStateSnapshotPlan,
-  type BackupStateSnapshotPlan,
-} from "./backup-sqlite-snapshot.js";
+  prepareBackupSqliteHeaderLookup,
+  stripSqliteSidecarSuffix,
+} from "./backup-sqlite-discovery.js";
+import { createBackupSqliteSnapshotPlan } from "./backup-sqlite-snapshot.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
 import { walkBackupTar } from "./backup-tar-walk.js";
 import { withDatabaseEngineSelection } from "./database-engine/context.js";
 import { listDatabaseEngineStores } from "./database-engine/registry.js";
+import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { safeStat } from "./path-existence.js";
+import { withSessionColdBackupCustody } from "./session-cold-backup-custody.js";
+import { probeSqliteDatabaseHeaders } from "./sqlite-header-probe.js";
+import { assertDeferredSqliteContent } from "./sqlite-snapshot-file.js";
 import { isUpdateCapturePath } from "./update-capture-paths.js";
 
-const loadTarRuntime = createLazyRuntimeModule(() => import("tar"));
+const loadTarRuntime = createLazyRuntimeModule(() => import("tar/raw"));
 
 export type BackupCreateOptions = {
-  /** Internal lifecycle cancellation for backup preparation, not admitted repairs. */
   signal?: AbortSignal;
-  /**
-   * Internal capture in an isolated backup process: inspect only private SQLite copies.
-   * Preserves row IDs instead of compacting; free-page bytes may remain in the archive.
-   */
   preserveSourceArtifacts?: boolean;
-  /** Files and anchors for reconnecting to current PostgreSQL rows, not disaster recovery. */
   localCompanion?: boolean;
   output?: string;
+  preferHomeOutput?: boolean;
   dryRun?: boolean;
   includeWorkspace?: boolean;
   excludeWorktreeTemplates?: boolean;
+  excludeMigrationBackups?: boolean;
   onlyConfig?: boolean;
   verify?: boolean;
   json?: boolean;
   nowMs?: number;
-  /**
-   * Optional info logger invoked for non-fatal backup events such as tar
-   * retry notices or volatile-file skip counts. When omitted, events are
-   * silent aside from the final result.
-   */
   log?: (message: string) => void;
-  /** Internal consumers bind later effects to the canonical images actually captured. */
   onSqliteSnapshots?: (facts: readonly BackupSqliteSnapshotFact[]) => void;
+  onProgress?: ReportBackupProgress;
 };
 
 type BackupManifestAgentRoot = Pick<BackupAgentRoot, "agentId" | "sourcePath">;
@@ -108,6 +112,7 @@ export type BackupCreateResult = {
   dryRun: boolean;
   includeWorkspace: boolean;
   excludeWorktreeTemplates?: boolean;
+  excludeMigrationBackups?: boolean;
   onlyConfig: boolean;
   localCompanion?: boolean;
   verified: boolean;
@@ -120,11 +125,6 @@ export type BackupCreateResult = {
     reason: string;
     coveredBy?: string;
   }>;
-  /**
-   * Count of files the archiver actively skipped because they matched the
-   * known-volatile filter (live sessions, cron logs, queues, sockets, pid/tmp).
-   * Populated on real writes only; dry runs report 0.
-   */
   skippedVolatileCount: number;
   externalSymbolicLinks?: BackupSymbolicLink[];
   warnings?: string[];
@@ -135,16 +135,21 @@ async function resolveOutputPath(params: {
   nowMs: number;
   includedAssets: BackupAsset[];
   stateDir: string;
+  preferHomeOutput?: boolean;
 }): Promise<string> {
   const basename = buildBackupArchiveBasename(params.nowMs);
   const rawOutput = params.output;
   if (!rawOutput?.trim()) {
+    const insideSource = async (dir: string) => {
+      const canonical = await fs.realpath(dir).catch(() => dir);
+      return params.includedAssets.some((asset) => isPathInside(asset.sourcePath, canonical));
+    };
+    const home = resolveHomeDir();
+    if (params.preferHomeOutput && home && !(await insideSource(path.resolve(home)))) {
+      return path.resolve(home, basename);
+    }
     const cwd = path.resolve(process.cwd());
-    const canonicalCwd = await fs.realpath(cwd).catch(() => cwd);
-    const cwdInsideSource = params.includedAssets.some((asset) =>
-      isPathInside(asset.sourcePath, canonicalCwd),
-    );
-    const defaultDir = cwdInsideSource ? (resolveHomeDir() ?? path.dirname(params.stateDir)) : cwd;
+    const defaultDir = (await insideSource(cwd)) ? (home ?? path.dirname(params.stateDir)) : cwd;
     return path.resolve(defaultDir, basename);
   }
 
@@ -160,7 +165,6 @@ async function resolveOutputPath(params: {
   return resolved;
 }
 
-// Keep staged config and database snapshots outside the tree being archived.
 export async function chooseBackupTempRoot(params: {
   assets: readonly BackupAsset[];
   outputPath?: string;
@@ -174,13 +178,6 @@ export async function chooseBackupTempRoot(params: {
     return systemTmp;
   }
 
-  // Fallback: the directory holding the output archive. The earlier
-  // output-containment check guarantees `outputPath` is outside every asset,
-  // so its parent is too. The caller must already have write access there to
-  // write the archive itself, so this stays within the existing sandbox.
-  // Without an output path (offsite uploads stage into scratch), fall back to
-  // the parent of the source that contains the system temp dir, e.g. when the
-  // Gateway runs jobs with TMPDIR=~/.openclaw/tmp.
   const fallback = params.outputPath
     ? path.dirname(params.outputPath)
     : path.dirname(overlapping.sourcePath);
@@ -244,6 +241,7 @@ async function createConsistentStateSnapshotPlan(params: {
   onlyConfig: boolean;
   preserveSourceArtifacts?: boolean;
   localCompanion?: boolean;
+  onProgress?: ReportBackupProgress;
 }): Promise<BackupStateSnapshotPlan> {
   const captureSqlite = (tempDir: string) =>
     createBackupSqliteSnapshotPlan({
@@ -252,6 +250,7 @@ async function createConsistentStateSnapshotPlan(params: {
       legacyAuditSnapshots: [],
       preserveSourceArtifacts: params.preserveSourceArtifacts,
       localCompanion: params.localCompanion,
+      onProgress: params.onProgress,
     });
   if (params.onlyConfig || !params.stateDir) {
     return {
@@ -263,6 +262,7 @@ async function createConsistentStateSnapshotPlan(params: {
             postgresSnapshots: [],
             postgresAnchors: [],
             discoveredSourcePaths: new Set<string>(),
+            deferredContentChecks: new Map(),
           }
         : await captureSqlite(params.tempDir),
     };
@@ -283,6 +283,7 @@ async function createConsistentStateSnapshotPlan(params: {
     stateDir,
     tempDir: params.tempDir,
     preserveSourceArtifacts: params.preserveSourceArtifacts,
+    onProgress: params.onProgress,
   });
 }
 
@@ -292,30 +293,28 @@ export async function createBackupArchive(
   const options = opts.localCompanion ? { ...opts, preserveSourceArtifacts: true } : opts;
   const capture = () =>
     withCommandProcessScope(() => createBackupArchiveInScope(options), options.signal);
-  // Planning and owner discovery also read SQLite before explicit snapshot acquisition.
   return await (options.preserveSourceArtifacts
     ? withArtifactPreservingStateReads(capture, { agentDatabases: true })
     : capture());
 }
 
-async function createBackupArchiveInScope(
-  opts: BackupCreateOptions,
-  preparedPlan?: Awaited<ReturnType<typeof resolveBackupPlanFromDisk>>,
-): Promise<BackupCreateResult> {
+async function createBackupArchiveInScope(opts: BackupCreateOptions): Promise<BackupCreateResult> {
   const nowMs = resolveDateTimestampMs(opts.nowMs);
-  const archiveRoot = buildBackupArchiveRoot(nowMs);
   const onlyConfig = Boolean(opts.onlyConfig);
   const includeWorkspace = onlyConfig ? false : (opts.includeWorkspace ?? true);
-  const plan =
-    preparedPlan ??
-    (await resolveBackupPlanFromDisk({
-      includeWorkspace,
-      excludeWorktreeTemplates: opts.excludeWorktreeTemplates,
-      onlyConfig,
-      nowMs,
-    }));
+  const options = { ...opts, nowMs, onlyConfig, includeWorkspace };
+  opts.onProgress?.({ stage: "plan", phase: "start" });
+  const plan = await resolveBackupPlanFromDisk(options);
+  opts.onProgress?.({ stage: "plan", phase: "done" });
   const selection = plan.databaseSelection;
-  if (!preparedPlan && opts.localCompanion) {
+  const captureArchive = () =>
+    withBackupSqliteDiscoveryRetry(
+      (requiredPaths) => createBackupArchiveAttempt(options, plan, requiredPaths),
+      opts.log,
+    );
+  const capture = () =>
+    opts.dryRun || onlyConfig ? captureArchive() : withSessionColdBackupCustody(captureArchive);
+  if (opts.localCompanion) {
     if (
       onlyConfig ||
       !selection?.postgres ||
@@ -327,23 +326,32 @@ async function createBackupArchiveInScope(
         "Local companion capture requires PostgreSQL for all portable database families.",
       );
     }
-    return withDatabaseEngineSelection(selection, () =>
-      createBackupArchiveInScope({ ...opts, nowMs }, plan),
-    );
+    return withDatabaseEngineSelection(selection, capture);
   }
-  if (!preparedPlan && !opts.dryRun && selection?.postgres && plan.databaseConfig) {
+  if (!opts.dryRun && selection?.postgres && plan.databaseConfig) {
     return runOfflineDatabaseBackup(
       plan.stateDir,
-      () => createBackupArchiveInScope({ ...opts, nowMs }, plan),
+      capture,
       { config: plan.databaseConfig, selection },
       { online: true },
     );
   }
+  return capture();
+}
+
+async function createBackupArchiveAttempt(
+  opts: BackupCreateOptions & { nowMs: number; onlyConfig: boolean; includeWorkspace: boolean },
+  plan: Awaited<ReturnType<typeof resolveBackupPlanFromDisk>>,
+  requiredPaths: ReadonlySet<string>,
+): Promise<BackupCreateResult> {
+  const { nowMs, onlyConfig, includeWorkspace } = opts;
+  const archiveRoot = buildBackupArchiveRoot(nowMs);
   const outputPath = await resolveOutputPath({
     output: opts.output,
     nowMs,
     includedAssets: plan.included,
     stateDir: plan.stateDir,
+    preferHomeOutput: opts.preferHomeOutput,
   });
 
   if (plan.included.length === 0) {
@@ -378,6 +386,7 @@ async function createBackupArchiveInScope(
     dryRun: Boolean(opts.dryRun),
     includeWorkspace,
     ...(opts.excludeWorktreeTemplates ? { excludeWorktreeTemplates: true } : {}),
+    ...(opts.excludeMigrationBackups ? { excludeMigrationBackups: true } : {}),
     onlyConfig,
     ...(opts.localCompanion ? { localCompanion: true } : {}),
     verified: false,
@@ -432,16 +441,23 @@ async function createBackupArchiveInScope(
       onlyConfig,
       preserveSourceArtifacts: opts.preserveSourceArtifacts,
       localCompanion: opts.localCompanion,
+      onProgress: opts.onProgress,
     });
     const inventory = stateSqliteBackup.inventory;
-    snapshotFacts = describeCapturedBackupSqliteSnapshots(
-      inventory,
-      stateSqliteBackup.snapshots.map((snapshot) => snapshot.archiveSourcePath),
-    );
+    using headerIndex = stateSqliteBackup.headerIndexPath
+      ? openNodeSqliteDatabase(stateSqliteBackup.headerIndexPath, { readOnly: true })
+      : undefined;
+    const lookupHeader = headerIndex && prepareBackupSqliteHeaderLookup(headerIndex);
+    const capturedPaths = stateSqliteBackup.snapshots.map((snapshot) => snapshot.archiveSourcePath);
+    for (const pathname of requiredPaths) {
+      if (!capturedPaths.includes(pathname)) {
+        throw new Error(`Newly discovered SQLite database could not be snapshotted: ${pathname}`);
+      }
+    }
+    snapshotFacts = describeCapturedBackupSqliteSnapshots(inventory, capturedPaths);
     const sourcePathRemaps = new Map(configRemaps);
     const skippedStateSourcePaths = new Set(configRemaps.values());
     if (plan.configCapture?.files.length === 0) {
-      // A config created after sealing must not introduce an uncaptured graph.
       skippedStateSourcePaths.add(path.resolve(plan.configPath));
       skippedStateSourcePaths.add(await canonicalizePathForContainment(plan.configPath));
     }
@@ -453,10 +469,12 @@ async function createBackupArchiveInScope(
     }
     const clientDirectories = new Set(
       inventory.coreDatabases
-        .filter((database) => database.role === "client" && database.identity)
+        .filter(
+          (database) =>
+            (database.role === "client" || database.role === "services") && database.identity,
+        )
         .map((database) => path.dirname(database.sourcePath)),
     );
-    // Emit private client directories before snapshots create implicit tar parents.
     const requiredSourcePaths = new Set([
       ...clientDirectories,
       ...sourcePathRemaps.keys(),
@@ -468,18 +486,19 @@ async function createBackupArchiveInScope(
     const gatewayLockDir = resolveGatewayLockDir(plan.stateDir);
     const skippedEntries = new Map<string, "volatile" | "vanished">();
     const opaqueSqliteSourcePaths = new Map<string, "archived" | "skipped">();
-    // Linked state roots can have distinct configured and canonical capture siblings.
-    // Otherwise the inventory owns privacy admission, except for config-only exports.
+    const deferredContentChecks = stateSqliteBackup.deferredContentChecks;
+    const archivedContentChecks = new Map(
+      [...deferredContentChecks].map(([source, check]) => [source, check.content]),
+    );
+    const verifiedContentPaths = new Set<string>();
     const checkConfiguredCaptureRoot = onlyConfig || plan.stateDir !== inventory.stateDir;
-    const tarFilter = (entryPath: string, entryStat: import("node:fs").Stats): boolean => {
+    const tarFilter = (entryPath: string, entryStat: Stats, identity: BigIntStats): boolean => {
       const resolvedEntryPath = path.resolve(entryPath);
       const inventoryPath = sourcePathRemaps.get(resolvedEntryPath) ?? resolvedEntryPath;
       if (checkConfiguredCaptureRoot && isUpdateCapturePath(inventoryPath, plan.stateDir)) {
         return false;
       }
       const isDirectory = entryStat.isDirectory();
-      // Staged images retain the sealed source's policy, even when scratch lives
-      // beside the archive in an excluded update-capture directory.
       if (
         !onlyConfig &&
         !(isDirectory || entryStat.isSymbolicLink()
@@ -507,7 +526,17 @@ async function createBackupArchiveInScope(
       }
       const sqliteSourceKind = onlyConfig
         ? undefined
-        : classifyBackupSqliteSource(resolvedEntryPath, inventory);
+        : classifyBackupSqliteSource(
+            resolvedEntryPath,
+            inventory,
+            (databasePath) =>
+              lookupHeader?.(
+                databasePath,
+                databasePath === resolvedEntryPath ? identity : undefined,
+              ) ??
+              ((databasePath !== resolvedEntryPath || entryStat.isFile()) &&
+                probeSqliteDatabaseHeaders([databasePath]).get(databasePath) === true),
+          );
       if (sqliteSourceKind === "opaque-skip") {
         opaqueSqliteSourcePaths.set(resolvedEntryPath, "skipped");
         return false;
@@ -516,9 +545,7 @@ async function createBackupArchiveInScope(
         return false;
       }
       if (sqliteSourceKind === "sqlite" && (entryStat.isFile() || entryStat.isSymbolicLink())) {
-        throw new Error(
-          `SQLite state appeared after snapshot discovery: ${entryPath}. Retry backup so it can be snapshotted.`,
-        );
+        throw new BackupSqliteSourceAppearedError(stripSqliteSidecarSuffix(resolvedEntryPath));
       }
       if (sqliteSourceKind === "opaque" && entryStat.isFile()) {
         opaqueSqliteSourcePaths.set(resolvedEntryPath, "archived");
@@ -530,7 +557,6 @@ async function createBackupArchiveInScope(
       log: opts.log,
       runTar: async (attemptTempArchivePath) => {
         const visitedClientDirectories = new Set<string>();
-        // Keep vanished paths across retries unless a later attempt archives them.
         for (const [sourcePath, reason] of skippedEntries) {
           if (reason === "volatile") {
             skippedEntries.delete(sourcePath);
@@ -538,8 +564,10 @@ async function createBackupArchiveInScope(
         }
         externalSymbolicLinks.length = 0;
         opaqueSqliteSourcePaths.clear();
+        verifiedContentPaths.clear();
         const prepared = await writeArchiveStreamToFile({
           archivePath: attemptTempArchivePath,
+          onProgress: opts.onProgress,
           createArchiveStream: (reportProgress, signal) =>
             appendBackupManifest(
               walkBackupTar({
@@ -557,13 +585,14 @@ async function createBackupArchiveInScope(
                     skippedEntries.set(sourcePath, "volatile");
                     return true;
                   }
-                  // Captured config/database originals and sidecars never need lstat.
                   return (
                     skippedStateSourcePaths.has(sourcePath) ||
                     stateSqliteBackup.discoveredSourcePaths.has(sourcePath)
                   );
                 },
                 filter: tarFilter,
+                contentChecks: archivedContentChecks,
+                onContentVerified: (source) => verifiedContentPaths.add(source),
                 onVanished: (sourcePath) => {
                   if (requiredSourcePaths.has(sourcePath)) {
                     throw new Error(`Required backup source disappeared: ${sourcePath}`);
@@ -613,7 +642,6 @@ async function createBackupArchiveInScope(
                     reason,
                   })),
                 ];
-                // Per-entry reports must not overflow the bounded restore manifest.
                 const manifest = buildManifest({ ...result, skipped: plan.skipped }, plan);
                 if (stateSqliteBackup.sharedDatabaseSourcePath !== undefined) {
                   manifest.paths = {
@@ -645,6 +673,11 @@ async function createBackupArchiveInScope(
         });
         try {
           await plan.configCapture?.assertRootAlias?.();
+          for (const [sourcePath, check] of deferredContentChecks) {
+            if (!verifiedContentPaths.has(sourcePath)) {
+              await assertDeferredSqliteContent(sourcePath, check);
+            }
+          }
         } catch (error) {
           if (!removePreparedBackupArchive(prepared)) {
             publication.pendingCleanupArchives.push(prepared);

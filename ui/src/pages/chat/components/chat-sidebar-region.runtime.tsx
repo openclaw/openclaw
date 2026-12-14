@@ -10,7 +10,6 @@ import {
 } from "../../../components/panel-toggle-contract.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
-import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -19,7 +18,6 @@ import { createTabFocus } from "../../../lib/tabs.ts";
 import { sidebarPanelDefinitions } from "../chat-pane-embedded-panels.ts";
 import { SidebarPanel as SidebarPanelView } from "../chat-pane-embedded-view.tsx";
 import {
-  SIDEBAR_GEOMETRY_COMMIT_EVENT,
   isSidebarNewTabActive,
   sidebarMainPanel,
   sidebarSidePanels,
@@ -29,7 +27,9 @@ import {
   type SidebarSlotId,
 } from "../sidebar-layout.ts";
 import { MobilePanelLauncher } from "./chat-panel-launcher-mobile.tsx";
+import type { SidebarPanelHost } from "./chat-sidebar-panel-host.ts";
 import { SidebarRegionDivider } from "./chat-sidebar-region-divider.tsx";
+import { createSidebarRegionGeometry } from "./chat-sidebar-region-geometry.ts";
 import {
   SidebarRegionHeader,
   closeEmptyMobileHost,
@@ -38,12 +38,7 @@ import {
   sidebarPanelType,
   readRegionHostedTabs,
 } from "./chat-sidebar-region-header.tsx";
-import type {
-  RegionProps,
-  RegionElement,
-  RegionMethods,
-  SidebarPanelHost,
-} from "./chat-sidebar-region-types.ts";
+import type { RegionProps, RegionElement, RegionMethods } from "./chat-sidebar-region-types.ts";
 
 const regionOperations = new WeakMap<
   RegionElement,
@@ -55,6 +50,8 @@ const regionOperations = new WeakMap<
 function Region(props: RegionProps, host: RegionElement) {
   const panelHosts = new Map<SidebarSlotId, SidebarPanelHost>();
   const panelElements = new Map<string, HTMLDivElement>();
+  let panelElement: HTMLDivElement | undefined;
+  const geometry = createSidebarRegionGeometry(host, props, panelElements, () => panelElement);
   const panelRef = (id: string) =>
     elementRef((element: HTMLDivElement) => {
       panelElements.set(id, element);
@@ -74,11 +71,15 @@ function Region(props: RegionProps, host: RegionElement) {
       null,
     focusActiveSideTab: tabFocus.focusActive,
     inputsChanged(key: keyof RegionProps) {
+      if (key === "visualPresentation") {
+        geometry.bindPresentation();
+        geometry.schedule();
+      }
       if (key === "elements") {
         bindHostedTabsRoot();
       }
       if (key === "elements" || key === "layout" || key === "panelDefinitions") {
-        scheduleGeometryCommit();
+        geometry.schedule();
       }
       if (key === "elements" || key === "sideFocusLocked") {
         scheduleFocusTransition();
@@ -86,22 +87,18 @@ function Region(props: RegionProps, host: RegionElement) {
     },
   };
   regionOperations.set(host, operations);
-  let panelElement: HTMLDivElement | undefined;
-  let previousGeometry = "";
   let focusFrame: number | null = null;
   let focusedSurface: Element | null = null;
   let focusBeforeSideLock: HTMLElement | null = null;
-  // Child panels publish hosted tabs synchronously while their parent commits.
   const [hostedRevision, setHostedRevision] = createSignal(0, { ownedWrite: true });
   const refreshHostedTabs = () => {
     setHostedRevision((value) => value + 1);
-    scheduleGeometryCommit();
+    geometry.schedule();
   };
   function notifyPanelReady() {
     if (!props.onPanelReady) {
       return;
     }
-    // Direct Solid hosts can settle before their portal inserts them.
     queueMicrotask(() =>
       onSettled(() => {
         if (regionOperations.get(host) === operations && host.isConnected) {
@@ -141,8 +138,6 @@ function Region(props: RegionProps, host: RegionElement) {
       return;
     }
     const browserScope = event instanceof CustomEvent ? event.detail?.browserScope : undefined;
-    // Native browser content is a separate NSView, so its responder scope is
-    // authoritative over the dashboard document's previous DOM focus.
     const browserHost = host.readPanelHost("browser");
     const browser =
       typeof browserScope === "string" && browserHost?.dataset.nativeBrowserScope === browserScope
@@ -174,7 +169,6 @@ function Region(props: RegionProps, host: RegionElement) {
       return;
     }
     event.preventDefault();
-    // Keep successive Close commands in the tab strip after its content unmounts.
     const header = sideHeader ?? null;
     focusedSurface = header;
     const restoreFocus = () => {
@@ -205,8 +199,6 @@ function Region(props: RegionProps, host: RegionElement) {
     const hosted = readRegionHostedTabs(host, active);
     const hostedTabId = hosted?.activeHostedTabId;
     if (hosted && hostedTabId && hosted.hostedTabs.some((tab) => tab.id === hostedTabId)) {
-      // The focused header tab is one page, not the panel; the owner's change
-      // event re-renders the strip once that page is gone.
       await hosted.closeHostedTab(hostedTabId);
       await host.updateComplete;
       if (
@@ -238,45 +230,9 @@ function Region(props: RegionProps, host: RegionElement) {
       }
     }
     props.callbacks.closeSlot(active.slot);
-    // The callback invalidates the parent first; await this region's next commit.
     refreshHostedTabs();
     await finishClose();
   };
-
-  function scheduleGeometryCommit() {
-    scheduleLayout(host, () => {
-      const elements = props.elements;
-      if (!host.isConnected || !elements) {
-        return undefined;
-      }
-      const geometry = [
-        elements.primary,
-        ...(props.layout.columns[0]?.panels.flatMap((panel) => {
-          const element = panelElements.get(panel.id);
-          return element ? [element] : [];
-        }) ?? []),
-      ]
-        .map(
-          (content) =>
-            `${content.dataset.panelSlot ?? "conversation"}:${content.getBoundingClientRect().width}`,
-        )
-        .join(":");
-      // The panel commit is the geometry boundary for its transcript.
-      // Track content, not region roles: swapping can keep the same main/side
-      // widths while changing the transcript width and its row measurements.
-      return () => {
-        panelElement?.dispatchEvent(
-          new CustomEvent(SIDEBAR_GEOMETRY_COMMIT_EVENT, {
-            bubbles: true,
-            detail: {
-              widthChanged: geometry !== previousGeometry,
-            },
-          }),
-        );
-        previousGeometry = geometry;
-      };
-    });
-  }
 
   const openPanelFromLauncher = (slot: SidebarSlotId) => {
     const alreadyOpen = props.layout.columns[0]?.panels.some((panel) => panel.slot === slot);
@@ -332,7 +288,10 @@ function Region(props: RegionProps, host: RegionElement) {
                           <button
                             class="side-panel-empty__type"
                             type="button"
-                            onClick={() => props.callbacks?.openSlot(type().slot)}
+                            onClick={() => {
+                              type().prepare?.();
+                              props.callbacks?.openSlot(type().slot);
+                            }}
                           >
                             <PanelTypeOption type={type()} />
                           </button>
@@ -439,7 +398,6 @@ function Region(props: RegionProps, host: RegionElement) {
       </div>
     );
   }
-  // Keep opened content mounted while its column survives hidden presentation.
   const [mounted] = createSignal(
     (previous = false): boolean =>
       Boolean(props.layout.columns[0]) &&
@@ -557,11 +515,6 @@ function Region(props: RegionProps, host: RegionElement) {
         return;
       }
       previousLock = props.sideFocusLocked;
-      /**
-       * A narrow pane puts the side panel in the main view's place, hiding whatever
-       * held focus there. Focus continues on the panel's tab, and goes back to that
-       * control once the panel is closed.
-       */
       const transitionLocked = props.sideFocusLocked;
       const transitionManaged = props.sideFocusManaged;
       const transitionOrigin = props.sideFocusOrigin;
@@ -571,19 +524,13 @@ function Region(props: RegionProps, host: RegionElement) {
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const inSide = Boolean(active && side?.contains(active));
       if (transitionLocked) {
-        // The first panel a pane opens mounts this component after the browser
-        // has dropped focus from the hidden view; the pane then says what held it.
         const given = transitionOrigin?.() ?? null;
         const origin = active && region?.contains(active) && !inSide ? active : given;
-        // A pane that merely loads this way has neither, and takes no focus.
         if (origin) {
           focusBeforeSideLock = origin;
-          // Content with an opening focus request owns entry. Focusing its tab here
-          // would look like newer input and cancel that request. Keep the return target.
           if (transitionManaged) {
             return;
           }
-          // A tab strip rendered just now is focusable from its next frame.
           if (focusFrame !== null) {
             cancelAnimationFrame(focusFrame);
           }
@@ -601,13 +548,11 @@ function Region(props: RegionProps, host: RegionElement) {
       const before = focusBeforeSideLock;
       focusBeforeSideLock = null;
       const adrift = !active || active === document.body;
-      // A panel that is still open, beside or under the main view, keeps the focus it has.
       if (!before || !(adrift || (inSide && !transitionOpen))) {
         return;
       }
       before.focus({ preventScroll: true });
       if (document.activeElement !== before) {
-        // That control is gone by now; carry on from the main view's own header.
         props.elements?.header.focus({ preventScroll: true });
       }
     });
@@ -629,7 +574,7 @@ function Region(props: RegionProps, host: RegionElement) {
         (event.target === shell || event.target.matches("[data-region], [data-region-header]")) &&
         event.target.closest(".sidebar-region") === shell
       ) {
-        scheduleGeometryCommit();
+        geometry.schedule();
       }
     };
     const stops = [
@@ -639,8 +584,8 @@ function Region(props: RegionProps, host: RegionElement) {
     ];
     stopHostedTabs = () => stops.forEach((stop) => stop());
   }
-  // Descendants can publish hosted tabs synchronously during their first commit.
   bindHostedTabsRoot();
+  geometry.bindPresentation();
   listen(document, "pointerdown", trackFocus, options);
   listen(document, "focusin", trackFocus, options);
   listen(
@@ -652,15 +597,15 @@ function Region(props: RegionProps, host: RegionElement) {
     options,
   );
   onSettled(() => {
-    scheduleGeometryCommit();
+    geometry.schedule();
     scheduleFocusTransition();
     notifyPanelReady();
     return () => {
       regionOperations.delete(host);
+      geometry.dispose();
       stopHostedTabs();
       listeners.abort();
       focusedSurface = null;
-      cancelLayout(host);
       if (focusFrame !== null) {
         cancelAnimationFrame(focusFrame);
       }
@@ -682,6 +627,7 @@ export const ChatSidebarRegion = defineSolidBridge<RegionProps, RegionMethods>(
   Region,
   {
     properties: {
+      visualPresentation: { default: undefined, attribute: false },
       elements: { default: null, attribute: false },
       mobileHost: { default: undefined, attribute: false },
       onScrollPortRef: { default: undefined, attribute: false },
@@ -704,7 +650,6 @@ export const ChatSidebarRegion = defineSolidBridge<RegionProps, RegionMethods>(
       readPanelHost: (host, slot) => regionOperations.get(host)?.readPanelHost(slot) ?? null,
       awaitPanelCommit: async (host, slot) => {
         await host.updateComplete;
-        // The sibling outlet owns this exact recipient's commit, not the region header.
         await host.readPanelHost(slot)?.updateComplete;
       },
       activateTerminalHost: (host) => {

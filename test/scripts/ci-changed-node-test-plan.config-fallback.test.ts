@@ -9,7 +9,7 @@ import {
   resolveChangedExtensionRoots,
 } from "../../scripts/lib/ci-extension-test-shards.mts";
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
-import { isCiProofTestFile } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { isCiProofTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
 import { refitTestTimings } from "../../scripts/lib/ci-test-timings-refit.mts";
 import * as testTimings from "../../scripts/lib/ci-test-timings.mts";
 import {
@@ -133,8 +133,6 @@ describe("CI changed Node test plan", () => {
     ({ worker, ordinaryFiles }) => {
       const codexConfig = "test/vitest/vitest.extension-codex.config.ts";
       const config = worker ? workerConfig : codexConfig;
-      // These consumers are registered under the app-server-support config.
-      // Explicit-file prerequisite authority must survive a config migration.
       const runtimeFiles = [
         "extensions/codex/src/app-server/event-projector.verbose-hooks.test.ts",
         "extensions/codex/src/app-server/transcript-mirror.test.ts",
@@ -250,7 +248,6 @@ describe("CI changed Node test plan", () => {
     expect(extensionTestPlan.splitExtensionTestProcessTargets(config, files)).toEqual(
       files.toSorted().map((file) => [file]),
     );
-    // Exact measurements cannot price a different selection, config, or worker policy.
     const selected = groups[0]!.includePatterns!;
     expect(
       extensionTestPlan.estimateExtensionTestCost(config, selected.length - 1, selected.slice(1)),

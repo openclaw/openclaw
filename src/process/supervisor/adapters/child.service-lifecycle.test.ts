@@ -113,7 +113,6 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       activePids.add(commandPid);
       expect(isAlive(commandPid)).toBe(true);
       await vi.advanceTimersByTimeAsync(500);
-      // Let the deferred construction deadline decide before awaiting startup settlement.
       await vi.advanceTimersToNextTimerAsync();
       const run = await pendingRun;
       await expect(run.wait()).resolves.toMatchObject({
@@ -122,8 +121,7 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       });
       await expect(cleanupScope()).rejects.toThrow("cleanup identity lost");
       await expect(run.waitForExtinction?.()).rejects.toThrow("cleanup identity lost");
-      await expect(supervisor.shutdown()).rejects.toThrow("cleanup identity lost");
-      // Failed cleanup joins must not prevent TERM from reaching the command.
+      await expect(supervisor.shutdown()).resolves.toBeUndefined();
       await waitForPidFile(termPath, signal, realDelay);
       const pid = commandPid;
       await waitFor(() => !isAlive(pid));
@@ -144,7 +142,6 @@ describeSpawnTransports(
       "removes the group before returning %s",
       async (reason) => {
         process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
-        // Hold construction deadlines until the PID banner proves group admission.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
         const supervisor = createProcessSupervisor();
         let output = "";
@@ -163,7 +160,6 @@ describeSpawnTransports(
             run.cancel();
           } else {
             await vi.advanceTimersByTimeAsync(100);
-            // Deadline decisions wait one timer turn for pending child exit notifications.
             await vi.advanceTimersToNextTimerAsync();
           }
           const exit = await run.wait();
@@ -192,12 +188,10 @@ describeSpawnTransports(
         adapter.kill("SIGTERM");
         rootExit.resolve({ code, signal });
       });
-      // Unblock small native pipes within the TERM budget; larger pipes exit before drain.
       const releaseBlockedRoot = setTimeout(subscribe, 1_000);
       try {
         await expect(rootExit.promise).resolves.toEqual({ code: 23, signal: null });
         clearTimeout(releaseBlockedRoot);
-        // Give cleanup the opportunity to close while forwarding is backpressured.
         await Promise.race([adapter.waitForExtinction!(), realDelay(200)]);
         subscribe();
         await expect(adapter.wait()).resolves.toEqual({ code: 23, signal: null });
@@ -240,7 +234,6 @@ describeSpawnTransports(
             relay.child.once("exit", () => relayExited.resolve());
             return relay;
           });
-        // Select the retained POSIX group contract only for its escape-limit case.
         const groupPlatform =
           ownership === "process-group" ? mockProcessPlatform("darwin") : undefined;
         let adapter: Awaited<ReturnType<typeof startChildAdapter>>;
@@ -260,10 +253,8 @@ describeSpawnTransports(
           const settled = vi.fn();
           void extinction.then(settled, settled);
           adapter.kill("SIGKILL");
-          // Real relay exit follows the closing acknowledgement; its host deadline is now armed.
           await relayExited.promise;
           if (ownership === "linux-subreaper") {
-            // Kernel adoption, unlike PGID membership, retains an escaped child.
             await expect(extinction).resolves.toBeUndefined();
             expect(isAlive(descendantPid)).toBe(false);
             await expect(adapter.wait()).resolves.toEqual({ code: 0, signal: null });

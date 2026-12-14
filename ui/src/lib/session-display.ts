@@ -7,6 +7,7 @@ import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibi
 import type { GatewaySessionRow } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { pathDisplayName } from "./path-display.ts";
+import { isDashboardSessionKey } from "./sessions/session-key.ts";
 
 const CHANNEL_LABELS = new Map<string, string>([
   ["imessage", "iMessage"],
@@ -25,8 +26,6 @@ const CHANNEL_LABELS = new Map<string, string>([
   ["sms", "SMS"],
 ]);
 
-// Long hex/uuid runs inside keys and node ids are machine ids, not names;
-// keep a short recognizable tail so rows never fill with opaque hashes.
 const OPAQUE_ID_RUN_RE =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{10,}/gi;
 
@@ -36,20 +35,10 @@ export function shortenOpaqueIdRuns(text: string): string {
 
 const WORKTREE_BRANCH_PREFIX = "openclaw/";
 
-// `dm` is the pre-#11881 spelling of `direct`; those keys still persist and the
-// canonical parser still accepts both (src/sessions/session-key-utils.ts).
-// Only direct chats take an account segment (src/routing/session-key.ts), so an
-// account-qualified group or channel key is not a shape any producer emits and
-// must not name a channel here either.
 const CHANNEL_SESSION_KEY_RE =
-  /^agent:[^:]+:([^:]+)(?:(?::[^:]+)?:(?:direct|dm)|:(?:group|channel|thread)):/;
+  /^agent:[^:]+:([^:]+)(?:(?::[^:]+)?:(?:direct|dm)|:(?:group|channel)):/;
 const PEER_SESSION_KEY_RE = /:(?:direct|dm|group|channel|thread):/;
 
-/**
- * Classifies channel-originated sessions for the sidebar's built-in channel
- * sections. Agent main and dashboard sessions stay out even when they carry
- * channel routing metadata (dmScope=main keeps Main as the anchor chat).
- */
 export function resolveChannelSessionInfo(
   key: string,
   rowChannel?: string,
@@ -96,8 +85,6 @@ export function resolveSessionWorkContext(
       path: row.deviceFolder.path,
     };
   }
-  // Cloud repository identity is not a Gateway filesystem path. A bare node
-  // cwd likewise must not borrow repository facts from a local worktree.
   const repoRoot =
     normalizeOptionalString(row.repository?.url.replace(/\.git$/u, "")) ??
     (row.execNode ? undefined : normalizeOptionalString(row.worktree?.repoRoot));
@@ -111,15 +98,12 @@ export function resolveSessionWorkContext(
     return {
       kind: "project",
       name: pathDisplayName(repoRoot),
-      // Project grouping uses the source repository, not this task checkout.
       path: repoRoot,
       cwd: row.repository ? repositoryDirectory : normalizeOptionalString(row.spawnedCwd),
       branch: resolveWorktreeBranch(row),
     };
   }
 
-  // Match the chat workspace owner: local spawned sessions own their recorded
-  // workspace first, then their spawned cwd.
   const workspacePath = row.execNode
     ? normalizeOptionalString(row.execCwd)
     : (normalizeOptionalString(row.spawnedWorkspaceDir) ?? normalizeOptionalString(row.spawnedCwd));
@@ -128,12 +112,10 @@ export function resolveSessionWorkContext(
     : undefined;
 }
 
-/** Compact "repo ⎇ branch" (plus node host) line for worktree/work sessions. */
 export function resolveSessionWorkSubtitle(row: SessionWorktreeDisplayRow): string | undefined {
   if (row.deviceFolder) {
     return `${row.deviceFolder.path} · ${shortenOpaqueIdRuns(row.deviceFolder.deviceId)}`;
   }
-  // execNode is often a raw node id (long hex); never render it in full.
   const rawNode = normalizeOptionalString(row.execNode);
   const node = rawNode ? shortenOpaqueIdRuns(rawNode) : undefined;
   const repoRoot =
@@ -142,11 +124,10 @@ export function resolveSessionWorkSubtitle(row: SessionWorktreeDisplayRow): stri
   const branch = resolveWorktreeBranch(row);
   const checkout = repoRoot
     ? branch
-      ? `${pathDisplayName(repoRoot)} ⎇ ${branch}`
+      ? `${pathDisplayName(repoRoot)} · ${branch}`
       : pathDisplayName(repoRoot)
     : undefined;
   if (checkout && node) {
-    // Checkout first: it names the work; the node is routing detail.
     return `${checkout} · ${node}`;
   }
   return checkout ?? node;
@@ -156,21 +137,30 @@ type SessionDisplayRow = {
   label?: string;
   displayName?: string;
   derivedTitle?: string;
-  /** Canonical account projected from the delivery route by the Gateway. */
+  titlePending?: boolean;
   accountId?: string;
 } & SessionWorktreeDisplayRow;
 
-/** Naming has a separate lifetime from the first reply; a usable name always wins. */
-export function isSessionTitlePending(
-  key: string,
-  row?: SessionDisplayRow & { titlePending?: boolean },
-): boolean {
+function usableTitle(value: string | undefined, key: string): string | undefined {
+  const title = normalizeOptionalString(value);
+  return title === key ? undefined : title;
+}
+
+function explicitTitle(key: string, row: SessionDisplayRow) {
+  return usableTitle(row.label, key) ?? usableTitle(row.displayName, key);
+}
+
+export function isSessionTitlePending(key: string, row?: SessionDisplayRow): boolean {
+  return Boolean(row?.titlePending && isDashboardSessionKey(key) && !explicitTitle(key, row));
+}
+
+export function resolveSessionTitleText(key: string, row?: SessionDisplayRow): string | undefined {
   return (
-    /^agent:[^:]+:dashboard:/.test(key) &&
-    row?.titlePending === true &&
-    ![row.label, row.displayName, row.derivedTitle].some(
-      (name) => name?.trim() && name.trim() !== key,
-    )
+    row &&
+    (explicitTitle(key, row) ??
+      (row.titlePending && isDashboardSessionKey(key)
+        ? undefined
+        : usableTitle(row.derivedTitle, key)))
   );
 }
 
@@ -179,13 +169,9 @@ export function formatSessionChannelLabel(channel: string): string {
 }
 
 function parseSessionKey(key: string): {
-  /** Typed-session identity; display branching keys off this, not label text. */
   kind?: "subagent" | "automation";
-  /** Catalog-backed prefix for typed sessions. Empty for others. */
   prefix: string;
-  /** Human-readable fallback when no label / displayName is available. */
   fallbackName: string;
-  /** Raw account segment; only a fallback, Gateway rows carry the real one. */
   accountId?: string;
 } {
   const normalized = normalizeLowercaseStringOrEmpty(key);
@@ -199,16 +185,11 @@ function parseSessionKey(key: string): {
     return { kind: "subagent", prefix, fallbackName: prefix.replace(/:\s*$/u, "") };
   }
 
-  // Automation (cron) job. Session keys keep the `cron:` prefix; only the
-  // display strings use the Automations feature name.
   if (normalized.startsWith("cron:") || key.includes(":cron:")) {
     const prefix = t("sessionsView.automationPrefix");
     return { kind: "automation", prefix, fallbackName: prefix };
   }
 
-  // Direct chat: agent:<x>:<channel>[:<account>]:(direct|dm):<id>. Never render
-  // the raw peer id; the gateway sends origin-derived names, so this is a last
-  // resort.
   const directMatch = key.match(/^agent:[^:]+:([^:]+)(?::([^:]+))?:(?:direct|dm):(.+)$/);
   if (directMatch) {
     const channel = directMatch[1];
@@ -227,9 +208,6 @@ function parseSessionKey(key: string): {
     };
   }
 
-  // Group chat: agent:<x>:<channel>:group:<id>. buildAgentPeerSessionKey scopes
-  // accounts to DMs (src/routing/session-key.ts), so an account-looking segment
-  // here belongs to a custom key and must not be read as one.
   const groupMatch = key.match(/^agent:[^:]+:([^:]+):group:(.+)$/);
   if (groupMatch) {
     const channel = groupMatch[1];
@@ -240,23 +218,16 @@ function parseSessionKey(key: string): {
     return { prefix: "", fallbackName: `${channelLabel} Group` };
   }
 
-  // Channel-prefixed keys like "telegram:123": durable session rows written by
-  // pre-agent-scoped builds still surface in session lists; label, don't leak keys.
   for (const [ch, label] of CHANNEL_LABELS) {
     if (key === ch || key.startsWith(`${ch}:`)) {
       return { prefix: "", fallbackName: `${label} Session` };
     }
   }
 
-  // Dashboard sessions get generated titles asynchronously; the opaque uuid key
-  // must not flash in the sidebar while that title is pending.
-  if (/^agent:[^:]+:dashboard:/.test(key)) {
+  if (isDashboardSessionKey(key)) {
     return { prefix: "", fallbackName: "New session" };
   }
 
-  // Remaining agent keys are named subsessions (CLI --session-id and friends):
-  // drop the agent:<id>: routing boilerplate and shorten opaque id runs so the
-  // slug reads as a name instead of a raw key.
   const agentKeyMatch = key.match(/^agent:[^:]+:(?:explicit:)?(.+)$/);
   const agentKeyName = agentKeyMatch?.[1];
   if (agentKeyName) {
@@ -267,55 +238,28 @@ function parseSessionKey(key: string): {
 }
 
 export function resolveSessionDisplayName(key: string, row?: SessionDisplayRow): string {
-  const label = normalizeOptionalString(row?.label);
-  const displayName = normalizeOptionalString(row?.displayName);
-  const derivedTitle = normalizeOptionalString(row?.derivedTitle);
   const { kind, prefix, fallbackName, accountId: keyAccountId } = parseSessionKey(key);
-  // The Gateway records the account on the row (src/gateway/session-classification.ts);
-  // the key is parsed only for panes rendered before their row arrives.
   const accountId = normalizeOptionalString(row?.accountId) ?? keyAccountId;
 
-  const applyTypedPrefix = (rawName: string): string => {
-    if (!kind || !prefix) {
-      return rawName;
-    }
-    // Persisted automation sessions carry pre-rename "Cron:"/"Cron Job:"
-    // labels; strip them so the renamed prefix does not double up as
-    // "Automation: Cron: …".
-    const name =
-      kind === "automation"
-        ? rawName.replace(/^cron(\s+job)?:\s*/i, "").trim() || rawName
-        : rawName;
-    const prefixPattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*`, "i");
+  const title =
+    resolveSessionTitleText(key, row) ?? (row?.worktree && resolveSessionWorkSubtitle(row));
+  let name = title || fallbackName;
+  if (title && kind && prefix) {
+    const pattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*`, "i");
     if (kind === "subagent") {
-      return name.replace(prefixPattern, "").trim() || fallbackName;
-    }
-    return prefixPattern.test(name) ? name : `${prefix} ${name}`;
-  };
-
-  let name = fallbackName;
-  if (label && label !== key) {
-    name = applyTypedPrefix(label);
-  } else if (displayName && displayName !== key) {
-    name = applyTypedPrefix(displayName);
-  } else {
-    // Unnamed work sessions read as their checkout instead of an opaque key.
-    const workSubtitle = row ? resolveSessionWorkSubtitle(row) : undefined;
-    if (workSubtitle && row?.worktree) {
-      name = applyTypedPrefix(workSubtitle);
-    } else if (derivedTitle && derivedTitle !== key) {
-      name = applyTypedPrefix(derivedTitle);
+      name = title.replace(pattern, "").trim() || fallbackName;
+    } else {
+      const automation = title.replace(/^cron(\s+job)?:\s*/i, "").trim() || title;
+      name = pattern.test(automation) ? automation : `${prefix} ${automation}`;
     }
   }
   if (!accountId || accountId === "default") {
     return name;
   }
-  // Preserve account suffixes stored by older clients.
   const suffix = ` · ${accountId}`;
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
 }
 
-// Wire kinds exclude cron; labels, sorting and grouping share this display classification.
 export function resolveSessionDisplayKind(
   row: GatewaySessionRow,
 ): GatewaySessionRow["kind"] | "cron" {

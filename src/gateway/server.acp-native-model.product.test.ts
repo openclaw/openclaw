@@ -105,7 +105,6 @@ it("preserves ACP across native policy, overrides and failures", { timeout: 120_
     activation: { onStartup: true },
     configSchema: { type: "object", additionalProperties: false, properties: {} },
   });
-  // The only substituted execution boundary is the external ACP backend.
   await state.writeText(
     "acp-plugin/index.cjs",
     `const {
@@ -213,8 +212,6 @@ module.exports = {
           request: { allowPrivateNetwork: true },
           models: [...primary.config.models, ...qualified.config.models, ...override.config.models],
         },
-        // Loopback providers intentionally synthesize auth; this declared remote model
-        // must fail before transport because it has no credentials or provider aliases.
         [MISSING_AUTH_PROVIDER_ID]: {
           baseUrl: missingAuth.config.baseUrl,
           api: missingAuth.config.api,
@@ -282,7 +279,7 @@ module.exports = {
     await client.request("chat.send", { sessionKey, message, idempotencyKey: runId });
     await expect.poll(() => findTerminal(runId), { timeout: 30_000 }).toBeDefined();
     const terminal = findTerminal(runId);
-    expect(terminal?.payload).toMatchObject({ state: "final" });
+    expect(terminal?.payload, terminal?.payload?.errorMessage).toMatchObject({ state: "final" });
     return message.startsWith("/btw ")
       ? events.find((event) => event.event === "chat.side_result" && event.payload?.runId === runId)
           ?.payload

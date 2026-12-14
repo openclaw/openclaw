@@ -131,7 +131,6 @@ const retainedArchivePlans = new WeakMap<
   }
 >();
 
-/** Destructive production callers hold the Gateway/SQLite-maintenance state lock for the full call. */
 export async function runDoctorSessionSqlite(
   options: DoctorSessionSqliteOptions,
   authority?: DoctorSqliteMaintenanceAuthority,
@@ -220,11 +219,13 @@ export async function runDoctorSessionSqlite(
     });
   }
   if (options.mode === "import") {
+    if (options.invocationPurpose === "startup" && targets.length > 0) {
+      await repairEntryStates(targets);
+    }
     await reconcileSessionSqliteMigrationPublications({
       env,
       trustedTargets: targets.map(createMigrationTargetInput),
     });
-    // Reconciliation can consume a restored original and rewrite its receipt.
     historicalSources = collectHistoricalArchiveSources({ cfg, env });
     historicalArchives = historicalSources.sources;
   }
@@ -333,7 +334,6 @@ export async function runDoctorSessionSqlite(
             path.dirname(canonicalMigrationFilePath(owner.target.storePath)),
           );
           if (owner.retainedImportVerified) {
-            // Retry skips historical discovery; the receipt retains those originals too.
             for (const source of owner.verifiedSources ?? []) {
               deferredSourcePaths.add(canonicalMigrationFilePath(source.path));
             }
@@ -407,7 +407,6 @@ export async function runDoctorSessionSqlite(
     for (const { target, report } of archiveTargets) {
       appendActiveSqliteTranscriptFileIssues(target, report, deferredSourcePaths);
     }
-    // Findings belong to every inspected target, including historical-only targets with no moves.
     for (const report of reports) {
       updateMigrationManifestTarget(activeRun, createMigrationTargetInput(report), report.issues);
     }
@@ -478,12 +477,10 @@ export async function runDoctorSessionSqlite(
   return report;
 }
 
-/** Verified originals retained for unavailable plugins still await settlement. */
 export function hasRetainedDoctorSessionSources(report: DoctorSessionSqliteReport): boolean {
   return retainedArchivePlans.has(report);
 }
 
-/** Retire only this import's verified originals before the last plugin obligation clears. */
 export async function settleRetainedDoctorSessionSources(
   report: DoctorSessionSqliteReport,
   completedPluginIds: readonly string[],
@@ -657,7 +654,6 @@ export async function settleRetainedDoctorSessionSources(
   }
 }
 
-/** Called only under the public maintenance lock, before its strict alias recheck. */
 export async function reconcileDoctorSessionSqlitePublication(
   options: DoctorSessionSqliteOptions,
   sourcePath: string,
@@ -689,8 +685,6 @@ async function inspectOrMigrateTarget(params: {
   deferredPluginIds?: string[];
 }): Promise<DoctorSessionSqliteTargetReport> {
   const issues: DoctorSessionSqliteIssue[] = [];
-  // Exact SQLite locators are maintenance targets, never legacy import sources.
-  // Keeping them out of the file path also prevents archiving a live database.
   const isSqliteStore = params.target.storePath.endsWith(".sqlite");
   const report = createDoctorSessionSqliteTargetReport({
     ...params.target,
@@ -790,7 +784,6 @@ async function inspectOrMigrateTarget(params: {
       const activeRun = params.activeRun ?? createSessionSqliteMigrationRun(params.env, [target]);
       const activeCoverage = gatherLegacyArchiveCoverage(params.cfg, params.env, [params.target]);
       if (isSqliteStore) {
-        // An explicit database is a maintenance locator, never an index to import or archive.
         activeCoverage.selectedStorePaths.add(target.storePath);
       }
       await archiveLegacyArtifacts(
@@ -850,7 +843,6 @@ async function inspectOrMigrateTarget(params: {
     }
     return report;
   }
-  // A retained but ineligible support artifact does not make an already migrated store work.
   if (
     records.length === 0 &&
     report.unreferencedJsonlFiles.length === 0 &&
@@ -880,7 +872,6 @@ async function inspectOrMigrateTarget(params: {
   }
   let validationPassed = retainedImport !== undefined;
   if (params.mode === "import") {
-    // A blocked import cannot certify archival; retained imports already carry exact identities.
     updateManifest(retainedImport ? "passed" : "failed");
   }
   if (
@@ -912,7 +903,6 @@ async function inspectOrMigrateTarget(params: {
             ]
           : [],
       );
-      // Receipt after verified import allows crash retry, but prevents resurrection after later deletion.
       if (recoveredMoves.length > 0) {
         recordPlannedMigrationMoves(
           params.activeRun,
@@ -927,7 +917,6 @@ async function inspectOrMigrateTarget(params: {
       }
     }
     if (validationPassed) {
-      // Finalization enables incremental vacuum where needed and releases free pages.
       await compactSqliteDatabase(params.target, report, {
         env: params.env,
         operation: "import-finalize",
@@ -941,8 +930,6 @@ async function inspectOrMigrateTarget(params: {
       indexless && (!params.configuredAgentIds.has(params.target.agentId) || records.length === 0)
         ? []
         : (params.deferredPluginIds ?? []);
-    // Zero-row validation may certify an existing canonical store, but must never
-    // create a database solely for an unused shared-index owner.
     const verifiedImport =
       validationPassed &&
       (retainedImport !== undefined ||
@@ -1002,7 +989,6 @@ async function inspectOrMigrateTarget(params: {
       }
       appendRetainedPluginSessionSourceIssue(report, deferredPluginIds);
     }
-    // Retain importer outcomes, not entry or transcript payloads, until every owner finishes.
     params.archiveTargets?.push({
       sourceTarget: params.target,
       target: createMigrationTargetInput(params.target),
@@ -1059,8 +1045,6 @@ async function archiveLegacyArtifacts(
       references.set(source, [...(references.get(source) ?? []), { owner, record }]);
     }
   }
-  // A retained index needs all its originals. Propagate through shared sources before planning,
-  // so a direct retry cannot strand a sibling archive without its index.
   const retainedSources = [...references]
     .filter(
       ([source, refs]) =>
@@ -1117,8 +1101,6 @@ async function archiveLegacyArtifacts(
   for (const [source, refs] of references) {
     const first = refs[0]!;
     if (!fs.existsSync(source)) {
-      // Only initially missing sources may be skipped. Losing an admitted original must
-      // protect every referencing index and its remaining recovery dependencies.
       if (refs.some(({ record }) => record.sourceFingerprint)) {
         for (const owner of new Set(refs.map((ref) => ref.owner))) {
           recordFailure(owner, source, "Imported transcript disappeared before archival");
@@ -1149,7 +1131,6 @@ async function archiveLegacyArtifacts(
         reservedArchivePaths,
         capturedSources,
       );
-      // Same-session aliases reuse the actual importer evidence only within their validated target.
       const imports = refs.map(({ owner, record }) =>
         record.sourceFingerprint
           ? record
@@ -1237,8 +1218,6 @@ async function archiveLegacyArtifacts(
       }
     }
   }
-  // Gather all indexed sources and plans before sweeping any directory; another custom index
-  // may own a file even when its importer failed or was not selected for this run.
   for (const owner of owners) {
     const storePath = owner.target.storePath;
     if (
@@ -1316,7 +1295,6 @@ async function archiveLegacyArtifacts(
       }
     }
   }
-  // A physical move must remain resolvable through every receipt that captured its source.
   for (const owner of owners) {
     for (const { path: source } of owner.verifiedSources ?? []) {
       const shared = planned.get(source);
@@ -1329,7 +1307,6 @@ async function archiveLegacyArtifacts(
     [...planned.values()]
       .filter((item) => item.owners.has(owner))
       .map(({ move, owners: refs }) => Object.assign({}, move, { sessionKey: refs.get(owner) }));
-  // Every referencing target gets its own session key and shared mapping before publication.
   for (const owner of owners) {
     assertCurrent?.();
     recordPlannedMigrationMoves(activeRun, owner.target, movesForOwner(owner));
@@ -1377,5 +1354,3 @@ async function archiveLegacyArtifacts(
     ]);
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

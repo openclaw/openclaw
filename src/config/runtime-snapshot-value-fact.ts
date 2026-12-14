@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { sha256Base64Url } from "../infra/crypto-digest.js";
 import { isDeeplyFrozenPlainData, isPlainData } from "../shared/immutable-data.js";
+import { configPathAffectsReader, projectConfigReadDependencies } from "./read-dependencies.js";
 import {
   cloneConfigWithResolutionFacts,
   serializeConfigResolutionFacts,
@@ -13,8 +14,6 @@ export type RuntimeConfigValueFact = {
   fingerprint: string;
   facts: ReturnType<typeof serializeConfigResolutionFacts>;
 };
-// Diagnostic callers stop at their raw revision; this owner accepts config objects.
-// Only immutable identities share hashes across reads.
 const immutableConfigHashes = new WeakMap<OpenClawConfig, string>();
 
 export function hashRuntimeConfigValue(value: OpenClawConfig): string {
@@ -30,7 +29,6 @@ export function hashRuntimeConfigValue(value: OpenClawConfig): string {
   return fingerprint;
 }
 
-// A detached publication value proves reuse across mutable clones without trusting their identity.
 export function prepareRuntimeConfigValueFact(
   config: OpenClawConfig,
   previous: RuntimeConfigValueFact | null,
@@ -48,7 +46,6 @@ export function prepareRuntimeConfigValueFact(
         facts,
       };
     } catch (error) {
-      // Symbols can be serialized by the existing hash contract, but cannot be cloned.
       if (!(error instanceof Error && error.name === "DataCloneError")) {
         throw error;
       }
@@ -82,11 +79,12 @@ export function matchesRuntimeSourceConfigValueFact(
 }
 
 export function hashModelConfig(config: OpenClawConfig, sourceConfig: OpenClawConfig): string {
-  const project = (value: OpenClawConfig) => {
-    const { ui: _ui, meta, ...rest } = value;
-    const { lastTouchedVersion: _lastTouchedVersion, ...modelMeta } = meta ?? {};
-    return { config: { ...rest, meta: modelMeta }, facts: serializeConfigResolutionFacts(value) };
-  };
+  const project = (value: OpenClawConfig) => ({
+    config: projectConfigReadDependencies(value, "metadata"),
+    facts: serializeConfigResolutionFacts(value, (path) =>
+      configPathAffectsReader(path, "metadata"),
+    ),
+  });
   return sha256Base64Url(
     stableConfigStringify({ runtime: project(config), source: project(sourceConfig) }),
   );

@@ -39,7 +39,8 @@ vi.mock("../cli/plugin-registry-loader.js", () => ({
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+  const mocked = { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+  return { ...mocked, default: mocked };
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -125,7 +126,6 @@ it.each(["configured-owner", "profile"] as const)(
         };
         assertCurrent();
         await closeOpenClawStateDatabaseAsync();
-        // Keep the initial liveness control outside the maintenance admission budget.
         authorityWorkerLaunches.clear();
         const policy = createDoctorWriteAuthority({ inputHash: "", assertCurrent });
         const maintenance = await beginDoctorRepair({
@@ -137,7 +137,6 @@ it.each(["configured-owner", "profile"] as const)(
         const admissionWorkerLaunches = authorityWorkerLaunches.size;
         try {
           if (source === "profile") {
-            // The live owner grants storage access only inside its retained closure.
             expect(assertCurrent).toThrow("without an active schema lease or maintenance scope");
           }
           await maintenance!.run(async () => {
@@ -171,7 +170,6 @@ it.each(["configured-owner", "profile"] as const)(
               expect(await fs.readFile(`${state.configPath}.bak`, "utf8")).toBe(before);
             } else {
               assertCurrent();
-              // Windows itself prevents replacing an open SQLite file.
               if (process.platform !== "win32") {
                 const original = state.path("original.sqlite");
                 renameSync(databasePath, original);
@@ -187,14 +185,9 @@ it.each(["configured-owner", "profile"] as const)(
             repairGatewayMaintenanceStartupFailures(state.env);
           });
           expect(authorityWorkerLaunches.size).toBe(admissionWorkerLaunches);
-          // Lease admission rechecks authority after acquisition inside the held scope.
           expect(admissionWorkerLaunches).toBeLessThanOrEqual(9);
-          // Child custody and post-repair work check outside the scope (#178291);
-          // the held owner lends custody to the delegated check.
           expect(policy.assertCurrent).not.toThrow();
-          // The Doctor flow leaves runChecks before its post-repair cleanup.
-          // Draining those readers requires fresh admission before restoration.
-          await maintenance!.cleanupRetainedRuntimes();
+          await maintenance!.enableSqliteReclamation([]);
           await maintenance!.run(async () => {
             if (source === "profile") {
               unlinkUserChannelIdentity(profile.id, identity);

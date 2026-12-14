@@ -89,8 +89,9 @@ function renderSurface(
   variant: "inline" | "modal" | "sidebar" = "modal",
   onDecision: ExecApprovalCardProps["onDecision"] = vi.fn(),
   presentation?: "mobile",
+  canGrant = true,
 ) {
-  const props = { ...ready, approval: request };
+  const props = { ...ready, approval: request, canGrant };
   const view = mountSolid(
     () =>
       variant === "sidebar"
@@ -126,6 +127,63 @@ describe("exec approval card", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+
+  it.each(["inline", "modal", "sidebar"] as const)(
+    "routes the %s system-agent grant to complete review and keeps denial local",
+    (variant) => {
+      const onDecision = vi.fn();
+      const request = approval({
+        id: "system-agent:complete",
+        kind: "system-agent",
+        urlPath: "/control/approve/system-agent%3Acomplete",
+        proposalHash: "a".repeat(64),
+        expiresAtMs: Date.now() + 60_000,
+        request: { command: "Change config", allowedDecisions: ["allow-once", "deny"] },
+      });
+      renderSurface(request, variant, onDecision);
+      const review = container.querySelector<HTMLAnchorElement>(
+        'a[href="/control/approve/system-agent%3Acomplete"]',
+      );
+      expect(review?.textContent).toContain("Review change");
+      expect(buttons().some((button) => button.textContent?.includes("Allow"))).toBe(false);
+      expect(onDecision).not.toHaveBeenCalled();
+      buttons()
+        .find((button) => button.textContent?.includes("Deny"))!
+        .click();
+      expect(onDecision).toHaveBeenCalledWith(request.id, "deny");
+    },
+  );
+
+  it.each(["inline", "modal", "sidebar"] as const)(
+    "uses exact eligibility, not turn attribution, for the %s creator controls",
+    (variant) => {
+      const onDecision = vi.fn();
+      const request = approval({
+        kind: "exec",
+        canDecide: true,
+        request: {
+          command: "pwd",
+          turnActor: { id: "participant", label: "Pat <script>" },
+          allowedDecisions: ["allow-once", "deny"],
+        },
+        expiresAtMs: Date.now() + 60_000,
+      });
+      const view = renderSurface(request, variant, onDecision, undefined, false);
+      expect(container.textContent).toContain("For Pat <script>’s turn");
+      expect(container.querySelector("script")).toBeNull();
+      expect(buttons()).toHaveLength(2);
+      const allow = buttons().find((button) => button.textContent?.includes("Allow"));
+      expect(allow?.disabled).toBe(false);
+      allow?.click();
+      expect(onDecision).toHaveBeenCalledWith(request.id, "allow-once");
+      view.unmount();
+      onDecision.mockClear();
+      renderSurface({ ...request, canDecide: undefined }, variant, onDecision, undefined, false);
+      expect(buttons().every((button) => button.disabled)).toBe(true);
+      buttons().forEach((button) => button.click());
+      expect(onDecision).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["Win32", "Linux x86_64", "MacIntel"])(
     "uses compact non-Mac approval hints on %s",
@@ -382,7 +440,6 @@ describe("exec approval card", () => {
         ["Allow while this App is open", "allow-always"],
         ["Deny", "deny"],
       ] as const;
-      // The right-aligned modal footer keeps its primary decision at the trailing edge.
       const order = variant === "modal" ? expected.toReversed() : expected;
       expect(actions.map((button) => button.textContent?.trim())).toEqual(
         order.map(([label]) => label),
@@ -392,7 +449,10 @@ describe("exec approval card", () => {
       }
       await Promise.all(onDecision.mock.results.map((result) => result.value));
       expect(client.request.mock.calls).toEqual(
-        order.map(([, decision]) => ["plugin.approval.resolve", { id: request.id, decision }]),
+        order.map(([, decision]) => [
+          "approval.resolve",
+          { id: request.id, kind: "plugin", decision },
+        ]),
       );
     },
   );
@@ -504,7 +564,6 @@ describe("exec approval card", () => {
     );
     const disclosure = container.querySelector<HTMLDetailsElement>("details")!;
     const cancel = vi.fn();
-    // JSDOM lacks Web Animations; retain the resource returned to the real click handler.
     const animate = vi.fn(() => ({ cancel, onfinish: null }));
     Object.defineProperty(disclosure, "animate", { configurable: true, value: animate });
     disclosure

@@ -13,6 +13,7 @@ import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { releaseChatAttachmentPayloads } from "../attachment-payload-store.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { admitChatSubmission, reduceChatSessionProjection } from "../history-merge.ts";
+import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
 import { buildInitialChatSubmission, buildLocalUserMessage } from "../user-message-content.ts";
 import { releaseChatMediaResourceOwner } from "./chat-message-media.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
@@ -95,13 +96,15 @@ function mountTranscriptPane(props: ChatThreadProps) {
   const renderPane = () => {
     setCurrent({ ...props, mediaOwner: renderPane });
     flush();
-    root ??= mountSolid(
-      () => (
-        <ContentPresentation value={presented}>
-          <ChatThread props={current()} transcript={transcript} />
-        </ContentPresentation>
+    root ??= settleChatMount(() =>
+      mountSolid(
+        () => (
+          <ContentPresentation value={presented}>
+            <ChatThread props={current()} transcript={transcript} />
+          </ContentPresentation>
+        ),
+        { container },
       ),
-      { container },
     );
     transcript.update();
     flush();
@@ -247,7 +250,6 @@ async function imageFixture(
     expect(new Set(previewUrls).size).toBe(previewUrls.length);
   }
   for (const image of displayed) {
-    // jsdom has no decoder; deliver the browser's successful load boundary.
     Object.defineProperty(image, "naturalWidth", { value: 1 });
     imageEvent(image);
   }
@@ -306,7 +308,6 @@ async function imageFixture(
 
 beforeEach(() => {
   installTranscriptDomMocks();
-  // jsdom has no native Blob URL store; retain its actual Blob for byte checks.
   vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
     if (!(blob instanceof Blob)) {
       throw new Error("Attachment preview must allocate a Blob URL");
@@ -359,7 +360,6 @@ it.each(["inline", "metadata", "loaded"] as const)(
     } else {
       expect(view.requests).toHaveLength(2);
     }
-    // The retained pixels do not suppress the new policy's access check.
     await view.receive(metadataResponse(false), view.requests.length - 1);
     view.expectEmpty("Attachment removed");
   },
@@ -569,7 +569,6 @@ it.each([
         return new Response("Service temporarily unavailable", { status: responseStatus });
       });
 
-      // Exhaust renewals, then cross the 31-second view ticket's expiry.
       for (const elapsed of [11_000, 20_001]) {
         await vi.advanceTimersByTimeAsync(elapsed);
         view.expectImages([displayed]);

@@ -151,7 +151,6 @@ it.each(["store-roundtrip", "retired-agent"])("never invents ownership from %s",
 function createRepairableConfig(home: string) {
   return {
     agents: { entries: { main: { workspace: path.join(home, "workspace") } } },
-    // A typo requires a repair proposal; known retired keys normalize automatically.
     browser: { enabled: false, actionTimeoutTypoMs: 5000 },
     gateway: { mode: "local" },
     logging: { level: "info", file: path.join(home, "doctor.log") },
@@ -205,7 +204,6 @@ it.each([
         expect(confirm).toHaveBeenCalled();
         await expect(runInitialConfigWriteHealth(ctx)).resolves.toBeUndefined();
         if (saveEdit || switchPath) {
-          // The final writer must not revive a declined or refused candidate.
           await runWriteConfigHealth(ctx);
           for (const file of switchPath ? [configPath, otherPath] : [configPath]) {
             await expectBytes(file, switchPath ? original : edited);
@@ -220,7 +218,6 @@ it.each([
         await expectRepairedSettings(configPath);
         await expectBytes(`${configPath}.bak`, original);
         expect(ctx.configResultWriteCommitted).toBe(true);
-        // A committed repair must retire the confirmation's stale source fingerprint.
         ctx.cfg = { ...ctx.cfg, gateway: { ...ctx.cfg.gateway, bind: "lan" } };
         await runWriteConfigHealth(ctx);
         await expectRepairedSettings(configPath, "lan");
@@ -256,8 +253,8 @@ it.each<ActivationCase>([
 ])("preserves plugin choices and reports %s", (_name, entry, allow, warning, persistedAllow) =>
   withDoctorConfigPreflightHome(async (home) => {
     const configPath = await writeOpenClawConfig(home, {
+      meta: { migrations: { skillWorkshopPlugin: true } },
       gateway: { mode: "local" },
-      // Isolate the privacy seed from Doctor's separate implicit-default route repair.
       agents: { defaults: { model: "anthropic/claude-sonnet-4-6" } },
       plugins: { ...(allow === undefined ? {} : { allow }), entries: { codex: entry } },
     });

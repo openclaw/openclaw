@@ -84,7 +84,6 @@ export function parseDockerImageConfigVersion(raw, imageRef, platform) {
   return version.trim();
 }
 
-/** Verify every released platform rather than trusting one image config label. */
 export function inspectDockerImageVersion(
   imageRef,
   execFileSyncImpl,

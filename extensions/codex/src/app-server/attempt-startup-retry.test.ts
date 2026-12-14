@@ -54,8 +54,6 @@ async function createStartupFailureFixture(
       'process.stdout.write(JSON.stringify({ method: "fixture/ready" }) + "\\n");',
       'if (mode === "persistent" || (mode === "transient" && attempt === 1)) {',
       "  console.error(`Error: failed to initialize sqlite state runtime under ${codexHome}: failed to initialize state runtime at ${codexHome}`);",
-      // Keep the persistent fixture alive through process registration so this
-      // case reaches the startup owner; immediate-exit registration has its own case.
       '  if (mode === "persistent") setTimeout(() => { process.exitCode = 1; }, 1_000);',
       "  else process.exitCode = 1;",
       "} else {",
@@ -73,7 +71,6 @@ async function createStartupFailureFixture(
       '      "config/read": { config: {}, origins: {}, layers: [] },',
       '      "configRequirements/read": { requirements: null }, "skills/list": { data: [] }',
       `    }[message.method] ?? ${JSON.stringify(threadStartResult("thread-recovered", "/repo"))};`,
-      // Managed resume requires an unloaded thread before it can reach the overload rejection.
       '    if (message.method === "thread/read") result.thread.status = { type: "notLoaded" };',
       "    process.stdout.write(`${JSON.stringify({ id: message.id, result })}\\n`);",
       "  });",
@@ -113,7 +110,6 @@ function waitForFixtureReady(child: stdioWorker.CodexStdioChild): Promise<void> 
   };
   const onClose = () => finish(new Error("Fixture closed before readiness"));
   child.stdout?.on("data", onData);
-  // Exit can precede buffered stdout. Only close proves readiness is absent.
   child.once("close", onClose);
   child.once("error", finish);
   return ready.promise;
@@ -313,8 +309,10 @@ describe("Codex app-server startup retry", () => {
     fixture.pluginConfig.appServer.command = command;
     const spawnSpy = vi.spyOn(stdioWorker, "spawnCodexStdio");
     const error = await startFixtureAttempt(fixture).catch((caught: unknown) => caught);
-    expect(findCodexAppServerSpawnError(error)).toMatchObject({
+    expect(findCodexAppServerSpawnError(error)).toBe(error);
+    expect(error).toMatchObject({
       command,
+      message: `Codex cannot run: ${command} or its working directory was not found. Repair the executable or working directory and restart the Gateway.`,
       cause: expect.objectContaining({ code: "ENOENT" }),
     });
     await expect(startFixtureAttempt(fixture)).rejects.toBe(error);
@@ -337,7 +335,6 @@ describe("Codex app-server startup retry", () => {
     };
     const binding = testCodexAppServerBindingStore.read(identity);
     expect(binding?.threadId).toBe("thread-recovered");
-    // An unrelated lease must not hide a native refusal or lose its healthy client.
     await expect(startFixtureAttempt(fixture)).rejects.toMatchObject({
       name: "CodexAppServerRpcError",
       code: -32_001,

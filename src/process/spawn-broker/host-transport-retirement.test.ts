@@ -49,7 +49,6 @@ afterEach(async () => {
       lease.receive({ type: "resource-closed", id: lease.attachment.id, requestId: 0 });
       lease.release();
     }
-    // Unwind even on a failed assertion; no real broker or native operation was started.
     fixture.exit();
     fixture.close();
     await fixture.host.close();
@@ -240,6 +239,8 @@ it.each([
   "native callback",
   "startup receipt",
   "child error",
+  "child exit",
+  "disconnect",
   "pipe setup",
   "pipe receipt callback",
   "pipe receipt throw",
@@ -290,6 +291,10 @@ it.each([
       });
     } else if (failure === "child error") {
       worker.emit("error", new Error("synthetic child IPC error"));
+    } else if (failure === "child exit") {
+      fixture.exit(null, "SIGKILL");
+    } else if (failure === "disconnect") {
+      fixture.disconnect();
     } else if (failure === "pipe setup") {
       worker.emit("message", { type: "pipe", id: child.requestId, fd: 1 });
     } else if (failure === "orphan launch refusal") {
@@ -308,12 +313,18 @@ it.each([
       });
     }
 
-    // Proxy rejection and failed write delivery are not native settlement receipts.
+    if (failure === "disconnect") {
+      expect(host.nativeResourceAdmissionClosed).toBe(true);
+      expect(callbacks.failed).not.toHaveBeenCalled();
+      expect(() => fixture.capture()).toThrow();
+    }
     await failed.promise;
     await child.waitForClose();
     expect(fixture.disconnect).toHaveBeenCalledOnce();
     expect(fixture.kill).not.toHaveBeenCalled();
-    expect(native.groupCleanup).not.toHaveBeenCalled();
+    expect(native.groupCleanup).toHaveBeenCalledTimes(
+      failure === "child exit" && process.platform !== "win32" ? 1 : 0,
+    );
     expect(native.childCleanup).not.toHaveBeenCalled();
     expect(launchSettled).not.toHaveBeenCalled();
     expect(() => lease.release()).toThrow("Native resource must close before release");
@@ -321,7 +332,6 @@ it.each([
       "Native resource claims must close before broker shutdown",
     );
 
-    // Only an independently observed native close, not proxy failure, releases the claim.
     lease.receive({ type: "resource-closed", id, requestId: 0 });
     lease.release();
     const hostClosed = vi.fn();

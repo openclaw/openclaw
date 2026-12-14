@@ -1,4 +1,3 @@
-// Public library facade for consumers embedding OpenClaw reply runtime APIs.
 import type { getReplyFromConfig as getReplyFromConfigRuntime } from "./auto-reply/reply/get-reply.js";
 import type { promptYesNo as promptYesNoRuntime } from "./cli/prompt.js";
 import type { ensureBinary as ensureBinaryRuntime } from "./infra/binaries.js";

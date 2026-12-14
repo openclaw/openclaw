@@ -42,8 +42,11 @@ const JWT_VALUE_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]
 const COOKIE_HEADER_RE = /\b((?:set-)?cookie\s*:\s*)([^\r\n]+)/giu;
 const QUOTED_CREDENTIAL_HEADER_RE =
   /(["'])((?:[A-Za-z][A-Za-z0-9_.-]*[_.-])?(?:api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token))\1\s*:\s*([^,}\r\n]+)/giu;
-const CREDENTIAL_HEADER_RE =
-  /\b((?:[A-Za-z][A-Za-z0-9_.-]*[_.-])?(?:api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token))\s*:\s*([^\r\n]+)/giu;
+const CREDENTIAL_HEADER_NAME = String.raw`api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token`;
+const CREDENTIAL_HEADER_RE = new RegExp(
+  String.raw`(?=(?:${CREDENTIAL_HEADER_NAME})\s*:)(?<=\b|\b[A-Za-z][A-Za-z0-9_.-]*[_.-])(${CREDENTIAL_HEADER_NAME})\s*:\s*([^\r\n]+)`,
+  "giu",
+);
 const LOOSE_QUOTED_CREDENTIAL_PAIR_RE =
   /\b((?!(?:api|endpoint|method|model|provider|status|type)=)[A-Za-z][A-Za-z0-9_.-]{0,64})=(["'])([A-Za-z0-9+/._~%=-]{16,})\2/giu;
 const LOOSE_CREDENTIAL_PAIR_RE =
@@ -64,6 +67,34 @@ const PRIVATE_KEY_HEADER_RE = /-----BEGIN [A-Z ]*PRIVATE KEY/iu;
 const JSON_ARRAY_START_RE = /\[\s*(?:[{"\d\]-]|true\b|false\b|null\b)/u;
 const MALFORMED_JSON_RE =
   /\{|(?:"[^"]+"|\b(?:b64_json|data|(?:input|output)?(?:audio|image|video)[\w-]*))\s*:/iu;
+
+const UNPARSED_DISCRIMINATOR_RE = /\\*"(?:name|key)\\*"\s*:\s*\\*"([^"\\]{1,128})/giu;
+const UNPARSED_MEDIA_TYPE_RE =
+  /\\*"(?:type|mime_?type|media_?type|content_?type)\\*"\s*:\s*\\*"(?:input_?|output_?)?(?:audio|image|video)/iu;
+const UNPARSED_FIELD_NAME_RE = /\\*"([^"\\]{1,128})\\*"\s*:/gu;
+
+function hasUnparsedSensitiveRecord(text: string): boolean {
+  if (UNPARSED_MEDIA_TYPE_RE.test(text)) {
+    return true;
+  }
+  for (const match of text.matchAll(UNPARSED_DISCRIMINATOR_RE)) {
+    if (isCredentialFieldName(expectDefined(match[1], "record discriminator"))) {
+      return true;
+    }
+  }
+  for (const match of text.matchAll(UNPARSED_FIELD_NAME_RE)) {
+    const key = expectDefined(match[1], "record field");
+    const normalized = normalizeDiagnosticFieldName(key);
+    if (
+      normalized === "b64json" ||
+      MEDIA_FIELD_NAME_RE.test(normalized) ||
+      MEDIA_WRAPPER_NAME_RE.test(key)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function looksLikeDiagnosticJson(value: string): boolean {
   return JSON_ARRAY_START_RE.test(value) || MALFORMED_JSON_RE.test(value);
@@ -99,7 +130,7 @@ function hasSensitiveProseContent(value: string): boolean {
     ) {
       return true;
     }
-    mediaContext ||= isDiagnosticMediaPayload((field) => (field === key ? assigned : undefined));
+    mediaContext ||= isDiagnosticMediaPayload({ [key]: assigned });
     contextualPayload ||= Boolean(extractDiagnosticMediaField(key, normalized, undefined, true));
     if (mediaContext && contextualPayload) {
       return true;
@@ -108,7 +139,6 @@ function hasSensitiveProseContent(value: string): boolean {
   return false;
 }
 
-// Projection normalizes every key of every node; payload key vocabularies repeat heavily.
 const normalizedDiagnosticFieldNames = new Map<string, string>();
 const NORMALIZED_DIAGNOSTIC_FIELD_NAMES_MAX_ENTRIES = 4_096;
 
@@ -124,7 +154,6 @@ function normalizeDiagnosticFieldName(value: string): string {
   return normalized;
 }
 
-/** Classifies credential-bearing fields, including case-insensitive HTTP header names. */
 export function isCredentialFieldName(name: string): boolean {
   const normalized = normalizeDiagnosticFieldName(name);
   if (!normalized || NON_CREDENTIAL_FIELD_NAMES.has(normalized)) {
@@ -160,13 +189,25 @@ function diagnosticBytes(value: unknown, numericArrays = false): Uint8Array | un
         : undefined;
 }
 
-function isDiagnosticMediaPayload(field: (key: string) => unknown): boolean {
-  const type = field("type");
+function readDiagnosticField(
+  value: object,
+  descriptors: PropertyDescriptorMap | undefined,
+  key: string,
+): unknown {
+  return descriptors
+    ? descriptors[key]?.value
+    : Object.hasOwn(value, key)
+      ? Reflect.get(value, key)
+      : undefined;
+}
+
+function isDiagnosticMediaPayload(value: object, descriptors?: PropertyDescriptorMap): boolean {
+  const type = readDiagnosticField(value, descriptors, "type");
   if (typeof type === "string" && MEDIA_TYPE_RE.test(normalizeDiagnosticFieldName(type))) {
     return true;
   }
   for (const key of MEDIA_MIME_FIELDS) {
-    const mime = field(key);
+    const mime = readDiagnosticField(value, descriptors, key);
     if (typeof mime === "string" && MEDIA_MIME_RE.test(mime)) {
       return true;
     }
@@ -184,6 +225,7 @@ type DiagnosticMediaField =
 export type DiagnosticProjectionPolicy = {
   maxNodes?: number;
   maxKeys?: number;
+  unbounded?: boolean;
   redactCredentials?: boolean;
   omitField?: (key: string) => boolean;
   propertyScope?: "enumerable" | "error";
@@ -232,7 +274,6 @@ export function projectDiagnosticValue(
   return projectValue(false, value, policy, seen, mediaPayload, state);
 }
 
-/** Internal producers transfer fresh ordinary records and dense arrays; arrays may be reused. */
 export function projectPreparedDiagnosticValue(
   value: unknown,
   policy?: DiagnosticProjectionPolicy,
@@ -246,14 +287,19 @@ function projectValue(
   policy: DiagnosticProjectionPolicy = {},
   seen = new WeakSet<object>(),
   mediaPayload = false,
-  state = { changed: false, nodesRemaining: policy.maxNodes ?? 64 },
+  state = {
+    changed: false,
+    nodesRemaining: policy.unbounded ? Number.POSITIVE_INFINITY : (policy.maxNodes ?? 64),
+  },
 ): unknown {
   try {
     if (typeof value === "string") {
       const projected =
         policy.redactCredentials === false
           ? value.replace(MEDIA_DATA_URL_RE, "<redacted>")
-          : redactDiagnosticText(value);
+          : policy.unbounded
+            ? projectDiagnosticText(value, false)
+            : redactDiagnosticText(value);
       state.changed ||= projected !== value;
       return projected;
     }
@@ -280,26 +326,20 @@ function projectValue(
     const array = Array.isArray(value);
     if (!array && (!producerOwned || Object.getPrototypeOf(value) !== Object.prototype)) {
       try {
-        // Brand-check without provider getters; retain only numeric retry timing.
         Headers.prototype.has.call(value, "retry-after");
         const seconds = parseRetryAfterHeadersSeconds(value);
         state.changed = true;
         return seconds === undefined ? {} : { "retry-after-ms": seconds * 1000 };
-      } catch {
-        // Other objects follow the bounded descriptor walk below.
-      }
+      } catch {}
     }
     const keys = Reflect.ownKeys(value);
-    const maxKeys = policy.maxKeys ?? 64;
-    // Prepared producer output holds only own enumerable data properties in native key order,
-    // so reading it directly matches the descriptor snapshot without allocating one per key.
+    const maxKeys = policy.unbounded ? Number.POSITIVE_INFINITY : (policy.maxKeys ?? 64);
     const trusted =
       keys.length <= maxKeys &&
       producerOwned &&
       Object.getPrototypeOf(value) === (array ? Array.prototype : Object.prototype);
     let descriptors: PropertyDescriptorMap | undefined;
     if (!trusted) {
-      // Snapshot descriptors before recursion; the map restores numeric key order from proxies.
       const snapshot: PropertyDescriptorMap = Object.create(null);
       for (let index = 0; index < Math.min(keys.length, maxKeys); index += 1) {
         const key = keys[index];
@@ -313,26 +353,24 @@ function projectValue(
       }
       descriptors = snapshot;
     }
-    const field = (key: string): unknown =>
-      descriptors
-        ? descriptors[key]?.value
-        : Object.hasOwn(value, key)
-          ? Reflect.get(value, key)
-          : undefined;
     state.changed ||= keys.length > maxKeys;
     seen.add(value);
     const out = (Array.isArray(value) ? (trusted && !policy.omitField ? value : []) : {}) as Record<
       string,
       unknown
     >;
-    const name = field("name");
-    const rawName = typeof name === "string" ? name : field("key");
-    const redactValueField =
-      policy.redactCredentials !== false &&
-      (keys.length > maxKeys ||
+    let redactValueField = false;
+    if (policy.redactCredentials !== false) {
+      const name = readDiagnosticField(value, descriptors, "name");
+      const rawName =
+        typeof name === "string" ? name : readDiagnosticField(value, descriptors, "key");
+      redactValueField =
+        keys.length > maxKeys ||
         (typeof rawName === "string" &&
-          isCredentialFieldName(normalizeDiagnosticFieldName(rawName))));
-    const redactMedia = mediaPayload || keys.length > maxKeys || isDiagnosticMediaPayload(field);
+          isCredentialFieldName(normalizeDiagnosticFieldName(rawName)));
+    }
+    const redactMedia =
+      mediaPayload || keys.length > maxKeys || isDiagnosticMediaPayload(value, descriptors);
     for (const key of descriptors ? Object.keys(descriptors) : keys) {
       if (typeof key !== "string" || key === "length") {
         continue;
@@ -382,13 +420,11 @@ function projectValue(
   }
 }
 
-/** Redacts bounded structured JSON while preserving harmless diagnostic text byte-for-byte. */
 export function redactDiagnosticText(value: string): string {
   if (unchangedDiagnosticText.has(value)) {
     return value;
   }
   const projected = projectDiagnosticText(value);
-  // Only this fixed policy is cached; downstream configured/exact-secret redaction stays live.
   if (projected === value && value.length <= UNCHANGED_DIAGNOSTIC_TEXT_MAX_LENGTH) {
     if (unchangedDiagnosticText.size >= UNCHANGED_DIAGNOSTIC_TEXT_MAX_ENTRIES) {
       unchangedDiagnosticText.clear();
@@ -398,14 +434,13 @@ export function redactDiagnosticText(value: string): string {
   return projected;
 }
 
-function projectDiagnosticText(value: string): string {
+function projectDiagnosticText(value: string, bounded = true): string {
   const text = redactCredentialText(value).replace(MEDIA_DATA_URL_RE, "<redacted>");
   if (!looksLikeDiagnosticJson(text)) {
     return text;
   }
   const allowProse = !hasSensitiveProseContent(text);
-  if (text.length > MAX_DIAGNOSTIC_JSON_LENGTH) {
-    // Prove the whole bracket surface is prose before bypassing the structured-data bound.
+  if (bounded && text.length > MAX_DIAGNOSTIC_JSON_LENGTH) {
     const remaining =
       allowProse && !MALFORMED_JSON_RE.test(text)
         ? text.replace(BRACKET_PROSE_PART_RE, (part) => (isPlainBracketProse(part) ? "" : part))
@@ -422,24 +457,32 @@ function projectDiagnosticText(value: string): string {
     const plainText = text.slice(cursor, fragment.startIndex);
     unstructured += plainText;
     redacted += plainText;
-    // Only the complete outer fragment can establish a prose exemption.
     if (allowProse && isPlainBracketProse(fragment.json)) {
       redacted += fragment.json;
       cursor = fragment.endIndex + 1;
       continue;
     }
     try {
-      const state = { changed: false, nodesRemaining: 64 };
+      const policy = { unbounded: !bounded };
+      const state = { changed: false, nodesRemaining: bounded ? 64 : Number.POSITIVE_INFINITY };
       const parsed = JSON.parse(fragment.json);
-      // JSON.parse owns this fresh data-only graph; no provider getters or native brands remain.
-      const projected = projectValue(true, parsed, {}, new WeakSet(), false, state);
+      const projected = projectValue(true, parsed, policy, new WeakSet(), false, state);
       redacted += state.changed ? stableStringify(projected) : fragment.json;
     } catch {
-      return "[Malformed diagnostic JSON redacted]";
+      if (bounded) {
+        return "[Malformed diagnostic JSON redacted]";
+      }
+      unstructured += fragment.json;
+      redacted += fragment.json;
     }
     cursor = fragment.endIndex + 1;
   }
   const remainder = text.slice(cursor);
+  if (!bounded) {
+    return hasUnparsedSensitiveRecord(unstructured + remainder)
+      ? "[Malformed diagnostic JSON redacted]"
+      : redacted + remainder;
+  }
   return looksLikeDiagnosticJson(unstructured + remainder)
     ? "[Malformed diagnostic JSON redacted]"
     : redacted + remainder;

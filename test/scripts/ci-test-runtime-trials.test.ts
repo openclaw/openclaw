@@ -19,6 +19,8 @@ const nodeFile = "src/process/spawn-broker/cleanup.test.ts";
 const bunFile = "src/process/spawn-broker/context.test.ts";
 const validatorFile = "src/agents/agent-tools.execution-validation.test.ts";
 const agentBunFile = "src/agents/agent-tools.policy.test.ts";
+const clawRouterFile = "src/decisions/clawrouter.integration.test.ts";
+const catalogWorkerFile = "src/agents/prepared-model-catalog-worker.integration.test.ts";
 const websocketFile = "packages/ai/src/transports/openai-responses-websocket.test.ts";
 const websocketBunFiles = [
   "packages/ai/src/transports/openai-responses-websocket-client.test.ts",
@@ -29,7 +31,6 @@ const codeModeFiles = [
   "src/agents/code-mode-engine-parity.test.ts",
   "src/agents/code-mode.failure-phase.test.ts",
 ];
-// Gateway-core files precede database-worker files for the focused owner assertion.
 const sessionWeakRefFiles = [
   "src/gateway/session-list-history-retention.test.ts",
   "src/gateway/session-row-projection.retention.test.ts",
@@ -106,6 +107,8 @@ it.each([
   [nodeFile, false],
   [validatorFile, false],
   [websocketFile, false],
+  [clawRouterFile, true],
+  [catalogWorkerFile, true],
   ...uiRetentionFiles.map((file) => [file, false] as const),
   ...codeModeFiles.map((file) => [file, true] as const),
 ] as const)("retains host coverage for exact target %s", async (file, bothHosts) => {
@@ -146,7 +149,7 @@ it.each([
     [],
   ],
   ["agents-core", "src/agents", [validatorFile], codeModeFiles.slice(1)],
-  ["infra", "src/agents", [], codeModeFiles.slice(0, 1)],
+  ["infra", "src/agents", [], [...codeModeFiles.slice(0, 1), catalogWorkerFile]],
   ["unit-support", "packages", [websocketFile], []],
 ] as const)(
   "preserves Node contracts for the %s inventory",
@@ -192,7 +195,6 @@ it.each(["bun-all", "dual-all"] as const)(
     );
     expectIncludes(calls, includePatterns);
     expect(calls[0]!.args.slice(0, 2)).toEqual(configs);
-    // The methods project excludes its isolated sibling, leaving no Bun file.
     expect(calls[1]!.args).toEqual([isolatedConfig, "--", `--exclude=${path.resolve(heapFile)}`]);
   },
 );
@@ -204,11 +206,12 @@ it.each(["node", "bun-all", "dual-all"] as const)(
       [[processConfig], [nodeFile], [bunFile], []],
       [[agentsConfig], [validatorFile], [agentBunFile], []],
       [[supportConfig], [websocketFile], websocketBunFiles, []],
+      [["test/vitest/vitest.unit-src.config.ts"], [], [], [clawRouterFile]],
       [
         [processConfig, infraConfig, agentsConfig],
         [nodeFile],
         [bunFile, "src/agents/code-mode-node.lifecycle.test.ts"],
-        codeModeFiles,
+        [...codeModeFiles, catalogWorkerFile],
       ],
     ] as const) {
       const includePatterns = [...nodeOnly, ...bunOnly, ...bothHosts];

@@ -5,7 +5,6 @@ import {
   resolveAgentWorkspaceDir,
   resolveDefaultAgentId,
 } from "openclaw/plugin-sdk/agent-runtime";
-// Workboard workspace access follows the caller's canonical filesystem boundary.
 import {
   canonicalPathFromExistingAncestor,
   isPathInside,
@@ -31,7 +30,6 @@ export const WORKBOARD_SESSIONS_BOARD_TOOL_NAMES = [
   "workboard_sessions_board_move",
 ] as const;
 
-/** Card tools stay optional; sessions-board tools register separately as default-on. */
 export const WORKBOARD_CARD_TOOL_NAMES = [
   "workboard_list",
   "workboard_create",
@@ -64,6 +62,7 @@ export const WORKBOARD_CARD_TOOL_NAMES = [
   "workboard_release",
   "workboard_comment",
   "workboard_proof",
+  "workboard_verify",
   "workboard_worker_log",
   "workboard_protocol_violation",
   "workboard_unblock",
@@ -371,8 +370,6 @@ export async function assertWorkboardWorkspaceMutationAccess(
   if (access.unrestricted) {
     return;
   }
-  // Card creation and decomposition persist only explicit workspace fields;
-  // board defaults and parent workspaces are metadata, not inherited inputs.
   for (const record of workspaceMutationRecords(value)) {
     await assertWorkspaceAllowed(record.workspace, access);
     await assertWorkspaceAllowed(record.defaultWorkspace, access);

@@ -168,7 +168,6 @@ it.each(["unchanged", "pending edit", "replacement", "revoked", "unregistered"] 
         { env: { ...process.env, ...state.env }, encoding: "utf8", timeout: 30_000 },
       );
       expect(result.status, result.stderr).toBe(0);
-      // Pending canonical rows retain integrity proof; replacement or revocation loses only main's.
       expect(JSON.parse(result.stdout)).toEqual({
         workers: change === "unchanged" ? 0 : 1,
         integrityReceipts:
@@ -220,7 +219,7 @@ it.each(["row changed", "receipt revoked", "startup revoked"] as const)(
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const { options, database } = seedPendingRows(1);
       if (change === "startup revoked") {
-        invalidateOpenClawAgentDatabaseValidation(database.path);
+        invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
         expect(hasOpenClawAgentCanonicalValidation(database)).toBe(false);
       }
       let changed = false;
@@ -240,7 +239,7 @@ it.each(["row changed", "receipt revoked", "startup revoked"] as const)(
             if (change === "row changed") {
               markerRetainedAfterFirstBatch = hasPendingCanonicalSessionValidation(database);
             } else if (change === "receipt revoked") {
-              invalidateOpenClawAgentDatabaseValidation(database.path);
+              invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
             }
           }
         });
@@ -288,7 +287,6 @@ it.each([false, true])(
       database.db.prepare("VACUUM INTO ?").run(copiedPath);
       if (invalid) {
         using imported = new DatabaseSync(copiedPath);
-        // Untrusted copied derived state cannot certify its own source contents.
         imported.exec(
           "UPDATE session_nodes SET parent_session_key = 'agent:main:changed' WHERE session_key = 'agent:main:pending-0'",
         );
@@ -322,7 +320,7 @@ it("forces a fresh worker to revalidate a canonical receipt revoked by its paren
       UPDATE session_nodes SET parent_session_key = 'agent:main:changed';
       DELETE FROM session_canonical_validation_pending;
     `);
-    invalidateOpenClawAgentDatabaseValidation(database.path);
+    invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
     await expect(
       withSqliteCanonicalValidationWorker((withWorker) =>
         certifySessionCanonicalValidationPending(options, withWorker),
@@ -382,7 +380,6 @@ it("shares active runtime certification without retaining success or failure", a
       resume = undefined;
       await Promise.all(pending);
       expect(hasPendingCanonicalSessionValidation(database)).toBe(false);
-      // One shared drain seeds revoked admission, then certifies its rows.
       expect(jobs).toHaveBeenCalledTimes(2);
       dirty();
       await certifySessionCanonicalValidationPending(options);

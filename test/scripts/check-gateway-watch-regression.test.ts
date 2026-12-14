@@ -65,6 +65,7 @@ function createWatchChildFixture(outputDir = tempDirs.make("openclaw-gateway-wat
   };
   const child = new WatchChildProcess();
   Object.defineProperties(child, {
+    stdin: { value: null },
     pid: { configurable: true, value: 1234 },
     exitCode: { get: () => exitState.code },
     signalCode: { get: () => exitState.signal },
@@ -443,7 +444,6 @@ it.skipIf(process.platform === "win32")(
   { timeout: 2_000 },
   async () => {
     const outputDir = tempDirs.make("openclaw-gateway-watch-unjoined-");
-    // Deliberately failed mock cleanup must not retain the worker's resource namespace.
     const owner = createVitestResourceOwner(outputDir);
     for (const variable of ["TMPDIR", "TMP", "TEMP"]) {
       vi.stubEnv(variable, outputDir);
@@ -456,7 +456,6 @@ it.skipIf(process.platform === "win32")(
       { readyTimeoutMs: 500, sigkillExitGraceMs: 25, windowMs: 1 },
       { readProcessTreeCpuMs: readCpu },
     );
-    // Rescue the fake child if a regression loses the owner's short cleanup bound.
     const rescue = setTimeout(() => finish(), 1_000);
     try {
       await expect(completion).rejects.toMatchObject({

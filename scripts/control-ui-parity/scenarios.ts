@@ -6,10 +6,8 @@ import {
   waitForChatScrollIdle,
 } from "../../ui/src/e2e/chat-flow.test-support.ts";
 import { CONFIG_PAGE_IDS } from "../../ui/src/pages/config/config-sections.ts";
-import type {
-  ControlUiMockGatewayScenario,
-  MockGatewayControls,
-} from "../../ui/src/test-helpers/control-ui-e2e.ts";
+import type { MockGatewayControls } from "../../ui/src/test-helpers/control-ui-e2e.ts";
+import type { NativeControlUiMockGatewayScenario } from "../../ui/src/test-helpers/control-ui-plugin-e2e.ts";
 import { chatToolScenes } from "./chat-tool-scenes.ts";
 import {
   fixedTime,
@@ -57,7 +55,7 @@ export type Scene = {
   route?: RouteId;
   path: string;
   ready: string;
-  scenario?: ControlUiMockGatewayScenario;
+  scenario?: NativeControlUiMockGatewayScenario;
   prepare?: (page: Page, gateway: MockGatewayControls) => Promise<void>;
   scrollTo?: string;
   loading?: boolean;
@@ -134,7 +132,7 @@ const loadingRoutes: Array<{ route: RouteId; method: string; ready: string }> = 
     ready: "#settings-profile-identity .settings-loading-skeleton",
   },
 ];
-const modelSettingsScenario: ControlUiMockGatewayScenario = {
+const modelSettingsScenario: NativeControlUiMockGatewayScenario = {
   featureMethods: [
     ...baseScenario.featureMethods!,
     "codex.accountUsage",
@@ -534,7 +532,6 @@ export const scenes: Scene[] = [
     prepare: async (page) => {
       await page.locator(".chat-header-session-menu__trigger").focus();
       await page.keyboard.press("Enter");
-      // Compact menus drill into a sheet; wide menus retain nested popovers.
       if (page.viewportSize()!.width <= 560) {
         await page.getByRole("menuitem", { name: "Advanced", exact: true }).click();
         await page.getByRole("menuitem", { name: "Icon & color", exact: true }).click();
@@ -613,8 +610,6 @@ export const scenes: Scene[] = [
     scenario: parityTabOverflowScenario,
     prepare: async (page) => {
       const viewport = page.viewportSize()!;
-      // Arrange the retained tab set with the conversation visible, then capture the
-      // real responsive presentation at the requested width.
       await page.setViewportSize({ width: 1440, height: 960 });
       for (const document of parityReaderDocuments) {
         await page.locator(`.chat-text a[href="${document.url}"]`).click();

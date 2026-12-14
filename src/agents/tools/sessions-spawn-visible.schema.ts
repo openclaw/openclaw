@@ -1,24 +1,28 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
-import { SessionMoveProfileTargetSchema } from "../../../packages/gateway-protocol/src/schema/session-placement.js";
+import {
+  SessionMoveDeviceTargetSchema,
+  SessionMoveProfileTargetSchema,
+} from "../../../packages/gateway-protocol/src/schema/session-placement.js";
 import { WORKTREE_NAME_PATTERN } from "../worktrees/name.js";
 import { readToolStringParam, ToolInputError } from "./common.js";
 
 export const SessionsSpawnPlacementSchema = Type.Union([
   Type.Object({ kind: Type.Literal("local") }, { additionalProperties: false }),
   SessionMoveProfileTargetSchema,
+  SessionMoveDeviceTargetSchema,
 ]);
 
 export const SESSIONS_SPAWN_SESSION_SCHEMA = {
   placement: Type.Optional({
     ...SessionsSpawnPlacementSchema,
     description:
-      'Execution placement: omitted or {kind: "local"} uses local execution for native and ACP runs. {kind: "profile", profileId, os?, machineClass?} selects a configured cloud profile and requires visible=true and worktree=true. Never supply placeholder selectors. Omitted cloud selectors use profile defaults; the first task starts only after cloud dispatch.',
+      'Execution placement: omitted or {kind: "local"} uses local execution for native and ACP runs. {kind: "profile", profileId, os?, machineClass?} selects a configured cloud profile; {kind: "device", deviceId} selects one paired device by its node ID. Both require visible=true and worktree=true. Never supply placeholder selectors. Omitted cloud selectors use profile defaults; the first task starts only after dispatch, and an unavailable or incompatible device fails without running elsewhere.',
   }),
   visible: Type.Optional(
     Type.Boolean({
       description:
-        "Persistent sidebar session only when the user requests a separate session or needs to revisit and steer it independently. Internal QA/coding/review/test workers: omit or false. Subagent runtime only; default run mode and empty attachments accepted; no thread/thinking/lightContext or attachment staging.",
+        "Persistent sidebar session only when the user requests a separate session or needs to revisit and steer it independently. Internal QA/coding/review/test workers: omit or false. Subagent runtime only; default run mode and empty attachments accepted; no thread/lightContext or attachment staging.",
     }),
   ),
   group: Type.Optional(
@@ -62,15 +66,9 @@ export function validateVisibleSpawnOptions(
   raw: Record<string, unknown>,
   runtime: "subagent" | "acp",
 ): void {
-  // A visible session starts one run; empty attachment fields request no staging.
   const requestedMode = raw.mode === "run" ? undefined : raw.mode;
   const unsupported = [
     ["runtime", runtime === "subagent" ? undefined : runtime, 'supports runtime="subagent" only'],
-    [
-      "thinking",
-      readToolStringParam(raw, "thinking"),
-      "thinking overrides are not wired to the sessions.create path",
-    ],
     [
       "thread",
       raw.thread === true ? true : undefined,
@@ -103,7 +101,6 @@ export function validateVisibleSpawnOptions(
   }
 }
 
-/** Formats the visible spawn call a model should retry with. */
 export function correctedVisibleSpawnCall(raw: Record<string, unknown>): string {
   const corrected = Object.fromEntries(
     [
@@ -113,6 +110,7 @@ export function correctedVisibleSpawnCall(raw: Record<string, unknown>): string 
       "label",
       "agentId",
       "model",
+      "thinking",
       "runTimeoutSeconds",
       "cwd",
       "expectsCompletionMessage",
@@ -132,7 +130,8 @@ export function correctedVisibleSpawnCall(raw: Record<string, unknown>): string 
   if (
     readToolStringParam(raw, "worktreeName") ||
     readToolStringParam(raw, "worktreeBaseRef") ||
-    (isRecord(raw.placement) && raw.placement.kind === "profile")
+    (isRecord(raw.placement) &&
+      (raw.placement.kind === "profile" || raw.placement.kind === "device"))
   ) {
     corrected.worktree = true;
   }

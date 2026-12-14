@@ -1,6 +1,11 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import {
+  loadTranscriptEvents,
+  upsertSessionEntryCore,
+} from "../../../config/sessions/session-accessor.js";
+import { composePreparedOnlySessionSource } from "../../../config/sessions/session-source-authority.js";
 import type { SqliteWorkerCommand } from "../../../infra/sqlite-worker-contract.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import { resetGatewayWorkAdmission } from "../../../process/gateway-work-admission.js";
@@ -11,7 +16,7 @@ import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import type { DomainScope } from "../../../state/openclaw-state-worker-store.types.js";
 import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
 import {
-  captureGatewayToolCallerAssertion,
+  getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../../tools/gateway-caller-context.js";
 import {
@@ -98,16 +103,16 @@ describe("requester settle retry lifetime", () => {
         agentId: "main",
         sessionKey: input.subagent.requesterSessionKey,
         operationalRunInstance: createOperationalRunInstanceRef("originating-wake-turn"),
-        receiptAuthority: () => !origin.signal.aborted,
+        receiptAuthority: () => origin.signal.throwIfAborted(),
         approvalSignals: [origin.signal],
       };
       const entered = createDeferred();
       const release = createDeferred();
       driver.wake.mockImplementation(async (params) => {
-        const assertCaller = captureGatewayToolCallerAssertion();
+        const assertCaller = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
         entered.resolve();
         await release.promise;
-        assertCaller?.("agent");
+        assertCaller?.();
         expect(params.isSourceCurrent()).toBe(true);
         await params.completeBatch(
           [params.settledEntry],
@@ -120,9 +125,9 @@ describe("requester settle retry lifetime", () => {
         await awaitGateBeforeSettlement(entered.promise, running, "Wake did not start");
         origin.abort();
         await withGatewayToolCallerIdentity(caller, () => {
-          expect(() => captureGatewayToolCallerAssertion()?.("agent")).toThrow(
-            "agent tool caller authority is no longer active",
-          );
+          expect(() =>
+            composePreparedOnlySessionSource(getGatewayToolCallerIdentity())?.(),
+          ).toThrow("operation was aborted");
         });
         release.resolve();
         await running;
@@ -132,6 +137,63 @@ describe("requester settle retry lifetime", () => {
       } finally {
         release.resolve();
         await running;
+        driver.controller.clearRuntimeState();
+      }
+    });
+  });
+
+  it("records lost-run child status in the requester's current transcript", async () => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const input = armRequesterWake(records());
+      const requester = {
+        agentId: "main",
+        sessionKey: input.subagent.requesterSessionKey,
+        storePath: path.join(
+          path.dirname(database.path),
+          "agents",
+          "main",
+          "sessions",
+          "sessions.json",
+        ),
+      };
+      await upsertSessionEntryCore(requester, {
+        sessionId: "successor",
+        lifecycleRevision: "rev-2",
+        updatedAt: Date.now(),
+      });
+      Object.assign(input.subagent, {
+        requesterStorePath: requester.storePath,
+        completionRequesterSessionId: "predecessor",
+        completionRequesterLifecycleRevision: "rev-1",
+      });
+      input.subagent.requesterSettleWake!.requesterYieldBatch = true;
+      const driver = seedDriver(database, input);
+      driver.wake.mockImplementation(async (params) => {
+        await params.completeBatch([params.settledEntry], 1, {
+          delivered: false,
+          path: "direct",
+          error: "requester turn failed",
+        });
+        return true;
+      });
+      try {
+        await driver.run();
+        const events = await loadTranscriptEvents({ ...requester, sessionId: "successor" });
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "custom_message",
+            customType: "subagent-completion",
+            display: false,
+            content: expect.stringContaining(`run ${input.subagent.runId}): completed`),
+            details: expect.objectContaining({ childRunIds: [input.subagent.runId] }),
+          }),
+        );
+        expect(storedRun(input)?.delivery).toMatchObject({
+          status: "delivered",
+          disposition: "delivered",
+        });
+        expect(storedWake(input)).toBeUndefined();
+      } finally {
         driver.controller.clearRuntimeState();
       }
     });
@@ -274,6 +336,66 @@ describe("requester settle retry lifetime", () => {
           driver.controller.clearRuntimeState();
           vi.useRealTimers();
           resetGatewayWorkAdmission();
+        }
+      });
+    },
+  );
+
+  it.each([
+    {
+      name: "a committed owed result",
+      status: "pending",
+      expects: true,
+      consumed: true,
+      expected: "delivered",
+    },
+    {
+      name: "an uncommitted owed result",
+      status: "pending",
+      expects: true,
+      consumed: false,
+      expected: "pending",
+    },
+    {
+      name: "a committed result with no owed flag",
+      status: "pending",
+      expects: undefined,
+      consumed: true,
+      expected: "delivered",
+    },
+    {
+      name: "a committed result that was never owed",
+      status: "not_required",
+      expects: false,
+      consumed: true,
+      expected: "not_required",
+    },
+  ] as const)(
+    "settles $name as $expected when a Stop retires its wake",
+    async ({ status, expects, consumed, expected }) => {
+      await withSubagentCompletionWorkerState(async (database) => {
+        const input = armRequesterWake(records());
+        input.subagent.expectsCompletionMessage = expects;
+        input.subagent.delivery = {
+          status,
+          ...(consumed
+            ? { requesterDelivery: { state: "consumed" as const, runId: "settle-run", at: 5_000 } }
+            : {}),
+        };
+        const driver = seedDriver(database, input);
+        try {
+          await driver.controller.retireSubagentObligations(currentCompletionRun(input), () => {}, {
+            requesterNotified: true,
+          });
+          const stored = storedRun(input);
+          expect(stored?.requesterSettleWake).toBeUndefined();
+          expect(stored?.delivery?.status).toBe(expected);
+          const delivered = expected === "delivered";
+          expect(stored?.delivery?.disposition).toBe(delivered ? "delivered" : undefined);
+          expect(typeof stored?.delivery?.deliveredAt).toBe(delivered ? "number" : "undefined");
+          expect(stored?.suppressCompletionDelivery).toBe(true);
+        } finally {
+          driver.controller.clearRuntimeState();
         }
       });
     },
@@ -468,7 +590,6 @@ describe("requester settle retry lifetime", () => {
               batchRunIds,
             });
           }
-          // No child changes again; the existing sweep must adopt the retained receipt.
           await driver.sweep();
         }
         expect(settlementWrites).toBe(failures + 1);
@@ -484,54 +605,6 @@ describe("requester settle retry lifetime", () => {
         database.db.exec("DROP TRIGGER IF EXISTS reject_delivered_batch");
         driver.controller.clearRuntimeState();
         worker.mockRestore();
-      }
-    });
-  });
-
-  it("retries a failed wake publication through the existing sweep", async () => {
-    await withSubagentCompletionWorkerState(async (database) => {
-      const input = armRequesterWake(records());
-      const driver = seedDriver(database, input);
-      const attempts = vi.fn();
-      const batchRunIds = [input.subagent.runId];
-      const pending = {
-        ...structuredClone(input.subagent.requesterSettleWake!),
-        nextAttemptAt: Date.now() + 30_000,
-      };
-      database.db.exec(
-        "CREATE TRIGGER reject_wake_publication BEFORE UPDATE ON subagent_runs WHEN json_extract(NEW.payload_json, '$.requesterSettleWake.status') = 'pending' BEGIN SELECT RAISE(ABORT, 'wake publication unavailable'); END",
-      );
-      driver.wake.mockImplementation(async (params) => {
-        await params.transitionBatch(
-          [currentCompletionRun(input)],
-          { ...pending, status: "dispatching", attemptCount: 1, batchRunIds },
-          () => {},
-        );
-        attempts();
-        if (attempts.mock.calls.length === 1) {
-          await params.transitionBatch([currentCompletionRun(input)], pending, () => {});
-          return false;
-        }
-        await params.completeBatch([currentCompletionRun(input)], pending.rearmGeneration, {
-          delivered: true,
-          path: "direct",
-          deliveredAt: 5_000,
-        });
-        return true;
-      });
-      try {
-        await driver.run();
-        expect(attempts).toHaveBeenCalledOnce();
-        expect(storedWake(input)).toBeDefined();
-        database.db.exec("DROP TRIGGER reject_wake_publication");
-        await driver.sweep();
-        expect(attempts).toHaveBeenCalledTimes(2);
-        expect(driver.wake).toHaveBeenCalledTimes(2);
-        expect(storedWake(input)).toBeUndefined();
-        expect(storedRun(input)?.delivery?.status).toBe("delivered");
-      } finally {
-        database.db.exec("DROP TRIGGER IF EXISTS reject_wake_publication");
-        driver.controller.clearRuntimeState();
       }
     });
   });

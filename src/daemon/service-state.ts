@@ -1,6 +1,5 @@
-/** Shared native service-state inspection with one caller-owned deadline and binding. */
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import { resolveGatewayProfileSuffix } from "./constants.js";
+import { isGatewayServiceEnv, resolveGatewayProfileSuffix } from "./constants.js";
 import { readScheduledTaskCommand } from "./schtasks-layout.js";
 import { readStartupEntryState } from "./schtasks-runtime.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
@@ -30,6 +29,7 @@ import type {
 import { getGatewayServiceUpdateNativeCommand } from "./service-update-authority.js";
 import { admitSystemdServiceReadBinding } from "./systemd-peer.js";
 import { findSystemdGatewayInstallation } from "./systemd-scope.js";
+import { isSystemdNotBooted } from "./systemd-unavailable.js";
 import { readSystemdServiceExecStart } from "./systemd.js";
 
 class ServiceInspectionDeadlineError extends ServiceInspectionError {
@@ -43,7 +43,6 @@ function deadlineLoadState(error: ServiceInspectionDeadlineError): GatewayServic
   return { status: "unknown", detail: String(error) };
 }
 
-/** Expired observations remain diagnostic, never positive liveness or absence evidence. */
 function deadlineDiagnosticState(
   state: GatewayServiceState,
   error: ServiceInspectionDeadlineError,
@@ -136,6 +135,39 @@ export async function readGatewayServiceState(
       }
       return await readGatewayServiceStateWithBinding(service, args, inspectionDeadline);
     } catch (error) {
+      if (
+        service.readCommand === readSystemdServiceExecStart &&
+        args.requireEffective &&
+        args.requireLoadedCommand &&
+        !args.systemdReadBinding &&
+        error instanceof ServiceInspectionError &&
+        error.reason === "service-manager-unavailable" &&
+        !isGatewayServiceEnv(baseEnv) &&
+        !baseEnv.DBUS_SESSION_BUS_ADDRESS &&
+        !baseEnv.DBUS_SYSTEM_BUS_ADDRESS &&
+        !baseEnv.SUDO_USER
+      ) {
+        assertServiceInspectionFallbackAllowed(error);
+        if (await isSystemdNotBooted()) {
+          if (inspectionDeadline !== undefined && budget.now() >= inspectionDeadline) {
+            throw new ServiceInspectionDeadlineError("systemd boot probe");
+          }
+          runServiceInspectionGuard(() => args.validateEnvBeforeStatusRead?.(baseEnv));
+          return {
+            inspectionReason: "service-manager-unavailable",
+            installed: false,
+            loadState: { status: "not-loaded" },
+            running: false,
+            env: baseEnv,
+            command: null,
+            runtime: {
+              status: "stopped",
+              missingUnit: true,
+              inspectionReason: "service-manager-unavailable",
+            },
+          };
+        }
+      }
       if (args.requireEffective || !(error instanceof ServiceInspectionDeadlineError)) {
         throw error;
       }
@@ -194,7 +226,6 @@ async function readGatewayServiceStateWithBinding(
           assertServiceInspectionFallbackAllowed(error);
           return false;
         });
-  // Initial systemd absence proves no manager; strict absence below only proves no unit.
   const managerAbsent = absent && service.readCommand === readSystemdServiceExecStart;
   systemdReadBinding?.verify();
   let commandInspection: GatewayServiceCommandInspection | undefined;
@@ -239,9 +270,7 @@ async function readGatewayServiceStateWithBinding(
     process.platform === "win32" && args.requireLoadedCommand && command?.sourcePath
       ? { ...mergedEnv, OPENCLAW_TASK_SCRIPT: command.sourcePath }
       : mergedEnv;
-  // Reject persisted selector drift before invoking the native service manager.
   runServiceInspectionGuard(() => args.validateEnvBeforeStatusRead?.(env));
-  // Strict user-unit absence still needs the platform owner's system-scope proof.
   if (
     !absent &&
     service.isAbsent &&
@@ -279,7 +308,6 @@ async function readGatewayServiceStateWithBinding(
     };
   }
   const statusBaseEnv = systemdReadBinding ? baseEnv : env;
-  // Reuse the selected unit for native status without changing the installation's selectors.
   const statusEnv = systemdReadTarget
     ? { ...statusBaseEnv, OPENCLAW_SYSTEMD_UNIT: systemdReadTarget.unitName }
     : statusBaseEnv;
@@ -292,7 +320,6 @@ async function readGatewayServiceStateWithBinding(
             timeoutMs: remainingTimeoutMs("installed definition"),
           })
           .catch((error: unknown) => {
-            // Strict command absence cannot erase a failed installed-definition read.
             if (args.requireEffective) {
               throw error;
             }
@@ -317,7 +344,6 @@ async function readGatewayServiceStateWithBinding(
         ...(args.loadForInspection ? { loadForInspection: args.loadForInspection } : {}),
       })
       .catch((error: unknown) => createServiceRuntimeInspectionFailure(error));
-  // Update policy needs definition authority; ordinary status/start reads do not.
   const readDefinitionCapability = async () =>
     args.requireEffective
       ? service
@@ -341,8 +367,6 @@ async function readGatewayServiceStateWithBinding(
       readDiagnostic(readRuntime, createServiceRuntimeInspectionFailure),
       readDefinitionCapability(),
     ] as const);
-    // Join every admitted read before leaving its authority scope. An unsettled
-    // native child must not be hidden by an earlier ordinary inspection failure.
     for (const result of results) {
       if (result.status === "rejected" && hasCommandProcessCleanupError(result.reason)) {
         throw result.reason;
@@ -364,8 +388,6 @@ async function readGatewayServiceStateWithBinding(
     };
     return [value(results[0]), value(results[1]), value(results[2]), value(results[3])] as const;
   };
-  // A delegated native child suspends the parent fence. Join each read before
-  // another can use the parent's direct native peer; ordinary reads stay parallel.
   const [installed, loadState, runtime, definitionMutationCapability] =
     getGatewayServiceUpdateNativeCommand()
       ? ([
@@ -398,7 +420,6 @@ async function readGatewayServiceStateWithBinding(
     }
     return deadlineDiagnosticState(state, error);
   }
-  // Later failed or expired inspection cannot promote an earlier executable observation.
   return command &&
     commandInspection?.kind !== "unavailable" &&
     loadState.status !== "unknown" &&

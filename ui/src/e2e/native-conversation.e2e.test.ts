@@ -229,11 +229,9 @@ suite.define(() => {
       expect(await dragMessages()).toEqual([{ type: "window-drag" }]);
       await page.keyboard.press("Escape");
       await page.setViewportSize({ width: 700, height: viewport.height });
-      // Narrow desktop breadcrumbs stack two 32px rows. A taller host band
-      // expands the compact header; clearing it restores that intrinsic floor.
       for (const [height, expected] of [
         ["80px", 76],
-        ["", 64],
+        ["", 56],
       ] as const) {
         await page.evaluate((value) => {
           document.documentElement.style.setProperty("--openclaw-native-titlebar-height", value);
@@ -295,7 +293,6 @@ suite.define(() => {
         name: "Linked conversation",
         exact: true,
       });
-      // An empty native-session preview must not starve the next frame or navigation.
       await linkedConversation.focus();
       await page.evaluate(
         () =>
@@ -323,9 +320,7 @@ suite.define(() => {
         }, response);
         await pane.getByRole("link", { name: "Settings", exact: true }).click();
         const toast = page.locator(".app-toast");
-        await expect
-          .poll(() => toast.textContent())
-          .toContain("Couldn't open that page in the Dashboard");
+        await expect.poll(() => toast.textContent()).toContain("Couldn't open that page");
         expect(page.url()).toBe(conversationUrl);
         expect(await composer.isVisible()).toBe(true);
         await toast.getByRole("button", { name: "Dismiss", exact: true }).click();

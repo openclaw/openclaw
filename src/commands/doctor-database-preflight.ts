@@ -20,14 +20,12 @@ import type { BackupSqliteSnapshotFact } from "./backup-resource-inventory.js";
 import { resolveRelativeSessionStoreMigrationTargets } from "./doctor-relative-session-store-paths.js";
 
 export type DoctorDatabasePreflight = OpenClawDatabaseSchemaPreflight & {
-  /** The native updater already captured these files while holding stopped-state custody. */
   verifiedSnapshots?: readonly BackupSqliteSnapshotFact[];
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
   agentDatabaseRecoveryConfigValid?: boolean;
   updateSchemaRehearsal?: { runId: string; updaterVersion: string };
 };
 
-/** Diagnose failed storage admission by effective access, never file ownership. */
 export function diagnoseDoctorStateStorageFailure(error: unknown): Error | undefined {
   const isPermissionFailure = (cause: unknown) =>
     ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(cause, code));
@@ -47,7 +45,6 @@ export function diagnoseDoctorStateStorageFailure(error: unknown): Error | undef
   try {
     for (target of resolveSqliteDatabaseFilePaths(databasePath)) {
       try {
-        // Opening without truncation also catches immutable files that pass access(W_OK).
         fs.closeSync(fs.openSync(target, "r+"));
       } catch (cause) {
         if (!hasErrnoCode(cause, "ENOENT")) {
@@ -75,20 +72,14 @@ export function diagnoseDoctorStateStorageFailure(error: unknown): Error | undef
   return undefined;
 }
 
-/** Prepare fleet facts through the artifact-preserving schema readers. */
 export async function prepareDoctorDatabasePreflight(
   options: {
     scope?: "state";
     cfg?: OpenClawConfig;
-    /**
-     * Update Doctor compares database generations recorded at snapshot capture. A native
-     * open of an idle WAL family rebuilds its WAL index and changes that generation, so
-     * those runs read every source through private snapshots instead.
-     */
+    verifyCurrentSchemaShape?: boolean;
     preserveSourceArtifacts?: true;
   } = {},
 ): Promise<DoctorDatabasePreflight> {
-  // Delegated update Doctor enters without CLI boot's process-wide engine selection.
   if (!getDatabaseEngineSelection()) {
     const { readConfigSnapshotForEngineSelection } = await import("./config-preflight-snapshot.js");
     await readConfigSnapshotForEngineSelection();
@@ -122,10 +113,9 @@ export async function prepareDoctorDatabasePreflight(
     scope,
     openStateSchemaReadAdmission: openDoctorStateSchemaReadAdmission,
     preserveSourceArtifacts,
+    verifyCurrentSchemaShape: options.verifyCurrentSchemaShape,
     ...(cfg
       ? {
-          // Custom stores go through the artifact-preserving header reader; discovery
-          // must not open live SQLite files before the update guard.
           configuredAgentDatabaseTargets: (registered) => [
             ...listAgentIds(cfg).map((agentId) => ({
               agentId,
@@ -156,6 +146,7 @@ export async function prepareDoctorDatabasePreflight(
     throw new DoctorUnreadableStateDatabaseError(
       unreadableStateDatabase.path,
       unreadableStateDatabase.reason,
+      { cause: databasePreflight.getOpenClawDatabaseReadinessFailure(unreadableStateDatabase) },
     );
   }
   return {
@@ -163,7 +154,6 @@ export async function prepareDoctorDatabasePreflight(
     ...(agentDatabaseMigrationDiscovery
       ? {
           agentDatabaseMigrationDiscovery,
-          // Supplied configs do not validate a captured ownership inventory.
           agentDatabaseRecoveryConfigValid: snapshot?.valid === true,
         }
       : {}),

@@ -1,0 +1,5 @@
+# Physical production lines under src/update, including the generated launcher config; tests, test support and fixtures are excluded.
+# The budget may never exceed 6000 and may only be lowered relative to the merge base.
+# Ratchet: after reductions hold on main, lower it in 100-line steps that keep about 100 lines of headroom
+# (at 5800 lines, lower to 5900). The check prints the recommended value.
+6000

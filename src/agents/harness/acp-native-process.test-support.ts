@@ -31,7 +31,15 @@ import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/type
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { registerAgentHarness } from "./registry.js";
 
-const agents = ["opencode", "qwen", "pi", "kilocode", "grok-build", "qoder"] as const;
+const agents = [
+  "opencode",
+  "qwen",
+  "pi",
+  "kilocode",
+  "grok-build",
+  "qoder",
+  "antigravity",
+] as const;
 export function useNativeProcessFixture() {
   let snapshot: ReturnType<typeof captureActivePluginRegistrySnapshot>;
   let lifetime: ReturnType<typeof createFixtureLifetime>;
@@ -63,7 +71,6 @@ export async function registerNative(
     receiptEndpoint?: string;
   } = {},
 ) {
-  // Transcript writes read the Gateway-published runtime config; the test state resets it on exit.
   setRuntimeConfigSnapshot(config);
   const peer = fileURLToPath(new URL(`../../../test/fixtures/acp/${peerName}`, import.meta.url));
   const peerDirectory = state.path("peer");
@@ -110,7 +117,10 @@ export async function registerNative(
     }),
     registerAgentHarness: (harness) => registerAgentHarness(harness, { ownerPluginId: "acpx" }),
     registerService: (registered) => {
-      assert(registered.apiVersion !== 2, "Expected ACPX service API version 1");
+      assert(
+        registered.apiVersion !== 2 && registered.apiVersion !== 3,
+        "Expected ACPX service API version 1",
+      );
       service = registered;
     },
   });

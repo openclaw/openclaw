@@ -27,18 +27,17 @@ vi.mock("./gateway.js", async (importOriginal) => ({
 }));
 
 vi.mock("../../utils/sleep.js", () => ({ sleep: sleepMock }));
-vi.mock("./computer-tool-gateway.js", () => ({
+vi.mock("./computer-tool-gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./computer-tool-gateway.js")>()),
   loadGatewayComputerStatus: gatewayComputerStatusMock,
-  bindGatewayComputerCleanup: async () => undefined,
 }));
 
-export const { createComputerTool, invalidateComputerFrameIfMissing } =
-  await import("./computer-tool.js");
+export { invalidateComputerFrameIfMissing } from "./computer-tool-shared.js";
+export const { createComputerTool } = await import("./computer-tool.js");
 export const { loadPairedComputerUseAvailabilityForSurface } =
   await import("../computer-use-node-capabilities.js");
 const { DEFAULT_IMAGE_MAX_DIMENSION_PX } = await import("../image-sanitization.js");
 
-// With no config the reference width is capped at the default sanitization limit.
 export const EFFECTIVE_REF_WIDTH = Math.min(1280, DEFAULT_IMAGE_MAX_DIMENSION_PX);
 
 export const macComputerNode = (overrides?: Record<string, unknown>) => ({

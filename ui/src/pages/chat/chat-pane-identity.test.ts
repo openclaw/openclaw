@@ -43,16 +43,6 @@ import {
   type ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 
-function createLiveSessionContext(client: GatewayBrowserClient, sessions?: SessionCapability) {
-  const initial = createInitializationContext();
-  const live = createSessionContext(client, sessions);
-  return {
-    ...initial,
-    ...live,
-    config: { ...initial.config, current: { ...initial.config.current, ...live.config.current } },
-  };
-}
-
 function makeApproval(
   id: string,
   request: Partial<ExecApprovalRequest["request"]>,
@@ -113,7 +103,7 @@ describe("chat pane assistant identity snapshots", () => {
     expect(pane.chatProps!.widgetLayout!.read(row)).toBe(400);
   });
 
-  it("keeps an unknown transcript loading before hello and reconciles cached or live history", () => {
+  it("keeps an unknown transcript neutral before hello and reconciles cached or live history", async () => {
     installTranscriptDomMocks();
     const pane = createRenderTestChatPane();
     const state = pane.initialize(createInitializationContext());
@@ -126,17 +116,22 @@ describe("chat pane assistant identity snapshots", () => {
     try {
       draw();
       expect(container.querySelector(".agent-chat__empty")).toBeNull();
-      expect(container.querySelector("openclaw-panel-loading-skeleton")).not.toBeNull();
+      await waitForSolid(() =>
+        expect(container.querySelector(".chat-thread-inner")).not.toBeNull(),
+      );
+      expect(container.querySelector("openclaw-panel-loading-skeleton")).toBeNull();
 
       state.currentSessionId = "cached-session";
       state.chatMessages = [{ role: "assistant", content: "Cached mission briefing." }];
       draw();
-      expect(container.textContent).toContain("Cached mission briefing.");
+      await waitForSolid(() => expect(container.textContent).toContain("Cached mission briefing."));
       expect(container.querySelector(".agent-chat__empty")).toBeNull();
 
       state.chatMessages = [];
       draw();
-      expect(container.querySelector(".agent-chat__empty")?.textContent).toBe("No messages yet");
+      await waitForSolid(() =>
+        expect(container.querySelector(".agent-chat__empty")?.textContent).toBe("No messages yet"),
+      );
 
       state.currentSessionId = null;
       state.connected = true;
@@ -146,7 +141,9 @@ describe("chat pane assistant identity snapshots", () => {
 
       state.chatLoading = false;
       draw();
-      expect(container.querySelector(".agent-chat__empty")?.textContent).toBe("No messages yet");
+      await waitForSolid(() =>
+        expect(container.querySelector(".agent-chat__empty")?.textContent).toBe("No messages yet"),
+      );
     } finally {
       disposeChatView(container);
       resetTranscriptTestDom();
@@ -186,56 +183,68 @@ describe("chat pane assistant identity snapshots", () => {
     expect(retireModelOverride).toHaveBeenCalledWith("agent:work:main");
   });
 
-  it("rebinds approval delivery when the selected global agent changes", async () => {
-    const request = vi.fn(
-      async (
-        method: string,
-        params?: { key?: string; agentId?: string; initialHistory?: unknown },
-      ) => {
-        if (method === "sessions.messages.subscribe") {
-          return {
-            key: params?.key,
-            agentId: params?.agentId,
-            ...(params?.initialHistory
-              ? { initialHistory: { ok: true, payload: { messages: [] } } }
-              : {}),
-          };
-        }
-        return method === "chat.history" || method === "chat.startup" ? { messages: [] } : {};
-      },
-    );
-    const client = { request } as unknown as GatewayBrowserClient;
-    const context = createLiveSessionContext(client);
-    Object.assign(context.agents, { ensureList: vi.fn(async () => null) });
-    const { pane } = createTestChatPane({ client, sessions: context.sessions });
-    pane.context = context;
-    pane.connectedClient = null;
-    pane.sessionKey = "global";
-    pane.render = () => ({
-      layout: null,
-      capabilityDialogs: undefined,
-      providerReviewSource: { state: pane.state, canWrite: false },
-    });
-
-    try {
-      pane.connectedCallback();
-      await vi.waitFor(() =>
-        expect(pane.state.chatSessionMessageSubscription?.agentId).toBe("main"),
+  it.each([undefined, "research"])(
+    "rebinds global approval delivery from pane agent %s when selection changes",
+    async (paneAgentId) => {
+      const request = vi.fn(
+        async (
+          method: string,
+          params?: { key?: string; agentId?: string; initialHistory?: unknown },
+        ) => {
+          if (method === "sessions.list") {
+            return sessionsResult([], 1);
+          }
+          if (method === "models.list") {
+            return { models: [] };
+          }
+          if (method === "sessions.messages.subscribe") {
+            return {
+              key: params?.key,
+              agentId: params?.agentId,
+              ...(params?.initialHistory
+                ? { initialHistory: { ok: true, payload: { messages: [] } } }
+                : {}),
+            };
+          }
+          if (method === "agent.identity.get") {
+            return { agentId: params?.agentId, name: "Assistant" };
+          }
+          return method === "chat.history" || method === "chat.startup" ? { messages: [] } : {};
+        },
       );
-      pane.state.loadAssistantIdentity = vi.fn(async () => undefined);
-      context.agentSelection.set("research");
-      await vi.waitFor(() => {
-        expect(pane.state.chatSessionMessageSubscription?.agentId).toBe("research");
-        expect(request).toHaveBeenCalledWith(
-          "sessions.messages.subscribe",
-          expect.objectContaining({ key: "global", agentId: "research", includeApprovals: true }),
-          expect.anything(),
-        );
+      const client = { request } as unknown as GatewayBrowserClient;
+      const { pane } = createTestChatPane({ client });
+      const context = pane.context;
+      Object.assign(context.agents, { ensureList: vi.fn(async () => null) });
+      pane.connectedClient = null;
+      pane.sessionKey = "global";
+      pane.agentId = paneAgentId;
+      pane.render = () => ({
+        layout: null,
+        capabilityDialogs: undefined,
+        providerReviewSource: undefined,
       });
-    } finally {
-      pane.disconnectedCallback();
-    }
-  });
+
+      try {
+        pane.connectedCallback();
+        await vi.waitFor(() =>
+          expect(pane.state.chatSessionMessageSubscription?.agentId).toBe(paneAgentId ?? "main"),
+        );
+        pane.state.loadAssistantIdentity = vi.fn(async () => undefined);
+        context.agentSelection.set("research");
+        await vi.waitFor(() => {
+          expect(pane.state.chatSessionMessageSubscription?.agentId).toBe("research");
+          expect(request).toHaveBeenCalledWith(
+            "sessions.messages.subscribe",
+            expect.objectContaining({ key: "global", agentId: "research", includeApprovals: true }),
+            expect.anything(),
+          );
+        });
+      } finally {
+        pane.disconnectedCallback();
+      }
+    },
+  );
 
   it.each([
     { replace: false, bootstrapAgentId: "main", expected: "Session Agent" },
@@ -256,7 +265,6 @@ describe("chat pane assistant identity snapshots", () => {
       const nextClient = replace ? createGatewayBrowserClientFixture() : client;
       for (const phase of ["reconnecting", "connected"] as const) {
         pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, client: nextClient, phase });
-        // Only an unscoped name remains a fallback across Gateways.
         expect(state).toMatchObject({
           assistantName: expected,
           assistantAvatar: replace ? null : "⚓",
@@ -327,6 +335,7 @@ describe("chat pane approval requester identity", () => {
       { container },
     );
     try {
+      await vi.dynamicImportSettled();
       for (const label of [undefined, "Source", "Renamed", undefined]) {
         Object.assign(context.sessions.state, {
           result: sessionsResult(label ? [host, { ...source, label }] : [host], now),
@@ -364,7 +373,7 @@ function createGlobalFeaturePane(
     reconcile: vi.fn(),
     think: () => undefined,
   });
-  const context = createLiveSessionContext(client, sessions);
+  const context = createSessionContext(client, sessions);
   context.gateway.snapshot.hello = gatewayHelloForMethods(methods);
   const pane = createRenderTestChatPane();
   const state = pane.initialize(context);
@@ -395,11 +404,6 @@ function createGlobalFeaturePane(
         kind: "global",
       },
     });
-    state.sessionsResultAgentId = agentId;
-    state.sessionsResult = sessionsResult(
-      [{ key: "global", agentId, sessionId: `${agentId}-parent`, kind: "global", updatedAt: 1 }],
-      1,
-    );
   };
   select("research");
   connectPaneTestView(pane);
@@ -700,7 +704,6 @@ describe("chat pane message cuts", () => {
       } else if (change === "reconnect") {
         state.connectionEpoch = ++pane.connectionGeneration;
       } else {
-        // A -> B -> A retains A's component, session key, and connection.
         pane.presented = false;
         pane.presented = true;
       }

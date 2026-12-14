@@ -1,7 +1,3 @@
-/**
- * Test-only helpers for producing Codex app-server prompt snapshots and dynamic
- * tool specs without starting a live app-server.
- */
 import {
   isSubagentSessionKey,
   type AnyAgentTool,
@@ -15,8 +11,8 @@ import {
   type CodexPluginConfig,
 } from "./src/app-server/config.js";
 import { joinPresentSections } from "./src/app-server/developer-instruction-sections.js";
-import { filterCodexDynamicTools } from "./src/app-server/dynamic-tool-profile.js";
 import { createCodexDynamicToolBridge } from "./src/app-server/dynamic-tools.js";
+import { filterCodexDynamicTools } from "./src/app-server/filter-dynamic-tools.js";
 import {
   flattenCodexDynamicToolFunctions,
   type CodexDynamicToolSpec,
@@ -34,19 +30,18 @@ import {
 
 export { CODEX_APP_SERVER_VERSION } from "./src/app-server/version.js";
 export { createCodexDynamicToolBridge };
+export { codexDynamicToolsFingerprint } from "./src/app-server/thread-fingerprints.js";
+export type { JsonObject };
 
-/** Keeps host integration tests on the plugin's test boundary without exposing runtime internals. */
 export async function createCodexSessionInitializationFixtureForTest(params: {
   runtime: PluginRuntime;
   workspaceDir: string;
 }) {
-  // Snapshot scripts also load this barrel outside Vitest; load its test fixture only on demand.
   const { createCodexSessionInitializationFixture } =
     await import("./src/app-server/session-initialization.test-support.js");
   return await createCodexSessionInitializationFixture(params);
 }
 
-// Host finalizer fixtures opt into Vitest hooks without affecting snapshot consumers.
 export const loadCodexSettledFinalizerTestFixture = () =>
   import("./src/app-server/settled-turn-finalizer.test-support.js");
 
@@ -61,7 +56,6 @@ type CodexHarnessPromptSnapshot = {
   turnStartParams: Awaited<ReturnType<typeof buildTurnStartParams>>;
 };
 
-/** Resolves deterministic app-server options for prompt snapshot tests. */
 export function resolveCodexPromptSnapshotAppServerOptions(
   pluginConfig?: unknown,
 ): CodexAppServerRuntimeOptions {
@@ -72,7 +66,6 @@ export function resolveCodexPromptSnapshotAppServerOptions(
   });
 }
 
-/** Builds thread/resume/turn prompt payload snapshots for a Codex harness attempt. */
 export async function buildCodexHarnessPromptSnapshot(params: {
   attempt: EmbeddedRunAttemptParams;
   cwd: string;
@@ -83,7 +76,7 @@ export async function buildCodexHarnessPromptSnapshot(params: {
   promptText?: string;
   nativeCodeModeEnabled?: boolean;
   developerInstructionAdditions?: string;
-  personaInstructions?: string;
+  refreshableInstructions?: string;
 }): Promise<CodexHarnessPromptSnapshot> {
   const developerInstructions = joinPresentSections(
     buildDeveloperInstructions(params.attempt, {
@@ -93,26 +86,27 @@ export async function buildCodexHarnessPromptSnapshot(params: {
     }),
     params.developerInstructionAdditions,
   );
-  return {
+  const threadStartParams = await buildThreadStartParams(params.attempt, {
+    cwd: params.cwd,
+    dynamicTools: params.dynamicTools,
+    appServer: params.appServer,
+    nativeCodeModeEnabled: params.nativeCodeModeEnabled,
+    nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
     developerInstructions,
-    parentLocalInstructions: buildCodexParentLocalInstructions(params.attempt, {
-      personaInstructions: params.personaInstructions,
-    }),
-    threadStartParams: await buildThreadStartParams(params.attempt, {
-      cwd: params.cwd,
-      dynamicTools: params.dynamicTools,
-      appServer: params.appServer,
-      nativeCodeModeEnabled: params.nativeCodeModeEnabled,
-      nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
-      developerInstructions,
-      config: params.config,
-    }),
+    refreshableInstructions: params.refreshableInstructions,
+    config: params.config,
+  });
+  return {
+    developerInstructions: threadStartParams.developerInstructions,
+    parentLocalInstructions: buildCodexParentLocalInstructions(params.attempt),
+    threadStartParams,
     threadResumeParams: await buildThreadResumeParams(params.attempt, {
       threadId: params.threadId,
       appServer: params.appServer,
       nativeCodeModeEnabled: params.nativeCodeModeEnabled,
       nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
       developerInstructions,
+      refreshableInstructions: params.refreshableInstructions,
       config: params.config,
     }),
     turnStartParams: await buildTurnStartParams(params.attempt, {
@@ -134,7 +128,6 @@ export async function buildCodexHarnessPromptSnapshot(params: {
   };
 }
 
-/** Converts harness tools into Codex dynamic-tool specs for prompt snapshot tests. */
 export function createCodexDynamicToolSpecsForPromptSnapshot(params: {
   tools: AnyAgentTool[];
   pluginConfig?: Pick<CodexPluginConfig, "codexDynamicToolsLoading" | "codexDynamicToolsExclude">;
@@ -161,6 +154,9 @@ export const loadCodexDynamicToolBuildTestFixture = () =>
 
 export const loadCodexNativeWebSearchTestFixture = () => import("./native-web-search.test-api.js");
 
+export const loadCodexNativeSearchAuthorityTestFixture = () =>
+  import("./src/app-server/native-search-authority.test-support.js");
+
 export const loadCodexAccountUsageTestFixture = () => import("./src/account-usage.test-support.js");
 
 export const loadCodexSubscriptionRoutingTestFixture = () =>
@@ -168,3 +164,6 @@ export const loadCodexSubscriptionRoutingTestFixture = () =>
 
 export const loadNativeCommandGatewayTestFixture = () =>
   import("./src/app-server/native-command-auth.test-support.js");
+
+export const loadCodexSharedClientShutdownTestFixture = () =>
+  import("./src/app-server/shared-client-shutdown.test-support.js");

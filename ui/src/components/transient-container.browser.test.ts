@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { copyToClipboard } from "../lib/clipboard.ts";
+import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { item, mountMenu, openMenu, surface as menuSurface } from "../test-helpers/solid-menu.tsx";
 import "./modal-dialog.tsx";
 import { mountNativeLinkMenu } from "./native-link-menu.runtime.tsx";
 import { controlsForHovercard } from "./portaled-hovercard-focus.ts";
 import { createPortaledHovercard, createPortaledHovercardOwner } from "./portaled-hovercard.ts";
 import { installTitleTooltips } from "./tooltip-title.ts";
+import "../styles.css";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -13,9 +15,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function modalFixture(shadow = false) {
+async function modalFixture(shadow = false, variant = "") {
   const { page } = await import("vitest/browser");
   const modal = document.createElement("openclaw-modal-dialog");
+  modal.className = variant;
   modal.style.setProperty("--openclaw-modal-show-duration", "0ms");
   modal.innerHTML = '<section><a href="https://example.com/report">Report</a></section>';
   const trigger = modal.querySelector("a")!;
@@ -26,12 +29,8 @@ async function modalFixture(shadow = false) {
   await modal.updateComplete;
   const dialog = modal.querySelector("dialog")!;
   expect(dialog.open).toBe(true);
-  return { modal, dialog, trigger, page };
-}
 
-describe.runIf("__vitest_browser__" in globalThis)("native modal transient surfaces", () => {
-  it("keeps native-link menu actions clickable without dismissing the modal", async () => {
-    const { modal, dialog, trigger, page } = await modalFixture();
+  function mountLinkMenu() {
     const openInline = vi.fn();
     const rect = trigger.getBoundingClientRect();
     const menu = mountNativeLinkMenu({
@@ -44,8 +43,31 @@ describe.runIf("__vitest_browser__" in globalThis)("native modal transient surfa
       openExternal: vi.fn(),
       openInline,
     });
+    return { menu, openInline, rect };
+  }
+
+  return { modal, dialog, trigger, page, mountLinkMenu };
+}
+
+describe.runIf("__vitest_browser__" in globalThis)("native modal transient surfaces", () => {
+  it("keeps native-link menu actions spaced and clickable without dismissing the modal", async () => {
+    const { dialog, mountLinkMenu, page } = await modalFixture();
+    const { menu, openInline } = mountLinkMenu();
     expect(menu).not.toBeNull();
     await menu!.updateComplete;
+    finishElementAnimations(dialog);
+    const actions = menu!.querySelectorAll<HTMLElement>(".session-menu__item");
+    expect(actions).toHaveLength(3);
+    for (const action of actions) {
+      await expect
+        .poll(() => {
+          finishElementAnimations(menu!);
+          const icon = action.querySelector(".session-menu__icon")!.getBoundingClientRect();
+          const label = action.querySelector(".session-menu__text")!.getBoundingClientRect();
+          return label.left - icon.right;
+        })
+        .toBeCloseTo(6, 1);
+    }
     await page
       .elementLocator(menu!)
       .getByRole("menuitem", { name: "Open in browser panel" })
@@ -53,6 +75,31 @@ describe.runIf("__vitest_browser__" in globalThis)("native modal transient surfa
     expect(openInline).toHaveBeenCalledOnce();
     expect(dialog.open).toBe(true);
   });
+
+  it.each([
+    { variant: "", shadow: false },
+    { variant: "drawer", shadow: true },
+    { variant: "drawer drawer--floating", shadow: true },
+  ])(
+    "keeps point anchors viewport-relative in a settled modal ($variant, shadow=$shadow)",
+    async ({ variant, shadow }) => {
+      const { dialog, mountLinkMenu, page } = await modalFixture(shadow, variant);
+      await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
+      const { menu, openInline, rect } = mountLinkMenu();
+      await menu!.updateComplete;
+      const surface = menu!.querySelector<HTMLElement>('[role="menu"]')!;
+      await expect.poll(() => surface.matches(":popover-open")).toBe(true);
+      const point = menu!.querySelector(".oc-menu-trigger")!.getBoundingClientRect();
+      expect(point.x).toBeCloseTo(Math.max(8, rect.left), 1);
+      expect(point.y).toBeCloseTo(Math.max(8, rect.bottom), 1);
+      await page
+        .elementLocator(menu!)
+        .getByRole("menuitem", { name: "Open in browser panel" })
+        .click();
+      expect(openInline).toHaveBeenCalledOnce();
+      expect(dialog.open).toBe(true);
+    },
+  );
 
   it.each([false, true])(
     "keeps a modal hovercard interactive and retires it on disconnect (shadow=%s)",

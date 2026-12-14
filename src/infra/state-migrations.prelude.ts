@@ -1,4 +1,3 @@
-/** Ordered shared migration preparation and its frozen source endpoints. */
 import path from "node:path";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessions/targets.js";
@@ -30,7 +29,7 @@ export function buildUnresolvedBlockedPreludeSteps(
   invocationPurpose: LegacyStateMigrationInvocationPurpose,
 ): LegacyStateMigrationStep[] {
   const ids = [
-    ...(mode === "doctor"
+    ...(mode === "doctor" && invocationPurpose === "doctor"
       ? [
           "session-entry-state-preparation",
           "media-persistence",
@@ -90,6 +89,28 @@ export function createConfigMigrationSources(
       path: path.resolve(inputPath),
     })),
   );
+}
+
+export function createMigrationDetectionStep(params: {
+  configPath: string;
+  configIncludedPaths: readonly string[];
+  stateDir: string;
+  run: LegacyStateMigrationStep["run"];
+  refusal?: PreparedLegacyStateMigrationStep["refusal"];
+}): LegacyStateMigrationStep {
+  return {
+    id: "migration-detection",
+    phase: "shared",
+    source: [
+      ...createConfigMigrationSources(params.configPath, params.configIncludedPaths),
+      { kind: "path", path: params.stateDir },
+    ],
+    target: [],
+    requiredness: "required",
+    reversibility: "not-applicable",
+    ...(params.refusal ? { refusal: params.refusal } : {}),
+    run: params.run,
+  };
 }
 
 export function createAgentTargetDiscoveryStep(params: {
@@ -169,6 +190,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   agentDatabaseTargets: readonly { agentId: string; path: string }[];
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
   integrityCheck?: "quick" | "full";
+  reuseCleanCloseIntegrity?: boolean;
   inspectedSessionEntryPaths?: readonly string[];
   orphanSessionStores?: ReturnType<typeof inspectOrphanSessionStoreEndpoints>;
   pluginSessionStoreAgentIds: readonly string[];
@@ -193,6 +215,13 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   ]);
   const entryStateChanges = (repaired: number) =>
     repaired > 0 ? [`Canonicalized entry state for ${repaired} durable session row(s).`] : [];
+  const entryStateResult = (report: { repaired: number; warnings?: string[] }) => ({
+    changes: entryStateChanges(report.repaired),
+    warnings: report.warnings ?? [],
+    ...(report.warnings
+      ? { warningDisposition: "recoverable" as const, outcome: "deferred" as const }
+      : {}),
+  });
 
   const sharedStep = (
     id: string,
@@ -220,18 +249,17 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   };
   let preparedRepairTargets: readonly AgentDatabaseMigrationTarget[] | undefined =
     params.mode === "doctor" ? [] : undefined;
-  let admittedNavigationTargets: readonly AgentDatabaseMigrationTarget[] = [];
+  let admittedAgentTargets: readonly AgentDatabaseMigrationTarget[] = [];
   let inspectedEntryStatePaths = new Set<string>();
   let mediaEntryStatePreparationError: Error | undefined;
   const versionMigrationPaths = new Set(
     params.agentDatabaseMigrationDiscovery?.versionMigrations?.map((migration) => migration.path),
   );
-  // Preflight already inspected these targets; version-migrated targets keep their repair path.
   inspectedEntryStatePaths = new Set(
     params.inspectedSessionEntryPaths?.filter((pathname) => !versionMigrationPaths.has(pathname)),
   );
   const steps: LegacyStateMigrationStep[] = [];
-  if (params.mode === "doctor") {
+  if (params.mode === "doctor" && params.invocationPurpose === "doctor") {
     steps.push(
       sharedStep(
         "session-entry-state-preparation",
@@ -259,10 +287,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
               }
             },
           });
-          return {
-            changes: entryStateChanges(report.repaired),
-            warnings: [],
-          };
+          return entryStateResult(report);
         },
         undefined,
         "required",
@@ -270,6 +295,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
       sharedStep("media-persistence", agentPersistence, agentPersistence, () =>
         migrateLegacyMediaPersistence({
           ...agentMigrationOptions,
+          reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
           isSessionEntryStatePrepared: (target) =>
             inspectedEntryStatePaths.has(normalizeDatabasePath(target.realPath)),
           prepareSessionEntryState: async (target) => {
@@ -291,7 +317,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
                 },
               });
               return {
-                completed: true,
+                completed: !report.warnings,
                 changes: entryStateChanges(report.repaired),
               };
             } catch (error) {
@@ -301,7 +327,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
             }
           },
           onAdmittedTargets: (targets) => {
-            admittedNavigationTargets = targets;
+            admittedAgentTargets = targets;
           },
           onPreparedRepairTargets: (targets) => {
             preparedRepairTargets = targets;
@@ -323,8 +349,8 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
             cfg: params.config,
             env: stateEnv,
             integrityCheck: params.integrityCheck,
-            targets: preparedRepairTargets
-              ?.filter(
+            targets: admittedAgentTargets
+              .filter(
                 (target) => !inspectedEntryStatePaths.has(normalizeDatabasePath(target.realPath)),
               )
               .map((target) => ({
@@ -333,10 +359,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
                 sqlitePath: target.path,
               })),
           });
-          return {
-            changes: entryStateChanges(report.repaired),
-            warnings: [],
-          };
+          return entryStateResult(report);
         },
         undefined,
         "required",
@@ -346,7 +369,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
           await import("./state-migrations.cold-navigation.js");
         return await migrateSessionColdNavigation({
           ...agentMigrationOptions,
-          preparedTargets: admittedNavigationTargets,
+          preparedTargets: admittedAgentTargets,
         });
       }),
     );
@@ -395,7 +418,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   }
   const orphanSessionStores = params.orphanSessionStores;
   if (!orphanSessionStores) {
-    // Early failures still close this stable step; its sources are prepared after prerequisites.
     steps.push(
       ...buildUnresolvedBlockedPreludeSteps(params.mode, params.invocationPurpose).filter(
         (step) => step.id === "orphan-session-keys",

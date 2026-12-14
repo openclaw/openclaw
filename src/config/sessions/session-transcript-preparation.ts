@@ -38,7 +38,6 @@ export function assertLegacyTranscriptPreparation<TMessage>(
   }
 }
 
-/** Turn workers serialize prepared values and source predicates, never host preparation callbacks. */
 export function normalizeTranscriptMessagePreparation(
   append: SessionTranscriptTurnMessageAppend,
 ): SessionTranscriptTurnMessageAppend {

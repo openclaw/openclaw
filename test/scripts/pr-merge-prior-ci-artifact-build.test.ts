@@ -19,7 +19,7 @@ describePosix("artifact-build failure with successful primary CI", () => {
         {
           id: 3,
           suiteId: 20,
-          event: "workflow_dispatch",
+          event: "push",
           conclusion,
           status: conclusion === null ? "in_progress" : "completed",
         },
@@ -48,21 +48,17 @@ describePosix("artifact-build failure with successful primary CI", () => {
       const f = artifactBuildCandidate();
       const state = f.state();
       state.repoAuthority.permissions = { admin: false, maintain: true, push: true };
-      // Final authority must hold after selecting one gate from both event lanes.
       state.priorCi.currentGateChecks = [
         { id: 1, suiteId: 30, event: "pull_request", conclusion: "success" },
-        { id: 3, suiteId: 20, event: "workflow_dispatch", conclusion: "success" },
+        { id: 3, suiteId: 20, event: "push", conclusion: "success" },
       ];
       state.priorCi.membership = "member";
       state.priorCi.rulesetBypass = "always";
-      // merge_verify reads authority twice; final merge_run qualification must start
-      // authorized and lose membership/bypass only at its last writer read.
       state.priorCi.revokeMembershipAfterReads = authority === "revoked membership" ? 3 : 0;
       state.priorCi.revokeRulesetAfterRead = authority === "revoked bypass";
       state.priorCi.revokeRulesetAfterReads = 3;
       f.save(state);
 
-      // Run the real shell owner and verifier; only GitHub's boundary is synthetic.
       const result = f.adminPriorCi(f.path);
       const final = f.state();
       const dispatches = final.calls.filter(

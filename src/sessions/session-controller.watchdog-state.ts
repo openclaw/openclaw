@@ -1,16 +1,32 @@
+import type { AdmissionDiagnostics } from "../infra/diagnostics-timeline.js";
+
 export const SESSION_WATCHDOG_WARNING_MS = 120_000;
 export const SESSION_WATCHDOG_ABORT_FLOOR_MS = 5 * 60_000;
 export const SESSION_WATCHDOG_QUIET_TOOL_MS = 15 * 60_000;
 export const SESSION_WATCHDOG_CLEANUP_MS = 60_000;
+export const SESSION_WATCHDOG_MAINTENANCE_GRACE_MS = 30_000;
 
-export type SessionWatchdogWaitKind =
-  | "global_capacity"
-  | "deferred_maintenance"
-  | "human_question"
-  | "approval"
-  | "runtime_owned"
-  | "retry"
-  | "backend";
+export type OwnedWait = {
+  admission?: AdmissionDiagnostics;
+  kind:
+    | "global_capacity"
+    | "deferred_maintenance"
+    | "human_question"
+    | "approval"
+    | "runtime_owned"
+    | "retry"
+    | "backend";
+  deadlineAtMs?: number;
+  rateLimitStopMessage?: string;
+  releaseStartsSemanticWindow?: boolean;
+  isCurrent: () => boolean;
+};
+export type OwnedExecution = {
+  deadlineAtMs?: number;
+  getDeadlineAtMs?: () => number | undefined;
+  recoverDeadline?: () => Promise<boolean>;
+};
+
 export type SessionWatchdogPhase = "active" | "finishing" | "terminal" | "settled";
 export type SessionWatchdogSnapshot = Readonly<{
   current: boolean;
@@ -18,11 +34,10 @@ export type SessionWatchdogSnapshot = Readonly<{
   hasActiveAttempt?: boolean;
   semanticProgressAtMs: number;
   lastProgressReason?: string;
-  warningMs: number;
   semanticDeadlineAtMs: number;
   executionDeadlineAtMs?: number;
   cleanupDeadlineAtMs?: number;
-  waits: ReadonlyArray<{ kind: SessionWatchdogWaitKind; deadlineAtMs?: number }>;
+  waits: ReadonlyArray<Pick<OwnedWait, "kind" | "deadlineAtMs" | "admission">>;
   requests?: ReadonlyArray<{ requestTimeoutMs?: number; deadlineAtMs?: number }>;
   tools: ReadonlyArray<{
     toolName: string;
@@ -34,12 +49,11 @@ export type SessionWatchdogSnapshot = Readonly<{
   recovery?: { status: "pending" | "blocked" | "settled"; startedAtMs: number; error?: string };
 }>;
 export type SessionWatchdogDecision = Readonly<{
-  action: "observe" | "warn" | "stop" | "expire_cleanup" | "blocked";
+  action: "observe" | "stop" | "expire_cleanup" | "blocked";
   reason: string;
   deadlineAtMs?: number;
 }>;
 
-/** One policy for timers, diagnostic projections and incoming-message stale checks. */
 export function decideSessionWatchdog(
   snapshot: SessionWatchdogSnapshot,
   now: number,
@@ -86,7 +100,5 @@ export function decideSessionWatchdog(
   if (now >= deadlineAtMs) {
     return { action: "stop", reason: "semantic_stall", deadlineAtMs };
   }
-  return now >= snapshot.semanticProgressAtMs + snapshot.warningMs
-    ? { action: "warn", reason: "no_semantic_progress", deadlineAtMs }
-    : { action: "observe", reason: "progress", deadlineAtMs };
+  return { action: "observe", reason: "progress", deadlineAtMs };
 }

@@ -155,7 +155,6 @@ function fixture(features: string[] = []) {
 }
 
 async function flush() {
-  // Drain the serialized command and postMessage microtasks, without timer polling.
   for (let i = 0; i < 24; i++) {
     await Promise.resolve();
   }
@@ -620,7 +619,7 @@ describe("native conversation contract", () => {
       await flush();
       expect(showToast).toHaveBeenCalledWith({
         severity: "error",
-        message: "Couldn't open that page in the Dashboard",
+        message: "Couldn't open that page",
       });
       expect(f.navigateAndWait).not.toHaveBeenCalled();
       expect(f.data.sessionKey).toBe("agent:main:main");

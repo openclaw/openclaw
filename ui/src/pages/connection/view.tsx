@@ -69,6 +69,7 @@ function SecretRow(props: ConnectionProps & { authMode: GatewayAuthMode | undefi
         : "connection.access.secretHint";
   return (
     <SettingsRow
+      setting="local.token"
       title={t("connection.access.secret")}
       description={t(hintKey())}
       stackedOnNarrow
@@ -79,8 +80,6 @@ function SecretRow(props: ConnectionProps & { authMode: GatewayAuthMode | undefi
             value={props.secret}
             placeholder={t("connection.access.secretPlaceholder")}
             visible={props.showGatewaySecret}
-            showLabel={t("connection.access.showSecret")}
-            hideLabel={t("connection.access.hideSecret")}
             toggleLabel={t("connection.access.toggleSecretVisibility")}
             onInput={(next) => props.onSecretChange(next)}
             onToggle={() => props.onToggleGatewaySecretVisibility()}
@@ -129,16 +128,20 @@ function Ping(props: ConnectionProps) {
         <PingMetric name="p95" value={props.ping?.p95Ms} />
         <PingMetric name="p99" value={props.ping?.p99Ms} />
       </dl>
-      <Show when={props.pingFailed}>
-        <p class="connection-ping__error" role="status">
-          {t("connection.ping.failed")}
-        </p>
-      </Show>
+      <p
+        class={["connection-ping__error", { "connection-ping__error--failed": props.pingFailed }]}
+        role="status"
+      >
+        {props.pingUnavailable
+          ? t("connection.ping.unavailable")
+          : props.pingFailed
+            ? t("connection.ping.failed")
+            : undefined}
+      </p>
     </div>
   );
 }
 
-/** Facts on one line; a separator belongs to the fact after it and is clipped at a line start. */
 function Facts(props: { children: JSX.Element }) {
   return (
     <span class="connection-facts">
@@ -150,12 +153,11 @@ function Facts(props: { children: JSX.Element }) {
 function ActivitySection(props: ConnectionProps) {
   const connected = () => props.phase === "connected";
   const status = () => props.statusHistory.at(-1)?.status ?? {};
-  // Rows hold their place until the first read answers; a metric the Gateway never reports has no row.
   const reported = (read: (sample: GatewayStatusSnapshot) => number | undefined) =>
-    (props.statusHistory.length === 0 && !props.statusFailed) ||
+    (!props.systemInfoUnavailable && props.statusHistory.length === 0 && !props.statusFailed) ||
     props.statusHistory.some((sample) => read(sample.status) !== undefined);
   const systemInfoFeedback = () => {
-    if (latest(props.systemInfoReady)) {
+    if (!props.systemInfoUnavailable && latest(props.systemInfoReady)) {
       throw new Error(t("connection.activity.failed"));
     }
     return null;
@@ -184,6 +186,11 @@ function ActivitySection(props: ConnectionProps) {
         >
           <Loading>{systemInfoFeedback()}</Loading>
         </Errored>
+        <Show when={connected() && props.systemInfoUnavailable}>
+          <p class="settings-row__desc connection-activity__note" role="status">
+            {t("connection.activity.unavailable")}
+          </p>
+        </Show>
         <Show when={!connected() && !props.statusFailed}>
           <p class="settings-row__desc connection-activity__note">
             {t("connection.activity.offline")}
@@ -194,11 +201,12 @@ function ActivitySection(props: ConnectionProps) {
   );
 }
 
-function ConnectionActions(props: ConnectionProps & { connected: boolean }) {
+function ConnectionActions(
+  props: ConnectionProps & { connected: boolean; focusGatewayUrl: () => void },
+) {
   const busy = () => ["connecting", "starting", "reconnecting"].includes(props.phase);
   const submitting = () => busy() && !props.dirty;
   const reloadRequired = () => props.phase === "reload-required";
-  // Connected and clean, or waiting for a reload: the slot holds the plain Reconnect.
   const quiet = () => reloadRequired() || (props.connected && !props.dirty);
   const label = () =>
     quiet()
@@ -213,18 +221,28 @@ function ConnectionActions(props: ConnectionProps & { connected: boolean }) {
           ? t("connection.access.applyReconnect")
           : t(props.lastError ? "connection.access.retry" : "common.connect");
   return (
-    <div class="settings-row connection-actions">
+    <div class="settings-row connection-actions" data-settings-info>
       <div class="settings-row__text">
         <span class="settings-row__desc" role="status">
           {props.dirty && !reloadRequired() ? t("connection.access.unsavedHint") : undefined}
         </span>
-        <Show when={!props.dirty || reloadRequired()}>
+        <Show
+          when={!props.dirty && !props.connected && Boolean(props.lastError) && !reloadRequired()}
+        >
           <span class="settings-row__desc">{t("connection.access.reconnectHint")}</span>
         </Show>
       </div>
       <div class="settings-row__control connection-actions__buttons">
         <Show when={props.dirty && !reloadRequired()}>
-          <button class="btn" onClick={() => props.onDiscardConnection()}>
+          <button
+            class="btn"
+            onClick={(event) => {
+              if (event.detail === 0) {
+                props.focusGatewayUrl();
+              }
+              props.onDiscardConnection();
+            }}
+          >
             {t("connection.access.discard")}
           </button>
         </Show>
@@ -244,15 +262,24 @@ function ConnectionActions(props: ConnectionProps & { connected: boolean }) {
 }
 
 function BrowserSection(props: ConnectionProps) {
+  let sessionInput: HTMLInputElement | undefined;
+  const completeSessionEdit = (event: MouseEvent, complete: () => void) => {
+    if (event.detail === 0) {
+      sessionInput?.focus();
+    }
+    complete();
+  };
   const saved = () => props.sessionSaved && !props.sessionDirty;
   return (
     <SettingsSection title={t("connection.browser.title")}>
       <SettingsRow
+        setting="local.sessionKey"
         title={t("connection.access.sessionKey")}
         description={t("connection.access.sessionKeyHint")}
         control={
           <div class="connection-session-field">
             <input
+              ref={(input) => (sessionInput = input)}
               class="settings-input"
               aria-label={t("connection.access.sessionKey")}
               value={props.settings.sessionKey}
@@ -267,7 +294,7 @@ function BrowserSection(props: ConnectionProps) {
                   class="btn connection-session-field__discard"
                   aria-label={t("connection.access.discard")}
                   title={t("connection.access.discard")}
-                  onClick={() => props.onDiscardSession()}
+                  onClick={(event) => completeSessionEdit(event, props.onDiscardSession)}
                 >
                   <Icon name="x" />
                   <span>{t("connection.access.discard")}</span>
@@ -275,7 +302,7 @@ function BrowserSection(props: ConnectionProps) {
                 <button
                   class="btn primary"
                   disabled={!props.settings.sessionKey.trim()}
-                  onClick={() => props.onSaveSession()}
+                  onClick={(event) => completeSessionEdit(event, props.onSaveSession)}
                 >
                   {t("common.save")}
                 </button>
@@ -285,7 +312,7 @@ function BrowserSection(props: ConnectionProps) {
         }
       />
       <Show when={props.canForgetDevice}>
-        <div class="settings-row connection-forget">
+        <div class="settings-row connection-forget" id="connection.forgetDevice">
           <div class="settings-row__text">
             <span class="settings-row__title">{t("connection.browser.savedSignIn")}</span>
           </div>
@@ -301,6 +328,7 @@ function BrowserSection(props: ConnectionProps) {
 }
 
 export function ConnectionView(props: ConnectionProps) {
+  let gatewayUrlInput: HTMLInputElement | undefined;
   const remoteIngress = isRemoteControlUiIngress();
   const connected = () => props.phase === "connected";
   const busy = () => ["connecting", "starting", "reconnecting"].includes(props.phase);
@@ -327,6 +355,7 @@ export function ConnectionView(props: ConnectionProps) {
     <SettingsPage>
       <SettingsSection title={t("connection.access.title")}>
         <SettingsRow
+          info
           role="status"
           title={
             <SettingsStatus
@@ -344,10 +373,12 @@ export function ConnectionView(props: ConnectionProps) {
         />
         <Show when={!remoteIngress}>
           <SettingsRow
+            setting="local.gatewayUrl"
             title={t("connection.access.gatewayUrl")}
             description={t("connection.access.gatewayUrlHint")}
             control={
               <input
+                ref={(input) => (gatewayUrlInput = input)}
                 class="settings-input"
                 aria-label={t("connection.access.gatewayUrl")}
                 title={props.settings.gatewayUrl}
@@ -369,6 +400,7 @@ export function ConnectionView(props: ConnectionProps) {
             fallback={<SecretRow {...props} authMode={draftAuthMode()} />}
           >
             <SettingsRow
+              info
               title={t("connection.access.secret")}
               description={t("connection.access.trustedProxy")}
               control={
@@ -377,7 +409,11 @@ export function ConnectionView(props: ConnectionProps) {
             />
           </Show>
         </Show>
-        <ConnectionActions {...props} connected={connected()} />
+        <ConnectionActions
+          {...props}
+          connected={connected()}
+          focusGatewayUrl={() => gatewayUrlInput?.focus()}
+        />
       </SettingsSection>
       <BrowserSection {...props} />
       <ActivitySection {...props} />
@@ -393,7 +429,6 @@ type SystemStat = {
   value: string;
   unit?: string;
   detail?: string;
-  /** Used share of the resource (0..1); renders the meter bar when present. */
   usedFraction?: number;
   path?: string;
   title?: string;
@@ -402,7 +437,6 @@ type SystemStat = {
 function SystemMeter(props: { label: string; fraction: number }) {
   const clamped = () => Math.min(Math.max(props.fraction, 0), 1);
   const percent = () => Math.round(clamped() * 100);
-  // Meter tones reuse the status palette: calm until 75%, warn to 92%, critical beyond.
   const tone = () => (clamped() >= 0.92 ? "critical" : clamped() >= 0.75 ? "warn" : "ok");
   return (
     <div
@@ -501,7 +535,6 @@ function buildSystemStats(info: SystemInfoResult): SystemStat[] {
           value: load.toFixed(1),
           unit: t("quickSettings.system.load"),
           detail: coresLabel,
-          // 1-minute load over core count approximates saturation; >100% clamps full.
           usedFraction: info.cpuCount > 0 ? load / info.cpuCount : undefined,
           title: cpuTitle,
         };
@@ -515,7 +548,6 @@ function buildSystemStats(info: SystemInfoResult): SystemStat[] {
   return stats;
 }
 
-/** Gateway host section with the stable settings-search scroll target id. */
 function SystemSection(props: ConnectionProps & { pending: boolean }) {
   const info = () => props.systemInfo;
   const hostTitle = () =>
@@ -526,13 +558,13 @@ function SystemSection(props: ConnectionProps & { pending: boolean }) {
       : undefined;
   const stats = createMemo(() => (info() ? buildSystemStats(info()!) : []));
 
-  // Nothing to show offline: the Activity section already says to connect.
   return (
     <Show when={!props.systemInfoUnavailable}>
       <div id={CONNECTION_SETTINGS_TARGET_IDS.host} aria-busy={props.pending ? "true" : "false"}>
         <Show when={info() || props.pending}>
           <SettingsSection title={t("quickSettings.system.gatewayHost")}>
             <SettingsRow
+              info
               title={
                 <span class="config-host__name" title={hostTitle() ?? ""}>
                   <Show when={info()} fallback={<Placeholder />}>

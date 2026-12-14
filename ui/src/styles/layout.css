@@ -1,6 +1,5 @@
 @import "./session-menu.css";
 
-.context-usage__title,
 .palette-session-settings__title,
 .palette-session-settings__machine {
   color: var(--muted);
@@ -35,31 +34,21 @@
 }
 
 .shell {
-  /* One fixed canvas shared by routes; panels keep their own reading surfaces. */
   background-color: var(--bg-content, var(--bg));
-  background-image: var(--app-background-image);
-  background-position: center;
-  background-size: cover;
-  background-repeat: no-repeat;
 
   --shell-nav-expanded-width: 258px;
   --shell-nav-width: var(--shell-nav-expanded-width);
   --shell-chrome-controls-inset: 10px;
   --shell-chrome-control-size: 32px;
   --shell-chrome-controls-gap: 4px;
-  /* Settings takeover and the main sidebar share the same bottom divider geometry. */
   --shell-sidebar-footer-height: 53px;
   --shell-native-titlebar-controls-inset: var(--openclaw-native-controls-inset, 92px);
   --shell-native-titlebar-controls-width: 60px;
   --shell-content-leading-inset: 20px;
   --shell-native-titlebar-controls-left: var(--shell-native-titlebar-controls-inset);
   --shell-chrome-controls-left: calc(var(--shell-nav-width) + var(--shell-chrome-controls-inset));
-  /* Collapsed navigation restores toggle, new-thread, and search outside the
-     hidden sidebar. Optional controls contribute only while mounted. */
   --shell-controls-width: 104px;
   --shell-chrome-safe-area-left: 12px;
-  /* Desktop has no topbar row — the sidebar owns navigation. Narrow viewports
-     (layout.mobile.css) and the chat split toolbar restore the row height. */
   --shell-topbar-height: 0px;
   --shell-dock-reserve-bottom: calc(
     var(--oc-terminal-reserve-bottom, 0px) + var(--oc-browser-reserve-bottom, 0px) +
@@ -78,19 +67,11 @@
   grid-template-areas:
     "nav topbar"
     "nav notice"
-    "nav content";
+    "nav content"
+    "nav save-status";
   gap: 0;
-  transition:
-    grid-template-columns var(--shell-focus-duration) var(--shell-focus-ease),
-    grid-template-rows var(--shell-focus-duration) var(--shell-focus-ease);
+  transition: grid-template-columns var(--shell-focus-duration) var(--shell-focus-ease);
   overflow: hidden;
-}
-
-/* Once personal background placement is explicit, only its enabled pane renderer
-   may use artwork. None/custom must not resurrect theme images on Settings or
-   on an independently disabled surface, even before a pane has mounted. */
-.shell[data-background-managed] {
-  background-image: none;
 }
 
 .control-ui-environment-stripe {
@@ -145,23 +126,14 @@
 }
 
 .shell--chat {
-  overflow: hidden;
   --shell-content-leading-inset: 12px;
 }
 
-/* Collapsing hides the sidebar entirely; shell chrome and Cmd+B bring it back.
-   Keep --shell-nav-width in sync for fixed-position consumers (e.g. the
-   docked terminal panel). */
 .shell--nav-collapsed {
-  grid-template-columns: 0 minmax(0, 1fr);
   --shell-nav-width: 0px;
-  /* The collapsed strip shows all three base controls, so unlike the expanded
-     safe edge this keeps the complete collapsed width. */
   --shell-chrome-safe-area-left: calc(var(--shell-controls-width) + 18px);
 }
 
-/* The collapsed sidebar restores its controls in the content header. On
-   native macOS hosts without the full strip, they sit below the drag region. */
 .shell-chrome-controls {
   position: fixed;
   top: calc((var(--rail-header-height) - var(--shell-chrome-control-size)) / 2);
@@ -232,13 +204,6 @@ html.openclaw-native-macos .shell-chrome-controls {
   top: 52px;
 }
 
-/* Newer Mac apps host a native sidebar toggle in the titlebar next to
-   back/forward and add openclaw-native-nav; the in-page nav toggles would
-   duplicate it, so they disappear (⌘B and the accessible titlebar button
-   cover keyboard/screen-reader use). Search stays: native-nav-only hosts
-   provide native search/new-thread controls only while the rail is
-   collapsed, so expanded sidebar search keeps the pointer path to the palette.
-   Older apps only add openclaw-native-macos and keep all web controls. */
 html.openclaw-native-nav:not(.openclaw-native-web-chrome) .shell-chrome-controls__nav-toggle,
 html.openclaw-native-nav:not(.openclaw-native-web-chrome)
   .shell--nav-collapsed
@@ -247,11 +212,6 @@ html.openclaw-native-nav .topbar .topbar-nav-toggle {
   display: none;
 }
 
-html.openclaw-native-web-chrome .shell--mobile-nav .sidebar-brand__desktop-control {
-  display: none;
-}
-
-/* One shell cluster serves web and native hosts; only native geometry differs. */
 html.openclaw-native-web-chrome .shell:not(.shell--mobile-nav) {
   --shell-chrome-control-border: 0;
   --shell-chrome-control-background: transparent;
@@ -288,8 +248,6 @@ html.openclaw-native-web-chrome .shell:not(.shell--mobile-nav, .shell--settings)
   }
 }
 
-/* Desktop adapters provide window-control geometry; the shared shell owns
-   clearance for both navigation surfaces and page actions. */
 html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   .sidebar-shell,
   .settings-sidebar__header {
@@ -307,9 +265,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 .macos-titlebar-controls {
   position: fixed;
   top: 0;
-  /* History follows the content column; Settings keeps the window-control inset. */
   left: var(--shell-native-titlebar-controls-left);
-  /* Above app chrome (<=45), below dropdowns/dialogs (>=100). */
   z-index: 50;
   display: flex;
   align-items: center;
@@ -317,6 +273,140 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   width: max-content;
   min-width: var(--shell-native-titlebar-controls-width);
   height: var(--openclaw-native-titlebar-height, 52px);
+}
+
+html.openclaw-native-macos.openclaw-native-web-chrome
+  .shell:not(.shell--mobile-nav, .shell--embed, .shell--onboarding) {
+  --shell-native-titlebar-controls-inset: var(
+    --openclaw-native-controls-inset,
+    clamp(80px, calc(var(--rail-header-height) + 40px), 87px)
+  );
+  --shell-native-titlebar-controls-left: var(--shell-native-titlebar-controls-inset);
+  --shell-native-titlebar-controls-width: 124px;
+  --shell-titlebar-inset: max(
+    12px,
+    calc(
+      var(--shell-native-titlebar-controls-inset) + var(--shell-native-titlebar-controls-width) +
+        8px - var(--shell-nav-width)
+    )
+  );
+
+  position: relative;
+  border-inline-end: 1px solid var(--sidebar-rail-surface);
+
+  &::after {
+    position: absolute;
+    z-index: 30;
+    inset: var(--rail-header-height) 0 0 var(--shell-nav-rail-width, 0px);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 var(--radius-lg);
+    box-shadow:
+      0 0 0 var(--radius-lg) var(--sidebar-rail-surface),
+      inset 0 0 0 0.5px color-mix(in srgb, var(--border) 50%, var(--bg-content));
+    clip-path: inset(0);
+    content: "";
+    pointer-events: none;
+  }
+
+  .macos-titlebar-controls__sidebar svg {
+    transform: scaleX(-1);
+  }
+
+  .sidebar-rail .sidebar-brand__search {
+    display: none;
+  }
+
+  .shell-nav {
+    min-height: 0;
+    padding-top: var(--rail-header-height);
+    background-color: var(--sidebar-rail-surface);
+    border-image: linear-gradient(
+        transparent var(--rail-header-height),
+        var(--resize-handle-rest-color) 0
+      )
+      0 1;
+  }
+
+  &.shell--session:not(.shell--nav-collapsed) .shell-nav {
+    --titlebar-center: calc(var(--rail-header-height) / 2);
+    border-image-source: linear-gradient(
+      transparent calc(var(--titlebar-center) - 8px),
+      var(--resize-handle-rest-color) 0 calc(var(--titlebar-center) + 8px),
+      transparent 0 var(--rail-header-height),
+      var(--resize-handle-rest-color) 0
+    );
+  }
+
+  .sidebar-resizer {
+    margin-top: var(--rail-header-height);
+  }
+
+  .settings-sidebar__header {
+    padding-top: 8px !important;
+  }
+
+  .chat,
+  .chat-main__conversation-frame {
+    border-radius: 0;
+  }
+
+  .assistant-panel--right > .assistant-panel-header {
+    --rail-header-background: var(--sidebar-rail-surface);
+  }
+
+  .content--workbench .lazy-view-state--route[data-chat] .loading-skeleton__header {
+    height: var(--rail-header-height);
+    padding-left: var(--shell-titlebar-inset);
+    border-bottom: 0;
+    background: var(--sidebar-rail-surface);
+
+    > .loading-skeleton__avatar {
+      display: none;
+    }
+  }
+
+  .macos-titlebar-controls__button svg {
+    width: var(--macos-titlebar-glyph-size, 16px);
+    height: var(--macos-titlebar-glyph-size, 16px);
+  }
+
+  .shell-chrome-controls {
+    display: none;
+  }
+
+  .content--new-session .new-session-page::before {
+    flex: 0 0 var(--rail-header-height);
+    margin-inline: calc(0px - var(--content-inline-padding));
+    background: var(--sidebar-rail-surface);
+    content: "";
+    pointer-events: none;
+  }
+
+  .content--new-session .new-session-page__scroll {
+    padding-top: max(0px, calc(clamp(44px, 5vh, 52px) - var(--rail-header-height)));
+  }
+
+  .new-session-page__incognito-rail {
+    top: calc((var(--rail-header-height) - var(--rail-header-action-size)) / 2);
+  }
+  background-image: linear-gradient(
+    var(--sidebar-rail-surface) var(--rail-header-height),
+    transparent var(--rail-header-height)
+  );
+
+  .content--plugin-embed .plugin-tab-embed {
+    margin-top: var(--rail-header-height);
+  }
+
+  .content:not(.content--chat, .content--custodian, .content--workboard, .content--plugin-embed) {
+    margin-top: var(--rail-header-height);
+    padding-top: max(
+      0px,
+      calc(
+        var(--settings-content-block-start-padding, var(--rail-header-height)) -
+          var(--rail-header-height)
+      )
+    );
+  }
 }
 
 .macos-titlebar-controls--history-only {
@@ -337,17 +427,38 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   opacity: 0.38;
 }
 
+.macos-titlebar-sidebar-toggle {
+  --macos-titlebar-glyph-size: 18px;
+  --icon-button-glyph: var(--macos-titlebar-glyph-size);
+}
+
+.macos-titlebar-sidebar-toggle[aria-expanded="false"] .macos-sidebar-open,
+.macos-titlebar-sidebar-toggle:not([aria-expanded="false"]) .macos-sidebar-closed {
+  display: none;
+}
+
 .shell--mobile-nav .macos-titlebar-controls {
   display: none;
 }
 
-.shell--onboarding {
-  grid-template-columns: 0 minmax(0, 1fr);
-  grid-template-rows: 0 auto minmax(0, 1fr);
-  --shell-nav-width: 0px;
+html.openclaw-native-macos
+  .shell--settings:not(.shell--mobile-nav)
+  > openclaw-macos-titlebar-controls:has(.macos-titlebar-controls__back:enabled)
+  ~ .shell-nav
+  .settings-sidebar__back {
+  display: none;
 }
 
-.shell--onboarding .topbar,
+.shell--onboarding {
+  --shell-nav-width: 0px;
+  transition: none;
+}
+
+div.shell.shell--onboarding {
+  grid-template-rows: 0 auto minmax(0, 1fr);
+}
+
+.shell.shell--onboarding .topbar,
 .shell--onboarding .shell-nav {
   display: none;
 }
@@ -356,9 +467,19 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   padding-top: 0;
 }
 
-/* Settings routes replace the app chrome with a dedicated sidebar
-   (settings-sidebar.ts). Below the drawer breakpoint the regular mobile
-   shell stays in charge and the settings sidebar rides inside the drawer. */
+.shell--settings.shell--navigation-rail {
+  .shell-nav {
+    flex-direction: row;
+  }
+
+  .sidebar {
+    flex: 0 0 var(--shell-nav-rail-width);
+  }
+
+  .sidebar-shell {
+    display: none;
+  }
+}
 
 .shell--settings:not(.shell--mobile-nav) {
   --settings-content-block-start-padding: 44px;
@@ -395,6 +516,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 
 .settings-sidebar,
 .sidebar {
+  --sidebar-bg: color-mix(in srgb, var(--bg) 96%, var(--bg-elevated) 4%);
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -404,54 +526,30 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 }
 
 .settings-sidebar {
-  background: color-mix(in srgb, var(--bg) 96%, var(--bg-elevated) 4%);
-}
-
-:root[data-theme-mode="light"] .settings-sidebar {
-  background: color-mix(in srgb, var(--panel) 98%, white 2%);
+  background: var(--sidebar-bg);
 }
 
 .settings-sidebar__header {
   flex-shrink: 0;
-  /* 8px top pad centers the 32px back button on the shared 24px chrome
-     centerline, mirroring .sidebar-shell; macOS overrides with titlebar
-     clearance. */
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   padding: 8px 12px 6px;
 }
 
-.settings-sidebar__back {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: 100%;
-  min-height: 32px;
-  padding: 0 9px;
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: calc(12.5px * var(--control-ui-text-scale));
-  font-weight: 550;
-  transition:
-    background var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-
-.settings-sidebar__back-icon {
-  display: inline-flex;
-  width: var(--chrome-icon-size);
-  height: var(--chrome-icon-size);
-}
-
 .settings-sidebar__title {
-  margin: 14px 0 0;
-  padding: 0 9px;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
   font-size: calc(21px * var(--control-ui-text-scale));
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.15;
   color: var(--text-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-sidebar__agent {
@@ -460,10 +558,19 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   padding: 8px 12px 0;
 }
 
+.settings-sidebar__agent--header {
+  padding: 0;
+}
+
 .settings-sidebar__loading-agent {
   display: block;
-  height: 40px;
-  border-radius: var(--radius-md);
+  height: 32px;
+  border-radius: var(--field-radius);
+}
+
+.settings-sidebar__agent--header .settings-sidebar__loading-agent {
+  width: 54px;
+  border-radius: var(--radius-full);
 }
 
 @media (pointer: coarse) {
@@ -483,12 +590,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   color: var(--muted);
 }
 
-.settings-sidebar__back-icon svg {
-  width: var(--chrome-icon-size);
-  height: var(--chrome-icon-size);
-  stroke-width: var(--chrome-icon-stroke);
-}
-
 .settings-sidebar__nav {
   flex: 1 1 auto;
   min-height: 0;
@@ -501,7 +602,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 }
 
 .settings-sidebar__empty {
-  margin: 8px 9px 0;
+  margin: 8px 10px 0;
   color: var(--muted);
   font-size: calc(12.5px * var(--control-ui-text-scale));
   line-height: 1.45;
@@ -518,18 +619,17 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   margin: 0;
 }
 
-/* Loading skeleton reuses __nav/__group/__item geometry; only the fills are placeholders. */
 .settings-sidebar__loading-search {
   display: block;
   width: 100%;
-  height: 34px;
+  height: 32px;
 }
 
 .settings-sidebar__loading-group-label {
   display: block;
   width: 64px;
   height: 9px;
-  margin: 2px 9px 8px;
+  margin: 2px 10px 8px;
   border-radius: var(--radius-sm);
 }
 
@@ -587,10 +687,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
     color var(--duration-fast) ease;
 }
 
-/* Hidden by default: on desktop the sidebar owns navigation, so no topbar row
-   renders. Narrow viewports show it as the drawer/search header
-   (layout.mobile.css), and desktop chat split view brings it back as the
-   backdrop for the fixed split toolbar (see below). */
 .topbar {
   grid-area: topbar;
   position: sticky;
@@ -600,7 +696,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   align-items: center;
   padding: 0 12px;
   min-height: var(--shell-topbar-height);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
+  border-bottom: 1px solid var(--shell-divider-color);
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(12px) saturate(1.6);
 }
@@ -695,7 +791,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
     color var(--duration-fast) ease;
 }
 
-/* Creation has one compact header equivalent when the navigation rail is hidden. */
 .header-new-session {
   display: inline-flex;
   align-items: center;
@@ -707,7 +802,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   border: 0;
   border-radius: var(--radius-md);
   background: var(--sidebar-rail-action-bg);
-  color: var(--accent-foreground);
+  color: var(--sidebar-rail-action-foreground);
   text-decoration: none;
 }
 
@@ -718,7 +813,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 
 .header-new-session:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--sidebar-rail-action-hover-bg);
-  color: var(--accent-foreground);
+  color: var(--sidebar-rail-action-foreground);
 }
 
 .header-new-session:focus-visible {
@@ -759,12 +854,16 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   transition: clip-path var(--shell-focus-duration) var(--shell-focus-ease);
 }
 
+.shell--nav-page-hidden,
+.shell--nav-page-hidden .shell-nav,
+.shell--nav-page-shown .shell-nav {
+  transition: none;
+}
+
 .shell-nav-backdrop {
   display: none;
 }
 
-/* Keep the native-width target on the content side so it clears the sidebar
-   scrollbar without covering controls at the content edge. The shell owns the line. */
 .sidebar-resizer {
   --resize-handle-rest-color: transparent;
   --resize-handle-line-inline: 0%;
@@ -781,17 +880,13 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 }
 
 .sidebar {
-  /* Sticky headers inside the sidebar reuse --sidebar-bg so scrolled rows
-     never shine through with a mismatched tone. */
-  --sidebar-bg: color-mix(in srgb, var(--bg) 96%, var(--bg-elevated) 4%);
-  /* One rhythm for every group boundary in the sidebar (Pages and each
-     session section) so the column reads as separate shelves, not one list. */
   --sidebar-group-gap: var(--space-4);
   position: relative;
   background: var(--sidebar-bg);
 }
 
-:root[data-theme-mode="light"] .sidebar {
+:root[data-theme-mode="light"] .sidebar,
+:root[data-theme-mode="light"] .settings-sidebar {
   --sidebar-bg: color-mix(in srgb, var(--panel) 98%, white 2%);
 }
 
@@ -812,7 +907,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
         var(--sidebar-session-link-padding-block)
     )
   );
-  /* Both gutters are content insets; the footer strip negates them to bleed. */
   --sidebar-pad-bottom: 8px;
   display: flex;
   flex-direction: column;
@@ -831,6 +925,10 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   }
 }
 
+.shell:not(.shell--mobile-nav) .sidebar-shell {
+  --sidebar-inset: 10px;
+}
+
 .sidebar-brand__icon {
   width: 30px;
   height: 30px;
@@ -838,7 +936,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 
 .sidebar-brand__icon:hover:not(:disabled, [aria-disabled="true"]),
 .sidebar-brand__icon:focus-visible,
-.settings-sidebar__back:hover,
 .settings-sidebar__search-clear:hover,
 .topbar-icon-btn:hover:not(:disabled),
 .sidebar-issues-button:hover,
@@ -869,54 +966,35 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 }
 
 .sidebar-shell__body {
-  /* Ease row backgrounds to clear before the clip instead of leaving an edge. */
   --sidebar-fade-in:
     transparent 2px, rgb(0 0 0 / 12%) 8px, rgb(0 0 0 / 50%) 16px, rgb(0 0 0 / 88%) 24px, black 32px;
   --sidebar-fade-out:
     black calc(100% - 32px), rgb(0 0 0 / 88%) calc(100% - 24px), rgb(0 0 0 / 50%) calc(100% - 16px),
     rgb(0 0 0 / 12%) calc(100% - 8px), transparent calc(100% - 2px);
 
-  /* Keep the pre-unification horizontal clip: with only overflow-y set,
-     overflow-x would compute to auto and overwide rows would mint a
-     horizontal scrollbar beside the divider. */
   overflow-x: hidden;
   overflow-y: auto;
-  /* Cancel the shell's horizontal padding so the thumb hugs its right edge;
-     both values share --sidebar-pad-x so they cannot drift. */
   margin-right: calc(-1 * var(--sidebar-pad-x));
   padding-right: var(--sidebar-pad-x);
-  scrollbar-color: color-mix(in srgb, var(--muted) 10%, transparent) transparent;
-}
-
-.sidebar-shell:hover .sidebar-shell__body {
-  scrollbar-color: color-mix(in srgb, var(--muted) 16%, transparent) transparent;
 }
 
 @supports selector(::-webkit-scrollbar) {
-  .sidebar-shell__body {
-    /* Native scrollbar colors override the separate thumb-hover treatment. */
-    scrollbar-width: auto;
-    scrollbar-color: auto;
-  }
-
-  .sidebar-shell:hover .sidebar-shell__body {
-    scrollbar-color: auto;
-  }
-
-  .sidebar-shell__body::-webkit-scrollbar-thumb {
-    background-color: color-mix(in srgb, var(--muted) 10%, transparent);
-  }
-
   .sidebar-shell:hover .sidebar-shell__body::-webkit-scrollbar-thumb {
-    background-color: color-mix(in srgb, var(--muted) 16%, transparent);
+    background-color: var(--scrollbar-thumb-near);
   }
 
-  .sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:hover {
+  .sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:hover,
+  .sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:active {
     background-color: var(--scrollbar-thumb-hover);
   }
 }
 
-/* The footer bleeds past the sidebar gutters without moving the content frame. */
+@supports not selector(::-webkit-scrollbar) {
+  .sidebar-shell:hover .sidebar-shell__body {
+    scrollbar-color: var(--scrollbar-thumb-near) transparent;
+  }
+}
+
 .sidebar-shell__footer {
   flex-shrink: 0;
   min-height: var(--shell-sidebar-footer-height);
@@ -926,7 +1004,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   border-block-start: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
 }
 
-/* Keep the live session tree mounted while a route owns the lower region. */
 .sidebar-session-content {
   display: contents;
 }
@@ -1064,7 +1141,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   height: 22px;
 }
 
-/* A failed child load reads as one line in the child column, not a boxed alert. */
 .sidebar-session-tree__children > .sidebar-session-error.callout.danger {
   display: flex;
   align-items: baseline;
@@ -1093,26 +1169,17 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   display: flex;
   flex-direction: column;
   gap: var(--sidebar-group-gap);
-  /* The scroll body already keeps rows clear of a classic scrollbar. Reclaim
-     both section insets so overlay scrollbars do not leave a trailing gap. */
   margin-inline: -8px;
-  /* Sessions are stateful app chrome, not navigation links. */
   cursor: var(--cursor-action);
 }
 
-/* Pinned renders in its own list container above the chip list or agent roster. */
 .sidebar-recent-sessions--pinned {
   margin-block-end: var(--sidebar-group-gap);
-}
-
-.shell:not(.shell--mobile-nav) .sidebar-recent-sessions {
-  margin-inline: -6px;
 }
 
 .sidebar-shell__body--scroll-top,
 .sidebar-shell__body--scroll-middle,
 .sidebar-shell__body--scroll-bottom {
-  /* Keep the scrollbar opaque; changing inherited mask tokens restyles every row. */
   mask:
     none,
     linear-gradient(black, black) right / var(--scrollbar-size) 100% no-repeat;
@@ -1173,8 +1240,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   transition: color var(--duration-fast) ease;
 }
 
-/* Pointer hover shares the session-row fill so the whole header reads as one
-   grabbable row; keyboard focus keeps the label lift and its own focus ring. */
 .sidebar-recent-sessions__head:hover {
   background: var(--surface-hover);
 }
@@ -1183,20 +1248,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 .sidebar-recent-sessions__head:where(:hover, :has(:focus-visible))
   .sidebar-recent-sessions__label-text {
   color: var(--text);
-}
-
-/* The section icon distinguishes personal sections from shared groups. */
-.personal-session-groups__icon {
-  display: inline-flex;
-  flex: none;
-  /* Sit closer to the label than the row's standard gap. */
-  margin-inline-end: -3px;
-  color: var(--muted);
-}
-
-.personal-session-groups__icon svg {
-  width: 12px;
-  height: 12px;
 }
 
 .sidebar-recent-sessions__head--draggable {
@@ -1297,7 +1348,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   flex: 0 0 14px;
 }
 
-/* Keep counts on the trailing edge, after any running and attention indicators. */
 .sidebar-session-group-status {
   justify-content: flex-end;
   gap: 8px;
@@ -1335,31 +1385,15 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   box-shadow: 0 0 6px color-mix(in srgb, var(--warn) 48%, transparent);
 }
 
-/* The wrapper keeps the dot outside the avatar's clipping. Self is excluded as
-   an always-on signal; idle dimming follows the Online roster's presence rule. */
+.sidebar-session-group-attention--danger {
+  background: var(--danger);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--danger) 48%, transparent);
+}
+
 .sidebar-session-group-toggle__person {
   position: relative;
   display: inline-flex;
   flex: none;
-}
-
-.sidebar-session-group-presence {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--ok);
-  box-shadow: 0 0 0 1.5px var(--sidebar-bg, var(--bg));
-}
-
-.sidebar-session-group-presence--idle {
-  background: var(--presence-idle);
-}
-
-.sidebar-session-group-presence--unknown {
-  background: var(--muted);
 }
 
 .sidebar-session-catalog-load-more {
@@ -1398,9 +1432,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   content: "";
 }
 
-/* Group header kebab: hidden until hover/keyboard focus like row actions, but always
-   reachable on touch pointers where hover does not exist. Box, glyph and tone match
-   the row's actions; a button's default padding would otherwise shrink the glyph. */
 .sidebar-session-group-actions {
   width: var(--sidebar-session-group-action-size);
   height: var(--sidebar-session-group-action-size);
@@ -1419,14 +1450,8 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 .sidebar-session-group-actions[aria-expanded="true"] {
   color: var(--text);
   opacity: 1;
-
-  &:not(.sidebar-new-session) {
-    background: color-mix(in srgb, var(--bg-hover) 78%, transparent);
-  }
 }
 
-/* Trailing header actions sit edge to edge like row actions, not the 8px header gap.
-   The new-session link sits inside its tooltip host, so match that wrapper too. */
 .sidebar-recent-sessions__head
   > :is(.sidebar-session-group-actions, openclaw-tooltip:has(> .sidebar-session-group-actions))
   + :is(.sidebar-session-group-actions, openclaw-tooltip:has(> .sidebar-session-group-actions)) {
@@ -1434,8 +1459,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 }
 
 @media (hover: none), (pointer: coarse) {
-  /* Touch has no hover, so the chevron must be the resting state or
-     catalog collapsibility becomes undiscoverable. */
   .sidebar-session-group-toggle__lead--branded .sidebar-session-catalog-provider-icon {
     opacity: 0;
   }
@@ -1465,7 +1488,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   flex: 1 1 0;
 }
 
-/* A resting group title ends in an ellipsis. Hovering still scrolls the full title. */
 .sidebar-session-group-toggle
   > .sidebar-recent-sessions__label-text.hover-marquee:not(.hover-marquee--scrolling),
 .sidebar-session-group-person
@@ -1480,9 +1502,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   }
 }
 
-/* Flex, not grid: WebKit does not re-run a grid flex-item's intrinsic sizing
-   when rows stream in or grow a second subtitle line after first layout, so a
-   grid list keeps a stale height and the next section paints over its rows. */
 .sidebar-recent-sessions__list,
 .sidebar-session-window,
 .sidebar-session-tree,
@@ -1511,7 +1530,10 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 }
 
 .sidebar-session-window {
-  /* The virtual window owns anchoring while its rows mount and unmount. */
+  overflow-anchor: none;
+}
+
+.sidebar-recent-sessions:focus-within > .sidebar-recent-sessions__group:not(:focus-within) {
   overflow-anchor: none;
 }
 
@@ -1520,18 +1542,22 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 }
 
 .sidebar-session-tree__children {
-  margin-left: calc(var(--sidebar-lead) + 5px);
+  margin-inline-start: calc(var(--sidebar-lead) + 5px);
 }
 
-.sidebar-session-tree__loading {
-  min-height: var(--sidebar-session-row-min-height);
-  margin-inline: calc(var(--sidebar-text-offset) + var(--sidebar-session-row-inset)) 4px;
-  clip-path: inset(calc((100% - 10px) / 2) 0 round var(--radius-sm));
+.sidebar-view-loading__rows {
+  pointer-events: none;
+}
+
+.sidebar-session-tree__loading .skeleton-line {
+  height: 10px;
+  max-inline-size: 12rem;
 }
 
 .sidebar-session-tree__show-more {
   min-height: 28px;
-  padding: 6px var(--sidebar-text-offset) 6px calc(var(--sidebar-text-offset) + 3px);
+  padding: 6px var(--sidebar-text-offset) 6px
+    calc(var(--sidebar-text-offset) + var(--sidebar-session-row-inset));
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -1540,8 +1566,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   text-align: left;
 }
 
-.sidebar-session-tree__show-more:hover,
-.sidebar-session-tree__show-more:focus-visible {
+.sidebar-session-tree__show-more:is(:hover, :focus-visible) {
   color: var(--text);
 }
 
@@ -1549,8 +1574,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   gap: 0;
 }
 
-/* Catalogs sit on the session list grid: provider heading, quiet host subtitle,
-   28px project rows, then sessions indented like child sessions. */
 [data-session-section^="catalog:"] > .sidebar-recent-sessions__head .session-run-spinner {
   position: absolute;
   top: 50%;
@@ -1564,7 +1587,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   opacity: 0;
 }
 
-/* Open groups show their own rows; count and run state only summarize a closed one. */
 [data-session-section^="catalog:"]:not(.sidebar-recent-sessions__group--collapsed)
   > .sidebar-recent-sessions__head
   .session-run-spinner,
@@ -1627,8 +1649,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 .agent-chat__goal-copy,
 .agent-chat__goal-label,
 .agent-chat__goal-objective,
-.cron-table__name-text,
-.cron-table__cell-value,
 .chat-queue__error-text,
 .multi-select__chip-label {
   min-width: 0;
@@ -1696,9 +1716,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   stroke-width: 1.75px;
 }
 
-/* Structural label, not content: at the session row's 13px/500 a group reads as
-   just another session. Type carries the whole split because the head color
-   stays near `--text` for readability; case stays as authored (project names). */
 .sidebar-session-catalog-project__label {
   font-size: calc(12.5px * var(--control-ui-text-scale));
   font-weight: 600;
@@ -1721,7 +1738,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   display: flex;
   justify-content: flex-start;
   gap: 14px;
-  padding: 0 10px 10px var(--sidebar-text-offset);
+  padding: 0 10px 10px calc(var(--sidebar-text-offset) + var(--sidebar-session-row-inset));
 }
 
 .sidebar-session-pagination__button {
@@ -1743,15 +1760,18 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 
 .sidebar-session-empty-hint {
   display: block;
-  padding: 4px 10px 10px var(--sidebar-text-offset);
+  padding: 4px 10px 10px calc(var(--sidebar-text-offset) + var(--sidebar-session-row-inset));
   color: var(--muted);
   font-size: var(--control-ui-text-xs);
 }
 
-/* A section's empty hint reads as part of its heading, on the title column. */
+.sidebar-sessions > .sidebar-session-empty-hint {
+  margin-inline: -8px;
+}
+
 .sidebar-recent-sessions__group > .sidebar-session-empty-hint {
   margin: 0;
-  padding: 2px 10px 14px calc(var(--sidebar-text-offset) + 2px);
+  padding-block: 2px 14px;
   font-size: calc(12.5px * var(--control-ui-text-scale));
   line-height: 18px;
 }
@@ -1781,8 +1801,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   vertical-align: -2px;
 }
 
-/* Every sidebar session source renders a thread. Keep density and text styling
-   here so gateway threads and native coding catalogs cannot drift apart. */
 .sidebar-recent-session {
   --sidebar-child-session-toggle-width: max(30px, calc(30px * var(--control-ui-text-scale)));
   --session-row-bg: var(--session-row-tint, transparent);
@@ -1797,11 +1815,9 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   border-radius: var(--radius-md);
   color: var(--muted);
   cursor: var(--cursor-action);
-  /* Inherited color would restyle every row descendant on each animation frame. */
   transition: background var(--duration-fast) ease;
 }
 
-/* Inset only the paint: 32px rows carry 30px fills, leaving 2px between neighbors. */
 .sidebar-recent-session.sidebar-recent-session,
 .sidebar-recent-session::after {
   border-radius: var(--radius-md);
@@ -1819,8 +1835,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   transition: inherit;
 }
 
-/* A wash makes tags scannable without coloring the title or replacing the
-   active/selected fill. Pinned rows consume the same tint variables. */
 .sidebar-recent-session--colored {
   --session-row-tint: color-mix(
     in srgb,
@@ -1835,27 +1849,23 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   --session-row-muted: color-mix(in srgb, var(--text) 30%, var(--muted));
 }
 
-/* Muted text must not lose contrast as the row surface becomes stronger. */
 .sidebar-recent-session--colored:is(
   :hover,
   :focus-within,
   .sidebar-recent-session--active,
-  .sidebar-recent-session--selected
+  .sidebar-recent-session--selected,
+  .sidebar-recent-session--menu-open
 ) {
   --session-row-muted: var(--text);
 }
 
-.sidebar-recent-session:hover {
+.sidebar-recent-session:hover,
+.sidebar-recent-session.sidebar-recent-session--menu-open {
   --session-row-bg: var(--session-row-hover-tint, var(--surface-hover));
 
   color: var(--text);
 }
 
-/* Selection is a filled neutral pill (hover fill, one step stronger), not an
-   accent border: 1px accent outlines read as focus/error chrome on the
-   red-leaning themes. Derive from --text so it holds in light + dark.
-   Doubled class outranks .sidebar-recent-session:hover so the selection fill
-   does not degrade to the weaker hover fill while the row is under pointer. */
 .sidebar-recent-session.sidebar-recent-session--active {
   --session-row-bg: var(--surface-selected);
 
@@ -1874,14 +1884,10 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   color: inherit;
 }
 
-/* Session rows sit flush with the horizontal clip that protects the sidebar
-   scroller. Keep their focus outline inside the link box so its leading edge
-   remains visible. */
 .sidebar-recent-session__link:focus-visible {
   outline-offset: -2px;
 }
 
-/* No section header separates the rows from the owner picker. */
 .sidebar-recent-sessions > .sidebar-recent-sessions__group--inline-owner:first-child {
   margin-top: 0;
 }
@@ -1950,8 +1956,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   margin-left: -5px;
 }
 
-/* Tooltip anchors need a real box. ViewerAvatar deliberately renders through a
-   display:contents host, whose own rect would otherwise resolve at the origin. */
 .viewer-facepile__tooltip-anchor {
   display: inline-flex;
 }
@@ -1962,8 +1966,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   height: 100%;
 }
 
-/* Two classes on purpose: `.viewer-avatar > span` below sets display and
-   outranks a lone class, which showed image + initials side by side. */
 .viewer-avatar > .viewer-avatar__fallback {
   display: none;
 }
@@ -2025,7 +2027,8 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   font-size: var(--control-ui-text-sm);
 }
 
-.sidebar-recent-session__name {
+.sidebar-recent-session__name,
+.sidebar-recent-session__title-row > .sidebar-recent-session__rename-input {
   display: block;
   width: 100%;
   line-height: var(--sidebar-title-line-height);
@@ -2041,38 +2044,27 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   transition: opacity var(--duration-normal) ease-out;
 }
 
-.sidebar-recent-sessions
-  .sidebar-recent-session--child
-  .sidebar-recent-session__link
-  > :not(.sidebar-session-indicator):not(.sidebar-recent-session__text) {
-  margin-left: 6px;
+.sidebar-recent-session__title-row > .sidebar-recent-session__rename-input {
+  flex: 1 1 0;
+  field-sizing: fixed;
+  max-width: none;
+  height: var(--sidebar-title-line-height);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: inherit;
+  outline: none;
 }
 
-.sidebar-recent-session--child {
-  --sidebar-session-link-padding-block: 5px;
-}
-
-.sidebar-recent-session--child .sidebar-recent-session__name {
-  font-size: var(--control-ui-text-sm);
-}
-
-.sidebar-child-session__status {
-  display: inline-flex;
-  flex: 0 0 auto;
-  color: var(--muted);
-}
-
-.sidebar-child-session__status--done {
-  color: var(--ok);
-}
-
-.sidebar-child-session__status--failed,
-.sidebar-child-session__status--timeout {
+.sidebar-session-team-state__failure {
   color: var(--danger);
 }
 
 .sidebar-recent-session--active .sidebar-recent-session__name,
-.sidebar-recent-session--selected .sidebar-recent-session__name {
+.sidebar-recent-session--selected .sidebar-recent-session__name,
+.sidebar-recent-session--active .sidebar-recent-session__rename-input,
+.sidebar-recent-session--selected .sidebar-recent-session__rename-input {
   color: var(--text-strong);
 }
 
@@ -2084,50 +2076,27 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   padding-right: 2px;
 }
 
-.sidebar-recent-session:not(.sidebar-recent-session--child, .sidebar-recent-session--single-line)
-  > .sidebar-recent-session__link {
+.sidebar-recent-session:not(.sidebar-recent-session--single-line) > .sidebar-recent-session__link {
   padding-block: 1px;
 }
 
-.sidebar-recent-session:not(.sidebar-recent-session--child, .sidebar-recent-session--single-line)
-  > .sidebar-recent-session__aside {
+.sidebar-recent-session:not(.sidebar-recent-session--single-line) > .sidebar-recent-session__aside {
   inset: calc(1px + max(24px, var(--sidebar-title-line-height)) / 2) 6px auto auto;
 }
 
-.sidebar-recent-session--child > .sidebar-recent-session__aside {
-  z-index: 1;
-  display: inline-flex;
-  inset: 50% 8px auto auto;
-  padding-right: 0;
-}
-
-.shell:not(.shell--mobile-nav)
-  .sidebar-recent-session--child:is(:hover, :focus-within)
-  .session-row-badge--pull-request {
-  display: none;
-}
-
-/* Every depth shares the disclosure endcap. Keep row-host specificity so touch
-   alignment cannot reset its horizontal space. */
 .sidebar-recent-session.session-row-host:has(> .sidebar-child-session-toggle)
   > .sidebar-recent-session__aside {
   right: calc(var(--sidebar-child-session-toggle-width) + 4px);
 }
 
-.sidebar-recent-session--child:is(:hover, :focus-within) .sidebar-recent-session__text,
-.sidebar-recent-session:not(
-    .sidebar-recent-session--child,
-    .sidebar-recent-session--single-line
-  ):where(:hover, :focus-within)
+.sidebar-recent-session:not(.sidebar-recent-session--single-line):where(:hover, :focus-within)
   .sidebar-recent-session__title-row,
-.sidebar-recent-session--single-line:not(.sidebar-recent-session--child):is(:hover, :focus-within)
-  .sidebar-recent-session__text {
+.sidebar-recent-session--single-line:is(:hover, :focus-within) .sidebar-recent-session__text {
   padding-right: var(--session-row-actions-reserve);
 }
 
-/* Hover actions replace trailing PR badges; leading state and second-line metadata stay visible. */
 .shell:not(.shell--mobile-nav)
-  .sidebar-recent-session--single-line:not(.sidebar-recent-session--child):is(:hover, :focus-within)
+  .sidebar-recent-session--single-line:is(:hover, :focus-within)
   :is(
     .session-row-badge--pull-request,
     .session-row-badges:has(> .session-row-badge--pull-request:only-child)
@@ -2140,7 +2109,136 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   border-radius: 0;
 }
 
-/* Share the counter track so missing or shorter counts never move person actions. */
+.sidebar-automations,
+.sidebar-customize,
+.sidebar-list-group,
+.sidebar-portals,
+.sidebar-row-copy,
+.sidebar-view-loading__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar-list-group {
+  margin-block-start: var(--sidebar-group-gap);
+}
+
+.sidebar-list-group .sidebar-session-group-status {
+  align-self: stretch;
+  justify-content: center;
+  min-width: var(--sidebar-session-group-action-size);
+  margin-right: 0;
+}
+
+.nav-item.sidebar-automations__row {
+  align-items: flex-start;
+  padding-inline-end: 30px;
+}
+
+.sidebar-automations__more {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 2px;
+  margin-block: auto;
+  max-height: 100%;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nav-item.sidebar-automations__row {
+    padding-inline-end: 46px;
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+}
+
+.sidebar-row-copy {
+  flex: auto;
+  min-width: 0;
+}
+
+.sidebar-automations__copy {
+  padding-block: 6px;
+}
+
+.sidebar-automations__name {
+  color: var(--text-strong);
+  font-size: var(--control-ui-text-md);
+  font-weight: 500;
+  letter-spacing: -0.008em;
+  line-height: calc(18px * var(--control-ui-text-scale));
+}
+
+.sidebar-row-byline {
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
+  font-size: var(--control-ui-text-sm);
+  line-height: calc(16px * var(--control-ui-text-scale));
+}
+
+.sidebar-portals__row {
+  align-items: center;
+  gap: 8px;
+  height: auto;
+  padding: 6px 8px 6px calc(var(--sidebar-inset) + 2px);
+}
+.sidebar-portals__name {
+  color: var(--text);
+  font-size: calc(13px * var(--control-ui-text-scale));
+  line-height: calc(18px * var(--control-ui-text-scale));
+}
+
+.sidebar-automations__failed {
+  min-width: 6px;
+  height: 6px;
+  margin-block-start: calc(9px * var(--control-ui-text-scale) + 3px);
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.sidebar-automations__row > .session-run-spinner {
+  margin-block-start: calc(9px * var(--control-ui-text-scale));
+}
+
+.sidebar-customize__plugins .nav-item__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-customize__plugins .nav-item__icon {
+  opacity: 1;
+}
+
+.sidebar-customize__plugin-icon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  overflow: hidden;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--muted-strong);
+}
+
+.sidebar-customize__plugin-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.sidebar-section-heading {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  padding-inline: calc(var(--sidebar-inset) + 2px) 8px;
+}
+
+.sidebar-online__overview {
+  margin-block-end: 6px;
+}
+
 .sidebar-online__list {
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr) 24px max-content;
@@ -2232,7 +2330,8 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   min-width: 0;
   min-height: 32px;
   margin-inline: -8px;
-  padding: 4px 8px;
+  padding-block: 4px;
+  padding-inline: calc(var(--sidebar-inset) + var(--sidebar-session-row-inset)) 8px;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -2266,7 +2365,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   height: 20px;
 }
 
-/* A hollow ring distinguishes connected people without observed activity. */
+.sidebar-session-group-presence,
 .sidebar-online__avatar::after {
   position: absolute;
   right: -2px;
@@ -2280,10 +2379,12 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   content: "";
 }
 
+.sidebar-session-group-presence--idle,
 .sidebar-online__person[data-presence-activity="idle"] .sidebar-online__avatar::after {
   background: var(--presence-idle);
 }
 
+.sidebar-session-group-presence--unknown,
 .sidebar-online__person[data-presence-activity="unknown"] .sidebar-online__avatar::after {
   background: var(--bg);
   box-shadow: inset 0 0 0 1.5px var(--ok);
@@ -2318,7 +2419,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   );
 }
 
-/* Keep the group intrinsic and right-anchored; hover changes paint, not spacing. */
 .sidebar-online__counts {
   display: inline-flex;
   grid-column: 4;
@@ -2346,7 +2446,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 
 .sidebar-online__open-icon {
   display: inline-block;
-  /* The glyph fills about 9/10 of its box, so a 10px box matches the 9px spinner. */
   width: calc(10px * var(--control-ui-text-scale));
   height: calc(10px * var(--control-ui-text-scale));
   margin-inline-end: 4px;
@@ -2365,9 +2464,9 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 }
 
 .sidebar-online__running .session-run-spinner {
+  --spinner-art: var(--spinner-mask-small);
   width: calc(9px * var(--control-ui-text-scale));
   height: calc(9px * var(--control-ui-text-scale));
-  mask: var(--spinner-mask-small);
   margin-inline-end: 4px;
   vertical-align: baseline;
 }
@@ -2395,8 +2494,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   padding-inline-start: 4px;
 }
 
-/* Every sidebar panel title shares one type style, including the Sessions owner
-   picker, whose button host would otherwise reset the inherited letter spacing. */
 .sidebar-panel-header__title,
 .sidebar-session-owner-filter .picker-select__label {
   color: var(--text-strong);
@@ -2411,7 +2508,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   width: 28px;
 }
 
-/* With a pointer, each row sizes around its own counts and the action trails the name. */
 @media (hover: hover) and (pointer: fine) {
   .sidebar-online__list {
     grid-template-columns: minmax(0, 1fr);
@@ -2423,14 +2519,9 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
     anchor-scope: --sidebar-online-name;
   }
 
-  /* Avatar and name share the session rows' axes; counts end on the header's icon edge. */
   .sidebar-online__person {
     display: flex;
-    padding-inline: 12px 15px;
-  }
-
-  .sidebar-online__list > .sidebar-session-empty-hint {
-    margin-inline-start: 4px;
+    padding-inline-end: 15px;
   }
 
   .sidebar-online__person-name {
@@ -2491,7 +2582,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 }
 
 .sidebar-recent-sessions__group--dragging,
-.sidebar-recent-session--dragging,
+.reorder-dragging,
 .sidebar-zone-entry--dragging {
   opacity: 0.45;
 }
@@ -2506,15 +2597,8 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 75%, transparent);
 }
 
-/* A row's rounded fill would bend an inset edge; draw the drop line straight in the row gap. */
-.sidebar-recent-session:is(.sidebar-zone-entry--drop-before, .sidebar-zone-entry--drop-after) {
-  box-shadow: none;
-}
-
-.sidebar-recent-session:is(
-    .sidebar-zone-entry--drop-before,
-    .sidebar-zone-entry--drop-after
-  )::before {
+.reorder-drop-before::before,
+.reorder-drop-after::before {
   content: "";
   position: absolute;
   inset-inline: 6px;
@@ -2524,16 +2608,17 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   pointer-events: none;
 }
 
-.sidebar-recent-session.sidebar-zone-entry--drop-before::before {
-  top: -2px;
+.reorder-drop-before::before {
+  top: var(--reorder-edge, -2px);
 }
 
-.sidebar-recent-session.sidebar-zone-entry--drop-after::before {
-  bottom: -2px;
+.reorder-drop-after::before {
+  bottom: var(--reorder-edge, -2px);
 }
 
 .sidebar-customize-menu__item {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
   width: 100%;
@@ -2548,9 +2633,6 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   text-align: left;
 }
 
-/* Popover hosts live in the top layer so menus escape in-page stacking
-   contexts (e.g. the sidebar resizer above the nav); the host itself must
-   stay a zero-size shell around its fixed-position menu. */
 openclaw-menu-surface[popover],
 openclaw-native-link-menu[popover],
 openclaw-session-menu[popover] {
@@ -2605,8 +2687,6 @@ openclaw-session-menu[popover] {
   color: var(--muted);
 }
 
-/* Wrappers can contain multiple keycaps and an alias separator. The shared
-   keyboard stylesheet owns the badge skin, including modifier-glyph coverage. */
 .session-menu__shortcut,
 .side-panel-type-option__shortcut {
   flex: 0 0 auto;
@@ -2614,9 +2694,6 @@ openclaw-session-menu[popover] {
   text-align: center;
 }
 
-/* Sidebar destinations act as app controls, but stay anchors for native
-   modifier/middle-click navigation. Match a[href] specificity; real links
-   and explicit new-tab actions keep the pointer. */
 a:is(
     .nav-item,
     .sidebar-recent-session__link,
@@ -2697,7 +2774,8 @@ a:is(
 }
 
 .settings-sidebar__item:hover,
-.nav-item:hover {
+.nav-item:hover,
+.sidebar-automations__row--menu-open {
   color: var(--text);
   background: var(--surface-hover);
   border-color: color-mix(in srgb, var(--border) 72%, transparent);
@@ -2728,25 +2806,6 @@ a:is(
   color: var(--navigation-selected-icon, var(--accent));
 }
 
-/* Pinned sessions share the page-nav chrome (hover/active fill, muted glyphs and
-   meta) while retaining session actions. The title deliberately opts out and
-   keeps the list's --text: a session name is content in both zones, and pinning
-   a row must not make it read as dimmer than the same row further down. */
-.sidebar-zone-entry .sidebar-recent-session {
-  --session-row-bg: var(--session-row-tint, transparent);
-
-  padding: 0 11px;
-  transition:
-    border-color var(--duration-fast) ease,
-    background var(--duration-fast) ease,
-    transform var(--duration-fast) ease;
-}
-
-.sidebar-zone-entry .sidebar-recent-session__link {
-  gap: 10px;
-  padding: 3px 0;
-}
-
 @media (hover: none), (pointer: coarse) {
   .sidebar-shell {
     --sidebar-session-row-floor: 44px;
@@ -2756,38 +2815,25 @@ a:is(
     --sidebar-child-session-toggle-width: max(44px, calc(36px * var(--control-ui-text-scale)));
   }
 
-  .sidebar-recent-session:not(.sidebar-recent-session--child, .sidebar-recent-session--single-line)
+  .sidebar-recent-session:not(.sidebar-recent-session--single-line)
     > .sidebar-recent-session__aside {
     inset: 50% 4px auto auto;
   }
 
-  .sidebar-recent-session:not(.sidebar-recent-session--child) .sidebar-recent-session__text {
-    padding-right: var(--session-row-actions-reserve);
+  .sidebar-recent-session > .sidebar-recent-session__link {
+    margin-inline-end: var(--session-row-actions-reserve);
   }
 
-  .sidebar-recent-session:not(.sidebar-recent-session--child) .sidebar-recent-session__title-row {
-    padding-right: 0;
+  .sidebar-recent-session__text {
+    --session-row-actions-reserve: 0px;
   }
 }
 
-.sidebar-zone-entry .sidebar-recent-session:hover {
-  --session-row-bg: var(--session-row-hover-tint, var(--surface-hover));
-
-  color: var(--text);
-}
-
-.sidebar-zone-entry .sidebar-recent-session.sidebar-recent-session--active {
-  --session-row-bg: var(--surface-selected);
-
-  color: var(--text-strong);
-}
-
-.sidebar-recent-session.sidebar-recent-session--active:hover {
+.sidebar-recent-session.sidebar-recent-session--active:hover,
+.sidebar-recent-session.sidebar-recent-session--active.sidebar-recent-session--menu-open {
   --session-row-bg: var(--surface-selected-hover);
 }
 
-/* An open colored row, listed or pinned, keeps its color one step stronger
-   instead of turning neutral. */
 .sidebar-recent-session--colored.sidebar-recent-session--active:not(
     .sidebar-recent-session--selected
   ) {
@@ -2798,13 +2844,12 @@ a:is(
   );
 }
 
-.sidebar-pages__entry:hover
-  .sidebar-recent-session--colored.sidebar-recent-session--active:not(
-    .sidebar-recent-session--selected
-  ),
 .sidebar-recent-session--colored.sidebar-recent-session--active:not(
     .sidebar-recent-session--selected
-  ):hover {
+  ):hover,
+.sidebar-recent-session--colored.sidebar-recent-session--active.sidebar-recent-session--menu-open:not(
+    .sidebar-recent-session--selected
+  ) {
   --session-row-bg: color-mix(
     in srgb,
     var(--session-color) calc(var(--session-color-tint) * 2.4),
@@ -2812,17 +2857,11 @@ a:is(
   );
 }
 
-/* Multi-select overrides both tag and active fills, including pinned rows. */
 .sidebar-recent-session.sidebar-recent-session--selected,
-.sidebar-recent-session.sidebar-recent-session--selected:hover,
-.sidebar-zone-entry .sidebar-recent-session.sidebar-recent-session--selected {
+.sidebar-recent-session.sidebar-recent-session--selected:hover {
   --session-row-bg: color-mix(in srgb, var(--accent) 14%, transparent);
 
   color: var(--text-strong);
-}
-
-.sidebar-zone-entry .sidebar-recent-session__aside {
-  padding-right: 0;
 }
 
 .sidebar-workspace-header {
@@ -2976,8 +3015,6 @@ a:is(
   box-shadow: 0 0 0 2px var(--sidebar-bg);
 }
 
-/* Zone 5: product chrome in one slim footer bar. The shell footer's top
-   border is the only divider (and the pet's ledge); no second line here. */
 .sidebar-footer-bar {
   position: relative;
   display: flex;
@@ -3288,7 +3325,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   background: var(--ok);
 }
 
-/* One presentation serves the footer, mobile breadcrumb, and native header. */
 .gateway-status-tooltip,
 .gateway-status,
 .gateway-status__retry,
@@ -3373,6 +3409,7 @@ openclaw-tooltip.sidebar-hover-tooltip {
   all: unset;
 }
 
+.sidebar-automations__item,
 .sidebar-identity-anchor,
 .mobile-nav-toggle {
   position: relative;
@@ -3412,8 +3449,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   padding: 3px 8px;
 }
 
-/* Host elements are display:contents, so the anchor itself is the flex item;
-   min-width 0 lets it yield to the footer icons and ellipsize. */
 .sidebar-footer-build {
   display: flex;
   align-items: center;
@@ -3438,9 +3473,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   text-overflow: ellipsis;
 }
 
-/* Dev-checkout branch strip: only rendered when the gateway runs from a git
-   checkout off main. Sits on its own row above the icon bar so the full branch
-   name stays readable without crowding the footer controls. */
 .sidebar-footer-branch {
   display: flex;
   align-items: center;
@@ -3458,6 +3490,13 @@ openclaw-tooltip.sidebar-hover-tooltip {
 .sidebar-footer-branch__icon {
   display: inline-flex;
   flex: 0 0 auto;
+}
+
+.sidebar-footer-branch__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar-footer-branch__icon svg {
@@ -3489,7 +3528,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
 }
 
 .shell-chrome-controls__button:focus-visible,
-.settings-sidebar__back:focus-visible,
 .settings-sidebar__search-clear:focus-visible,
 .settings-sidebar__item:focus-visible,
 .settings-sidebar__subitem:focus-visible,
@@ -3513,15 +3551,14 @@ openclaw-tooltip.sidebar-hover-tooltip {
 
 .content {
   grid-area: content;
+  grid-column: 1 / -1;
+  border-inline-start: var(--shell-nav-width) solid transparent;
   --content-inline-padding: 20px;
   padding: 16px var(--content-inline-padding) 32px;
   display: block;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  /* Reserve space for the docked operator terminal and browser panels so they
-     reshape the content area (shrink it) instead of overlaying the chat. The
-     panels set these vars; they are 0 when closed. */
   margin-bottom: var(--shell-dock-reserve-bottom);
   margin-right: var(--shell-dock-reserve-right);
   transition:
@@ -3529,13 +3566,10 @@ openclaw-tooltip.sidebar-hover-tooltip {
     margin-right 0.16s ease;
 }
 
-/* Programmatic focus anchor (tabindex="-1") used when collapsing the sidebar
-   with no visible in-page expand control; skip-link-style, so no ring. */
 .content:focus {
   outline: none;
 }
 
-/* Child position preserves spacing without a universal sibling invalidation set. */
 .content > :where(:not(:first-child)) {
   margin-top: 20px;
 }
@@ -3551,14 +3585,11 @@ openclaw-tooltip.sidebar-hover-tooltip {
 
 .content--chat {
   gap: 2px;
-  padding-top: 0;
-  padding-bottom: 0;
+  padding-block: 0;
 }
 
-/* Session routes reserve the final frame before their lazy styles load. */
 .content--chat.content--workbench {
-  padding-left: 0;
-  padding-right: 0;
+  padding-inline: 0;
 }
 
 .content--chat > :where(:not(:first-child)),
@@ -3588,19 +3619,17 @@ openclaw-tooltip.sidebar-hover-tooltip {
   margin-top: 14px;
 }
 
+.content--chat > openclaw-router-outlet,
 .content--workboard > openclaw-router-outlet,
-.content--custodian > openclaw-router-outlet {
-  /* These pages already fill the shell. A retained outlet box would move when
-     their route inset replaces the previous page's, creating a layout shift. */
+.content--custodian > openclaw-router-outlet,
+.content.content--systems > openclaw-router-outlet {
   display: contents;
 }
 
-/* Embedded pages own their spacing and scrolling inside the frame. */
 .content.content--plugin-embed {
   gap: 0;
 }
 
-/* The embed owner reports when its authenticated frame actually renders. */
 .content.content--plugin-embed
   > :is(
     openclaw-sidebar-attention,
@@ -3612,18 +3641,11 @@ openclaw-tooltip.sidebar-hover-tooltip {
   margin-top: 0;
 }
 
-.content--chat > openclaw-router-outlet,
 .content.content--plugin-embed > openclaw-router-outlet {
   display: flex;
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
-}
-
-@media (forced-colors: active), (prefers-contrast: more) {
-  .shell {
-    background-image: none;
-  }
 }
 
 .content-header {
@@ -3642,18 +3664,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   max-height: 80px;
 }
 
-/* Page toolbar row. Outside chat, settings, and mobile drawers, headers
-   without a stacked layout use one row: title (or hub tabs) centered like a
-   window title, trailing actions at the right edge, intro text below. The
-   row matches the Mac app titlebar (52px injected by DashboardWindowController;
-   50px mirrors .macos-titlebar-controls for older builds) so the traffic lights
-   and hosted buttons share its centerline; browser rows use the shared rail
-   height below to align with sidebar and collapsed-navigation controls. The side
-   columns reserve that cluster on the left and the trailing cell on the right,
-   so the centered cell stays exact at normal widths and merely shifts, never
-   overlaps, in narrow columns. Older Mac builds drop the web cluster below the
-   drag region (top: 52px), so collapsed navigation there keeps an extra band
-   under the row. */
 .shell:not(.shell--mobile-nav):not(.shell--settings) .content:not(.content--chat) {
   --page-toolbar-height: 52px;
   --page-toolbar-clearance: 0px;
@@ -3666,9 +3676,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   .content-header:not(.content-header--stacked) {
     position: relative;
     display: grid;
-    /* Equal side columns center the middle cell; the leading one cannot
-       shrink under floating chrome, the trailing one under its actions
-       (max-content, since action cells opt out of the automatic minimum). */
     grid-template-columns: minmax(var(--page-toolbar-reserve), 1fr) auto minmax(max-content, 1fr);
     grid-template-rows: var(--page-toolbar-height) var(--page-toolbar-clearance) auto;
     align-items: center;
@@ -3678,7 +3685,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
     padding-top: 0;
     max-height: none;
 
-    /* The title block only wraps title and intro; its children become row cells. */
     > :first-child:not(.page-title) {
       display: contents;
     }
@@ -3698,8 +3704,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
       white-space: nowrap;
     }
 
-    /* Hub tabs are the page identity in the row; the heading stays for
-       assistive tech (same recipe as .sr-only). */
     &.hub-page-header .page-title {
       position: absolute;
       width: 1px;
@@ -3709,7 +3713,7 @@ openclaw-tooltip.sidebar-hover-tooltip {
       clip-path: inset(50%);
     }
 
-    :is(.page-subtitle, .page-sub) {
+    .page-subtitle {
       grid-area: 3 / 1 / 4 / -1;
       margin-top: 8px;
     }
@@ -3723,9 +3727,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
       gap: 10px;
     }
 
-    /* Window and sidebar chrome stays at the physical left in RTL locales, so the
-       reserve and the actions swap grid columns there; the row itself keeps the
-       physical geometry it clears. */
     html[dir="rtl"] & {
       grid-template-columns: minmax(max-content, 1fr) auto minmax(var(--page-toolbar-reserve), 1fr);
 
@@ -3735,7 +3736,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
       }
     }
 
-    /* Desktop webviews draw caption buttons over the row's trailing edge. */
     html.openclaw-native-desktop & {
       padding-right: calc(var(--openclaw-native-window-controls-width, 0px) + 8px);
     }
@@ -3750,16 +3750,14 @@ openclaw-tooltip.sidebar-hover-tooltip {
   }
 }
 
-/* Collapsed navigation floats chrome over the row's leading edge; reserve it
-   (measured from the content column's padding edge). */
 .shell--nav-collapsed:not(.shell--mobile-nav):not(.shell--settings) .content:not(.content--chat) {
   --page-toolbar-reserve: calc(
     var(--shell-chrome-safe-area-left) + var(--shell-attention-width, 0px) -
       var(--content-inline-padding)
   );
 
-  /* Stacked headers and pages without a toolbar clear floating chrome with padding. */
-  &:not(.content--toolbar-header) {
+  :is(html.openclaw-native-macos, html.openclaw-native-nav)
+    &:not(.content--toolbar-header, .content--plugin-embed) {
     padding-top: calc(var(--page-toolbar-height) + var(--page-toolbar-clearance) + 16px);
   }
 
@@ -3783,7 +3781,7 @@ html.openclaw-native-web-chrome
       var(--shell-native-titlebar-controls-width) + 8px - var(--content-inline-padding)
   );
 
-  &:not(.content--toolbar-header) {
+  &:not(.content--toolbar-header, .content--plugin-embed) {
     padding-top: calc(var(--page-toolbar-height) + 16px);
   }
 }
@@ -3825,12 +3823,6 @@ html.openclaw-native-web-chrome
   white-space: nowrap;
 }
 
-.page-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .grid {
   display: grid;
   gap: 20px;
@@ -3856,16 +3848,6 @@ html.openclaw-native-web-chrome
 }
 
 @media (max-width: 900px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  .shell--mobile-nav {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto auto minmax(0, 1fr);
-    grid-template-areas:
-      "topbar"
-      "nav"
-      "notice"
-      "content";
-  }
-
   .shell--mobile-nav .topbar {
     position: static;
     padding: 6px 12px;
@@ -3873,8 +3855,6 @@ html.openclaw-native-web-chrome
   }
 }
 
-/* Standalone terminal/desktop documents: centered notice when the gateway
-   refuses or lacks the requested surface. */
 .terminal-view-unavailable,
 .desktop-view-unavailable {
   position: fixed;
@@ -3903,7 +3883,6 @@ html.openclaw-native-web-chrome
   flex-basis: var(--sidebar-lead);
 }
 
-/* Avatars and state own the lead; the dimmed draft row already reads as a draft. */
 .sidebar-session-indicator > .session-row-draft-indicator:not(:only-child) {
   display: none;
 }
@@ -3926,12 +3905,13 @@ html.openclaw-native-web-chrome
 }
 
 .sidebar-recent-session__title-row {
+  position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
 }
 
-.sidebar-recent-session:not(.sidebar-recent-session--child, .sidebar-recent-session--single-line)
+.sidebar-recent-session:not(.sidebar-recent-session--single-line)
   .sidebar-recent-session__title-row {
   height: max(24px, var(--sidebar-title-line-height));
 }
@@ -3948,17 +3928,12 @@ html.openclaw-native-web-chrome
   min-width: 0;
 }
 
-/* No-preview rows collapse to one line so the endcap rides beside the title. */
 .sidebar-recent-session--single-line .sidebar-recent-session__text {
   flex-direction: row;
   align-items: center;
-  /* Trailing metadata needs less separation than the leading status icon. */
   gap: 6px;
 }
 
-/* Basis 0 mirrors the two-line subtitle contract: the title absorbs all
-   shrink, so the icon endcap keeps its intrinsic width until it alone
-   exceeds the row. Basis auto let long titles crush the endcap to ~0. */
 .sidebar-recent-session--single-line .sidebar-recent-session__name {
   width: auto;
   flex: 1 1 0;
@@ -3999,10 +3974,6 @@ html.openclaw-native-web-chrome
   margin-left: auto;
 }
 
-/* Trailing state shares the hover-action column: inset visible metadata so a
-   12px badge centers on the 24px archive action instead of crowding the
-   sidebar edge. Touch and drawer rows keep their always-visible actions beside
-   the text, and an empty endcap charges the title nothing. */
 @media (hover: hover) and (pointer: fine) {
   .shell:not(.shell--mobile-nav)
     .sidebar-recent-session:not(.sidebar-recent-session--team)
@@ -4015,9 +3986,7 @@ html.openclaw-native-web-chrome
   }
 
   .shell:not(.shell--mobile-nav)
-    .sidebar-recent-session:not(.sidebar-recent-session--child, .sidebar-recent-session--team):has(
-      > .sidebar-child-session-toggle
-    )
+    .sidebar-recent-session:not(.sidebar-recent-session--team):has(> .sidebar-child-session-toggle)
     .sidebar-recent-session__details-endcap:has(
       .session-row-badges,
       .viewer-facepile,
@@ -4065,14 +4034,24 @@ html.openclaw-native-web-chrome
   border-radius: 0;
 }
 
-/* A new session's row arrives once the Gateway lists it, without a placeholder.
-   Its title stays transparent while naming runs, then fades in with the name. */
 .sidebar-recent-session--naming {
   animation: sidebar-session-arrive var(--duration-normal) ease-out;
 }
 
 .sidebar-recent-session--naming .sidebar-recent-session__name {
   opacity: 0;
+}
+
+.sidebar-recent-session__title-skeleton {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
+  translate: 0 -50%;
+  inline-size: min(5.5em, 65%);
+  block-size: 5px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  pointer-events: none;
 }
 
 @keyframes sidebar-session-arrive {
@@ -4095,4 +4074,248 @@ html.openclaw-native-web-chrome
   to {
     opacity: 1;
   }
+}
+
+.gateway-connection-view {
+  position: relative;
+  min-height: 100%;
+}
+.gateway-connection-view__body {
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  width: min(460px, calc(100% - 48px));
+  transform: translateX(-50%);
+  text-align: center;
+}
+.gateway-connection-view h1 {
+  position: relative;
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 22px;
+  line-height: 28px;
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  text-wrap: balance;
+}
+.gateway-connection-view__description {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 21px;
+  text-wrap: pretty;
+}
+.gateway-connection-view__actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+.gateway-connection-view__actions:empty {
+  display: none;
+}
+.gateway-connection-view__actions .btn {
+  height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.gateway-mascot {
+  --mount-fallback-ground: radial-gradient(
+    closest-side,
+    rgb(0 0 0 / 0.42),
+    rgb(0 0 0 / 0.16) 60%,
+    transparent
+  );
+}
+:root[data-theme-mode="light"] .gateway-mascot {
+  --mount-fallback-ground: radial-gradient(
+    closest-side,
+    rgb(32 32 32 / 0.16),
+    rgb(32 32 32 / 0.06) 60%,
+    transparent
+  );
+}
+.gateway-mascot[data-pose="error"] {
+  --mascot-gy: 2.8px;
+}
+.gateway-mascot[data-pose="updated"] {
+  --mascot-gy: -1px;
+}
+.gateway-mascot[data-pose="updated"] .gateway-mascot__lids {
+  animation: gateway-mascot-blink-once 0.9s 0.5s linear 1 both;
+}
+.gateway-mascot[data-pose="busy"] .gateway-mascot__figure {
+  animation: mount-fallback-bob 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+.gateway-mascot[data-pose="busy"] .gateway-mascot__ground {
+  animation: mount-fallback-ground 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+.gateway-mascot[data-pose="busy"] .gateway-mascot__claw--left {
+  animation: mount-fallback-pinch-left 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+.gateway-mascot[data-pose="busy"] .gateway-mascot__claw--right {
+  animation: mount-fallback-pinch-right 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+.gateway-mascot[data-pose="busy"] .gateway-mascot__eyes {
+  animation: mount-fallback-gaze 4.8s cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+.gateway-mascot[data-pose="busy"] .gateway-mascot__lids {
+  animation: mount-fallback-blink 4.8s linear infinite;
+}
+@keyframes gateway-mascot-blink-once {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(0.12);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gateway-mascot[data-pose="busy"] .gateway-mascot__eyes {
+    animation-duration: 12s;
+  }
+  .gateway-mascot[data-pose] .gateway-mascot__figure,
+  .gateway-mascot[data-pose] .gateway-mascot__ground,
+  .gateway-mascot[data-pose] .gateway-mascot__claw,
+  .gateway-mascot[data-pose] .gateway-mascot__lids {
+    animation: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .gateway-connection-view__actions .btn {
+    height: 36px;
+    padding: 0 16px;
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 768px) {
+  .gateway-connection-view__body {
+    top: 36%;
+    right: 24px;
+    left: 24px;
+    width: auto;
+    transform: none;
+  }
+  .gateway-connection-view h1 {
+    font-size: 20px;
+    line-height: 26px;
+  }
+}
+
+.content--connecting > openclaw-router-outlet {
+  display: none;
+}
+
+.gateway-identity-placeholder {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted) 16%, transparent);
+}
+
+.gateway-identity-placeholder[data-kind="agent"] {
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+}
+
+.sidebar-agent-card__avatar > .gateway-identity-placeholder {
+  width: 100%;
+  height: 100%;
+}
+
+.sidebar-workspace-header__mark > .gateway-identity-placeholder {
+  width: 26px;
+  height: 26px;
+}
+
+.sidebar:has(.sidebar-connection-skeleton)
+  .sidebar-rail__button:is([aria-current="page"], [aria-pressed="true"], .nav-item--active) {
+  background: color-mix(in srgb, var(--sidebar-rail-selected-surface) 50%, transparent);
+  color: color-mix(in srgb, var(--text-strong) 60%, transparent);
+}
+
+.sidebar-connection-skeleton {
+  padding-top: 10.3px;
+  pointer-events: none;
+}
+.sidebar-connection-skeleton__brand img {
+  width: auto;
+  height: 25.35px;
+  margin-inline-start: 0.5px;
+}
+.sidebar-connection-skeleton__brand-dark,
+:root[data-theme-mode="light"] .sidebar-connection-skeleton__brand-light {
+  display: block;
+}
+.sidebar-connection-skeleton__brand-light,
+:root[data-theme-mode="light"] .sidebar-connection-skeleton__brand-dark {
+  display: none;
+}
+.sidebar-connection-skeleton__rows {
+  display: grid;
+  margin-top: 12.35px;
+}
+.sidebar-connection-skeleton__row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding-inline: 5px 8px;
+}
+.sidebar-connection-skeleton__row > :first-child {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted) 12%, transparent);
+}
+.sidebar-connection-skeleton__row > :last-child {
+  width: 68%;
+  height: 10px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--muted) 10%, transparent);
+}
+.sidebar-connection-skeleton__row:nth-child(2) > :last-child {
+  width: 50%;
+}
+.sidebar-connection-skeleton__row:nth-child(3) > :last-child {
+  width: 78%;
+}
+.sidebar-connection-skeleton__row:nth-child(4) > :last-child {
+  width: 58%;
+}
+
+.topbar--navigation-locked .topbar-nav-toggle,
+.topbar--navigation-locked .topnav-shell__actions {
+  visibility: hidden;
+}
+
+.topbar-connection-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.topbar-connection-brand svg {
+  width: 101px;
+  height: 32px;
+}
+
+.topbar-connection-brand__light,
+:root[data-theme-mode="light"] .topbar-connection-brand__dark {
+  display: none;
+}
+
+:root[data-theme-mode="light"] .topbar-connection-brand__light {
+  display: block;
 }

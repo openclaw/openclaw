@@ -1,6 +1,7 @@
 import { createMemo, Show } from "solid-js";
 import { createFooterControlRef } from "../../app/shell-layout-traits-solid.tsx";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
@@ -11,7 +12,6 @@ import type { ChatComposerProps } from "../chat/components/chat-composer-types.t
 import { ChatComposer, resetChatComposerState } from "../chat/components/chat-composer.tsx";
 import type { CreationComposer as CreationComposerOwner } from "./creation-composer.ts";
 
-/** This view has no Gateway client: it can compose and stage, never execute session controls. */
 export function CreationComposer(props: {
   composer: CreationComposerOwner | undefined;
   mobileComposer?: boolean;
@@ -66,7 +66,7 @@ export function CreationComposer(props: {
             modelCatalog: [],
             modelSwitching: false,
             sessions: null,
-            assistantName: "",
+            assistantName: composer.assistantName,
             sendShortcut: context.theme?.settings.chatSendShortcut,
             uploadConfig: context.config,
             attachmentLimits: resolveChatAttachmentLimits(context.gateway.snapshot.hello?.policy),
@@ -92,9 +92,14 @@ export function CreationComposer(props: {
           };
         });
         const questions = createComposerQuestions("creation-" + composer.id, prepared);
+        const setupStatus = () => owner()?.read().setupStatus;
         const error = () => {
           owner()?.read();
-          return composer.error;
+          return composer.error ?? composer.recovery?.error;
+        };
+        const errorAction = () => {
+          owner()?.read();
+          return composer.recovery;
         };
         return (
           <section
@@ -102,10 +107,45 @@ export function CreationComposer(props: {
             class="creation-composer"
             aria-label={t("newSession.followUps")}
           >
+            <Show when={setupStatus()}>
+              {(status) => (
+                <InlineAlert
+                  tone="info"
+                  action={
+                    <Show when={status().check}>
+                      <button
+                        type="button"
+                        class="btn btn--sm"
+                        onClick={() => status().check?.read()}
+                      >
+                        {status().check?.label}
+                      </button>
+                    </Show>
+                  }
+                >
+                  {status().message}
+                </InlineAlert>
+              )}
+            </Show>
             <Show when={error()}>
-              <div class="callout danger" role="alert">
+              <InlineAlert
+                tone="danger"
+                role="alert"
+                action={
+                  <Show when={errorAction()}>
+                    <button
+                      type="button"
+                      class="btn btn--sm"
+                      disabled={errorAction()?.pending}
+                      onClick={() => errorAction()?.retry()}
+                    >
+                      {errorAction()?.label}
+                    </button>
+                  </Show>
+                }
+              >
                 {error()}
-              </div>
+              </InlineAlert>
             </Show>
             <ChatComposer
               {...prepared()}

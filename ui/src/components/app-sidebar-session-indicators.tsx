@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { createMemo } from "solid-js";
 import { resolveControlUiAvatarAuth } from "../app/control-ui-auth.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
-import { formatDurationCompact } from "../lib/format-duration.ts";
 import { presenceMatchesProfile, projectPresencePayload } from "../lib/presence-users.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { formatSessionSnoozeWakeTime, isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
@@ -10,7 +9,6 @@ import type { CatalogBackingSessionDisplay } from "./app-sidebar-session-catalog
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { sidebarSessionMetaId, sidebarSessionStateId } from "./app-sidebar-session-types.ts";
-import { ElapsedTime } from "./elapsed-time.tsx";
 import { describeSessionState } from "./session-leading-indicator.ts";
 import { sidebarSessionBadgeFacts } from "./session-row-badge-presentation.ts";
 import { Icon, sessionIcon } from "./solid/icon.tsx";
@@ -21,7 +19,6 @@ import {
 } from "./solid/session-presentation.tsx";
 import { EMPTY_VIEWER_IDENTITIES } from "./solid/viewer-facepile.tsx";
 import "./tooltip.ts";
-/** Compose independently owned session state and context indicators. */
 export function renderSidebarSessionIndicators(
   host: () => SessionListHost,
   readSession: () => SidebarRecentSession,
@@ -65,16 +62,12 @@ export function renderSidebarSessionIndicators(
         )
       : undefined;
   });
-  // Person sections already own durable attribution. Restore the row avatar
-  // only for live presence; pinned and archive-attribution rows have no matching header.
   const ownerRepeatedBySection = createMemo(
     () =>
       host().sessionsGrouping === "person" &&
       !readSession().pinned &&
       ownerAttribution() !== "archived",
   );
-  // A self filter already identifies solo ownership. Keep shared rows and
-  // archive attribution visible; the participant count includes unshown faces.
   const selfUser = createMemo(() => {
     const gateway = host().sessionDataContext?.gateway;
     return gateway ? gatewayPresentationScope(gateway).displayUser : null;
@@ -129,18 +122,10 @@ export function renderSidebarSessionIndicators(
     () =>
       !readSession().isChild &&
       (host().sessionsStatusFilter === "snoozed" || host().sessionsStatusFilter === "all") &&
-      isSessionSnoozed(readSession(), Date.now()),
-  );
-  const hasTrail = createMemo(
-    () =>
-      snoozed() ||
-      // A finished child's duration is history; the row keeps only live elapsed time.
-      (readSession().isChild &&
-        readSession().hasActiveRun &&
-        (readSession().runtimeMs != null || readSession().startedAt != null)),
+      isSessionSnoozed(readSession(), host().gatewayTimeForSavedPin(readSession()) ?? Date.now()),
   );
   const metaId = createMemo(() =>
-    hasTrail() ? sidebarSessionMetaId(readSession().key) : undefined,
+    snoozed() ? sidebarSessionMetaId(readSession().key) : undefined,
   );
   const stateId = createMemo(() =>
     stateDescription() ? sidebarSessionStateId(readSession().key) : undefined,
@@ -184,37 +169,20 @@ export function renderSidebarSessionIndicators(
       ) : undefined}
     </>
   );
-  const trail = createMemo(() => {
-    const currentSession = readSession();
-    return hasTrail() ? (
+  const trail = createMemo(() =>
+    snoozed() ? (
       <span
-        class={["session-row-trail", { "session-row-trail--snooze": snoozed() }]}
+        class="session-row-trail session-row-trail--snooze"
         id={metaId()}
-        title={
-          snoozed()
-            ? t("sessionsView.snoozeWakes", {
-                time: formatSessionSnoozeWakeTime(readSession().snoozedUntil!),
-              })
-            : undefined
-        }
+        title={t("sessionsView.snoozeWakes", {
+          time: formatSessionSnoozeWakeTime(readSession().snoozedUntil!),
+        })}
       >
-        {snoozed() ? (
-          <>
-            {sessionIcon("moon", 13, 2)}
-            {formatSessionSnoozeWakeTime(readSession().snoozedUntil!, new Date(), true)}
-          </>
-        ) : currentSession.runtimeMs != null ? (
-          currentSession.hasActiveRun ? (
-            <ElapsedTime startMs={currentSession.runtimeSampledAt! - currentSession.runtimeMs} />
-          ) : (
-            (formatDurationCompact(currentSession.runtimeMs) ?? "0ms")
-          )
-        ) : (
-          <ElapsedTime startMs={readSession().startedAt!} endMs={readSession().endedAt ?? null} />
-        )}
+        {sessionIcon("moon", 13, 2)}
+        {formatSessionSnoozeWakeTime(readSession().snoozedUntil!, new Date(), true)}
       </span>
-    ) : undefined;
-  });
+    ) : undefined,
+  );
   return {
     running,
     stateId,

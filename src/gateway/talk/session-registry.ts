@@ -25,6 +25,7 @@ type UnifiedTalkSessionRecord =
       kind: "transcription-relay";
       connId: string;
       transcriptionSessionId: string;
+      sessionTarget?: PreparedTalkSessionTarget;
     }
   | {
       kind: "managed-room";
@@ -91,7 +92,6 @@ function runTalkConnectionCleanup(
   }
 }
 
-/** Keeps failed cleanup under its original owner until a successful retry. */
 export function registerTalkConnectionCleanup(
   connId: string,
   kind: TalkConnectionCleanupKind,
@@ -101,15 +101,12 @@ export function registerTalkConnectionCleanup(
     talkConnectionCleanups.get(connId) ??
     new Map<TalkConnectionCleanupKind, TalkConnectionCleanup>();
   const previous = cleanups.get(kind);
-  // Each kind scans all its live sessions. A replacement callback adds no work
-  // while that same kind is draining or awaiting retry.
   if (!previous?.pending && !previous?.failed) {
     cleanups.set(kind, { run: cleanup, failed: false });
   }
   talkConnectionCleanups.set(connId, cleanups);
 }
 
-/** Starts cleanup without blocking the socket callback and reports asynchronous failures. */
 export function cleanupTalkConnection(
   connId: string,
   log: { warn: (message: string) => void },
@@ -118,7 +115,6 @@ export function cleanupTalkConnection(
   if (!cleanups) {
     return;
   }
-  // Snapshot owners because callbacks can remove or replace cleanup kinds.
   const snapshot = [...cleanups];
   for (const [kind, cleanup] of snapshot) {
     if (cleanup.pending) {
@@ -150,8 +146,6 @@ export function prepareTalkConnectionClose(
     if (pending) {
       return;
     }
-    // Provider close can emit final speech. Retain this Gateway's cleanup before
-    // fencing admission; sibling Gateways keep their own connections and claims.
     const connIds = Array.from(clients, (client) => client.connId);
     const cleanup = () => closeTalkConnections(connIds);
     pending = withClientVoiceSessionSettlement(cleanup, async (error) => {
@@ -172,8 +166,6 @@ export function prepareTalkConnectionClose(
     async drain() {
       try {
         beginClose();
-        // Cleanup is itself retained. Join the bounded owner first so a provider
-        // ignoring abort cannot hide its unsettled custody behind this promise.
         await persistence.drain();
         await pending;
       } catch (error) {
@@ -217,14 +209,18 @@ export function getUnifiedTalkSession(sessionId: string): UnifiedTalkSessionReco
   return session;
 }
 
-/** Retains the realtime relay's admitted target without reinterpreting current defaults. */
 export function resolveUnifiedTalkSessionTarget(sessionId: string, connId: string | undefined) {
   const id = sessionId.trim();
   const session = unifiedTalkSessions.get(id);
-  if (session?.kind !== "realtime-relay") {
+  if (
+    (session?.kind !== "realtime-relay" && session?.kind !== "transcription-relay") ||
+    !session.sessionTarget
+  ) {
     return undefined;
   }
-  requireUnifiedTalkSessionConn(session, connId);
+  if (!connId || session.connId !== connId) {
+    return undefined;
+  }
   const target = session.sessionTarget;
   return {
     target,

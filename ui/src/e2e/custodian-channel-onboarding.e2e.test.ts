@@ -1,4 +1,3 @@
-// Control UI tests cover the first-run model-to-channel onboarding handoff.
 import path from "node:path";
 import type { Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";
@@ -124,7 +123,7 @@ suite.define(() => {
           retryable: true,
         });
         const channelStatusError = page.getByRole("alert").filter({
-          hasText: "Channel status is unavailable",
+          hasText: "Couldn’t check channel status",
         });
         await channelStatusError.waitFor();
         await capture(page, "02-channel-status-error-before-retry");

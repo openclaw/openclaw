@@ -129,12 +129,64 @@ function initializeWith(
 it("completes an unavailable catalog without requests or diagnostics for a limited connection", async () => {
   const request = vi.fn();
   const context = connectedContext(clientFor(request));
-  context.gateway.snapshot.hello!.auth!.scopes = ["operator.sessions.read"];
+  context.gateway.snapshot.hello!.auth!.scopes = ["operator.approvals"];
   const runtime = runtimeFor(context);
   runtime.start();
   await runtime.refresh();
   expect(request).not.toHaveBeenCalled();
   expect(runtime).toMatchObject({ registryStatus: "complete", errors: [], hasPlugins: false });
+});
+
+function startRecoveryRuntime() {
+  const request = vi.fn(async (method: string) =>
+    method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
+  );
+  const client = {
+    ...clientFor(request),
+    recoveryScope: "account-a",
+    recoveryScopeReady: false,
+  };
+  const context = connectedContext(client);
+  let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
+  context.gateway.subscribe = (listener) => {
+    onConnection = listener;
+    return () => {};
+  };
+  initializeWith((host) => {
+    host.ui.registerNavigation(navigation());
+  });
+  const runtime = runtimeFor(context);
+  runtime.start();
+  return { runtime, client, request, sync: () => onConnection(context.gateway.snapshot) };
+}
+
+it("keeps the pending catalog when recovery becomes ready but replaces it on account change", async () => {
+  const { runtime, client, request, sync } = startRecoveryRuntime();
+  client.recoveryScopeReady = true;
+  sync();
+  expect(request).toHaveBeenCalledTimes(1);
+  client.recoveryScope = "account-b";
+  sync();
+  expect(request).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  expect(runtime.registrations("navigation")[0]?.host.recoveryStorage?.version).toBe(1);
+});
+
+it("reactivates plugin views when the first recovery account becomes ready", async () => {
+  const { runtime, client, sync } = startRecoveryRuntime();
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  const first = runtime.registrations("navigation")[0]!;
+  expect(first.host.recoveryStorage).toBeNull();
+
+  client.recoveryScopeReady = true;
+  sync();
+  expect(first.signal.aborted).toBe(true);
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  const second = runtime.registrations("navigation")[0]!;
+  expect(second.signal.aborted).toBe(false);
+  expect(second.host.recoveryStorage?.version).toBe(1);
+  sync();
+  expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
 });
 
 it("dispatches only explicitly advertised inline versions and restores saved version eligibility", async () => {
@@ -236,11 +288,45 @@ it.each([false, true])(
   },
 );
 
+it("bounds descriptor reads on a warm refresh and reports duplicates in catalog order", async () => {
+  const ids = Array.from({ length: 32 }, (_, index) => `plugin-${index}`);
+  let reads = 0;
+  const descriptors = ids.map((id) => ({
+    ...pluginDescriptor(),
+    get pluginId() {
+      reads += 1;
+      return id;
+    },
+  }));
+  const request = vi.fn(async (method: string, _params: unknown) =>
+    method === "plugins.controlUi.list" ? catalog(descriptors) : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerNavigation(navigation());
+  });
+  const runtime = runtimeForRequest(request);
+  runtime.start();
+  await runtime.refresh();
+  expect(runtime.registrations("navigation")).toHaveLength(ids.length);
+
+  descriptors.reverse();
+  descriptors.push(descriptors[0]!);
+  reads = 0;
+  await runtime.refresh();
+  expect(reads).toBeLessThanOrEqual(6 * descriptors.length);
+  expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalledTimes(ids.length);
+  expect(request.mock.calls.at(-1)).toEqual([
+    "plugins.controlUi.report",
+    { reports: [...ids.toReversed(), ids.at(-1)!].map((id) => activationReport(id)) },
+  ]);
+});
+
 it.each(["cross-origin", "authenticated HTTP", "pending import"])(
   "loads only the matching distribution and retires same-revision eligibility loss: %s",
   async (scenario) => {
     const distribution = {
       pluginId: "workboard",
+      name: "Workboard",
       revision: "same-bytes",
       bundledDistribution: { packageName: "@openclaw/workboard", packageVersion: "1.0.0" },
       entry: new URL("/assets/plugins/workboard/same-bytes/index.js", location.href).href,
@@ -248,11 +334,11 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       imports: [],
     };
     packaged.push(distribution);
-    let descriptor: PluginsControlUiCatalog["plugins"][number] = {
+    const descriptor = {
       ...distribution,
-      name: "Workboard",
       entryUrl: "/untrusted-gateway-path.js",
     };
+    let descriptors: PluginsControlUiCatalog["plugins"] = [descriptor];
     const pending = createDeferred();
     const started = createDeferred();
     const owners: Parameters<typeof controlUiLoader.initializeControlUiPlugin>[2][] = [];
@@ -262,7 +348,7 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       gatewayUrl: scenario === "authenticated HTTP" ? localGateway() : "ws://gateway.example",
       request: async (method: string, params: unknown) => {
         if (method === "plugins.controlUi.list") {
-          return catalog([descriptor]);
+          return catalog(descriptors);
         }
         reports.push(params);
         return { ok: true };
@@ -293,8 +379,16 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       if (scenario !== "pending import") {
         await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
       }
-      // Same revision, package fields and code; only the loaded owner lost eligibility.
-      descriptor = { ...descriptor, bundledDistribution: undefined };
+      const gateway = { ...descriptor, bundledDistribution: undefined };
+      if (scenario === "cross-origin") {
+        descriptors = [descriptor, gateway];
+        await runtime.refresh();
+        expect(owners[0]?.abort.signal.aborted).toBe(false);
+        expect(reports.at(-1)).toEqual({
+          reports: [expect.objectContaining({ status: "failed", pluginId: "workboard" })],
+        });
+      }
+      descriptors = scenario === "cross-origin" ? [gateway, descriptor] : [gateway];
       await runtime.refresh();
       pending.resolve();
       expect(owners[0]?.abort.signal.aborted).toBe(true);
@@ -374,7 +468,7 @@ it.each(["document", "published", "listener"] as const)(
       await config.refresh();
       expect(links()).toEqual([]);
       expect(runtime.errors).toContainEqual(
-        diagnostic("Native plugin assets must be served by this Control UI Gateway."),
+        diagnostic("Native plugin assets must be served by this web app’s Gateway."),
       );
       modules = [];
       await config.refresh();
@@ -454,11 +548,11 @@ it.each([
   const loads = scenario === "base path" || scenario === "public HTTP";
   const error =
     scenario === "cross-origin"
-      ? "Native plugin UI requires the Control UI served by the connected Gateway. Open https://remote.example and reconnect there."
+      ? "Native plugin UI requires the web app served by the connected Gateway. Open https://remote.example and reconnect there."
       : scenario === "no grant"
         ? "Native plugin asset grant unavailable: review"
         : scenario === "authenticated HTTP"
-          ? "Native plugin UI requires HTTPS or localhost to authenticate its assets. Open this Gateway through HTTPS/Tailscale Serve, or use its loopback dashboard."
+          ? "Native plugin UI requires HTTPS or localhost to authenticate its assets. Open this Gateway through HTTPS/Tailscale Serve, or use its loopback address."
           : null;
   vi.stubGlobal("isSecureContext", secure);
   const request = vi.fn(async (method: string, _params: unknown) =>
@@ -687,5 +781,55 @@ it.each([true, false])(
     await pending;
     expect(runtime.errors).toContainEqual(expect.objectContaining({ message }));
     expect(translate).toHaveBeenCalledWith("pluginUi.activationTimedOut");
+  },
+);
+
+it.each(["config publication", "grant renewal"] as const)(
+  "activates a native plugin whose asset grant arrives by %s",
+  async (source) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.stubGlobal("isSecureContext", true);
+    let granted = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          basePath: "",
+          pluginAssetsRequireAuth: true,
+          pluginFrameGrants: granted ? grants() : [],
+        }),
+      ),
+    );
+    const config = createApplicationConfigCapability({ resourceBasePath: "" });
+    const request = vi.fn(async (method: string, _params: unknown) =>
+      method === "plugins.controlUi.list"
+        ? catalog([pluginDescriptor("one", `${assetPath()}index.js`)])
+        : { ok: true },
+    );
+    initializeWith((host) => {
+      host.ui.registerNavigation(navigation());
+    });
+    const runtime = runtimeFor(connectedContext(clientFor(request), config, "", catalogMethods));
+    runtime.start();
+    await runtime.refresh();
+    expect(runtime.errors).toEqual([diagnostic("Native plugin asset grant unavailable: review")]);
+    expect(controlUiLoader.initializeControlUiPlugin).not.toHaveBeenCalled();
+    granted = true;
+    if (source === "config publication") {
+      await config.refresh();
+    } else {
+      await vi.advanceTimersByTimeAsync(150_000);
+    }
+    await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+    expect(runtime.errors).toEqual([]);
+    await vi.waitFor(() =>
+      expect(request.mock.calls.at(-1)).toEqual([
+        "plugins.controlUi.report",
+        { reports: [activationReport("review")] },
+      ]),
+    );
   },
 );

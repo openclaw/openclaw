@@ -1,7 +1,12 @@
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ModelAuthStatusProvider, ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
+import { formatUiExternalText } from "../../lib/format-error.ts";
+import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
+import { activateAddedKey, startAddedChat } from "./add-provider-activation.ts";
 import type { createModelProviderMutationPresentation } from "./config-mutation-presentation.ts";
 import {
   modelProviderErrorMessage,
@@ -11,6 +16,7 @@ import {
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import type { ModelProvidersState } from "./page-state.ts";
+import { profileIdentity } from "./profiles-view.tsx";
 
 export function createModelProviderConfigActions(deps: {
   context: ApplicationContext;
@@ -19,11 +25,12 @@ export function createModelProviderConfigActions(deps: {
   mutations: ReturnType<typeof createModelProviderMutationPresentation>;
   getAgentEpoch: () => number;
   canMutate: () => boolean;
-  clearProbe: (provider: string) => void;
+  clearProbe: (provider: string) => () => boolean;
+  setProbeResult: (provider: string, result: ModelsProbeResult) => void;
   refresh: () => Promise<void>;
   setBusy: (key: string, busy: boolean) => void;
   setMessage: (key: string, message: ModelProviderRowMessage | null) => void;
-  setAddProviderOpen: (open: boolean) => void;
+  setAddProviderOpen: (open: boolean | ((open: boolean) => boolean)) => void;
 }) {
   const {
     context,
@@ -33,6 +40,7 @@ export function createModelProviderConfigActions(deps: {
     getAgentEpoch,
     canMutate,
     clearProbe,
+    setProbeResult,
     refresh,
     setBusy,
     setMessage,
@@ -43,13 +51,20 @@ export function createModelProviderConfigActions(deps: {
     state.keyDraft = "";
   }
 
-  // A save warns about its own provider's listing, not another provider's failure.
   function providerCatalogWarning(provider: string): string | null {
     const id = canonicalModelAuthProviderId(provider);
     const own = (state.data?.providerOutcomes ?? []).filter(
       (outcome) => canonicalModelAuthProviderId(outcome.provider) === id,
     );
     if (own.length === 0) {
+      if (
+        !state.data?.catalogRequestFailed &&
+        state.data?.pendingProviders.some(
+          (pendingProvider) => canonicalModelAuthProviderId(pendingProvider) === id,
+        )
+      ) {
+        return null;
+      }
       return state.data?.catalogError ?? null;
     }
     return own.some((outcome) => outcome.status !== "ready")
@@ -57,11 +72,99 @@ export function createModelProviderConfigActions(deps: {
       : null;
   }
 
+  async function checkSavedKey(params: {
+    client: GatewayBrowserClient;
+    agentId: string;
+    provider: string;
+    configKey: string;
+    action: "edit" | "add";
+    profileId: string;
+    activate: boolean;
+    ownsProbe: () => boolean;
+  }): Promise<ModelProviderRowMessage | null> {
+    if (params.activate) {
+      const activated = await activateAddedKey({
+        context,
+        client: params.client,
+        agentId: params.agentId,
+        profileId: params.profileId,
+        provider: params.provider,
+      });
+      state.addStartChat = activated.model ?? null;
+      if (activated.model) {
+        void context.runtimeConfig.refresh({ background: true });
+        void refresh();
+      }
+      return activated.message;
+    }
+    if (
+      !params.ownsProbe() ||
+      isGatewayMethodAdvertised(context.gateway.snapshot, "models.probe") === false
+    ) {
+      return null;
+    }
+    let result: ModelsProbeResult;
+    try {
+      result = await params.client.request<ModelsProbeResult>("models.probe", {
+        provider: params.configKey,
+        agentId: params.agentId,
+        profileId: params.profileId,
+      });
+    } catch (error) {
+      if (!params.ownsProbe()) {
+        return null;
+      }
+      const detail = modelProviderErrorMessage(error);
+      setProbeResult(params.provider, {
+        provider: params.configKey,
+        status: "unknown",
+        error: detail,
+        results: [],
+      });
+      return {
+        kind: "warning",
+        text: t("modelProviders.apiKey.checkUnavailable"),
+        warning: detail,
+      };
+    }
+    if (!params.ownsProbe()) {
+      return null;
+    }
+    setProbeResult(params.provider, result);
+    if (result.status === "ok") {
+      return {
+        kind: "success",
+        text: t(
+          params.action === "add"
+            ? "modelProviders.add.verified"
+            : "modelProviders.apiKey.verified",
+          { provider: params.provider },
+        ),
+      };
+    }
+    const reason = formatUiExternalText(
+      result.error ?? t(`modelProviders.probe.status.${result.status}`),
+    );
+    const inconclusive = result.status !== "auth" && result.status !== "billing";
+    return {
+      kind: inconclusive ? "warning" : "error",
+      text: t(
+        inconclusive
+          ? "modelProviders.apiKey.checkInconclusive"
+          : result.status === "billing"
+            ? "modelProviders.apiKey.checkBillingFailed"
+            : "modelProviders.apiKey.checkFailed",
+        { reason },
+      ),
+    };
+  }
+
   async function mutateApiKey(
     provider: string,
     configKey: string,
     apiKey: string,
     action: "edit" | "add" = "edit",
+    activate = false,
   ) {
     const client = gateway.client;
     const key = action === "add" ? "add" : `key:${provider}`;
@@ -70,9 +173,11 @@ export function createModelProviderConfigActions(deps: {
     }
     const clientEpoch = gateway.epoch;
     const capturedAgentEpoch = getAgentEpoch();
+    const agentId = state.selectedAgentId;
     const isCurrent = () =>
       gateway.isCurrent({ client, epoch: clientEpoch }) && getAgentEpoch() === capturedAgentEpoch;
-    clearProbe(provider);
+    const isLatestProbe = clearProbe(provider);
+    let refreshedProvider: ModelAuthStatusProvider | undefined;
     const result = await mutations.run(
       "apiKey",
       () =>
@@ -82,6 +187,49 @@ export function createModelProviderConfigActions(deps: {
             isCurrentClient: isCurrent,
             isCurrentAgent: isCurrent,
             canMutate: () => canMutate(),
+            checkSavedKey: async (receipt) => {
+              if (!receipt.profileId) {
+                return null;
+              }
+              const profile = refreshedProvider?.profiles.find(
+                (p) => p.profileId === receipt.profileId,
+              );
+              if (
+                !activate &&
+                profile?.type === "api_key" &&
+                (profile.source === "saved" || profile.source === "inherited") &&
+                refreshedProvider?.profileOrder?.includes(receipt.profileId) === false &&
+                refreshedProvider.effectiveProfileOrder?.includes(receipt.profileId) === false
+              ) {
+                const name = profileIdentity(profile, refreshedProvider.profiles);
+                return {
+                  kind: "info",
+                  text: t("modelProviders.apiKey.outsideOrder", {
+                    name:
+                      name === profile.profileId ? t("modelProviders.profiles.kindApiKey") : name,
+                  }),
+                  help: {
+                    url: "https://docs.openclaw.ai/concepts/model-failover#rotation-order",
+                    label: t("modelProviders.apiKey.outsideOrderHelp"),
+                  },
+                };
+              }
+              setBusy(`check:${key}`, true);
+              try {
+                return await checkSavedKey({
+                  client,
+                  agentId,
+                  provider,
+                  configKey,
+                  action,
+                  profileId: receipt.profileId,
+                  activate,
+                  ownsProbe: () => isCurrent() && isLatestProbe(),
+                });
+              } finally {
+                setBusy(`check:${key}`, false);
+              }
+            },
             refreshProviders: async () => {
               const previous = state.data;
               await refresh();
@@ -89,6 +237,10 @@ export function createModelProviderConfigActions(deps: {
                 const warning = state.data.error;
                 state.data = previous;
                 return warning;
+              }
+              const status = state.data?.authStatus;
+              if (status && status !== previous?.authStatus) {
+                refreshedProvider = status.providers.find((entry) => entry.provider === configKey);
               }
               return state.data?.error ?? providerCatalogWarning(provider) ?? null;
             },
@@ -102,7 +254,7 @@ export function createModelProviderConfigActions(deps: {
           },
           {
             client,
-            agentId: state.selectedAgentId,
+            agentId,
             provider: configKey,
             apiKey,
             success: t(
@@ -120,7 +272,14 @@ export function createModelProviderConfigActions(deps: {
     if (!result?.ok || !isCurrent()) {
       return;
     }
+    if (result.rejected) {
+      return;
+    }
     if (action === "add") {
+      if (state.addStartChat) {
+        state.addProviderKey = "";
+        return;
+      }
       if (state.addProviderId === provider && state.addProviderKey.trim() === apiKey) {
         setAddProviderOpen(Boolean(result.warning));
         if (!result.warning) {
@@ -156,11 +315,45 @@ export function createModelProviderConfigActions(deps: {
         }),
       (error) => setMessage("defaults", { kind: "error", text: modelProviderErrorMessage(error) }),
     );
-    // Retry retains rejected writes in the config owner; the picker shows saved defaults.
     if (settled != null && state.defaultsDraft === defaults) {
       state.defaultsDraft = null;
     }
   }
 
-  return { closeKeyEditor, mutateApiKey, saveDefaults };
+  const addProviderActions = {
+    onAddProviderToggle: () => {
+      setAddProviderOpen((open) => !open);
+      state.addProviderKey = "";
+      state.addStartChat = null;
+      setMessage("add", null);
+    },
+    onAddProviderKeyChange: (value: string) => (state.addProviderKey = value),
+    onAddProvider: (activate: boolean) => {
+      const provider = state.addProviderId;
+      if (provider) {
+        void mutateApiKey(provider, provider, state.addProviderKey.trim(), "add", activate);
+      }
+    },
+    onAddStartChat: async () => {
+      const model = state.addStartChat;
+      if (!model || state.busy.add) {
+        return;
+      }
+      setBusy("add", true);
+      try {
+        const error = await startAddedChat(context, state.selectedAgentId, model);
+        if (error) {
+          setMessage("add", { kind: "error", text: error });
+          return;
+        }
+        state.addStartChat = null;
+        state.addProviderId = "";
+        setAddProviderOpen(false);
+      } finally {
+        setBusy("add", false);
+      }
+    },
+  };
+
+  return { closeKeyEditor, mutateApiKey, saveDefaults, addProviderActions };
 }

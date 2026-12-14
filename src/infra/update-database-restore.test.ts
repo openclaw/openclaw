@@ -34,6 +34,7 @@ import {
 import * as durability from "./directory-durability.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import * as sqliteCopy from "./sqlite-file-copy.js";
+import * as sqliteWal from "./sqlite-wal.js";
 import {
   discoverUpdateStateSchemaInspectionInProcess,
   readUpdateDatabaseGenerationsIsolated,
@@ -91,11 +92,9 @@ async function createRestoreFixture(
     );
   }
   if (captureClientAbsent) {
-    // Model a driver's absent preimage even though current fresh bootstrap creates this family.
     await fs.unlink(resolveClientCredentialStorePath(state.env));
   }
   if (!retainHistory) {
-    // A service can have no local run history when its controller uses another database.
     shared.db.exec("DROP TABLE update_runs");
   }
   const input = {
@@ -161,7 +160,6 @@ it.each([true, false])(
           version: "2026.10.9",
           buildId: "fixture",
         };
-        // Synthetic retained storage, not a serving or restoration receipt.
         const reservation = createRetainedUpdateRecovery(
           { runId: fixture.run.runId, from: runtime, to: runtime },
           options,
@@ -224,6 +222,69 @@ it("refuses restoration when its named live cohort pair is missing", async () =>
   });
 });
 
+it("restores databases back to the filesystem's WAL journal policy", async () => {
+  await withFixture(async (fixture) => {
+    await fixture.restore();
+    for (const owner of [fixture.shared, fixture.agent]) {
+      using restored = new DatabaseSync(owner.path, { readOnly: true });
+      expect(restored.prepare("PRAGMA journal_mode").get()).toEqual({
+        journal_mode: "wal",
+      });
+    }
+    using credentials = new DatabaseSync(resolveClientCredentialStorePath(fixture.state.env), {
+      readOnly: true,
+    });
+    expect(credentials.prepare("PRAGMA journal_mode").get()).toEqual({
+      journal_mode: "delete",
+    });
+  });
+});
+
+it("completes credential rebinding when journal reconciliation fails", async () => {
+  await withOpenClawTestState(
+    { layout: "split", prefix: "update-journal-reconcile-", scenario: "minimal" },
+    async (state) => {
+      runClientCredentialOperation(state.env, {
+        kind: "socket.ensure",
+        fallback: {
+          socket_key: "current",
+          socket_path: "/synthetic/native.sock",
+          socket_token: "synthetic-before-update",
+          updated_at_ms: 123,
+        },
+        requested: { token: "synthetic-before-update" },
+      });
+      const fixture = await createRestoreFixture(state);
+      const reportedFailures: string[][] = [];
+      const fault = vi.spyOn(sqliteWal, "enableSqliteWalJournalMode").mockImplementation(() => {
+        throw new Error("injected journal conversion failure");
+      });
+      try {
+        const displaced = await restoreUpdateDatabaseBackup({
+          backup: fixture.backup,
+          runId: fixture.run.runId,
+          env: state.env,
+          assertCurrent() {},
+          onJournalReconciliationFailures: (failures) => {
+            reportedFailures.push([...failures]);
+          },
+        });
+        expect(displaced).not.toBeNull();
+        expect(reportedFailures.flat().length).toBeGreaterThan(0);
+        using restored = new DatabaseSync(resolveClientCredentialStorePath(state.env), {
+          readOnly: true,
+        });
+        expect(
+          restored.prepare("SELECT socket_token FROM native_exec_socket_credentials").all(),
+        ).toEqual([{ socket_token: "synthetic-before-update" }]);
+      } finally {
+        fault.mockRestore();
+        await fixture.close();
+      }
+    },
+  );
+});
+
 it("captures and restores exact local daemon intent with its independent schema", async () => {
   await withOpenClawTestState(
     { layout: "split", prefix: "update-daemon-restore-", scenario: "minimal" },
@@ -280,7 +341,6 @@ it.each(["present", "absent"] as const)(
             requested: { token },
           };
           if (candidateCreatesAbsent) {
-            // Candidate bytes need no fabricated receipt; rollback removes the new family.
             using owner = openClientCredentialCustody(state.env, {
               createIfMissing: true,
               migration: true,
@@ -419,7 +479,6 @@ it("restores aliased databases through timestamp drift without rewinding update 
         fsSync.existsSync(fixture.agent.path) &&
         fsSync.existsSync(`${fixture.agent.path}.migrated-${fixture.run.runId}`)
       ) {
-        // Settle metadata after the final guard hashes the restored bytes.
         const stat = fsSync.statSync(fixture.agent.path);
         fsSync.utimesSync(fixture.agent.path, stat.atime, new Date(stat.mtimeMs + 1_000));
         timestampChanged = true;
@@ -498,7 +557,6 @@ it.each([
   "leaves every current family unchanged when output $failureAt cannot allocate (cleanup failure=$cleanupFails)",
   async ({ failureAt, cleanupFails }) => {
     await withFixture(async (fixture) => {
-      // One completed row needs an overflow page in the history preserved by rollback.
       const db = fixture.shared.db;
       const pagesBefore = Number(db.prepare("PRAGMA page_count").get()!.page_count);
       const origin = JSON.stringify({ growth: "x".repeat(4 * 1024) });
@@ -742,8 +800,6 @@ it.each([
         family = await Promise.all(familyPaths.map((file) => fs.readFile(file)));
       }
       const committed = await fs.readFile(agentPath);
-      // Retain the committed family after writer settlement, as a stopped
-      // Gateway can leave it. Exclusive removal uses a private WAL index.
       for (const [index, file] of familyPaths.entries()) {
         await fs.writeFile(file, family[index]!);
       }
@@ -752,8 +808,6 @@ it.each([
         using exclusion = new DatabaseSync(agentPath);
         exclusion.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; ROLLBACK;");
         if (transition === "checkpoint-identical") {
-          // An exact reversal with unchanged retained write evidence leaves
-          // no later data to lose. Admitting rollback is intentional.
           exclusion.exec(
             "UPDATE restore_witness SET value='foreign'; UPDATE restore_witness SET value='candidate';",
           );
@@ -897,4 +951,46 @@ it("refuses replacement while a foreign process owns state maintenance", async (
       await closed;
     }
   });
+});
+
+it("refuses restoration when Workboard changed after capture", async () => {
+  await withOpenClawTestState(
+    { layout: "split", prefix: "update-database-restore-workboard-", scenario: "minimal" },
+    async (state) => {
+      const workboard = path.join(state.stateDir, "plugins", "workboard", "workboard.sqlite");
+      await fs.mkdir(path.dirname(workboard), { recursive: true });
+      {
+        using db = new DatabaseSync(workboard);
+        db.exec("CREATE TABLE cards(title TEXT); INSERT INTO cards VALUES ('Card A');");
+      }
+      const fixture = await createRestoreFixture(state);
+      const paths = [
+        ...fixture.backup.databases.map((entry) => entry.path),
+        ...fixture.backup.missingPaths,
+      ];
+      expect(paths).toContain(workboard);
+      await fixture.close();
+      const expectedGenerations = await readUpdateDatabaseGenerationsIsolated(paths, {
+        env: state.env,
+      });
+      {
+        using db = new DatabaseSync(workboard);
+        db.exec("INSERT INTO cards VALUES ('Card after doctor')");
+      }
+      const displaced = await restoreUpdateDatabaseBackup({
+        backup: fixture.backup,
+        runId: fixture.run.runId,
+        env: state.env,
+        assertCurrent: () => undefined,
+        expectedGenerations,
+      });
+      expect(displaced).toBeNull();
+      expect(fixture.backup.restoreRefusal).toContain(workboard);
+      using live = new DatabaseSync(workboard, { readOnly: true });
+      expect(live.prepare("SELECT title FROM cards").all()).toEqual([
+        { title: "Card A" },
+        { title: "Card after doctor" },
+      ]);
+    },
+  );
 });

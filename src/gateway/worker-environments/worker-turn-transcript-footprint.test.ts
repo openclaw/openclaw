@@ -105,14 +105,12 @@ describe("Gateway worker-turn selected transcript preparation", () => {
         contextMessages: 0,
         inactiveContextMessages: 0,
       };
-      // Preserve the implementation to forward each observed manager as its explicit receiver.
       // oxlint-disable-next-line typescript/unbound-method
       const originalContext = SessionManager.prototype.buildSessionContext;
       const ownContextDescriptor = Object.getOwnPropertyDescriptor(
         SessionManager.prototype,
         "buildSessionContext",
       );
-      // Observe loaded entries without retaining manager/results in mock histories.
       Object.defineProperty(SessionManager.prototype, "buildSessionContext", {
         configurable: true,
         writable: true,
@@ -154,8 +152,8 @@ describe("Gateway worker-turn selected transcript preparation", () => {
           inactiveLoadedMessages: 0,
         });
         if (recorder) {
-          expect(recorder.hasPersisted()).toBe(true);
-          expect(recorder.getAdmissionReceipt()?.entryId).toEqual(expect.any(String));
+          expect(recorder.hasPersisted()).toBe(false);
+          expect(recorder.getAdmissionReceipt()).toBeUndefined();
         }
       } finally {
         releaseCredential.resolve();

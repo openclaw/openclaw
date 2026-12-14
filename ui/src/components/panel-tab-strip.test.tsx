@@ -194,7 +194,7 @@ it("retains icon content when tab projections and callbacks change", async () =>
   renderedTabs(container)
     .find((tab) => tab.dataset.tabValue === TAB.id)
     ?.click();
-  expect(onSelect).toHaveBeenCalledExactlyOnceWith(TAB.id);
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(TAB.id, expect.any(MouseEvent));
   icon.textContent = "Updated icon";
   flush();
   expect(tabStrip(container, "-tab__icon span")).toBe(iconElement);
@@ -239,7 +239,7 @@ it("keeps a fixed tab selectable without a close action", async () => {
   tab.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true }));
   expect(onClose).not.toHaveBeenCalled();
   tab.click();
-  expect(onSelect).toHaveBeenCalledWith(TAB.id);
+  expect(onSelect).toHaveBeenCalledWith(TAB.id, expect.any(MouseEvent));
 
   await renderStrip({ tabs: [TAB], container, onClose });
   expect(container.querySelector(".tabstrip-tab__close")).not.toBeNull();
@@ -265,7 +265,6 @@ it.each([false, true])(
         closing = close.promise.then(async () => {
           const previous = container;
           container = await renderStrip({ tabs: [remaining], focusOwner });
-          // The replacement may mount before the old owner is retired.
           unmountStrip(previous);
           previous.remove();
           if (outsideFocus) {
@@ -368,15 +367,14 @@ it("shares a read-before-write frame without sharing strip cancellation", async 
   expect(operations).toEqual(["read second", "write second"]);
 });
 
-it("measures the visible label when its tooltip wrapper changes", async () => {
+it("measures the visible label when the strip presentation changes", async () => {
   const clock = tabMeasurementClock();
   const container = host();
-  for (const labelTooltip of [undefined, "Full label", undefined]) {
-    await renderStrip({ container, tabs: [{ ...TAB, label: "A long label", labelTooltip }] });
+  for (const presentation of [undefined, "desktop", undefined] as const) {
+    await renderStrip({ container, presentation, tabs: [{ ...TAB, label: "A long label" }] });
     const label = tabStrip(container, "-tab__label");
     widths(label, 100, 200);
     await clock.settle(container);
-    expect(label.closest("openclaw-tooltip") !== null).toBe(Boolean(labelTooltip));
     expect(overflowState(label)).toEqual([true, true]);
   }
 });
@@ -447,7 +445,6 @@ it("reorders draggable tabs at the requested edge", async () => {
   expect(dataTransfer.getData("application/x-openclaw-panel-tab")).toBe(sourceId);
   dispatchDrag(target!, "dragover", dataTransfer, 110);
   flush();
-  // Drop clears the preview; capture it first.
   const previewed = target?.classList.contains("is-drop-before");
   dispatchDrag(target!, "drop", dataTransfer, 110);
 

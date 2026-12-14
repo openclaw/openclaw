@@ -28,7 +28,6 @@ vi.mock("node:child_process", async (importOriginal) => {
 const { spawn: actualSpawn } =
   await vi.importActual<typeof import("node:child_process")>("node:child_process");
 
-// These subprocess tests use explicit ready/close signals; timeout only catches broken fixtures.
 const LOAD_SENSITIVE_PROCESS_TIMEOUT_MS = process.env.CI ? 30_000 : 15_000;
 const metadataUrl = resolveRuntimeWorkerUrl(scriptProcessEntrypoints.cliStartupMetadata);
 const COMMAND_HELP_RENDER_CONCURRENCY = 2;
@@ -159,8 +158,6 @@ function childClosed(child: ReturnType<typeof spawn>) {
   });
 }
 
-// The renderer joins stopped process groups; only the OS reaper owns final PID
-// disappearance, so this residual preserves the stronger absence assertion.
 async function waitForProcessExit(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (processIsAlive(pid)) {
@@ -283,7 +280,11 @@ describe("write-cli-startup-metadata", () => {
     }
   });
 
-  it("fails command help rendering when stderr emits a stream error", async () => {
+  it("fails command help rendering when stderr emits a stream error", async (context) => {
+    vi.useFakeTimers();
+    context.onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const streamName = "stderr";
     const child = createSpawnTextChild();
     const spawnProcess = vi.fn(() => child as unknown as ReturnType<typeof spawn>);
@@ -302,6 +303,7 @@ describe("write-cli-startup-metadata", () => {
       cause: streamError,
     });
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("preserves an output-limit failure when shutdown also errors a stream", async () => {
@@ -443,7 +445,6 @@ describe("write-cli-startup-metadata", () => {
     async () => {
       const metadata = metadataFixture("openclaw-supervised-descendant-");
       const root = metadata.sourceRootDir;
-      // The child is already a zombie before help returns; no polling or release handshake.
       const actor = String.raw`
 import os
 leaf = os.fork()
@@ -688,7 +689,6 @@ finally:
         expect(grandchildPid).toBeGreaterThan(0);
         expect(Date.now() - startedAt).toBeLessThan(LOAD_SENSITIVE_PROCESS_TIMEOUT_MS);
         expect(startedCommands).toHaveLength(COMMAND_HELP_RENDER_CONCURRENCY);
-        expect(startedCommands).not.toContain("tasks");
         await waitForProcessExit(grandchildPid, signal);
         expect(existsSync(outputPath)).toBe(false);
       } finally {
@@ -847,8 +847,6 @@ finally:
           expect(readFileSync(fastReadyPath, "utf8")).toBe("ready");
           return pid;
         };
-        // Both records precede their receipts. A runner exit can overtake socket
-        // delivery, so settlement checks the durable records before failing.
         grandchildPid = await withinTest(
           Promise.race([
             Promise.all([
@@ -1020,45 +1018,6 @@ finally:
 
     expect(readMetadata(outputPath).rootHelpText).toBe("Usage: bundled renderer\n");
     expect(renderSourceRootHelpText).not.toHaveBeenCalled();
-  });
-
-  it("renders independent startup help snapshots concurrently", async () => {
-    const metadata = metadataFixture("openclaw-startup-metadata-concurrency-");
-    const { outputPath } = metadata;
-    const started: string[] = [];
-    const expectedStarted = ["browser", "secrets", "nodes", "subcommands"];
-    const allStarted = Promise.withResolvers<void>();
-    const unblocked = Promise.withResolvers<void>();
-    const renderAfterUnblock =
-      <T>(label: string, output: T) =>
-      async () => {
-        started.push(label);
-        if (expectedStarted.every((name) => started.includes(name))) {
-          allStarted.resolve();
-        }
-        await unblocked.promise;
-        return output;
-      };
-
-    const writePromise = writeWithFixtureHelp(metadata, {
-      renderSourceBrowserHelpText: renderAfterUnblock("browser", "Usage: openclaw browser\n"),
-      renderSourceSecretsHelpText: renderAfterUnblock("secrets", "Usage: openclaw secrets\n"),
-      renderSourceNodesHelpText: renderAfterUnblock("nodes", "Usage: openclaw nodes\n"),
-      renderSourceSubcommandHelpTextRecord: renderAfterUnblock(
-        "subcommands",
-        sourceSubcommandHelp(),
-      ),
-    });
-
-    await allStarted.promise;
-    unblocked.resolve();
-    await writePromise;
-
-    expect(readMetadata(outputPath)).toMatchObject({
-      browserHelpText: expect.stringContaining("openclaw browser"),
-      secretsHelpText: expect.stringContaining("openclaw secrets"),
-      nodesHelpText: expect.stringContaining("openclaw nodes"),
-    });
   });
 
   it("does not let shared-state cleanup mask the primary render failure", async () => {

@@ -1,11 +1,11 @@
 {
   "name": "@openclaw/document-extract-plugin",
-  "version": "2026.10.10",
+  "version": "2026.12.10",
   "private": true,
   "description": "OpenClaw local document extraction plugin",
   "type": "module",
   "dependencies": {
-    "clawpdf": "0.3.2"
+    "clawpdf": "0.3.4"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

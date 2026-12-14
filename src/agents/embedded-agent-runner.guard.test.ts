@@ -16,13 +16,15 @@ import {
   attachRuntimePromptMediaFacts,
   readRuntimePromptMediaFacts,
 } from "../media/media-facts.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../sessions/user-turn-transcript-runtime-context.js";
-import {
-  createUserTurnTranscriptRecorder,
-  type PersistedUserTurnMessage,
-} from "../sessions/user-turn-transcript.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  attachSteeringRuntimeContext,
+  getSteeringRuntimeContext,
+} from "./embedded-agent-runner/run/runtime-context-prompt.js";
 import { flushPendingToolResultsAfterIdle } from "./embedded-agent-runner/wait-for-idle-before-flush.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
@@ -272,6 +274,25 @@ describe("guardSessionManager integration", () => {
     );
   });
 
+  it("publishes a suppressed user envelope without rewriting the steering carrier", () => {
+    const runtimeMessage = makeUserMessage("steered turn", 2);
+    attachSteeringRuntimeContext(runtimeMessage, { text: "queued steer context" });
+    const carrier = getSteeringRuntimeContext(runtimeMessage);
+    const onUserMessagePersistenceSuppressed = vi.fn();
+    const { sm, appendMessage } = createGuard({
+      preparedUserTurnMessage: { ...runtimeMessage },
+      suppressNextUserMessagePersistence: true,
+      onUserMessagePersistenceSuppressed,
+    });
+
+    appendMessage(runtimeMessage);
+
+    expect(sm.getEntries()).toEqual([]);
+    expect(carrier).toBeDefined();
+    expect(getSteeringRuntimeContext(runtimeMessage)).toBe(carrier);
+    expect(onUserMessagePersistenceSuppressed).toHaveBeenCalledOnce();
+  });
+
   it("keeps synthetic-result cleanup private after retiring callbacks", async () => {
     const onMessagePersisted = vi.fn();
     const { sm } = createGuard({
@@ -313,8 +334,6 @@ describe("guardSessionManager integration", () => {
           ? { role, content: "redacted", timestamp: 2, __openclaw: { hookOwned: true } }
           : makeAgentAssistantMessage({ content: text("rewritten") });
       installWriteHook(() => ({ message: replacement }));
-      // Generic harness hooks only constrain sender provenance; runtime preparation
-      // separately protects operational fields, not editable reply/media display.
       expect(runAgentHarnessBeforeMessageWriteHook({ message: prepared })).toEqual(replacement);
       const { sm, appendMessage } = createGuard({ preparedUserTurnMessage: prepared });
       appendMessage(makeUserMessage("runtime", 3));

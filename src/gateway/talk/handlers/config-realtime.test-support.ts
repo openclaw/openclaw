@@ -12,7 +12,37 @@ export function createTalkConfig(apiKey: unknown): OpenClawConfig {
   return { talk: { provider: "acme", providers: { acme } } } as OpenClawConfig;
 }
 
-/** Runs public wire/privacy cases inside the owning handler suite's isolated harness. */
+export const talkRealtimeConfigProjectionCases: Array<{
+  name: string;
+  runtimeConfig: OpenClawConfig;
+  sourceConfig?: OpenClawConfig;
+  expected: Record<string, unknown>;
+  providerConfig?: Record<string, unknown>;
+}> = [
+  {
+    name: "runtime transport absent from source",
+    runtimeConfig: { talk: { realtime: { transport: "provider-websocket" } } },
+    sourceConfig: {},
+    expected: { transport: "provider-websocket" },
+  },
+  {
+    name: "unavailable non-OpenAI model without a bundled projector",
+    runtimeConfig: {
+      talk: {
+        realtime: {
+          provider: "other-realtime",
+          model: "other-live-model",
+          providers: {
+            "other-realtime": { model: "other-live-model", voice: "other-voice" },
+          },
+        },
+      },
+    },
+    expected: { provider: "other-realtime", model: "other-live-model" },
+    providerConfig: { model: "other-live-model", voice: "other-voice" },
+  },
+];
+
 export function defineRealtimeConfigProjectionTests(
   requestConfig: (
     config: OpenClawConfig,
@@ -72,7 +102,6 @@ export function defineRealtimeConfigProjectionTests(
   };
   it.each(fixtures.cases)("projects the Android startup wire contract: $id", async (fixture) => {
     const response = await requestConfig(fixture.source, false);
-    // This same public payload drives the Android manager's socket/startup test.
     expect(response.config).toMatchObject(fixture.config);
     expect(response.config?.clientHints).toEqual(fixture.config.clientHints);
     if (fixture.id === "opaque-model") {

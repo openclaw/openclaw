@@ -32,6 +32,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { takeChannelLinkCode } from "../channel-link-codes.js";
 import { handleProviderOAuthCallback } from "../provider-browser-auth.js";
 import { createRequest, createResponse } from "../server-http.test-harness.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -170,6 +171,122 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+async function mockStatusLinks() {
+  const operations = await import("../../state/user-channel-identity-operations.js");
+  const list = vi.spyOn(operations, "listCanonicalUserChannelIdentities");
+  onTestFinished(() => list.mockRestore());
+  return list;
+}
+
+it("orders configured accounts first and isolates senders by account and owner", async () => {
+  config = { channels: { discord: { token: "fixture" } } };
+  setRuntimeConfigSnapshot(config);
+  const plugin = getLoadedChannelPlugin("discord")!;
+  const prepare = vi.spyOn(plugin.identityLink!, "prepare");
+  onTestFinished(() => prepare.mockRestore());
+  setActivePluginRegistry(
+    createTestRegistry([
+      {
+        pluginId: "discord",
+        source: "test",
+        plugin: {
+          ...plugin,
+          messaging: {
+            resolveDirectTarget: ({ senderId }: { senderId: string }) => ({
+              kind: "unreachable",
+              reason: `dm-${senderId}`,
+            }),
+          },
+        },
+      },
+    ]),
+  );
+  const link = (channelId: string, accountId: string, senderId: string) => ({
+    profileId: owner(alice),
+    identity: { channelId, accountId, senderId },
+  });
+  const list = await mockStatusLinks();
+  list.mockImplementation(async (profileId) =>
+    profileId === owner(alice)
+      ? [
+          link("slack", "work", "other"),
+          link("discord", "work", "z"),
+          link("telegram", "work", "third"),
+          link("discord", "Work", "case"),
+          link("discord", "work", "a"),
+          link("discord", "work", "z"),
+          link("discord", "default", "main"),
+        ]
+      : [],
+  );
+  const [all, filtered, other] = await Promise.all([
+    rpc(alice, { action: "status" }),
+    rpc(alice, { action: "status", channelId: "slack" }),
+    rpc(bob, { action: "status" }),
+  ]);
+  const slack = { channelId: "slack", accountId: "work", senderIds: ["other"] };
+  expect(all[1]).toMatchObject({
+    status: "ready",
+    accounts: [
+      { channelId: "discord", accountId: "default", available: true, senderIds: ["main"] },
+      {
+        channelId: "discord",
+        accountId: "work",
+        available: false,
+        senderIds: ["z", "a", "z"],
+        unreachable: [
+          { senderId: "z", reason: "dm-z" },
+          { senderId: "a", reason: "dm-a" },
+          { senderId: "z", reason: "dm-z" },
+        ],
+      },
+      { channelId: "discord", accountId: "Work", senderIds: ["case"] },
+      slack,
+      { channelId: "telegram", accountId: "work", senderIds: ["third"] },
+    ],
+  });
+  expect(filtered[1]).toMatchObject({ status: "ready", accounts: [slack] });
+  expect(other[1]).toMatchObject({
+    status: "ready",
+    accounts: [{ channelId: "discord", accountId: "default", senderIds: [] }],
+  });
+  const prepared = prepare.mock.calls.map(([, id]) => id).toSorted();
+  expect(prepared).toEqual(["Work", "default", "default", "work"]);
+});
+
+it.each(["concentrated", "distinct accounts", "distinct channels"])(
+  "bounds status link reads for %s",
+  async (shape) => {
+    const list = await mockStatusLinks();
+    const count = 128;
+    let channelReads = 0;
+    let accountReads = 0;
+    list.mockResolvedValue(
+      Array.from({ length: count }, (_, index) => ({
+        profileId: owner(alice),
+        identity: {
+          get channelId() {
+            channelReads++;
+            return shape === "distinct channels" ? `channel-${index}` : "discord";
+          },
+          get accountId() {
+            accountReads++;
+            return shape === "distinct accounts" && index > 0 ? `account-${index}` : "default";
+          },
+          senderId: `sender-${index}`,
+        },
+      })),
+    );
+    const [ok, result] = await rpc(alice, { action: "status" });
+    expect(ok).toBe(true);
+    const accounts = (result as UsersChannelIdentityResult).accounts!;
+    expect(accounts).toHaveLength(shape === "concentrated" ? 1 : count);
+    expect(accounts.flatMap((account) => account.senderIds)).toHaveLength(count);
+    expect(channelReads).toBeLessThanOrEqual(4 * count);
+    expect(accountReads).toBeLessThanOrEqual(4 * count);
+  },
+);
+
 it("reports and disconnects saved identities without loading an unconfigured channel", async () => {
   setActivePluginRegistry(createTestRegistry([]));
   const load = vi.spyOn(bundledChannels, "getBundledChannelPlugin").mockImplementation(() => {
@@ -187,7 +304,15 @@ it("reports and disconnects saved identities without loading an unconfigured cha
     true,
     {
       status: "ready",
-      accounts: [{ accountId: "default", available: false, senderIds: ["123456789012345678"] }],
+      accounts: [
+        {
+          channelId: "discord",
+          label: "discord",
+          accountId: "default",
+          available: false,
+          senderIds: ["123456789012345678"],
+        },
+      ],
     },
   ]);
   expect(
@@ -203,7 +328,6 @@ it("allows a configured bundled adapter to link before its channel runtime is re
   const completed = createDeferred();
   const exchangeIdentity = exchange.getMockImplementation()!;
   exchange.mockImplementationOnce(async (params) => {
-    // The authorization owner closes its signal after publishing the terminal result.
     completed.resolve(waitForAbortSignal(params.signal));
     return exchangeIdentity(params);
   });
@@ -223,9 +347,11 @@ it("allows a configured bundled adapter to link before its channel runtime is re
   expect(await listCanonicalUserChannelIdentities(owner(alice))).toHaveLength(1);
 });
 
-it("links through the real Discord adapter, rejects replay and conflicts, and disconnects through the canonical store", async () => {
+it("links through the real Discord adapter, rejects replay and conflicts, and disconnects through the canonical store", async ({
+  signal,
+}) => {
   const requests: string[] = [];
-  let userResponse = Promise.withResolvers<void>();
+  let completed = createDeferred();
   const server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
     const body =
@@ -235,11 +361,7 @@ it("links through the real Discord adapter, rejects replay and conflicts, and di
           ? { id: "123456789012345678" }
           : undefined;
     res.writeHead(body ? 200 : 404, { "content-type": "application/json" });
-    res.end(JSON.stringify(body ?? {}), () => {
-      if (req.method === "GET" && req.url === "/api/v10/users/@me") {
-        userResponse.resolve();
-      }
-    });
+    res.end(JSON.stringify(body ?? {}));
   });
   onTestFinished(() => server[Symbol.asyncDispose]());
   await once(server.listen(0, "127.0.0.1"), "listening");
@@ -260,6 +382,21 @@ it("links through the real Discord adapter, rejects replay and conflicts, and di
     pluginId: "discord",
     artifactBasename: "api.js",
   });
+  const identityLink = discordPlugin.identityLink!;
+  const prepare = identityLink.prepare;
+  const observedPrepare = vi.spyOn(identityLink, "prepare").mockImplementation(async (...args) => {
+    const adapter = await prepare(...args);
+    return (
+      adapter && {
+        ...adapter,
+        exchange(params) {
+          completed.resolve(waitForAbortSignal(params.signal));
+          return adapter.exchange(params);
+        },
+      }
+    );
+  });
+  onTestFinished(() => observedPrepare.mockRestore());
   setActivePluginRegistry(
     createTestRegistry([{ pluginId: "discord", source: "test", plugin: discordPlugin }]),
   );
@@ -271,7 +408,7 @@ it("links through the real Discord adapter, rejects replay and conflicts, and di
   expect(requests).toEqual([]);
   expect(callback(flow, cookie)).toBe(200);
   expect(callback(flow, cookie)).toBe(410);
-  await userResponse.promise;
+  await withinTest(completed.promise, signal);
   expect((await terminal(flow)).status).toBe("linked");
   expect(requests).toEqual(["POST /api/v10/oauth2/token", "GET /api/v10/users/@me"]);
   expect(await listCanonicalUserChannelIdentities(owner(alice))).toEqual([
@@ -281,10 +418,10 @@ it("links through the real Discord adapter, rejects replay and conflicts, and di
     },
   ]);
   expect(await listCanonicalUserChannelIdentities(owner(bob))).toEqual([]);
-  userResponse = Promise.withResolvers<void>();
+  completed = createDeferred();
   const other = await start(bob);
   expect(callback(other, cookie)).toBe(200);
-  await userResponse.promise;
+  await withinTest(completed.promise, signal);
   expect(await terminal(other, bob)).toMatchObject({
     status: "failed",
     message: expect.stringContaining("another profile"),
@@ -343,14 +480,15 @@ it.each(["connection", "scope", "provider", "cancel"])(
   },
 );
 
-it("rechecks live authority after exchanging proof and before storing the link", async () => {
-  let finish!: (identity: { senderId: string }) => void;
-  exchange.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
+it("finishes an admitted OAuth callback after its initiating socket disconnects", async ({
+  signal,
+}) => {
+  const finish = createDeferred<{ senderId: string }>();
+  const completed = createDeferred<Promise<void>>();
+  exchange.mockImplementationOnce((params) => {
+    completed.resolve(waitForAbortSignal(params.signal));
+    return finish.promise;
+  });
   const observer = {
     ...alice,
     connId: "observer",
@@ -361,9 +499,10 @@ it("rechecks live authority after exchanging proof and before storing the link",
   expect(callback(flow, cookie)).toBe(200);
   await vi.waitFor(() => expect(exchange).toHaveBeenCalledOnce());
   clients.delete(alice);
-  finish({ senderId: "123456789012345678" });
-  expect((await terminal(flow, observer)).status).toBe("failed");
-  expect(await listCanonicalUserChannelIdentities(owner(alice))).toEqual([]);
+  finish.resolve({ senderId: "123456789012345678" });
+  await withinTest(completed.promise, signal);
+  expect((await terminal(flow, observer)).status).toBe("linked");
+  expect(await listCanonicalUserChannelIdentities(owner(alice))).toHaveLength(1);
 });
 
 it("keeps administrative attestation privileged and rejects claimed profile IDs and unknown accounts", async () => {
@@ -391,4 +530,54 @@ it("keeps administrative attestation privileged and rejects claimed profile IDs 
       )[0],
     ).toBe(false);
   }
+});
+
+it("issues replaceable, rate-limited link codes only for the member's configured, unlinked accounts", async () => {
+  config = { channels: { discord: { token: "fixture" } } };
+  setRuntimeConfigSnapshot(config);
+  const all = await rpc(alice, { action: "status" });
+  expect(all[2]).toBeUndefined();
+  expect(all[1]).toEqual({
+    status: "ready",
+    accounts: [
+      {
+        channelId: "discord",
+        label: "discord",
+        accountId: "default",
+        available: true,
+        senderIds: [],
+      },
+    ],
+  });
+  const target = { channelId: "discord", accountId: "default" };
+  const code = async (client = alice, accountId = "default") =>
+    await rpc(client, { action: "code", channelId: "discord", accountId });
+  const [ok, first] = await code();
+  expect(ok).toBe(true);
+  expect(first).toEqual({
+    status: "pending",
+    code: expect.stringMatching(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/),
+    expiresAt: expect.any(Number),
+  });
+  expect((await code(alice, "unknown"))[2]).toMatchObject({
+    message: "This channel account is not configured on this Gateway.",
+  });
+  const second = (await code())[1] as UsersChannelIdentityResult;
+  expect(takeChannelLinkCode(`link ${first.code}`)).toBeUndefined();
+  expect((await rpc(alice, { action: "disconnect", ...target }))[0]).toBe(true);
+  expect(takeChannelLinkCode(`link ${second.code}`)).toBeUndefined();
+  for (let issued = 2; issued < 5; issued += 1) {
+    expect((await code())[0]).toBe(true);
+  }
+  expect((await code())[2]).toMatchObject({
+    message: expect.stringMatching(/Too many link codes/),
+  });
+  expect((await code(bob))[0]).toBe(true);
+  await changeCanonicalUserChannelIdentity("link", owner(bob), {
+    ...target,
+    senderId: "223456789012345678",
+  });
+  expect((await code(bob))[2]).toMatchObject({
+    message: "Disconnect your linked account before connecting another one.",
+  });
 });

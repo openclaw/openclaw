@@ -30,7 +30,7 @@ import {
 } from "../src/shared/worker-bundle-hash.js";
 import { readBoundedResponseText } from "./lib/bounded-response.mjs";
 import { bundledModuleRegions } from "./lib/bundled-module-regions.mjs";
-import { formatErrorMessage } from "./lib/error-format.mts";
+import { formatErrorMessage, formatErrorMessageWithCauses } from "./lib/error-format.mts";
 import { verifyNpmRegistrySignatures } from "./lib/npm-registry-signatures.mjs";
 import { runNpmVerifyCommand } from "./lib/npm-verify-exec.ts";
 import {
@@ -76,15 +76,10 @@ const NODE_BUILTIN_MODULES = new Set(builtinModules.map((name) => name.replace(/
 const MAX_INSTALLED_ROOT_PACKAGE_JSON_BYTES = 1024 * 1024;
 const MAX_INSTALLED_ROOT_DIST_JS_BYTES = 6 * 1024 * 1024;
 const MAX_INSTALLED_WORKER_DEPLOY_DIST_JS_BYTES = 80 * 1024 * 1024;
-// Keep each generated ownership scope bounded without making independent worker
-// chunks consume the root-runtime budget. The root runtime shipped 10,130 files in
-// 2026.10.10-beta.1 (9,473 in 2026.10.5-beta.4); keep roughly 2x headroom.
 const MAX_INSTALLED_ROOT_DIST_JS_FILES = 20_000;
 const MAX_INSTALLED_WORKER_DIST_JS_FILES = 10_000;
 const MAX_INSTALLED_BUNDLED_PLUGIN_FILES = 20_000;
 const ROOT_DIST_JAVASCRIPT_MODULE_FILE_RE = /\.(?:c|m)?js$/u;
-// Self-contained workers and sealed update recovery helpers
-// need extra headroom, but synchronous read/parse stays bounded.
 const SELF_CONTAINED_WORKER_DEPLOY_DIST_PATHS = new Set([
   `worker/${WORKER_BUNDLE_ENTRY_PATH}`,
   `worker/${WORKER_BUNDLE_RSYNC_RECEIVER_PATH}`,
@@ -93,25 +88,14 @@ const SELF_CONTAINED_WORKER_DEPLOY_DIST_PATHS = new Set([
   managedHandoffRuntimeEntrypoint.distWorkerPath,
 ]);
 const OPTIONAL_OR_EXTERNALIZED_RUNTIME_IMPORTS = new Set([
-  // Optional A2UI markdown renderer. Main no longer builds Canvas A2UI, but main's
-  // release tooling verifies already-qualified stable/extended-stable packages
-  // whose dist/canvas-host/a2ui/a2ui.bundle.js catches this missing package and
-  // falls back. Remove once no supported release line ships canvas-host/a2ui.
   "@a2ui/markdown-it",
   "@discordjs/opus",
   "@lancedb/lancedb",
-  // Feishu/Lark remains a bundled plugin package. Root dist can retain orphaned
-  // lazy chunks from the plugin build even though dist/extensions/feishu is
-  // externalized from the root package scan.
   "@larksuiteoapi/node-sdk",
-  // Discord remains an official external plugin. The root package can retain
-  // orphaned lazy chunks from the plugin build, but the plugin owns prism-media.
   "prism-media",
   "@matrix-org/matrix-sdk-crypto-nodejs",
   "link-preview-js",
   "matrix-js-sdk",
-  // Public plugin SDK contract helpers are intentionally test-only entrypoints.
-  // Consumers importing them run under their own Vitest dev dependency.
   "vitest",
 ]);
 const require = createRequire(import.meta.url);
@@ -290,7 +274,6 @@ function resolveNpmProvenanceVerificationPolicy(
   const workflow = statement.predicate?.buildDefinition?.externalParameters?.workflow;
   const workflowRef = workflow?.ref;
   const expectedReleaseRef = `refs/heads/release/${parsedVersion.baseVersion}`;
-  // A month's final patch >=33 releases stay on its canonical .33 maintenance branch.
   const isExpectedExtendedStableRef =
     classifyReleaseTrain(parsedVersion) === "extended-stable" &&
     workflowRef === `refs/heads/extended-stable/${parsedVersion.year}.${parsedVersion.month}.33`;
@@ -302,8 +285,6 @@ function resolveNpmProvenanceVerificationPolicy(
     let expectedRef = expectedWorkflow?.ref;
     let expectedSha = expectedWorkflow?.sha;
     if (!expectedRef && !expectedSha && expectedWorkflow?.verifyDerived && workflowRef) {
-      // Without an explicit override, the attested tag and commit are only a
-      // claim; they become the expected identity after live trusted-source checks.
       const attestedSha =
         statement.predicate?.buildDefinition?.resolvedDependencies?.find(
           (dependency) => dependency.uri === expectedDependencyUri,
@@ -379,7 +360,6 @@ export async function verifyNpmProvenanceAttestation(params: {
   attestations: NpmRegistryAttestation[];
   expectedWorkflowRef?: string;
   expectedWorkflowSha?: string;
-  /** Verifies an attested release-publish identity when no expected workflow is supplied. */
   verifyDerivedWorkflow?: VerifyDerivedReleasePublishWorkflow;
   integrity: string;
   packageName: string;
@@ -430,9 +410,7 @@ export async function verifyNpmProvenanceAttestation(params: {
           verificationError = error;
         }
       }
-    } catch {
-      // Try the remaining attestations before reporting the missing match.
-    }
+    } catch {}
   }
 
   if (verificationError) {
@@ -455,10 +433,6 @@ export async function verifyNpmProvenanceAttestation(params: {
   );
 }
 
-/**
- * Accepts an attested release-publish identity only when GitHub still has the
- * exact lightweight tag at that commit and the commit is reachable from main.
- */
 export function verifyAttestedReleasePublishWorkflow(
   identity: ReleasePublishWorkflowIdentity,
   runGh?: (args: string[]) => string,
@@ -625,8 +599,6 @@ function readInstalledRootDistJavaScriptFile(
     };
   }
   if (SELF_CONTAINED_WORKER_DEPLOY_DIST_PATHS.has(relativePath)) {
-    // These artifacts have a dedicated closure/import guard before packaging.
-    // Avoid rebuilding their multi-million-node ASTs in generic root scans.
     return { ok: true, relativePath, source: null };
   }
   return { ok: true, relativePath, source: readFileSync(filePath, "utf8") };
@@ -642,7 +614,6 @@ export function collectInstalledContextEngineRuntimeErrors(packageRoot: string):
     return [formatInstalledDistFileScanLimitError("worker dist", workerDistFiles.limit)];
   }
 
-  // The legacy marker is a root runtime bundling contract; extension assets are plugin-owned.
   for (const filePath of [...rootDistFiles.files, ...workerDistFiles.files]) {
     const file = readInstalledRootDistJavaScriptFile(packageRoot, filePath);
     if (!file.ok) {
@@ -702,7 +673,6 @@ function extractJavaScriptImportSpecifiers(
   try {
     const regions: Array<{ start: number; end: number; extensionId?: string }> = [];
     const stack: Array<{ start: number; extensionId?: string; flat: boolean }> = [];
-    // Published modules need stricter validation than the CommonJS-aware dependency scanner.
     acorn.parse(source, {
       allowHashBang: true,
       ecmaVersion: "latest",
@@ -714,14 +684,13 @@ function extractJavaScriptImportSpecifiers(
             }
             const marker = bundledModuleRegions(source.slice(start, end)).next().value;
             if (marker) {
-              // Simple labels close at the next module; historical regions can nest.
               const previous = stack.at(-1);
               if (previous?.flat) {
                 stack.pop();
                 regions.push({ ...previous, end: start });
               }
               const extensionId = /^extensions\/([a-z0-9][a-z0-9-]*)\//u.exec(marker[1] ?? "")?.[1];
-              stack.push({ start: end, extensionId, flat: marker[0].startsWith("// ") });
+              stack.push({ start: end, extensionId, flat: !marker[0].startsWith("//#region ") });
             } else if (text.trim() === "#endregion") {
               const region = stack.pop();
               if (region) {
@@ -738,8 +707,6 @@ function extractJavaScriptImportSpecifiers(
     }
     const imports: RuntimeImport[] = [];
     collectPackageRootImports(source, (specifier, start, kind) => {
-      // Inner regions close first. Inspect real comments and full-source bindings;
-      // removing regions can erase a loader that is later called by root code.
       const region = regions.find((entry) => entry.start <= start && start < entry.end);
       imports.push({ specifier, extensionId: region?.extensionId, kind });
     });
@@ -824,8 +791,6 @@ export function collectInstalledRootDependencyManifestErrors(
     }
   }
 
-  // Root imports from any build output override plugin evidence, including
-  // relative createRequire calls that are absent from the bundler's graph.
   const pending = legacyOwnership
     ? []
     : [...importsByFile.keys()].filter((file) => !extensionsByFile.has(file));
@@ -841,15 +806,11 @@ export function collectInstalledRootDependencyManifestErrors(
           if (importsByFile.has(importedFile)) {
             pending.push(importedFile);
           }
-        } catch {
-          // Missing relative modules are reported by package closure checks.
-        }
+        } catch {}
       }
     }
   };
   if (legacyOwnership) {
-    // Conservatively include every declared entry target, across conditions and
-    // patterns. The bin launcher also loads entry.js outside the scanned dist tree.
     const targets: unknown[] = [rootPackageJson.main, rootPackageJson.bin, rootPackageJson.exports];
     const entryPatterns = ["dist/entry.js"];
     while (targets.length) {
@@ -869,11 +830,8 @@ export function collectInstalledRootDependencyManifestErrors(
         if (importsByFile.has(mainFile)) {
           pending.push(mainFile);
         }
-      } catch {
-        // Missing main targets are reported by package closure checks.
-      }
+      } catch {}
     }
-    // Node export substitutions can include slashes; filesystem globs cannot.
     const entryMatchers = entryPatterns.map(
       (pattern) => new RegExp(`^${escapeRegExp(pattern).replaceAll("\\*", ".*")}$`, "u"),
     );
@@ -882,9 +840,6 @@ export function collectInstalledRootDependencyManifestErrors(
         pending.push(file);
       }
     }
-    // Static imports are hoisted out of generated plugin regions and inherit
-    // their chunk's graph ownership. Executable imports retain source placement:
-    // unowned calls revoke ownership of their target and its transitive closure.
     for (const [file, imports] of importsByFile) {
       enqueueRelativeImports(
         file,
@@ -970,9 +925,7 @@ function isInstalledCompanionExtensionOwnedRuntimeImport(params: {
             if (parsed.name === `@openclaw/${extensionId}`) {
               manifest = parsed;
             }
-          } catch {
-            // Invalid companion manifests cannot authorize root runtime imports.
-          }
+          } catch {}
         }
       }
       params.manifestCache.set(cacheKey, manifest);
@@ -1205,15 +1158,22 @@ export function buildPublishedInstallCommandArgs(prefixDir: string, spec: string
   return ["install", "-g", "--prefix", prefixDir, spec, "--no-fund", "--no-audit"];
 }
 
+class NpmRegistryReadError extends Error {
+  constructor(url: string, cause: unknown) {
+    super(`npm registry read failed: ${url}: ${formatErrorMessage(cause)}`, { cause });
+  }
+}
+
 export async function fetchRegistryJson(
   url: string,
   options: FetchRegistryJsonOptions = {},
 ): Promise<unknown> {
+  const diagnosticUrl = url.replace(/^(https?:[/][/])[^/]*@/u, "$1");
   const timeoutMs = options.timeoutMs ?? NPM_REGISTRY_REQUEST_TIMEOUT_MS;
   const maxBodyBytes = options.maxBodyBytes ?? NPM_REGISTRY_RESPONSE_BODY_MAX_BYTES;
   const controller = new AbortController();
   const timeoutError = Object.assign(
-    new Error(`npm registry request timed out after ${timeoutMs}ms: ${url}`),
+    new Error(`npm registry request timed out after ${timeoutMs}ms: ${diagnosticUrl}`),
     { code: "ETIMEDOUT" },
   );
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -1236,21 +1196,24 @@ export async function fetchRegistryJson(
       timeoutPromise,
     ]);
     if (!response.ok) {
-      throw new Error(`npm registry request failed (${response.status}): ${url}`);
+      throw new Error(`npm registry request failed (${response.status}): ${diagnosticUrl}`);
     }
     return JSON.parse(
-      await readBoundedResponseText(response, `npm registry ${url}`, maxBodyBytes, {
+      await readBoundedResponseText(response, `npm registry ${diagnosticUrl}`, maxBodyBytes, {
         signal: controller.signal,
         timeoutPromise,
       }),
     );
+  } catch (error) {
+    throw new NpmRegistryReadError(diagnosticUrl, error);
   } finally {
     clearTimeout(timeout);
   }
 }
 
 function isRetryableRegistryProvenanceError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+  const failure = error instanceof NpmRegistryReadError ? error.cause : error;
+  const message = failure instanceof Error ? failure.message : String(failure);
   if (
     message.includes("npm provenance attestation") ||
     message.includes("npm registry signature") ||
@@ -1377,7 +1340,6 @@ async function verifyPublishedRegistryProvenanceOnce(version: string): Promise<v
     attestations,
     expectedWorkflowRef: process.env.OPENCLAW_NPM_EXPECTED_WORKFLOW_REF,
     expectedWorkflowSha: process.env.OPENCLAW_NPM_EXPECTED_WORKFLOW_SHA,
-    // Explicit env overrides stay strict; otherwise derive the attested publish tooling.
     verifyDerivedWorkflow: (identity) => verifyAttestedReleasePublishWorkflow(identity),
   });
   console.log(
@@ -1459,7 +1421,7 @@ if (entrypoint !== null && import.meta.url === entrypoint) {
   try {
     await main();
   } catch (error) {
-    console.error(`openclaw-npm-postpublish-verify: ${formatErrorMessage(error)}`);
+    console.error(`openclaw-npm-postpublish-verify: ${formatErrorMessageWithCauses(error)}`);
     process.exitCode = 1;
   }
 }

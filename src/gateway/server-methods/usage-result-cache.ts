@@ -26,6 +26,7 @@ import { listGatewayAgentsBasic } from "../agent-list.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { loadUsageResultCached, type UsageCacheEntry } from "./usage-cache.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
+import type { UsageOverviewSqlSummary } from "./usage-overview-sql.js";
 import { mergeUsageCacheStatus, runUsageAgentTasks } from "./usage-session-loading.js";
 import type { UsageSessionSelection, UsageGroupingMode } from "./usage-session-selection.js";
 
@@ -35,17 +36,22 @@ export type SessionsUsageSnapshot = Pick<
   "updatedAt" | "sessions" | "cacheStatus" | "partial"
 > & {
   sources: UsageSessionSelection[];
-  /** Overview projections keep folded usage packed; rows reference it by agent and key. */
   overviewUsage?: UsageOverviewUsage;
+  summed?: UsageOverviewSqlSummary;
   accessRevision: number;
   sessionRevision: number;
+  visibilityRevision?: object;
 };
 const sessionsUsageCache = new Map<string, UsageCacheEntry<SessionsUsageSnapshot>>();
 
 function usageDayBucketCacheKey(dayBucket: UsageDailyBucket | undefined): string {
   return dayBucket
     ? dayBucket.mode === "time-zone"
-      ? `time-zone:${dayBucket.timeZone}`
+      ? JSON.stringify([
+          dayBucket.timeZone,
+          dayBucket.civilDays?.from,
+          dayBucket.civilDays?.through,
+        ])
       : `utc-offset:${dayBucket.utcOffsetMinutes}`
     : "gateway";
 }
@@ -63,13 +69,11 @@ type SessionsUsageCacheKeyParams = {
   groupingMode: UsageGroupingMode;
   specificKey: string | null;
   includeContextWeight: boolean;
-  overview: boolean;
-  /** Overview rows fold quarter summaries; detail rows carry per-quarter arrays. */
   projection: "overview" | "detail";
   includeAllContext: boolean;
+  summedPage?: string;
 };
 
-// Revisions replace the value for a stable query instead of retaining every rollup.
 function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
   return JSON.stringify([
     params.agentScope === "all" ? "all" : `agent:${params.agentId}`,
@@ -81,15 +85,17 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
     params.specificKey,
     params.includeContextWeight,
     params.creatorKey,
-    params.overview,
     params.projection,
     params.includeAllContext,
+    params.summedPage,
     ...(params.visibilityIdentity ? [params.visibilityIdentity] : []),
   ]);
 }
 
 export async function loadSessionsUsageSnapshotCached(
   params: SessionsUsageCacheKeyParams & {
+    visibilityRevision?: object;
+    membershipScoped: boolean;
     load: () => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
@@ -100,9 +106,11 @@ export async function loadSessionsUsageSnapshotCached(
     cacheKey: sessionsUsageCacheKey(params),
     configRef: params.configRef,
     revision: `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionRowChangeRevision()}:${readSessionTranscriptUpdateVersion()}:${readGatewayAccessRevision()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}`,
-    revisionOnly: params.overview,
+    revisionOnly: true,
     load: params.load,
-    // Incomplete lower-cache snapshots must not acquire the outer freshness TTL.
+    canReuse: (result) =>
+      (!result.summed && !params.membershipScoped) ||
+      result.visibilityRevision === params.visibilityRevision,
     isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
   });
 }
@@ -123,9 +131,11 @@ export async function loadCostUsageSummaryCached(params: {
   const cacheKey = `${allAgents ? "all" : `agent:${agentId}`}:${params.startMs}-${params.endMs}:${dayBucketKey}`;
   return await loadUsageResultCached({
     cache: costUsageCache,
+    shareInFlight: false,
+    revisionOnly: true,
     cacheKey,
     configRef: params.config,
-    revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}`,
+    revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`,
     load: () =>
       allAgents
         ? loadAllAgentCostUsageSummary(params)
@@ -134,7 +144,6 @@ export async function loadCostUsageSummaryCached(params: {
             agentId: expectDefined(agentId, "non-aggregate usage agent id"),
             requestRefresh: true,
           }),
-    // The refresh owner can settle without another usage revision.
     isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
   });
 }
@@ -146,8 +155,6 @@ async function loadAllAgentCostUsageSummary(params: {
   config: OpenClawConfig;
 }): Promise<CostUsageSummary> {
   return readWithSessionStoreTopology(async () => {
-    // Same agent universe as discoverAllSessionsForUsage: enumerating configured
-    // ids only would list system-agent sessions whose cost never reaches totals.
     const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
       normalizeAgentId(agent.id),
     );

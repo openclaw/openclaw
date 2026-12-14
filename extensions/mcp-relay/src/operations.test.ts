@@ -3,7 +3,6 @@ import type { GatewayRequest } from "./gateway-request.js";
 import { createOperations } from "./operations.js";
 import { createStateFixture, grantFixture } from "./relay.test-helpers.js";
 
-// Materialize the production error classifier before assertion timers start.
 await import("openclaw/plugin-sdk/gateway-runtime");
 
 const newer = {
@@ -43,7 +42,6 @@ async function fixture(agentId?: string) {
       { id: "research", name: "Research" },
     ],
   });
-  // These are RPC response fixtures, not implementations of Gateway authorization.
   const boundRequest = vi.fn<GatewayRequest>(async (method, params, options) => {
     const handler =
       method === "sessions.describe"
@@ -87,7 +85,6 @@ function message(id: string, role: string, text: string) {
 
 function useDeadlineClock() {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  // Native AbortSignal.timeout does not use Vitest's clock.
   const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
@@ -370,7 +367,6 @@ describe("MCP relay data operations", () => {
       ).toEqual(runResult("slow-run", "running"));
       expect(submissionSignal).toBeDefined();
       await vi.advanceTimersByTimeAsync(16_000);
-      // The SDK retains this signal as the accepted run's upstream authority.
       expect(submissionSignal?.aborted).toBe(false);
       request.mockResolvedValueOnce(completed("Finished the slow question"));
       expect(await reply({ runId: "slow-run" })).toMatchObject({

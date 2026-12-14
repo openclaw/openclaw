@@ -79,7 +79,6 @@ fixtureReceiptSocket.end();`,
           return undefined;
         },
       );
-    // The shell records its PID before reporting on the independent receipt channel.
     await wait(
       Promise.race([
         receipts.waitFor(marker, "ready"),
@@ -94,7 +93,6 @@ fixtureReceiptSocket.end();`,
     expect(pid).toBeTypeOf("number");
     expect(child.pid).toBeUndefined();
     process.kill(stoppedBroker!, "SIGKILL");
-    // Join before yielding so the intentional SIGKILL is observed during shutdown.
     closeOutcome = host.close().catch((error: unknown) => error);
     stoppedBroker = undefined;
     await expect(wait(readiness)).resolves.toMatchObject({

@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginsReloadParams } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
-import { buildPluginCapabilitySummary, computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { buildPluginCapabilitySummary } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
 import { recordInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import type { PluginLifecycleRuntimeApply } from "./lifecycle.js";
@@ -72,7 +73,6 @@ vi.mock("./plugin-metadata-snapshot.js", () => ({
 }));
 
 vi.mock("./installed-plugin-index-records.js", async (importOriginal) => ({
-  // Keep the pure config/record helpers real; only record IO is stubbed.
   ...(await importOriginal<typeof import("./installed-plugin-index-records.js")>()),
   loadInstalledPluginIndexInstallRecords: (...args: unknown[]) => mocks.installRecords(...args),
   readPersistedInstalledPluginIndexInstallRecordsAsync: (...args: unknown[]) =>
@@ -134,7 +134,7 @@ describe("plugin management service", () => {
       origin: "global",
     });
     const manifest = metadata.plugins[0]!;
-    manifest.recommendedPrompts = ["Plan  my week.\nPrioritize commitments."];
+    manifest.recommendedPrompts = ["Plan my week. Prioritize commitments."];
     mocks.metadata.mockReturnValue(metadata);
     const catalog = await listManagedPlugins({
       config: {},
@@ -142,7 +142,7 @@ describe("plugin management service", () => {
       officialCatalog: { entries: [] },
     });
     expect(catalog.plugins[0]?.recommendedPrompts).toEqual([
-      "Plan  my week.\nPrioritize commitments.",
+      "Plan my week. Prioritize commitments.",
     ]);
   });
 

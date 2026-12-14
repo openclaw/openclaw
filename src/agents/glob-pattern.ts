@@ -1,6 +1,3 @@
-/**
- * Compiles and matches lightweight glob patterns used by agent policies.
- */
 import { escapeRegExp } from "../shared/regexp.js";
 
 type CompiledGlobPattern =
@@ -50,7 +47,6 @@ export function matchesAnyGlobPattern(value: string, patterns: CompiledGlobPatte
   return false;
 }
 
-/** Conservative discovery hint; concrete values still need the full glob matcher. */
 export function mayMatchGlobWithPrefix(pattern: string, prefix: string): boolean {
   const wildcard = pattern.indexOf("*");
   if (wildcard < 0) {

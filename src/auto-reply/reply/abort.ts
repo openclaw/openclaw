@@ -1,59 +1,65 @@
-// Recognizes stop requests before loading active-run cancellation machinery.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
-import type {
-  AsyncSessionSourceCheck,
-  SessionSourceCheck,
-} from "../../config/sessions/session-source-authority.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { FinalizedRuntimeMsgContext } from "../templating.js";
+import type { SessionStopOutcome } from "../../sessions/session-controller.stop.js";
 import { isAbortRequestText } from "./abort-primitives.js";
-import { stripMentions, stripStructuralPrefixes } from "./mentions.js";
+import type { AbortReplyOutcome, FastAbortRequestParams, FastAbortResult } from "./abort.types.js";
+import { stripMentions } from "./mentions.js";
 
-export type FastAbortRequestParams = {
-  ctx: FinalizedRuntimeMsgContext;
-  cfg: OpenClawConfig;
-  isCommandTargetCurrent?: SessionSourceCheck | AsyncSessionSourceCheck;
-};
+export function resolveAbortReplyOutcome(
+  outcome: SessionStopOutcome,
+  channelCancelled = 0,
+): AbortReplyOutcome {
+  const aborted = outcome.aborted || outcome.childCommandsCancelled;
+  const dropped = Number.isInteger(channelCancelled) && channelCancelled > 0 ? channelCancelled : 0;
+  return {
+    aborted,
+    ...(outcome.alreadyFinalizing && !aborted ? { rejectionReason: "finalizing" as const } : {}),
+    ...(outcome.localModelMayStillBeFinishing ? { localModelMayStillBeFinishing: true } : {}),
+    queuedCancelled: outcome.queuedCancelled + dropped,
+    stoppedSubagents: outcome.childrenStopped,
+    failedSubagents: outcome.childFailures,
+  };
+}
 
-export type FastAbortResult = {
-  handled: boolean;
-  aborted: boolean;
-  rejectionReason?: "finalizing";
-  localModelMayStillBeFinishing?: true;
-  stoppedSubagents?: number;
-  failedSubagents?: number;
-};
-
-export function formatAbortReplyText(
-  stoppedSubagents?: number,
-  rejectionReason?: "finalizing",
-  failedSubagents?: number,
-  localModelMayStillBeFinishing?: boolean,
-): string {
+export function formatAbortReplyText(outcome: AbortReplyOutcome): string {
+  const {
+    rejectionReason,
+    queuedCancelled = 0,
+    stoppedSubagents = 0,
+    failedSubagents = 0,
+  } = outcome;
   const failureSuffix =
-    failedSubagents !== undefined && failedSubagents > 0
+    failedSubagents > 0
       ? ` Cancellation was incomplete for ${failedSubagents} sub-agent${failedSubagents === 1 ? "" : "s"}. Retry /stop.`
       : "";
   const caveat =
-    localModelMayStillBeFinishing && !rejectionReason
+    outcome.localModelMayStillBeFinishing && !rejectionReason
       ? " Cancellation requested; the local model may still be finishing."
       : "";
+  const stopped = [
+    queuedCancelled > 0
+      ? `Cancelled ${queuedCancelled} queued message${queuedCancelled === 1 ? "" : "s"}.`
+      : "",
+    stoppedSubagents > 0
+      ? `Stopped ${stoppedSubagents} sub-agent${stoppedSubagents === 1 ? "" : "s"}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   const base =
     rejectionReason === "finalizing"
       ? "Agent reply is already finalizing and can no longer be aborted."
-      : "⚙️ Agent was aborted.";
-  if (stoppedSubagents === undefined || stoppedSubagents <= 0) {
-    return `${base}${failureSuffix}${caveat}`;
-  }
-  const label = stoppedSubagents === 1 ? "sub-agent" : "sub-agents";
-  return `${base} Stopped ${stoppedSubagents} ${label}.${failureSuffix}${caveat}`;
+      : outcome.aborted
+        ? "⚙️ Agent was aborted."
+        : stopped || failureSuffix
+          ? "⚙️"
+          : "⚙️ Nothing was running.";
+  return `${base}${stopped ? ` ${stopped}` : ""}${failureSuffix}${caveat}`;
 }
 
-/** Normalize ingress once; current authorization belongs to the loaded operation. */
 function resolveFastAbortRequest(params: FastAbortRequestParams) {
   const { ctx, cfg } = params;
   const commandSessionKey =
@@ -65,7 +71,7 @@ function resolveFastAbortRequest(params: FastAbortRequestParams) {
       config: cfg,
       fallbackAgentId: ctx.AgentId,
     });
-  const raw = stripStructuralPrefixes(ctx.commandText);
+  const raw = ctx.commandText;
   const isGroup = normalizeOptionalLowercaseString(ctx.ChatType) === "group";
   const stripped = isGroup ? stripMentions(raw, ctx, cfg, resolveTargetAgentId()) : raw;
   if (!isAbortRequestText(stripped)) {
@@ -84,8 +90,7 @@ export async function tryFastAbortFromMessage(
   if (!request) {
     return { handled: false, aborted: false };
   }
-  // Normalized ingress is not authority. The operation resolves authorization
-  // and retains current-target validation after loading cancellation machinery.
+  params.onAbortRequest?.();
   const { executeFastAbortRequest } = await import("./abort-operation.js");
   return executeFastAbortRequest(params, request);
 }

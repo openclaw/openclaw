@@ -10,6 +10,7 @@ import type {
   WorkerOperationContext,
   WorkerOperationHandlers,
 } from "../../state/worker-operation-registry.js";
+import { pruneChannelIngressInDatabase } from "./ingress-queue-prune.kernel.js";
 import * as kernel from "./ingress-queue.kernel.js";
 import type { ChannelIngressListInput } from "./ingress-queue.types.js";
 
@@ -59,7 +60,6 @@ function write<Input, Result>(apply: Mutation<Input, Result>, claim = false) {
           admitTransaction();
           return transitionClock?.[0] ?? Date.now();
         });
-        // A changed claim snapshot returns without entering its transition.
         if (!admitted) {
           admitTransaction();
         }
@@ -78,7 +78,6 @@ export const channelIngressOperations = {
   ) => {
     const read = ({ db }: Pick<OpenClawStateDatabase, "db">) => {
       const select = () => kernel.listChannelIngressRowsInDatabase(db, input);
-      // Pending listings paginate past corrupt payloads; other statuses use one SELECT.
       return input.status === "pending" ? runSqliteReadSnapshotSync(db, select) : select();
     };
     return input.readOnly
@@ -108,6 +107,6 @@ export const channelIngressOperations = {
   "channelIngress.fail": write(kernel.failChannelIngressInDatabase),
   "channelIngress.delete": write(kernel.deleteChannelIngressInDatabase),
   "channelIngress.resubmit": write(kernel.resubmitChannelIngressInDatabase),
-  "channelIngress.prune": write(kernel.pruneChannelIngressInDatabase),
+  "channelIngress.prune": write(pruneChannelIngressInDatabase),
   "channelIngress.purge": write(kernel.purgeChannelIngressInDatabase),
 } satisfies WorkerOperationHandlers;

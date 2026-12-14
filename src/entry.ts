@@ -4,10 +4,13 @@ import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
 import { watchCliRespawnParent } from "../node-runtime-recovery.mjs";
+import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { isRootHelpInvocation } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
+import { CliArgumentError } from "./cli/expected-cli-error.js";
+import { shouldPreserveGatewayProcessArgv } from "./cli/gateway-run-argv.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
 import { isNativeHookRelayArgv } from "./cli/respawn-policy.js";
@@ -42,7 +45,6 @@ import {
 } from "./node-host/launcher-client.js";
 import { defaultRuntime, ExitError } from "./runtime.js";
 
-// Recovery must not select executables from workspace/global dotenv values.
 const inheritedRuntimeEnv = { ...process.env };
 
 const ENTRY_WRAPPER_PAIRS = [
@@ -56,6 +58,7 @@ async function writeCapturedCliArgumentError(message: string): Promise<void> {
   loadCliDotEnv();
   await configureGatewayStartupTraceConsoleFormatting(gatewayEntryStartupTrace);
   const { enableConsoleCapture } = await import("./logging.js");
+  const { withoutFileLogging } = await import("./logging/state.js");
   enableConsoleCapture();
   const [{ formatCliJsonFailure }, { isJsonOutputModeActive }] = await Promise.all([
     import("./cli/failure-output.js"),
@@ -64,7 +67,7 @@ async function writeCapturedCliArgumentError(message: string): Promise<void> {
   if (isJsonOutputModeActive(process.argv)) {
     defaultRuntime.writeJson(formatCliJsonFailure(message));
   }
-  console.error(`[openclaw] ${message}`);
+  withoutFileLogging(() => console.error(`[openclaw] ${message}`));
 }
 
 async function prepareCliDiagnosticBlockWriter(): Promise<
@@ -84,7 +87,6 @@ async function prepareCliDiagnosticBlockWriter(): Promise<
       );
     };
   };
-  // Explicit traces flush before spawn; successful untraced parents need no diagnostics.
   return gatewayEntryStartupTrace.enabled
     ? loadWriter()
     : async (message, error) => (await loadWriter())(message, error);
@@ -111,15 +113,11 @@ function shouldForceReadOnlyAuthStore(argv: string[]): boolean {
 
 const gatewayEntryStartupTrace = createGatewayDispatchStartupTrace(process.argv, "entry");
 
-// The bundler may import entry.js as a shared dependency when dist/index.js
-// is the actual entry point; without this guard the top-level code below
-// would call runCli a second time, starting a duplicate gateway that fails
-// on the lock / port and crashes the process.
 const isEntryMain = isMainModule({
   currentFile: fileURLToPath(import.meta.url),
   wrapperEntryPairs: [...ENTRY_WRAPPER_PAIRS],
 });
-if (isEntryMain) {
+if (isEntryMain && !(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) {
   try {
     await runEntryMain();
   } catch (error) {
@@ -171,8 +169,6 @@ async function runEntryMain(): Promise<void> {
       currentFile: entryFile,
       env: startupEnv,
       prepareWriteError: async () => {
-        // The child environment was already snapshotted. Load dotenv only to format
-        // the parent trace; command-specific dotenv ordering remains child-owned.
         const writeError = await prepareCliDiagnosticBlockWriter();
         return (message) => writeError(message);
       },
@@ -206,19 +202,16 @@ async function runEntryMain(): Promise<void> {
         return true;
       }
 
-      // The child environment was already snapshotted. Load dotenv only to format
-      // the parent trace; command-specific dotenv ordering remains child-owned.
       const writeError = await prepareCliDiagnosticBlockWriter();
       await runCliRespawnPlan(plan, writeError);
-      // Parent must not continue running the CLI.
       return true;
     }
 
     if (!(await ensureCliRespawnReady())) {
-      // Only the final child emits the diagnostic warning; parents still enforce admission.
       await assertSupportedRuntime(undefined, undefined, process.argv, true, inheritedRuntimeEnv);
-      // Idle respawn parents retain argv so offline maintenance can identify its launchers.
-      process.title = "openclaw";
+      if (!shouldPreserveGatewayProcessArgv(process.argv)) {
+        process.title = "openclaw";
+      }
       const parsedContainer = parseCliContainerArgs(process.argv);
       if (!parsedContainer.ok) {
         await writeCapturedCliArgumentError(parsedContainer.error);
@@ -226,18 +219,16 @@ async function runEntryMain(): Promise<void> {
         return;
       }
 
-      const parsed = parseCliProfileArgs(parsedContainer.argv);
+      const containerTargetName = resolveCliContainerTarget(process.argv);
+      const parsed = parseCliProfileArgs(parsedContainer.argv, containerTargetName);
       if (!parsed.ok) {
-        // Keep it simple; Commander will handle rich help/errors after we strip flags.
         await writeCapturedCliArgumentError(parsed.error);
         process.exitCode = 2;
         return;
       }
 
-      const containerTargetName = resolveCliContainerTarget(process.argv);
       if (parsed.profile) {
         applyCliProfileEnv({ profile: parsed.profile });
-        // Keep Commander and ad-hoc argv checks consistent.
         process.argv = parsed.argv;
       }
       if (containerTargetName && parsed.profile) {
@@ -323,12 +314,14 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
     { enableConsoleCapture },
     { formatCliFailureLines, formatCliJsonFailure },
     { isJsonOutputModeActive },
+    { withoutFileLogging },
     configureTrace,
   ] = await Promise.all([
     import("./cli/dotenv.js"),
     import("./logging.js"),
     import("./cli/failure-output.js"),
     import("./cli/json-output-mode.js"),
+    import("./logging/state.js"),
     prepareGatewayStartupTraceConsoleFormatting(gatewayEntryStartupTrace),
   ]);
   return async (error: unknown) => {
@@ -338,12 +331,19 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
     if (isJsonOutputModeActive(argv)) {
       defaultRuntime.writeJson(formatCliJsonFailure(error));
     }
-    for (const line of formatCliFailureLines({
-      title: commandStarted() ? "The CLI command failed." : "Could not start the CLI.",
-      error,
-      argv,
-    })) {
-      console.error(line);
+    const report = () => {
+      for (const line of formatCliFailureLines({
+        title: commandStarted() ? "The CLI command failed." : "Could not start the CLI.",
+        error,
+        argv,
+      })) {
+        console.error(line);
+      }
+    };
+    if (error instanceof CliArgumentError) {
+      withoutFileLogging(report);
+    } else {
+      report();
     }
     process.exitCode = 1;
   };
@@ -353,8 +353,6 @@ export async function runMainOrRootHelp(
   argv: string[],
   options: { finalize?: () => Promise<void> } = {},
 ): Promise<void> {
-  // Command-phase errors reach this handler too: runCommandWithRuntime rethrows in JSON
-  // mode so the envelope is written here. Only failures before runCli are startup failures.
   let commandStarted = false;
   let failureHandler: Awaited<ReturnType<typeof prepareCliFailureHandler>> | undefined;
   const { runCliWithExitFinalization, requestExitAfterOneShotOutput } =
@@ -383,13 +381,11 @@ export async function runMainOrRootHelp(
         "run-main-import",
         () => import("./cli/run-main.js"),
       );
-      // Commands can replace their own installation. Retain diagnostics before old chunks vanish.
       failureHandler = await prepareCliFailureHandler(argv, () => commandStarted);
       commandStarted = true;
       await runCli(argv, {
         additionalStartupTrace: gatewayEntryStartupTrace,
         runtimeRecoveryEnv: inheritedRuntimeEnv,
-        // Finalizers and process-exit hooks can still emit diagnostics after runCli settles.
         retainConsoleRoutingUntilProcessExit: true,
       });
     },

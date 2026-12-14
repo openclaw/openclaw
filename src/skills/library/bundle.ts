@@ -1,6 +1,7 @@
 import { isAscii } from "node:buffer";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -21,7 +22,6 @@ import { SkillLibraryError } from "../skill-library-error.js";
 export const SKILL_LIBRARY_MAX_PATH_COMPONENTS = 16;
 export const SKILL_LIBRARY_MAX_TREE_ENTRIES = SKILL_LIBRARY_MAX_FILES * 2;
 
-/** Identifies the exact directory failure that prevented complete skill-tree traversal. */
 export class SkillTreeDirectoryError extends SkillLibraryError {
   constructor(
     readonly rootPath: string,
@@ -53,8 +53,24 @@ const manifestSchema = Type.Array(
   { minItems: 1, maxItems: SKILL_LIBRARY_MAX_FILES },
 );
 
-/** Published executable flags are portable metadata; host mode bits are not their authority. */
 export async function readSkillLibraryManifestTree(
+  directory: string,
+  manifestJson: string,
+  revision: string,
+): Promise<SkillLibraryFile[]> {
+  const nativeMode = getFsSafeNativeConfig().mode;
+  const { runSkillLibraryFilesystemTask } = await import("../runtime/refresh.js");
+  const result = await runSkillLibraryFilesystemTask(
+    { kind: "manifest", directory, manifestJson, revision },
+    nativeMode,
+  );
+  if (result.kind !== "manifest") {
+    throw new Error("Unexpected skill library manifest response");
+  }
+  return result.files;
+}
+
+export async function readSkillLibraryManifestTreeOnWorker(
   directory: string,
   manifestJson: string,
   revision: string,
@@ -144,7 +160,6 @@ export function decodeSkillLibraryFile(file: SkillLibraryFile): Buffer {
 }
 
 function encodeSkillLibraryFile(buffer: Buffer): Pick<SkillLibraryFile, "content" | "encoding"> {
-  // ASCII stays a one-byte JS string; a single non-Latin-1 character can double it.
   if (isAscii(buffer)) {
     const content = buffer.toString("utf8");
     if (
@@ -157,7 +172,6 @@ function encodeSkillLibraryFile(buffer: Buffer): Pick<SkillLibraryFile, "content
   return { content: buffer.toString("base64"), encoding: "base64" };
 }
 
-/** Validate exact portable artifacts without imposing publication metadata on loaded skills. */
 export function prepareSkillBundle(files: readonly SkillLibraryFile[]) {
   if (files.length > SKILL_LIBRARY_MAX_FILES) {
     throw new SkillLibraryError("INVALID_BUNDLE", "Skill bundle exceeds 256 files.");
@@ -203,7 +217,6 @@ export function prepareSkillBundle(files: readonly SkillLibraryFile[]) {
   if (!skillMd || !Buffer.from(skillMd.bytes.toString("utf8")).equals(skillMd.bytes)) {
     throw new SkillLibraryError("INVALID_BUNDLE", "Bundle requires a UTF-8 SKILL.md.");
   }
-  // Preserve the managed revision encoding: only exact artifact bytes and metadata enter the hash.
   const manifest = prepared.map(({ bytes: _bytes, ...file }) => file);
   return {
     revision: sha256Hex(JSON.stringify(["openclaw.skill-library.tree.v1", manifest])),
@@ -255,7 +268,6 @@ async function syncDirectory(directory: string): Promise<void> {
       await handle.close();
     }
   } catch (error) {
-    // Directory fsync is unsupported on Windows and some filesystems; other failures are real.
     if (!isErrno(error) || !["EINVAL", "ENOTSUP", "EISDIR", "EPERM"].includes(error.code ?? "")) {
       throw error;
     }
@@ -276,7 +288,6 @@ async function cleanAbandonedSkillStaging(parent: string): Promise<void> {
     try {
       process.kill(Number(match[1]), 0);
     } catch (error) {
-      // PID reuse and permission failures retain the artifact. Only a dead local publisher is abandoned.
       if (hasErrnoCode(error, "ESRCH")) {
         await fs.rm(staging, { recursive: true, force: true });
       }
@@ -334,7 +345,6 @@ export async function stageSkillLibraryBundle(
           if (!isErrno(error) || !["EEXIST", "ENOTEMPTY"].includes(error.code ?? "")) {
             throw error;
           }
-          // A concurrent same-content publisher may win. Never replace its immutable tree.
           await readSkillLibraryManifestTree(
             destination,
             JSON.stringify(bundle.files.map(({ bytes: _bytes, ...file }) => file)),
@@ -377,13 +387,13 @@ export async function readSkillBundleTree(
   includePath?: (filePath: string) => boolean,
   options?: {
     symlinks?: "reject" | "follow-within-root";
+    allowHardlinks?: (rootRealPath: string) => boolean;
     assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
   },
 ): Promise<SkillLibraryFile[]> {
   const symlinks = options?.symlinks ?? "reject";
   const include = includePath ? (entry: { path: string }) => includePath(entry.path) : undefined;
   const walked = await walkDirectory(directory, {
-    // Inspect one extra level: walkDirectory otherwise silently skips deeper content.
     maxDepth: SKILL_LIBRARY_MAX_PATH_COMPONENTS + 1,
     maxEntries: SKILL_LIBRARY_MAX_TREE_ENTRIES,
     symlinks: "include",
@@ -403,6 +413,7 @@ export async function readSkillBundleTree(
   const safeRoot = await root(directory).catch((error: unknown) => {
     throw new SkillTreeDirectoryError(directory, directory, error);
   });
+  const hardlinks = options?.allowHardlinks?.(safeRoot.rootReal) ? "allow" : "reject";
   const includedFiles = new Set(
     walked.entries.filter((entry) => entry.kind === "file").map((entry) => entry.relativePath),
   );
@@ -423,7 +434,7 @@ export async function readSkillBundleTree(
     validateSkillBundlePath(portablePath);
     const read = await safeRoot
       .read(entry.relativePath, {
-        hardlinks: "reject",
+        hardlinks,
         symlinks,
         maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
       })
@@ -436,8 +447,6 @@ export async function readSkillBundleTree(
           { cause: error },
         );
       });
-    // Use the verified opened target so aliases cannot include ignored trees or
-    // content outside the bounded walk, including after a concurrent retarget.
     if (
       symlinks === "follow-within-root" &&
       !includedFiles.has(path.relative(safeRoot.rootReal, read.realPath))

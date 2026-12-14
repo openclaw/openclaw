@@ -18,6 +18,11 @@ import type {
   UserModelAccountSelection,
 } from "../model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
+import {
+  currentOwnerDevicePrincipal,
+  openclawIdSubjectRolePolicy,
+} from "../openclaw-id/tunnel-principal.js";
+import { operatorRoleSubject } from "../operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../operator-role-policy.js";
 import { SESSION_READ_SCOPE, SESSION_WRITE_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
 import { isGatewayClientProfilePending } from "./gateway-client-identity.js";
@@ -27,7 +32,6 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 
 type PersonalModelSelectionScope = "operator.read" | "operator.write" | typeof SESSION_READ_SCOPE;
 
-/** Capture human authority once; every later privileged use rechecks this exact connection. */
 export async function prepareUserModelAccountAction(
   options: Pick<GatewayRequestHandlerOptions, "client" | "context" | "signal">,
   profileId?: string,
@@ -41,8 +45,6 @@ export async function prepareUserModelAccountAction(
   const userReference = client?.authenticatedUserId;
   const connectionId = client?.connId;
   const assertConnectionCurrent = () => {
-    // A copied identity, retained scopes, or a replacement socket cannot keep
-    // the original action alive after disconnect or role invalidation.
     if (
       !hasCurrentPersonalGatewaySource(client, context) ||
       client.connId !== connectionId ||
@@ -75,8 +77,6 @@ export async function prepareUserModelAccountAction(
     throw new ModelAccountConnectAuthorityError();
   }
   const actor = actorIdentity.profileId;
-  // Legacy email-only ingress must bind the alias after its authority capture,
-  // otherwise a relink between the two reads could authorize the former owner.
   if (
     !profileReference &&
     userReference &&
@@ -104,11 +104,14 @@ export async function prepareUserModelAccountAction(
     if (roles && !assignment) {
       throw new ModelAccountConnectAuthorityError();
     }
-    const role = resolveOperatorRolePolicyForAssignment(
-      actor,
-      assignment ? assignment.role : actorIdentity.role,
-      context.getRuntimeConfig(),
-      actorIdentity.githubLogin ?? null,
+    const role = openclawIdSubjectRolePolicy(currentOwnerDevicePrincipal(client), () =>
+      resolveOperatorRolePolicyForAssignment(
+        actor,
+        assignment ? assignment.role : actorIdentity.role,
+        context.getRuntimeConfig(),
+        actorIdentity.githubLogin ?? null,
+        operatorRoleSubject(actorIdentity),
+      ),
     );
     const grants = [client?.connect.scopes ?? [], ...(role ? [role.scopes] : [])];
     if (
@@ -123,7 +126,6 @@ export async function prepareUserModelAccountAction(
   return { owner, actorProfileId: actor, assertCurrent };
 }
 
-/** Preview and commit share the same self-owned selection; scope follows the requested action. */
 export async function preparePersonalModelAccountSelection(
   options: Pick<GatewayRequestHandlerOptions, "client" | "context" | "signal">,
   authProfileId: string,
@@ -144,7 +146,6 @@ export async function preparePersonalModelAccountSelection(
   return { owner: action.owner, authProfileId, assertCurrent };
 }
 
-/** New personal selections require the human owner; inherited pins need no new selection. */
 export function preparePersonalModelSelection(
   options: Pick<GatewayRequestHandlerOptions, "client" | "context" | "signal">,
   model: string | null | undefined,
@@ -157,7 +158,6 @@ export function preparePersonalModelSelection(
   return preparePersonalModelAccountSelection(options, authProfileId);
 }
 
-/** Default use follows this creation's admitted scope; explicit account selection stays write-scoped. */
 export async function prepareSessionModelAccountAccess(
   options: GatewayRequestHandlerOptions,
   model: string | undefined,
@@ -175,15 +175,13 @@ export async function prepareSessionModelAccountAccess(
     requestAuthority.sessionScope === SESSION_WRITE_SCOPE ? SESSION_WRITE_SCOPE : WRITE_SCOPE;
   const creation = client?.internal?.sessionCreation;
   if (creation?.via === "operator" && creation.requesterSessionKey) {
-    // Ordinary tool creation may use the admitted person's saved default. This
-    // does not make the synthetic caller a human account-selection connection.
     const operatorAuthority = client?.internal?.operatorRunAuthority;
     const caller = client?.internal?.agentToolCaller;
     if (!operatorAuthority) {
       throw new ModelAccountConnectAuthorityError();
     }
     const assertCurrent = composeSessionSourceAssertion(
-      [requestAuthority.assertCurrent, operatorAuthority.assertCurrent, caller?.assertCurrent],
+      [requestAuthority.assertCurrent, caller?.assertCurrent],
       (assertSources) => {
         try {
           assertAdmittedRunOperatorAuthority(operatorAuthority);
