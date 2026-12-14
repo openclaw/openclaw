@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync, constants } from "node:sqlite";
+import { DatabaseSync, constants, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../infra/kysely-sync.js";
+import { requireNodeSqlite } from "../../../infra/node-sqlite.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -622,5 +623,157 @@ describe("subagent registry sqlite store", () => {
       "padded-controller",
     ]);
     expect(readCompact(["   "])).toEqual(new Map());
+  });
+
+  it("traverses multi-hop descendants, cycles, live bridges, and empty roots", () => {
+    saveRuns(
+      createRun({
+        runId: "run-b",
+        requesterSessionKey: "agent:main:root",
+        childSessionKey: "agent:main:subagent:child-b",
+        createdAt: 100,
+      }),
+      createRun({
+        runId: "run-a",
+        requesterSessionKey: "agent:main:root",
+        childSessionKey: "agent:main:subagent:child-a",
+        createdAt: 200,
+      }),
+      createRun({
+        runId: "run-grand",
+        requesterSessionKey: "agent:main:subagent:child-a",
+        childSessionKey: "agent:main:subagent:grandchild",
+        createdAt: 300,
+      }),
+      createRun({
+        runId: "run-cycle-1",
+        requesterSessionKey: "agent:main:cycle-a",
+        childSessionKey: "agent:main:cycle-b",
+        createdAt: 400,
+      }),
+      createRun({
+        runId: "run-cycle-2",
+        requesterSessionKey: "agent:main:cycle-b",
+        childSessionKey: "agent:main:cycle-a",
+        createdAt: 500,
+      }),
+      createRun({
+        runId: "run-leaf",
+        requesterSessionKey: "agent:main:live-mid",
+        childSessionKey: "agent:main:persisted-leaf",
+        createdAt: 600,
+      }),
+      createRun({
+        runId: "run-other",
+        requesterSessionKey: "agent:main:other-root",
+        childSessionKey: "agent:main:other-child",
+        createdAt: 50,
+      }),
+    );
+    const database = openOpenClawStateDatabase();
+
+    const tree = loadSubagentRunsForSessionsInDatabase(database, [" agent:main:root ", " "], []);
+    expect(tree.sessionKeys).toEqual(
+      new Set([
+        "agent:main:root",
+        "agent:main:subagent:child-a",
+        "agent:main:subagent:child-b",
+        "agent:main:subagent:grandchild",
+      ]),
+    );
+    expect(tree.runIds).toEqual(["run-a", "run-b", "run-grand"]);
+    expect([...tree.runs.keys()]).toEqual(["run-b", "run-a", "run-grand"]);
+
+    const cycle = loadSubagentRunsForSessionsInDatabase(database, ["agent:main:cycle-a"], []);
+    expect(cycle.sessionKeys).toEqual(new Set(["agent:main:cycle-a", "agent:main:cycle-b"]));
+    expect(cycle.runIds).toEqual(["run-cycle-1", "run-cycle-2"]);
+    expect([...cycle.runs.keys()]).toEqual(["run-cycle-1", "run-cycle-2"]);
+
+    const bridged = loadSubagentRunsForSessionsInDatabase(
+      database,
+      ["agent:main:bridge-root"],
+      [
+        {
+          requesterSessionKey: "agent:main:bridge-root",
+          childSessionKey: "agent:main:live-mid",
+        },
+      ],
+    );
+    expect(bridged.sessionKeys).toEqual(
+      new Set(["agent:main:bridge-root", "agent:main:live-mid", "agent:main:persisted-leaf"]),
+    );
+    expect(bridged.runIds).toEqual(["run-leaf"]);
+    expect([...bridged.runs.keys()]).toEqual(["run-leaf"]);
+
+    const leaf = loadSubagentRunsForSessionsInDatabase(database, ["agent:main:lonely-root"], []);
+    expect(leaf.sessionKeys).toEqual(new Set(["agent:main:lonely-root"]));
+    expect(leaf.runIds).toEqual([]);
+    expect(leaf.runs.size).toBe(0);
+
+    const empty = loadSubagentRunsForSessionsInDatabase(database, ["   "], []);
+    expect(empty.sessionKeys).toEqual(new Set());
+    expect(empty.runIds).toEqual([]);
+    expect(empty.runs.size).toBe(0);
+  });
+
+  it("uses requester and child indexes without scanning subagent_runs for a leaf root", () => {
+    saveRuns(
+      ...Array.from({ length: 20 }, (_, i) =>
+        createRun({
+          runId: `unrelated-${i}`,
+          requesterSessionKey: `agent:main:other-${i}`,
+          childSessionKey: `agent:main:subagent:other-${i}`,
+          createdAt: 100 + i,
+        }),
+      ),
+    );
+    const database = openOpenClawStateDatabase();
+    const observed: Array<{ sql: string; params: SQLInputValue[] }> = [];
+    const prototype = requireNodeSqlite().StatementSync.prototype;
+    const observers = (["get", "all", "iterate"] as const).map((method) => {
+      const original = prototype[method];
+      return vi.spyOn(prototype, method).mockImplementation(
+        new Proxy(original, {
+          apply(target, receiver: StatementSync, params: SQLInputValue[]) {
+            if (/from\s+"?subagent_runs"?/i.test(receiver.sourceSQL)) {
+              observed.push({ sql: receiver.sourceSQL, params: [...params] });
+            }
+            return Reflect.apply(target, receiver, params);
+          },
+        }),
+      );
+    });
+    let result: ReturnType<typeof loadSubagentRunsForSessionsInDatabase>;
+    try {
+      result = loadSubagentRunsForSessionsInDatabase(database, ["agent:main:leaf-root"], []);
+    } finally {
+      observers.forEach((observer) => observer.mockRestore());
+    }
+    expect(result.sessionKeys).toEqual(new Set(["agent:main:leaf-root"]));
+    expect(result.runIds).toEqual([]);
+    expect(result.runs.size).toBe(0);
+    expect(observed).toHaveLength(2);
+    const plans = observed.map(({ sql, params }) =>
+      (
+        database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{
+          detail?: unknown;
+        }>
+      )
+        .map((row) => String(row.detail ?? ""))
+        .join("\n"),
+    );
+    for (const plan of plans) {
+      expect(plan).not.toContain("SCAN subagent_runs");
+    }
+    expect(
+      plans.some((plan) =>
+        plan.includes("SEARCH subagent_runs USING INDEX idx_subagent_runs_requester_session_key"),
+      ),
+    ).toBe(true);
+    expect(
+      plans.some((plan) =>
+        plan.includes("SEARCH subagent_runs USING INDEX idx_subagent_runs_child_session_key"),
+      ),
+    ).toBe(true);
   });
 });
