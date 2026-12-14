@@ -258,8 +258,12 @@ export async function createChildAdapter(
   };
   let windowsJob: ManagedWindowsJob | undefined;
   let brokerChild: BrokerChild | undefined;
+  let brokerGranted = false;
   let nativeStarted = false;
-  const mayHaveStarted = () => nativeStarted || (windowsJob ?? brokerChild)?.notStarted === false;
+  const mayHaveStarted = () =>
+    nativeStarted ||
+    windowsJob?.notStarted === false ||
+    (brokerGranted && brokerChild?.notStarted === false);
   if (onArgvSubmitted) {
     params.onPendingLaunch?.(mayHaveStarted);
   }
@@ -341,7 +345,17 @@ export async function createChildAdapter(
         assertCurrent();
         params.beforeSpawn?.();
       },
-      initiateSpawn: params.initiateSpawn,
+      initiateSpawn:
+        process.platform !== "win32" && params.onInputSubmitted && getSpawnBroker()
+          ? (launch, settlement) => {
+              const grant = () => {
+                assertCurrent();
+                brokerGranted = true;
+                return launch();
+              };
+              return params.initiateSpawn ? params.initiateSpawn(grant, settlement) : grant();
+            }
+          : params.initiateSpawn,
       argv: [preparedSpawn.command, ...preparedSpawn.args],
       executionIntent: params.executionIntent,
       executionScopeKey: params.executionScopeKey,

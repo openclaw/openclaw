@@ -19,10 +19,10 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const skipBrokerTests = !supportsSpawnBrokerCommandTransport();
 
-it.skipIf(skipBrokerTests).for([false, true])(
-  "cleans partial handoff on broker death (timeout first=%s)",
+it.skipIf(skipBrokerTests).for(["cancel before grant", "timeout", "broker death"] as const)(
+  "settles scheduled argv during broker handoff (%s)",
   { timeout: 15_000 },
-  async (timeout, { signal }) => {
+  async (interruption, { signal }) => {
     const wait = <T>(work: PromiseLike<T>) => withinTest(work, signal);
     const receipts = await openFixtureReceiptChannel();
     onTestFinished(() => receipts.close());
@@ -38,11 +38,9 @@ it.skipIf(skipBrokerTests).for([false, true])(
     await wait(host.ready());
     const spawn = host.spawn;
     const started = Promise.withResolvers<ReturnType<typeof spawn>>();
-    using intercepted = vi.spyOn(host, "spawn").mockImplementationOnce((command, args, options) => {
-      const child = spawn(command, args, {
-        ...options,
-        stdio: Array.from({ length: 32 }, () => "pipe" as const),
-      });
+    using intercepted = vi.spyOn(host, "spawn").mockImplementationOnce((...args) => {
+      args[2] = { ...args[2], stdio: Array.from({ length: 32 }, () => "pipe" as const) };
+      const child = spawn(...args);
       started.resolve(child);
       return child;
     });
@@ -71,6 +69,16 @@ fixtureReceiptSocket.end();`,
     void startup.catch(() => {});
     const child = await wait(started.promise);
     intercepted.mockRestore();
+    if (interruption === "cancel before grant") {
+      supervisor.cancel("handoff", "manual-cancel");
+      const run = await wait(startup);
+      await wait(child.waitForClose());
+      await wait(supervisor.shutdown());
+      expect((await run.wait()).reason).toBe("manual-cancel");
+      expect.soft(child.pid).toBeUndefined();
+      expect(onInputSubmitted).not.toHaveBeenCalled();
+      return;
+    }
     const readiness = child.ready().catch((error: unknown) => error);
     const pipeReady = Promise.withResolvers<void>();
     const attachPipe = child.attachPipe.bind(child);
@@ -115,7 +123,7 @@ fixtureReceiptSocket.end();`,
     pid = await readPid();
     expect(pid).toBeTypeOf("number");
     expect(child.pid).toBeUndefined();
-    if (timeout) {
+    if (interruption === "timeout") {
       supervisor.cancel("handoff", "overall-timeout");
       await expect((await wait(startup)).wait()).resolves.toMatchObject({
         reason: "overall-timeout",
@@ -141,7 +149,7 @@ fixtureReceiptSocket.end();`,
     await wait(child.waitForClose());
     expect(child.stdin?.destroyed).toBe(true);
     expect(isPidDefinitelyDead(pid!)).toBe(true);
-    if (!timeout) {
+    if (interruption === "broker death") {
       await expect(wait(startup)).rejects.toMatchObject({ code: "ERR_SPAWN_BROKER_UNAVAILABLE" });
     }
     await wait(supervisor.shutdown());
