@@ -56,7 +56,12 @@ it.each(["static", "editable", "waiting"])("hands off bounded rows (%s)", async 
         limit,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
         ...((senderId === "Alice" || editable) && {
-          retainQueuedRows: () => (entry: { body: string }) => entry.body,
+          retainQueuedRows: () => (entry: { body: string }) => {
+            if (entry.body === "captured") {
+              throw new Error("live read failed");
+            }
+            return entry.body;
+          },
         }),
       },
     );
@@ -78,9 +83,9 @@ it.each(["static", "editable", "waiting"])("hands off bounded rows (%s)", async 
     bindQueuedGroupHistory(run, pendingGroupHistory);
     return run;
   };
-  const evicted = makeRequest("Alice", ["too-old", "quiet", "expired", "hidden"], 4);
+  const evicted = makeRequest("Alice", ["too-old", "captured", "quiet", "expired", "hidden"], 5);
   const waiting = mode === "waiting";
-  const survivor = makeRequest("Bob", waiting ? ["stale", "newest"] : ["newest"], 2);
+  const survivor = makeRequest("Bob", waiting ? ["stale", "newest"] : ["newest"], 3);
   const later = waiting ? makeRequest("Carol", [], 2) : undefined;
   const disposition = vi.fn();
   evicted.onQueueDisposition = disposition;
@@ -128,15 +133,17 @@ it.each(["static", "editable", "waiting"])("hands off bounded rows (%s)", async 
     const context = calls[0]!.currentInboundContext!;
     expect(context.text).toMatch(
       editable
-        ? /messages omitted[\s\S]*Room: changed A[\s\S]*Room: changed B/
-        : /messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/,
+        ? /messages omitted[\s\S]*Room: captured[\s\S]*Room: changed A[\s\S]*Room: changed B/
+        : /messages omitted[\s\S]*Room: captured[\s\S]*Room: quiet[\s\S]*Room: newest/,
     );
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|expired|stale|hidden|quote-Alice|ask-Alice/);
     expect(context.fragments?.[0]).toMatchObject({
       kind: "conversation-data",
-      text: expect.stringContaining(editable ? "Room: changed A" : "Room: quiet"),
+      text: expect.stringContaining(
+        editable ? "Room: captured\nRoom: changed A" : "Room: captured\nRoom: quiet",
+      ),
     });
   } finally {
     operation.complete();

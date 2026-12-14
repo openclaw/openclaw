@@ -27,6 +27,22 @@ function roomKey(source: InternalFollowupRun): string {
   ]);
 }
 
+// An empty result frees a slot. A failed read keeps only this row's captured line.
+function readHistoryLine(
+  { editable, line }: QueuedGroupHistory["own"][number],
+  readBody?: NonNullable<QueuedGroupHistory["active"]>["readBody"],
+): string {
+  if (!editable || !readBody) {
+    return line;
+  }
+  try {
+    return editable.format(readBody(editable.entry)) ?? "";
+  } catch {
+    diagnosticLogger.warn("followup queue kept a captured group history line after a read failure");
+    return line;
+  }
+}
+
 export function carryPendingGroupHistory(
   source: InternalFollowupRun,
   candidates: InternalFollowupRun[],
@@ -54,24 +70,22 @@ export function carryPendingGroupHistory(
   if (!target) {
     return;
   }
-  // A retained line may have disappeared since admission. It must not displace a visible row.
-  function stillVisible(row: QueuedGroupHistory["own"][number], owner: QueuedGroupHistory) {
-    if (!row.editable || !owner.active) {
-      return true;
-    }
-    const body = owner.active.readBody(row.editable.entry);
-    return Boolean(body || row.editable.format(body));
-  }
   try {
     const older = [...history.carried, ...history.own].filter(
-      (row) => target.includesSender(row.senderIds) && stillVisible(row, history),
+      (row) =>
+        target.includesSender(row.senderIds) && readHistoryLine(row, history.active?.readBody),
     );
     if (!older.length) {
       return;
     }
-    const combined = [...older, ...target.carried.filter((row) => stillVisible(row, target))];
+    const combined = [
+      ...older,
+      ...target.carried.filter((row) => readHistoryLine(row, target.active?.readBody)),
+    ];
     // A waiting recipient can lose its own rows after its spare capacity was recorded.
-    const spare = target.spare + target.own.filter((row) => !stillVisible(row, target)).length;
+    const spare =
+      target.spare +
+      target.own.filter((row) => !readHistoryLine(row, target.active?.readBody)).length;
     if (combined.length > spare) {
       target.truncated = true;
     }
@@ -133,17 +147,8 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
     const lines = block.split("\n");
     const offset = lines.length - rows.length;
-    for (const [i, { editable }] of rows.entries()) {
-      if (!editable) {
-        continue;
-      }
-      try {
-        lines[offset + i] = editable.format(readBody(editable.entry)) ?? "";
-      } catch {
-        diagnosticLogger.warn(
-          "followup queue kept a captured group history line after a read failure",
-        );
-      }
+    for (const [i, row] of rows.entries()) {
+      lines[offset + i] = readHistoryLine(row, readBody);
     }
     const updated = lines.join("\n");
     if (updated !== block) {
