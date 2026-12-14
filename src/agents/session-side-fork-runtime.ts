@@ -206,9 +206,7 @@ export async function resolveRuntimeModel(params: {
   model: string;
   agentId: string;
   sessionEntry?: StoredSessionEntry;
-  sessionStore?: Record<string, StoredSessionEntry>;
   sessionKey?: string;
-  storePath?: string;
   isNewSession: boolean;
   harnessId?: string;
   harnessAuthBootstrap?: AgentHarness["authBootstrap"];
@@ -276,9 +274,7 @@ export async function resolveRuntimeModel(params: {
     agentId: params.agentId,
     agentDir,
     sessionEntry: params.sessionEntry,
-    sessionStore: params.sessionStore,
     sessionKey: params.sessionKey,
-    storePath: params.storePath,
     isNewSession: params.isNewSession,
   });
   const { store: authProfileStore, preparation: runtimeAuthPreparation } =

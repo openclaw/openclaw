@@ -109,6 +109,8 @@ type SessionForkRunParams = SessionForkTurnInput & {
   source: TranscriptEntryAnchor;
   prompt: string;
   tools: readonly string[];
+  /** Subset of `tools` the parent request need not list for the fork to replay it. */
+  optionalTools?: readonly string[];
   runId: string;
   owner: string;
   model: { provider: string; model: string; authProfileId?: string };
@@ -223,7 +225,7 @@ export async function prepareSessionFork(params: {
   workspaceDir: string;
   requester?: SessionForkRequester;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
-}): Promise<{ workspaceDir: string; tools: string[] } | undefined> {
+}): Promise<{ workspaceDir: string; tools: string[]; optionalTools: string[] } | undefined> {
   if (params.tools.includes("exec") && params.requester?.senderIsOwner !== true) {
     return undefined;
   }
@@ -284,9 +286,13 @@ export async function prepareSessionFork(params: {
     policy.inheritedToolPolicy,
   ];
   const allowed = (tool: string) => isToolAllowedByPolicies(tool, policies);
-  return params.tools.every(allowed)
-    ? { workspaceDir, tools: [...params.tools, ...(params.optionalTools ?? []).filter(allowed)] }
-    : undefined;
+  if (!params.tools.every(allowed)) {
+    return undefined;
+  }
+  const optionalTools = (params.optionalTools ?? []).filter(
+    (tool) => allowed(tool) && !params.tools.includes(tool),
+  );
+  return { workspaceDir, tools: [...params.tools, ...optionalTools], optionalTools };
 }
 
 function sessionConversationFacts(entry: SessionEntry | undefined) {
@@ -797,6 +803,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
           : {}),
         ...(params.cachedReply ? { cachedReply: true as const } : {}),
         ...(params.toolRefusalNote ? { toolRefusalNote: params.toolRefusalNote } : {}),
+        ...(params.optionalTools?.length ? { optionalTools: params.optionalTools } : {}),
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
@@ -959,6 +966,7 @@ export async function forkSessionLatestTurn<T>(
         ...(input.blockReplyChunking ? { blockReplyChunking: input.blockReplyChunking } : {}),
         ...(input.blockReplyBreak ? { blockReplyBreak: input.blockReplyBreak } : {}),
         tools: prepared.tools,
+        ...(prepared.optionalTools.length ? { optionalTools: prepared.optionalTools } : {}),
         runId: input.runId,
         owner: input.owner,
         ...(input.concurrentOwner ? { concurrentOwner: true as const } : {}),
