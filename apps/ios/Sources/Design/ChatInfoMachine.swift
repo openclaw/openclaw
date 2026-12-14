@@ -58,6 +58,30 @@ struct ChatInfoMachine: Equatable {
             reportSocketLoss: true)
     }
 
+    @MainActor static func reclaim(
+        _ machine: ChatInfoMachine,
+        route: GatewayNodeSessionRoute?,
+        gatewayID: String?,
+        in app: NodeAppModel) async
+    {
+        var target = route
+        if target == nil { target = await app.operatorSession.currentRoute(ifGatewayID: gatewayID) }
+        do {
+            guard let route = target else { throw CancellationError() }
+            try await machine.stop(in: app, route: route)
+            app.toasts.post(OpenClawToast(String(localized: "Session stopped on device"), systemImage: "stop.circle"))
+        } catch {
+            let failure = Self.failure(error)
+            if failure.retries {
+                app.toasts.post(.failure(failure.message, retry: {
+                    Task { await Self.reclaim(machine, route: nil, gatewayID: gatewayID, in: app) }
+                }))
+            } else {
+                app.toasts.post(.failure(failure.message))
+            }
+        }
+    }
+
     static func failure(_ error: Error) -> (message: String, retries: Bool) {
         if let refusal = error as? GatewayResponseError, refusal.missingScope != nil || refusal.code == "FORBIDDEN" {
             return (String(localized: "This account can’t stop sessions on this device"), false)
@@ -73,6 +97,20 @@ struct ChatInfoMachineRow: View {
         let connected: Bool
     }
 
+    private var nameKey: NameKey {
+        NameKey(
+            deviceID: self.machine.deviceID,
+            gatewayID: self.gatewayID,
+            connected: self.app.isOperatorGatewayConnected)
+    }
+
+    private var shownName: String? {
+        guard let name, name.key.deviceID == self.machine.deviceID, name.key.gatewayID == self.gatewayID else {
+            return nil
+        }
+        return name.value
+    }
+
     private struct Selection {
         let machine: ChatInfoMachine
         let route: GatewayNodeSessionRoute
@@ -83,7 +121,7 @@ struct ChatInfoMachineRow: View {
     let current: () -> ChatInfoMachine?
     let disabled: Bool
     @Environment(NodeAppModel.self) private var app
-    @State private var name: String?
+    @State private var name: (key: NameKey, value: String)?
     @State private var selection: Selection?
     @State private var confirms = false
     @State private var stopping = false
@@ -100,7 +138,7 @@ struct ChatInfoMachineRow: View {
                 Image(systemName: "desktopcomputer").foregroundStyle(OpenClawBrand.textSecondary)
                     .frame(width: self.mark).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: self.name ?? String(localized: "Device")).font(OpenClawType.body)
+                    Text(verbatim: self.shownName ?? String(localized: "Device")).font(OpenClawType.body)
                     Text(verbatim: self.status).font(OpenClawType.footnote)
                         .foregroundStyle(OpenClawBrand.textSecondary)
                 }
@@ -124,13 +162,12 @@ struct ChatInfoMachineRow: View {
                     .padding(.horizontal, 16).padding(.bottom, 12)
             }
         }
-        .task(id: NameKey(
-            deviceID: self.machine.deviceID,
-            gatewayID: self.gatewayID,
-            connected: self.app.isOperatorGatewayConnected))
-        {
-            guard self.app.isOperatorGatewayConnected else { return }
-            if let name = await self.machine.name(in: self.app, gatewayID: self.gatewayID) { self.name = name }
+        .task(id: self.nameKey) {
+            let key = self.nameKey
+            guard self.app.isOperatorGatewayConnected,
+                  let name = await self.machine.name(in: self.app, gatewayID: self.gatewayID),
+                  !Task.isCancelled, key == self.nameKey else { return }
+            self.name = (key, name)
         }
     }
 
@@ -155,12 +192,12 @@ struct ChatInfoMachineRow: View {
     }
 
     private var title: Text {
-        guard let name else { return Text("Stop this session on the device?") }
+        guard let name = self.shownName else { return Text("Stop this session on the device?") }
         return Text(verbatim: String(format: String(localized: "Stop this session on %@?"), name))
     }
 
     private var message: String {
-        guard let name else {
+        guard let name = self.shownName else {
             return String(localized: "Workspace changes are saved first. Other sessions on the device keep running.")
         }
         return String(
@@ -196,19 +233,11 @@ struct ChatInfoMachineRow: View {
         }
         self.stopping = true
         Task {
-            do {
-                try await selection.machine.stop(in: self.app, route: selection.route)
-                self.app.toasts.post(OpenClawToast(
-                    String(localized: "Session stopped on device"),
-                    systemImage: "stop.circle"))
-            } catch {
-                let failure = ChatInfoMachine.failure(error)
-                if failure.retries {
-                    self.app.toasts.post(.failure(failure.message, retry: { self.select() }))
-                } else {
-                    self.app.toasts.post(.failure(failure.message))
-                }
-            }
+            await ChatInfoMachine.reclaim(
+                selection.machine,
+                route: selection.route,
+                gatewayID: self.gatewayID,
+                in: self.app)
             self.stopping = false
         }
     }
