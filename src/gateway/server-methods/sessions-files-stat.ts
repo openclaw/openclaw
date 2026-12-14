@@ -181,17 +181,23 @@ export async function handleSessionFilesStat(
               assertCurrent,
             );
             const found = new Map<string, string>();
+            const incomplete = new Set<string>();
             for (const [index, { name }] of searches.entries()) {
               const { entries, truncated } = results[index]!;
-              const matches = truncated
-                ? []
-                : entries.filter((entry) => entry.kind === "file" && entry.name === name);
+              if (truncated) {
+                // The search could not inspect every entry, so absence is not proof.
+                incomplete.add(name);
+                continue;
+              }
+              const matches = entries.filter(
+                (entry) => entry.kind === "file" && entry.name === name,
+              );
               if (matches.length === 1) {
                 found.set(name, matches[0]!.path);
               }
             }
             const opened = new Set<string>();
-            const undecided = new Set<string>();
+            const undecided = new Set<string>(incomplete);
             for (const [name, match] of found) {
               if (!touchedFiles && syntaxSensitive(match)) {
                 undecided.add(name);
