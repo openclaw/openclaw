@@ -7,6 +7,7 @@ import {
   acquireGatewayStateOwner,
   captureGatewayStateOwner,
 } from "../infra/gateway-state-owner.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -45,6 +46,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   await testState.cleanup();
 });
@@ -63,6 +65,7 @@ it("adds deferred bootstrap custody only at the workspace writer on existing dat
   const before = await read(dir);
   const pathname = openOpenClawStateDatabase().path;
   await closeOpenClawStateDatabaseAsync();
+  retireSqliteDatabaseAdmissionForPath(pathname);
   {
     using legacy = new DatabaseSync(pathname);
     legacy.exec("ALTER TABLE workspace_setup_state DROP COLUMN bootstrap_deferred");
