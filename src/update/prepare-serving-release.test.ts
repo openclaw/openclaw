@@ -393,13 +393,17 @@ describe("preparing the selected Git release", () => {
     await fixture.git("-C", fixture.updater, "switch", "-c", "operator");
     const previousExit = process.exitCode;
     try {
-      await runReleaseUpdateCli({
+      const options = {
         runningRoot: fixture.updater,
-        sha: fixture.servingSha,
         restart: false,
         json: true,
         storedChannel: "dev",
-      });
+      } as const;
+      await runReleaseUpdateCli({ ...options, sha: "a".repeat(40) });
+      const [missing] = await listUpdateRunsAsync();
+      expect(missing?.reason).toBe("no-target");
+      expect(missing?.before.version).toBeUndefined();
+      await runReleaseUpdateCli({ ...options, sha: fixture.servingSha });
       expect((await listUpdateRunsAsync())[0]).toMatchObject({
         reason: "downgrade-confirmation-required",
         before: { version: targetVersion },

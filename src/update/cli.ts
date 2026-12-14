@@ -715,9 +715,10 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
     await beforeFirstSwitch();
   }
+  const pin = opts.gitTag ?? localGitCommit(opts);
   const { runId } = await createUpdateRunAsync({
     trigger: "cli",
-    before: opts.gitTag ? {} : { version: VERSION },
+    before: pin ? {} : { version: VERSION },
   });
   if (!opts.json) {
     defaultRuntime.log(`Update run: ${runId}`);
@@ -729,7 +730,6 @@ async function updateWithoutGateway(
       currentVersion: VERSION,
       ...(await installStatus()).status,
     }).channel;
-  const pin = opts.gitTag ?? localGitCommit(opts);
   const outcome = await prepareUpdate({
     runId,
     runningRoot: opts.runningRoot,

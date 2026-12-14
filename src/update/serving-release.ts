@@ -107,7 +107,7 @@ export async function captureServingRelease(params: {
   if (trial && trialRoot !== capture.release.path) {
     throw new ServingReleaseError(
       "release-selection-mismatch",
-      "The selected release disagrees with the completed trial. Repair the release selection before updating.",
+      "The selected release disagrees with the trial. Repair the release selection before updating.",
     );
   }
   return {
