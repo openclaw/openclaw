@@ -173,8 +173,8 @@ struct ChatInlineVideo<Fallback: View>: View {
     /// While Talk owns audio the poster stays at full strength but is not a control.
     @ViewBuilder
     private func poster(_ image: UIImage, allowed: Bool) -> some View {
-        let still = Image(uiImage: image).resizable().scaledToFill()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        let still = Color.clear
+            .overlay { Image(uiImage: image).resizable().scaledToFill() }
             .clipped()
             .overlay(alignment: .bottomTrailing) { self.durationBadge }
         if allowed {

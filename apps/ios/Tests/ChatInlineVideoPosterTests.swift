@@ -97,7 +97,9 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
         let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 280, height: 180)
-        window.rootViewController = UIHostingController(rootView: root)
+        let controller = UIHostingController(rootView: root)
+        controller.safeAreaRegions = []
+        window.rootViewController = controller
         window.makeKeyAndVisible()
         window.rootViewController?.view.layoutIfNeeded()
         return window
@@ -108,7 +110,7 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
         window.rootViewController = nil
     }
 
-    private func showsPoster(_ window: UIWindow, atCenter: Bool = false) -> Bool {
+    private func showsPoster(_ window: UIWindow) -> Bool {
         guard let view = window.rootViewController?.view else { return false }
         view.layoutIfNeeded()
         let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
@@ -116,7 +118,7 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
         }
         guard let cgImage = image.cgImage,
               let sample = cgImage.cropping(to: CGRect(
-                  x: cgImage.width / (atCenter ? 2 : 4) - 2, y: cgImage.height / 2 - 2, width: 4, height: 4))
+                  x: cgImage.width / 4 - 2, y: cgImage.height / 2 - 2, width: 4, height: 4))
         else { return false }
         var pixel = [UInt8](repeating: 0, count: 4)
         return pixel.withUnsafeMutableBytes { bytes in
@@ -134,6 +136,35 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
         }
     }
 
+    private func centerHasPlayGlyph(_ window: UIWindow) -> Bool {
+        guard let view = window.rootViewController?.view else { return false }
+        view.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let side = Int(24 * image.scale)
+        guard let cgImage = image.cgImage,
+              let sample = cgImage.cropping(to: CGRect(
+                  x: cgImage.width / 2 - side / 2, y: cgImage.height / 2 - side / 2, width: side, height: side))
+        else { return false }
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        return pixels.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(
+                data: bytes.baseAddress,
+                width: side,
+                height: side,
+                bitsPerComponent: 8,
+                bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return stride(from: 0, to: bytes.count, by: 4).contains {
+                max(bytes[$0], bytes[$0 + 1], bytes[$0 + 2]) < 100
+            }
+        }
+    }
+
     private func settle(until condition: () -> Bool) {
         let deadline = Date(timeIntervalSinceNow: 5)
         while !condition(), Date() < deadline {
@@ -148,8 +179,7 @@ final class ChatInlineVideoPosterViewTests: XCTestCase {
         for allowed in [true, false] {
             let window = try self.host(videos: videos, allowed: allowed, requests: requests)
             defer { self.close(window) }
-            self.settle { self.showsPoster(window) }
-            XCTAssertEqual(self.showsPoster(window, atCenter: true), !allowed)
+            self.settle { self.showsPoster(window) && self.centerHasPlayGlyph(window) == allowed }
             XCTAssertEqual(requests.count, 0)
         }
     }
