@@ -15,6 +15,7 @@ import {
 } from "../config/sessions/session-transcript-reconcile.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
+import { settlesWithin } from "../shared/settle-within.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -22,6 +23,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { terminalAssistantMessage } from "./session-row-terminal-message.test-support.js";
 import {
@@ -115,6 +117,34 @@ async function withSession(
 }
 
 describe("session row transcript backfill", () => {
+  it("reads terminal activity before a later writer leaves the database queue", async () => {
+    await withSession(
+      async (params) => {
+        const database = sessionDatabaseOptions(params);
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const releaseLater = Promise.withResolvers<void>();
+        const held = runOpenClawAgentWorkerWrite(database, async () => {
+          entered.resolve();
+          await release.promise;
+        });
+        await entered.promise;
+        const activity = readVisibleSessionActivityAt(params);
+        const later = runOpenClawAgentWorkerWrite(database, () => releaseLater.promise);
+        try {
+          release.resolve();
+          expect(await settlesWithin(activity, 10_000)).toBe(true);
+          await expect(activity).resolves.toBe(100);
+        } finally {
+          release.resolve();
+          releaseLater.resolve();
+          await Promise.allSettled([held, activity, later]);
+        }
+      },
+      [{ ...terminalAssistantMessage("Visible final reply.", "realtime-voice"), timestamp: 100 }],
+    );
+  });
+
   const activityCases = [100, 2_147_483_648, 1_795_914_508_633].flatMap((whole) =>
     [0, 0.25, 0.75].flatMap((fraction) =>
       ["single", "mixed"].map((layout) => ({ whole, fraction, layout })),

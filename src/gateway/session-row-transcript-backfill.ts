@@ -63,7 +63,10 @@ export function presentSessionRowTranscriptFields(
   };
 }
 
-export async function backfillSessionRowTranscriptFields(params: BackfillParams) {
+export async function backfillSessionRowTranscriptFields(
+  params: BackfillParams,
+  priority: "foreground" | "background" = "background",
+) {
   const signal = AbortSignal.any([
     getGatewayRestartDrainSignal(),
     getGatewayShutdownCleanupSignal(),
@@ -99,7 +102,7 @@ export async function backfillSessionRowTranscriptFields(params: BackfillParams)
       },
       undefined,
       signal,
-      "background",
+      priority === "background" ? "background" : undefined,
     );
     return fields ? presentSessionRowTranscriptFields(params, fields) : undefined;
   } finally {
@@ -111,7 +114,9 @@ export async function backfillSessionRowTranscriptFields(params: BackfillParams)
 }
 
 export async function readVisibleSessionActivityAt(params: BackfillParams) {
-  const fields = await backfillSessionRowTranscriptFields(params).catch(() => undefined);
+  const fields = await backfillSessionRowTranscriptFields(params, "foreground").catch(
+    () => undefined,
+  );
   const timestamp = fields?.lastAssistantMessage?.timestamp;
   return timestamp === undefined ? undefined : Math.trunc(timestamp);
 }
