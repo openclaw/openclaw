@@ -3121,7 +3121,7 @@ protect_git_gateway_rollback() {
     done < <(
         if [[ -s "${gateway_status_before:-}" ]]; then
             launcher="$(/usr/bin/plutil -extract service.layout.entrypoint raw -o - "$gateway_status_before" 2>/dev/null || true)"
-            if [[ "$launcher" == */git-install/openclaw/dist/* || "$launcher" == */git-install/lib/node_modules/openclaw/dist/* ]]; then
+            if [[ "$launcher" == */git-install/openclaw-launcher.mjs || "$launcher" == */git-install/openclaw/dist/* || "$launcher" == */git-install/lib/node_modules/openclaw/dist/* ]]; then
                 printf '%s\0' "${launcher%/git-install/*}/git-install/openclaw-launcher.mjs"
             fi
         fi
@@ -4015,6 +4015,7 @@ function runtime() {
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
   if (service?.targetRole === "diagnostic-only") return "unknown";
+  if (method === "git" && typeof service?.loaded !== "boolean") return "unverified";
   let root = service?.layout?.packageRootReal;
   const entry = service?.layout?.entrypoint;
   if (!root && method === "git" && state === "stopped" && entry?.endsWith("/git-install/openclaw-launcher.mjs")) {
@@ -4022,6 +4023,7 @@ function runtime() {
     const slot = prefix + "/openclaw";
     root = fs.realpathSync(fs.existsSync(slot) ? slot : prefix + "/lib/node_modules/openclaw");
   }
+  if (method === "git" && state === "stopped" && service?.command && !root) return "missing-root";
   if (root === installRoot) return state;
   if (method !== "git" || state !== "stopped" || !/\/git-install\/releases\/[^/]+\/(?:lib\/node_modules\/)?openclaw$/.test(root)) return "unknown";
   const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
@@ -4029,7 +4031,7 @@ function runtime() {
     {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
   return commonDir(root) === commonDir(installRoot) ? "stopped " + root : "unknown";
 }
-try { console.log(runtime()); } catch { console.log("unknown"); }
+try { console.log(runtime()); } catch { console.log(process.argv[2] === "git" ? "unverified" : "unknown"); }
 ' "${2:-}" "${3:-}"
 }
 
@@ -4054,8 +4056,12 @@ prepare_stopped_git_gateway() {
     local owner="$checkout" entry="src/update/git-reinstall.ts"
     if [[ ! -f "$owner/$entry" ]]; then
         selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git < "$current")"
-        [[ "$selection" == "stopped "* ]] || return 0
-        owner="${selection#stopped }"
+        case "$selection" in
+            "stopped "*) owner="${selection#stopped }" ;;
+            unverified) ui_error "Could not check which release the saved Gateway will start. Run openclaw gateway status --deep, then retry."; return 1 ;;
+            missing-root) ui_error "Could not find the release directory for the saved Gateway. Run openclaw gateway status --deep and check the saved command before retrying."; return 1 ;;
+            *) return 0 ;;
+        esac
     fi
     if [[ -f "$owner/$entry" ]]; then
         selection="$(cd "$owner/src/update" && "$node" --import tsx/esm "$owner/$entry" \

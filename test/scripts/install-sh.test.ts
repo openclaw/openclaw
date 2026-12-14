@@ -3371,10 +3371,33 @@ console.log(require("node:fs").readFileSync(process.env.HOME + "/before.json", "
 PROBE
       if prepare_stopped_git_gateway "$(type -P node)" "$checkout"; then echo published; else echo refused; fi
       test -f "$HOME/rebuilt-probed" && echo probed
+      rm "$checkout/src" "$HOME/rebuilt-probed"
+      if prepare_stopped_git_gateway "$(type -P node)" "$checkout"; then echo published; else echo refused; fi
+      test -f "$HOME/rebuilt-probed" && echo probed
     `);
-    expect(result.stdout).toContain("refused");
+    expect(result.stdout).not.toContain("published");
+    expect(result.stdout.match(/refused/g)).toHaveLength(2);
     expect(result.stdout).toContain("probed");
     expect(result.stdout + result.stderr).toContain(message);
+  });
+
+  it("protects a rollback checkout identified only by the saved launcher path", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      cd "$HOME"
+      git init -q checkout
+      mkdir git-install
+      touch git-install/openclaw-launcher.mjs
+      ln -s "$PWD/checkout" git-install/openclaw
+      gateway_status_before="$PWD/status.json"
+      printf '{"service":{"layout":{"entrypoint":"%s/git-install/openclaw-launcher.mjs"}}}' "$PWD" > status.json
+      if [[ ! -x /usr/bin/plutil ]]; then
+        function /usr/bin/plutil() { node -p 'require(process.argv[1]).service.layout.entrypoint' "$6"; }
+      fi
+      if protect_git_gateway_rollback "$PWD/checkout"; then echo unprotected; else echo protected; fi
+    `);
+    expect(result.stdout + result.stderr).toContain("needs this checkout for rollback");
+    expect(result.stdout).not.toContain("unprotected");
   });
 
   it("skips a stopped-only probe when the captured Gateway is running", () => {
