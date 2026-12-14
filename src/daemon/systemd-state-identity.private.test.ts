@@ -50,11 +50,21 @@ vi.mock("@openclaw/proc-safe/systemd", async (original) => ({
       },
       getProperty: async (target: { member: string }) => {
         fixture.properties.push(target.member);
-        if (target.member === "Version") return fixture.version;
-        if (target.member === "PrivateTmp") return false;
-        if (target.member === "ProtectHome") return "no";
-        if (target.member === "PassEnvironment") return [];
-        if (["PAMName", "RootDirectory", "RootImage"].includes(target.member)) return "";
+        if (target.member === "Version") {
+          return fixture.version;
+        }
+        if (target.member === "PrivateTmp") {
+          return false;
+        }
+        if (target.member === "ProtectHome") {
+          return "no";
+        }
+        if (target.member === "PassEnvironment") {
+          return [];
+        }
+        if (["PAMName", "RootDirectory", "RootImage"].includes(target.member)) {
+          return "";
+        }
         throw new Error("Unexpected native property: " + target.member);
       },
     }),
