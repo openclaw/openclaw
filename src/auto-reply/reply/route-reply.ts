@@ -19,6 +19,7 @@ import {
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
 import {
+  hasConflictingMediaPlacement,
   mediaResultsByOutcome,
   type RoutedDeliveryEvidence,
 } from "../../infra/outbound/delivery-media-results.js";
@@ -355,9 +356,12 @@ async function routeReplyOperation(
       return;
     }
     if (evidence?.media && evidence.files && (evidence.media.length || evidence.captionPages)) {
-      const physical = evidence.media.map((part) =>
-        part && part !== "rejected" ? placed(part) : part,
-      );
+      const physical = evidence.media.map((part) => {
+        if (!part || part === "rejected") {
+          return part;
+        }
+        return hasConflictingMediaPlacement(part) ? ("rejected" as const) : placed(part);
+      });
       const files = evidence.files.map(normalizeMediaReferenceForComparison);
       const original = operation.kind === "prepared" ? operation.plan.parts.mediaUrls : mediaUrls;
       const mediaRoutes = original.map((url) => {
