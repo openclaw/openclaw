@@ -857,6 +857,76 @@ describe("msteams message authorization and supplemental context", () => {
       },
     );
 
+    it.each([undefined, ""])(
+      "preserves absent versus empty edit text with attachments: %s",
+      async (text) => {
+        const { handle } = setup({ groupAllowFrom: ["alice-aad"] });
+        const media = { contentType: "image/png", contentUrl: "https://example.test/image.png" };
+        await handle({ text: "Tuesday", attachments: [media] });
+        await handle({
+          type: "messageUpdate",
+          text,
+          attachments: [media, { contentType: "text/html", content: "<p>Tuesday stale HTML</p>" }],
+        });
+        expect(dispatch).not.toHaveBeenCalled();
+        await handle({ id: "question", text: "When?", entities: buildChannelActivity().entities });
+        expect(context().InboundHistory?.map((entry) => entry.body)).toEqual([
+          text === undefined ? "Tuesday\n<media:image>" : "<media:image>",
+        ]);
+      },
+    );
+
+    it.each(["missing-text", "personal", "denied"])(
+      "keeps buffered messages together when an edit is ignored: %s",
+      async (reason) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const clock = createDebounceControl();
+        const cfg: OpenClawConfig = {
+          channels: {
+            msteams: {
+              groupAllowFrom: ["alice-aad"],
+              allowFrom: ["alice-aad"],
+              dmPolicy: "allowlist",
+            },
+          },
+        };
+        const { deps, enqueueSystemEvent, upsertPairingRequest } = createMessageHandlerDeps(cfg, {
+          createInboundDebouncer: clock.createDebouncer,
+          resolveInboundDebounceMs: () => 1000,
+        });
+        let currentCfg = cfg;
+        deps.readConfig = () => currentCfg;
+        const handle = createMSTeamsMessageHandler(deps);
+        const conversation = {
+          id: "19:ignored-edit",
+          conversationType: reason === "personal" ? "personal" : "groupChat",
+        };
+        const entities = buildChannelActivity().entities;
+        await handle(activity({ id: "first", conversation, text: "first", entities }));
+        if (reason === "denied") {
+          currentCfg = { channels: { msteams: { groupAllowFrom: ["another-user"] } } };
+        }
+        await handle(
+          activity({
+            id: "first",
+            conversation,
+            type: "messageUpdate",
+            text: reason === "missing-text" ? undefined : "/reset",
+            attachments: [
+              { contentType: "image/png", contentUrl: "https://example.test/image.png" },
+            ],
+          }),
+        );
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(enqueueSystemEvent).not.toHaveBeenCalled();
+        expect(upsertPairingRequest).not.toHaveBeenCalled();
+        currentCfg = cfg;
+        await handle(activity({ id: "second", conversation, text: "second", entities }));
+        await clock.flush(1000);
+        expect(context().BodyForAgent).toBe("first\nsecond");
+      },
+    );
+
     it("isolates pending history and cleanup per channel thread", async () => {
       const send = historyHandler();
       await send("note in A", "root-a", "nested-a");

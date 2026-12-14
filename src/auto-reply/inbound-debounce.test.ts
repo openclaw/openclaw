@@ -107,6 +107,52 @@ describe("createInboundDebouncer", () => {
     await tick(50, calls, [["note"], ["first", "second"]]);
   });
 
+  it.each(["buffered", "in-flight", "handled-failure"])(
+    "does not admit an edit after its %s original fails",
+    async (mode) => {
+      const entered = createDeferred();
+      const release = createDeferred();
+      const failure = new Error("session read unavailable");
+      const onError = vi.fn();
+      const onFailed = vi.fn();
+      const debouncer = lifecycleDebouncer(
+        async (_id, lifecycle) => {
+          entered.resolve();
+          await release.promise;
+          if (mode === "handled-failure") {
+            await lifecycle.onFailed?.(failure);
+            return;
+          }
+          throw failure;
+        },
+        { debounceMs: mode === "buffered" ? 50 : 0, lifecycle: { onFailed }, onError },
+      );
+      const original = debouncer.enqueue({ key: "room", id: "note" });
+      if (mode === "buffered") {
+        await original;
+      } else {
+        await entered.promise;
+      }
+      const edit = debouncer.flushKey("room", (item) => item.id === "note");
+      const rejected = expect(edit).rejects.toBe(failure);
+      await entered.promise;
+      release.resolve();
+      await rejected;
+      await original;
+      await debouncer.drain();
+      expect(onFailed).toHaveBeenCalledExactlyOnceWith(failure);
+      if (mode === "handled-failure") {
+        expect(onError).not.toHaveBeenCalled();
+      } else {
+        expect(onError).toHaveBeenCalledExactlyOnceWith(failure, [{ key: "room", id: "note" }]);
+      }
+      await debouncer.enqueue({ key: "ordinary", id: "other" });
+      await expect(debouncer.flushKey("ordinary")).resolves.toBeUndefined();
+      await debouncer.drain();
+      expect(onError).toHaveBeenCalledTimes(mode === "handled-failure" ? 0 : 2);
+    },
+  );
+
   it("waits for a matching in-flight original's admission, not its response", async () => {
     const entered = createDeferred();
     const admit = createDeferred();

@@ -163,7 +163,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       if (
         !messageId ||
         !conversationId ||
-        (typeof activity.text !== "string" && !activity.attachments?.length) ||
+        typeof activity.text !== "string" ||
         (!isChannel && conversationType.toLowerCase() !== "groupchat")
       ) {
         return;
@@ -175,6 +175,13 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       });
       if (!senderAccess.allowed || (channelGate.allowlistConfigured && !channelGate.allowed)) {
         return;
+      }
+      const key = buildDebounceKey(params);
+      if (key) {
+        await inboundDebouncer.flushKey(
+          key,
+          (pending) => pending.context.activity.id === messageId,
+        );
       }
       channelHistory.edit({
         historyKey: facts.historyKey,
@@ -736,13 +743,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       turnAdoptionLifecycle,
     });
     if (context.activity.type === "messageUpdate") {
-      const key = buildDebounceKey(entry);
-      if (key) {
-        await inboundDebouncer.flushKey(
-          key,
-          (pending) => pending.context.activity.id === context.activity.id,
-        );
-      }
       await handleTeamsMessageNow(entry);
       return undefined;
     }

@@ -53,7 +53,13 @@ import {
 import { sendMessageMattermost } from "./send.js";
 import { hasMattermostThreadParticipationWithPersistence } from "./thread-participation.js";
 
-export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
+export function createMattermostPostHandler(
+  monitor: MattermostMonitorContext,
+  beforeHistoryEdit?: (
+    post: MattermostIngressPost,
+    payload: MattermostEventPayload,
+  ) => Promise<void>,
+) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
   const groupsConfigPath = resolveChannelGroupsConfigPath({
@@ -163,6 +169,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       ) {
         return;
       }
+      await beforeHistoryEdit?.(post, payload);
       history.edit({
         historyKey: thread.sessionKey,
         senderId,

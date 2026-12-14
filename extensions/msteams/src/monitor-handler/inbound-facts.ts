@@ -63,8 +63,11 @@ export async function prepareMSTeamsDebounceEntry(params: {
     ? activity.attachments
     : [];
   const rawText = activity.text?.trim() ?? "";
-  const htmlSource = rawText ? undefined : extractTextFromHtmlAttachments(attachments, activity);
-  const commandSource = rawText
+  const useActivityText = Boolean(rawText) || activity.type === "messageUpdate";
+  const htmlSource = useActivityText
+    ? undefined
+    : extractTextFromHtmlAttachments(attachments, activity);
+  const commandSource = useActivityText
     ? normalizeMSTeamsCommandSource(rawText, activity)
     : htmlSource?.text
       ? htmlSource

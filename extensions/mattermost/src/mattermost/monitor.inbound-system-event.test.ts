@@ -693,6 +693,63 @@ describe("mattermost inbound user posts", () => {
     expect(ctx).toMatchObject({ GroupSubject: "town-square", ConversationRoutePeerId: "chan-1" });
   });
 
+  it.each(["missing-text", "direct", "denied"])(
+    "keeps a pending batch intact when an edit is ignored: %s",
+    async (reason) => {
+      const config = mattermostConfig(
+        {
+          groupPolicy: "allowlist",
+          groupAllowFrom: ["alice"],
+          dangerouslyAllowNameMatching: true,
+          dmPolicy: "allowlist",
+          allowFrom: ["user-1"],
+        },
+        { channels: { defaults: { contextVisibility: "allowlist" } } },
+      );
+      let drain = async () => {};
+      installRuntime(config, undefined, {
+        inboundDebounceMs: 1000,
+        createInboundDebouncer: (params) => {
+          const debouncer = createInboundDebouncer(params);
+          drain = debouncer.drain;
+          return debouncer;
+        },
+      });
+      if (reason === "direct") {
+        mockState.resolveChannelInfo.mockResolvedValue({ ...publicChannel, type: "D" });
+      }
+      mockState.dispatchInboundMessage.mockResolvedValue(undefined);
+      const provider = await openMonitor(config);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await emitMattermostChannelPost(provider.socket, { id: "first", message: "first" });
+        const edit = mattermostPostEvent({
+          id: "first",
+          message: "/reset",
+          senderName: reason === "denied" ? "mallory" : "alice",
+        });
+        if (reason === "missing-text") {
+          const post = JSON.parse(edit.data.post) as Record<string, unknown>;
+          delete post.message;
+          edit.data.post = JSON.stringify(post);
+        }
+        await provider.socket.emitMessage({ ...edit, event: "post_edited" });
+        await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
+        expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
+        expect(mockState.sendMessageMattermost).not.toHaveBeenCalled();
+        await emitMattermostChannelPost(provider.socket, { id: "second", message: "second" });
+        await vi.advanceTimersByTimeAsync(1000);
+        await drain();
+        expect(
+          mockState.dispatchInboundMessage.mock.calls.map(([p]) => p.ctx.BodyForAgent),
+        ).toEqual(["first\nsecond"]);
+      } finally {
+        await provider.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["all", "allowlist"] as const)(
     "admits renamed sender edits under %s history visibility without a turn",
     async (contextVisibility) => {

@@ -205,7 +205,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     throw error;
   }
   const slashEnabled = getSlashCommandState(account.accountId) != null;
-  const handlePost = createMattermostPostHandler(monitor);
   const handleReactionEvent = createMattermostReactionHandler(monitor);
 
   type DebounceEntry = {
@@ -216,13 +215,25 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   const pendingPosts = new Set<DebounceEntry>();
   const cancellationSettlements: Promise<void>[] = [];
   const shutdown = new AbortController();
-  const buildDebounceKey = (entry: DebounceEntry) => {
+  const buildDebounceKey = (entry: Pick<DebounceEntry, "post" | "payload">) => {
     const channelId =
       entry.post.channel_id ??
       entry.payload.data?.channel_id ??
       entry.payload.broadcast?.channel_id;
     return channelId && entry.post.user_id ? `mattermost:${account.accountId}:${channelId}` : null;
   };
+  const handlePost = createMattermostPostHandler(monitor, async (post, payload) => {
+    const key = buildDebounceKey({ post, payload });
+    if (key) {
+      await debouncer.flushKey(
+        key,
+        (pending) =>
+          pending.post.id === post.id &&
+          pending.post.user_id === post.user_id &&
+          normalizeOptionalString(pending.post.root_id) === normalizeOptionalString(post.root_id),
+      );
+    }
+  });
   const debouncer = core.channel.debounce.createInboundDebouncer<DebounceEntry>({
     debounceMs: resolveDebounceMs(),
     resolveDebounceMs,
@@ -316,17 +327,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       }
       const entry = { post, payload, turnAdoptionLifecycle };
       if (payload.event === "post_edited") {
-        const key = buildDebounceKey(entry);
-        if (key) {
-          await debouncer.flushKey(
-            key,
-            (pending) =>
-              pending.post.id === post.id &&
-              pending.post.user_id === post.user_id &&
-              normalizeOptionalString(pending.post.root_id) ===
-                normalizeOptionalString(post.root_id),
-          );
-        }
         await handlePost(post, payload, turnAdoptionLifecycle);
         return undefined;
       }
