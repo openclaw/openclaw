@@ -368,7 +368,7 @@ const PURPOSE: Record<ScribeId, string> = {
     "This scribe reads the owner's Granola meetings through the Granola plugin and turns each one into a meeting page, updated people and project pages, and the decisions and commitments in it.",
   mail: "This scribe reads the owner's Gmail, read-only, through the Composio CLI, decides which threads are worth remembering (with the agent's decision model when one is set), and saves their decisions, commitments in both directions and news to Knowledge, keeping the people and projects in them up to date.",
   memory:
-    "This scribe brings what Memory already knows into Knowledge. Memory itself is left as it is.",
+    "Copy the selected memories and notes to private Knowledge. Leave the originals unchanged.",
   notion:
     "This scribe reads the owner's Notion pages, read-only, through one Notion connection of this Gateway (the settings name it; a connection belongs to the Gateway, not to one person), and saves the decisions, commitments and project state in them to Knowledge, keeping the people and projects in them up to date.",
   slack:

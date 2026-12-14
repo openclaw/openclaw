@@ -28,13 +28,11 @@ type ImportFile = { path: string; sha256?: string };
 type Completion = { readReceipt?: string };
 type ReadPosition = NonNullable<SourceReadPage["next"]>;
 const savedMemoryRecovery = {
-  unavailable:
-    "To copy saved memories, use the owner’s private chat outside the sandbox.",
+  unavailable: "To copy saved memories, use the owner’s private chat outside the sandbox.",
   "migration-required":
     "These saved memories aren’t assigned to an agent. Run openclaw doctor --fix and restart OpenClaw.",
   "plugin-required": "Install or update the Memory LanceDB plugin and allow it to run.",
-  failed:
-    "Couldn’t read the saved memories. If one changed or was deleted, restore the original.",
+  failed: "Couldn’t read the saved memories. Check that the originals are still available.",
 };
 type ImportProgress = {
   expectsLanceDb?: boolean;
@@ -162,16 +160,17 @@ export class MemoryScribeWork {
       this.savedMemories ??= "pending";
     }
     if (completedFile) {
-      const checked = this.files.get(completedFile.path);
       if (completedFile.path.startsWith("lancedb:")) {
-        if (checked?.state !== "processed") {
-          this.files.set(completedFile.path, {
+        const version = `${completedFile.path}:${completedFile.sha256}`;
+        if (this.files.get(version)?.state !== "processed") {
+          this.files.set(version, {
             sha256: completedFile.sha256,
             state: progress.unchanged ? "skipped" : "processed",
           });
         }
         return undefined;
       }
+      const checked = this.files.get(completedFile.path);
       if (
         checked?.state === "unverified" &&
         checked.sha256 &&
@@ -360,10 +359,9 @@ export class MemoryScribeWork {
     const known = memories.length - copied;
     const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
     const saved = (count: number) => `${count} saved memor${count === 1 ? "y" : "ies"}`;
-    const already = [
-      known ? saved(known) : "",
-      skipped > known ? files(skipped - known) : "",
-    ].filter(Boolean).join(" and ");
+    const already = [known ? saved(known) : "", skipped > known ? files(skipped - known) : ""]
+      .filter(Boolean)
+      .join(" and ");
     const savedIssue =
       this.savedMemories === "pending"
         ? "Couldn’t finish copying this agent’s saved memories."

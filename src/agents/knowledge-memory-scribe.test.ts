@@ -27,7 +27,9 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
   }
   expect(initial.report()).toMatch(/done.*Processed 2 files/);
   await initial.observe({ files: [{ path: "DREAMS.md" }], completed: [] });
-  expect(initial.report()).toMatch(/^Scribe status: done.*Couldn’t confirm whether 1 file finished copying/);
+  expect(initial.report()).toMatch(
+    /^Scribe status: done.*Couldn’t confirm whether 1 file finished copying/,
+  );
 
   const rerun = createEmbeddedRunTerminalRetryState("memory").completionCheck!.memoryScribe!;
   const stale = "I saved seven claims.\n\n_Scribe status : done — 5 files read, 4 items saved_";
@@ -45,7 +47,9 @@ it("reports the saved-memory outcome independently of workspace progress", async
   const file = { path: "MEMORY.md", sha256: "a" };
   const next = await work.observe({ files: [file], completed: [file.path], expectsLanceDb: true });
   expect(next).toContain('"operation":"import_lancedb"');
-  expect(work.formatReport("Scribe status: done")).toMatch(/needs attention.*finish copying this agent’s saved memories/);
+  expect(work.formatReport("Scribe status: done")).toMatch(
+    /needs attention.*finish copying this agent’s saved memories/,
+  );
   for (const [lanceDbStatus, hint] of [
     ["migration-required", "openclaw doctor --fix"],
     ["plugin-required", "Install or update the Memory LanceDB plugin and allow it to run"],
@@ -62,6 +66,8 @@ it("reports the saved-memory outcome independently of workspace progress", async
   await work.observe({ completed: [row.path], unchanged: true }, row);
   await work.observe({ completed: ["lancedb"] });
   expect(work.report()).toMatch(/done.*Copied 1 saved memory.*Already imported: 1 file/);
+  await work.observe({ completed: [row.path] }, { ...row, sha256: "c" });
+  expect(work.report()).toContain("Copied 2 saved memories.");
 });
 
 it("requires each selected workspace source, including missing fixed files and every listed daily note", async () => {

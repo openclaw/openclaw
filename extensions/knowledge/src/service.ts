@@ -384,7 +384,9 @@ export function createKnowledgeService(
         let savedMemories = tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
         if (input.operation === "import_lancedb") {
           if (!hasMemorySourceSelection(selection) || !selection.sources.includes("lancedb")) {
-            throw new Error("Saved memories weren’t selected. Start again and select this agent’s saved memories.");
+            throw new Error(
+              "Saved memories weren’t selected. Start again and select this agent’s saved memories.",
+            );
           }
           const result = await withStore(
             context,
