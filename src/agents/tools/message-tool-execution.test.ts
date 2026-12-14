@@ -437,6 +437,9 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         },
       }),
       messaging: nextcloudTalkPlugin.messaging,
+      actions: {
+        describeMessageTool: () => ({ actions: ["send"], capabilities: ["single-literal-text"] }),
+      },
       outbound: { deliveryMode: "direct", chunker: (text) => [text], sendText: post },
     });
     await replaceSessionEntry(

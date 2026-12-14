@@ -14,6 +14,7 @@ import {
 } from "../../auto-reply/reply-payload.js";
 import { resolveResponsePrefixTemplate } from "../../auto-reply/reply/response-prefix-template.js";
 import { normalizeOutboundLocation } from "../../channels/location.js";
+import { resolveMessageActionDiscoveryForPluginAsync } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -46,6 +47,7 @@ import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { formatErrorMessage } from "../errors.js";
 import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
+import { rejectUnsupportedTextPost } from "./deliver-handoff.js";
 import {
   messageActionRequesterMediaContext,
   type MessageActionInput,
@@ -446,6 +448,16 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       sendPayload.mediaUrl
     ) {
       throw new Error("Run requires a single text post to an unthreaded account destination.");
+    }
+    const discovery = await resolveMessageActionDiscoveryForPluginAsync({
+      pluginId: channelPlugin.id,
+      actions: channelPlugin.actions,
+      action,
+      context: { cfg, accountId, agentId },
+      includeCapabilities: true,
+    });
+    if (!discovery.capabilities.includes("single-literal-text")) {
+      rejectUnsupportedTextPost();
     }
     input.beforeTextSend.validate(sendPayload.message);
     await input.beforeTextSend.bind({ channel, accountId, target: to });

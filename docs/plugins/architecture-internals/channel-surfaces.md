@@ -75,6 +75,11 @@ Send-capable plugins declare what they can render through message capabilities:
 - `presentation` for semantic presentation blocks (`text`, `context`,
   `divider`, `chart`, `table`, `buttons`, `select`)
 - `delivery-pin` for pinned-delivery requests
+- `single-literal-text` when the selected account posts the core planner's
+  single plain-text unit verbatim, without splitting or rewriting it inside
+  the transport. This is a rendering guarantee, not permission to start a
+  session. Omit it when the final body is unknown. Only `send` with `run=true`
+  requires it; ordinary sends keep their existing rendering and queue behavior.
 
 Core decides whether to render the presentation natively or degrade it to text.
 Do not expose unapproved provider-native UI escape hatches from the generic

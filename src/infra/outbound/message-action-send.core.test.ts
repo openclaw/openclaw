@@ -113,7 +113,10 @@ describe("runMessageAction core send routing", () => {
         { deliveryMode: "direct", sendText },
         {
           actions: {
-            describeMessageTool: () => ({ actions: ["send"] }),
+            describeMessageTool: () => ({
+              actions: ["send"],
+              capabilities: ["single-literal-text"],
+            }),
             handleAction,
             resolveExecutionMode: () => mode,
           },
@@ -148,7 +151,7 @@ describe("runMessageAction core send routing", () => {
       },
       {
         actions: {
-          describeMessageTool: () => ({ actions: ["send"] }),
+          describeMessageTool: () => ({ actions: ["send"], capabilities: ["single-literal-text"] }),
           prepareSendPayload: async ({ payload }) => payload,
           handleAction,
         },
@@ -176,6 +179,34 @@ describe("runMessageAction core send routing", () => {
     expect(handleAction).not.toHaveBeenCalled();
   });
 
+  it("requires literal text support on the selected account even for one unchanged chunk", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "plain-1", "channel:abc"));
+    registerTestChatPlugin(
+      { deliveryMode: "direct", chunker: (text) => [text], sendText },
+      {
+        config: {
+          listAccountIds: () => ["work", "other"],
+          resolveAccount: () => ({ enabled: true }),
+          isConfigured: () => true,
+        },
+        actions: {
+          describeMessageTool: ({ accountId }) => ({
+            actions: ["send"],
+            capabilities: accountId === "work" ? ["single-literal-text"] : [],
+          }),
+        },
+      },
+    );
+    const params = { message: "user[Thu 2026-07-02] review the agenda", accountId: "other" };
+    const beforeTextSend = { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() };
+    await expect(runMessageAction({ params, beforeTextSend })).rejects.toThrow("omit run");
+    expect(sendText).not.toHaveBeenCalled();
+    await runMessageAction({ params });
+    expect(sendText).toHaveBeenCalledOnce();
+    await runMessageAction({ params: { ...params, accountId: "work" }, beforeTextSend });
+    expect(sendText).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects adapter-owned splitting before run but still sends ordinary Slack text", async () => {
     const sendText = registerSlackTextPlugin();
     const input = {
@@ -201,12 +232,19 @@ describe("runMessageAction core send routing", () => {
   it("keeps the run post text-only when automatic speech is enabled", async () => {
     const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));
     const sendMedia = vi.fn();
-    registerTestChatPlugin({
-      deliveryMode: "direct",
-      chunker: (text) => [text],
-      sendText,
-      sendMedia,
-    });
+    registerTestChatPlugin(
+      {
+        deliveryMode: "direct",
+        chunker: (text) => [text],
+        sendText,
+        sendMedia,
+      },
+      {
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"], capabilities: ["single-literal-text"] }),
+        },
+      },
+    );
     ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
       mediaUrl: "file:///tmp/voice.ogg",
       audioAsVoice: true,

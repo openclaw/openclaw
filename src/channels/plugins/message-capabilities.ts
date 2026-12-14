@@ -1,1 +1,1 @@
-export type ChannelMessageCapability = "presentation" | "delivery-pin";
+export type ChannelMessageCapability = "presentation" | "delivery-pin" | "single-literal-text";
