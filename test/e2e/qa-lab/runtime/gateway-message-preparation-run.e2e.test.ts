@@ -74,6 +74,9 @@ it("keeps the agent run on message observations when channel preparation throws"
           meta: { id: channel, label: "Preparation Run Proof", selectionLabel: "Preparation Run Proof",
             docsPath: "/channels/preparation-run-proof", blurb: "Gateway preparation failure fixture." },
           capabilities: { chatTypes: ["direct"] },
+          messaging: { targetResolver: {
+            looksLikeId: (raw) => raw === "room-ok" || raw === "room-fail",
+          } },
           config: { listAccountIds: () => ["default"],
             resolveAccount: (_cfg, accountId) => ({ accountId: accountId ?? "default" }),
             isEnabled: () => true, isConfigured: () => true },
@@ -145,7 +148,9 @@ it("keeps the agent run on message observations when channel preparation throws"
               runId: started.runId,
               timeoutMs: Math.max(1, deadline - Date.now()),
             });
-            if (settled.status !== "pending") break;
+            if (settled.status !== "pending") {
+              break;
+            }
             await sleep(Math.max(0, Math.min(100, deadline - Date.now())));
           } while (Date.now() < deadline);
           expect(settled).toMatchObject({ runId: started.runId, status: "ok" });
