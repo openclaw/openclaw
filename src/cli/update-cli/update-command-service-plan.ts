@@ -142,11 +142,23 @@ export function resolveGatewayServiceManagementBlockMessageForUpdate(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   try {
-    assertGatewayServiceManagementAllowedForUpdate(env);
+    assertGatewayServiceManagementAllowedForUpdate(resolveGatewayServiceInspectionIdentity(env));
     return undefined;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
   }
+}
+
+export function inspectedUpdateUserUnit(
+  inspection?: Pick<GatewayServiceState, "systemdInstallation" | "command">,
+) {
+  const installation = inspection?.systemdInstallation;
+  return installation?.kind === "user" && inspection?.command
+    ? {
+        unitName: installation.user.unitName,
+        savedUnit: inspection.command.environment?.OPENCLAW_SYSTEMD_UNIT,
+      }
+    : undefined;
 }
 
 export function assertGatewayServiceManagementAllowedForUpdate(
@@ -154,17 +166,11 @@ export function assertGatewayServiceManagementAllowedForUpdate(
   inspection?: Pick<GatewayServiceState, "systemdInstallation" | "command">,
 ): void {
   try {
-    const installation = inspection?.systemdInstallation;
     assertGatewayServiceMutationAllowed(
       "manage the gateway service during update",
       env,
       undefined,
-      installation?.kind === "user"
-        ? {
-            unitName: installation.user.unitName,
-            savedUnit: inspection?.command?.environment?.OPENCLAW_SYSTEMD_UNIT,
-          }
-        : undefined,
+      inspectedUpdateUserUnit(inspection),
     );
   } catch (err) {
     throw new GatewayServiceUpdateOwnershipError(
@@ -496,11 +502,7 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
     rootRedirect: null,
     serviceUnitTarget: "not inspected (service management unavailable)",
   };
-  if (
-    !isGatewayServiceManagementAllowedForUpdate(
-      resolveGatewayServiceInspectionIdentity(process.env),
-    )
-  ) {
+  if (!isGatewayServiceManagementAllowedForUpdate(process.env)) {
     return plan;
   }
   const inspected = await readManagedGatewayServiceForUpdate(process.env);

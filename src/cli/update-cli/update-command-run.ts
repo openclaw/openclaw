@@ -14,7 +14,6 @@ import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   formatExternalSupervisorUpdateRequired,
-  resolveGatewayServiceInspectionIdentity,
   isGatewayExternallySupervised,
 } from "../../infra/gateway-supervision.js";
 import { readInstallOwner } from "../../infra/install-owner.js";
@@ -153,7 +152,7 @@ export async function resolveUpdateCommandAdmissionEnv(params: {
   if (
     !params.opts.dryRun &&
     !env[UPDATE_RUN_ID_ENV] &&
-    isGatewayServiceManagementAllowedForUpdate(resolveGatewayServiceInspectionIdentity(env))
+    isGatewayServiceManagementAllowedForUpdate(env)
   ) {
     const inspected = await readManagedGatewayServiceForUpdate(
       env,

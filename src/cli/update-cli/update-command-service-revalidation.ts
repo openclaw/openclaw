@@ -26,6 +26,7 @@ import {
   type GatewayLockIdentity,
 } from "../../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../../infra/gateway-process-argv.js";
+import { resolveGatewayServiceInspectionIdentity } from "../../infra/gateway-supervision.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { updateInstallRootsMatch } from "../../infra/update-install-root.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
@@ -332,6 +333,9 @@ export async function revalidateManagedGatewayServiceAfterUpdate(params: {
   const before = params.preManagedServiceStop;
   const verdict = before?.serviceUpdateVerdict;
   assertGatewayServiceManagementAllowedForUpdate(params.state.env, params.state);
+  if (resolveGatewayServiceInspectionIdentity(process.env) !== process.env) {
+    assertGatewayServiceManagementAllowedForUpdate(process.env, params.state);
+  }
   if (
     params.expectedDefinitionFingerprint !== undefined &&
     (await fingerprintGatewayServiceDefinition(params.state.command)) !==

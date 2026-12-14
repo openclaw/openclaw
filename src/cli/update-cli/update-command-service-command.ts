@@ -17,7 +17,12 @@ import {
 } from "../../daemon/service-types.js";
 import { GATEWAY_UPDATE_EXECUTOR_CONTRACT } from "../../daemon/service-update-authority.js";
 import { resolveGatewayService } from "../../daemon/service.js";
+import { findSystemdGatewayScope } from "../../daemon/systemd-scope.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  assertGatewayServiceMutationAllowed,
+  resolveGatewayServiceInspectionIdentity,
+} from "../../infra/gateway-supervision.js";
 import {
   GIT_RELEASE_LAUNCHER,
   resolveGitReleaseLauncherForEntrypoint,
@@ -304,7 +309,7 @@ export async function runUpdatedInstallGatewayCommand(
   }
   args.push("--json");
   const nodeRunner = params.nodeRunner ?? resolveNodeRunner();
-  const commandEnv = stripGatewayServiceMarkerEnv(
+  const requestedEnv = stripGatewayServiceMarkerEnv(
     resolveUpdatedInstallCommandEnv({
       processEnv: installing
         ? (params.serviceInstallEnv ?? params.invocationEnv)
@@ -313,6 +318,25 @@ export async function runUpdatedInstallGatewayCommand(
       invocationCwd: params.invocationCwd,
     }),
   );
+  const commandEnv = resolveGatewayServiceInspectionIdentity(requestedEnv);
+  if (commandEnv !== requestedEnv) {
+    const target = await findSystemdGatewayScope(commandEnv, "user");
+    const command =
+      target &&
+      (await resolveGatewayService().readCommand(commandEnv, {
+        requireEffective: true,
+        systemdReadTarget: target,
+      }));
+    assertGatewayServiceMutationAllowed(
+      "manage the gateway service during update",
+      requestedEnv,
+      undefined,
+      target && command
+        ? { unitName: target.unitName, savedUnit: command.environment?.OPENCLAW_SYSTEMD_UNIT }
+        : undefined,
+    );
+    assertCurrent();
+  }
   if (executor) {
     commandEnv.OPENCLAW_NO_RESPAWN = "1";
   }

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
 import * as daemonExec from "../../daemon/exec-file.js";
 import * as scheduledTaskProbe from "../../daemon/schtasks-state-probe.js";
 import { ServiceInspectionError } from "../../daemon/service-inspection-error.js";
@@ -34,6 +35,7 @@ import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js"
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import * as shared from "./shared.js";
 import { snapshotUpdateFixtureTree } from "./update-command-filesystem-snapshot.test-support.js";
+import { prepareUpdateRestart } from "./update-command-restart-context.js";
 import {
   admitUpdateCommandRun,
   prepareUpdateCommand,
@@ -408,6 +410,34 @@ it("admits a saved legacy unit only on the matching profile's discovered user se
     return resolveUpdateCommandAdmissionEnv({ opts: {}, root });
   };
   await expect(admit(legacy)).resolves.toMatchObject(environment);
+  await expect(admit(legacy, legacy)).resolves.toMatchObject(environment);
+  const inspected = await maybeStopManagedServiceBeforeMutableUpdate({
+    root,
+    updateInstallKind: "package",
+    shouldRestart: true,
+    phase: "inspect",
+    jsonMode: true,
+  });
+  expect(inspected).toMatchObject({
+    inspected: true,
+    serviceUpdateVerdict: { kind: "owned" },
+    serviceEnv: { OPENCLAW_SYSTEMD_UNIT: legacy },
+  });
+  const restart = await prepareUpdateRestart(
+    {
+      root,
+      shouldRestart: true,
+      preManagedServiceStop: inspected,
+      result: { status: "ok", mode: "npm", root, steps: [], durationMs: 0 },
+      updateStepTimeoutMs: 5000,
+      assertCurrent: () => {},
+    },
+    createTestConfigSnapshot({}),
+  );
+  expect(restart).toMatchObject({
+    serviceMutationAllowed: true,
+    gatewayServiceEnv: { OPENCLAW_SYSTEMD_UNIT: legacy },
+  });
   await expect(admit(current)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
   await expect(admit(current, current)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
   environment.OPENCLAW_SYSTEMD_UNIT = current;
