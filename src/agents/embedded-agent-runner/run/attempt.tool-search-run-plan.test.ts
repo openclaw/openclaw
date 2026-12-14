@@ -572,8 +572,8 @@ it("restores a direct tool when its legacy suffix is no longer needed", async ()
     ),
   });
   await agent.prompt("Check the weather");
-  const results = agent.state.messages.filter((message) => message.role === "toolResult");
-  expect(results[0]).toMatchObject({ toolName: reserved, isError: true });
+  const refusal = agent.state.messages.find((message) => message.role === "toolResult");
+  expect(refusal).toMatchObject({ toolName: reserved, isError: true });
   expect(calls).toEqual(["weather-probe"]);
 });
 
