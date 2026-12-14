@@ -40,26 +40,9 @@ describe("plugin host hook registry ownership", () => {
     async (method, scope, hasTarget) => {
       const pluginId = "local-host-hooks";
       const getRuntimeConfig = vi.fn(() => ({ agents: { entries: { main: {} } } }));
-      const physical = {
-        agentId: "main",
-        canonicalKey: "agent:main:main",
-        storePath: "plugin-registry/sessions.json",
-      };
-      vi.spyOn(sessionSharing, "prepareSessionMutationFacts").mockResolvedValue({
-        storageTarget: physical,
-        bindCreation: vi.fn(),
-        prepareRead: () => undefined,
-        readCurrent: () => ({
-          target: {
-            ...physical,
-            storeKey: physical.canonicalKey,
-            storeKeys: [physical.canonicalKey],
-            entry: { sessionId: "registry-session", updatedAt: 0 },
-          },
-          membership: new Set<string>(),
-        }),
-        release: vi.fn(),
-      });
+      vi.spyOn(sessionSharing, "prepareSessionMutationFacts").mockRejectedValue(
+        new Error("Session storage is unavailable"),
+      );
       let shared = false,
         granted = true;
       const settled = Promise.withResolvers<void>();

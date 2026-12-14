@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
@@ -897,7 +897,11 @@ it.each([
       { pluginId: "knowledge", isWebchatConnect: () => false },
       () =>
         withSessionActionModelScope(
-          { pluginId: "knowledge", target, captureOperator: async () => ({ authority }) },
+          {
+            pluginId: "knowledge",
+            target,
+            captureOperator: async () => ({ authority, stopTarget: target }),
+          },
           () =>
             createRuntimeLlmFacade(() => cfg).complete({
               ...request(mode),
@@ -944,6 +948,81 @@ it.each([
     }
   },
 );
+
+it("keeps selected isolated cleanup discoverable until Stop fully settles", async () => {
+  const target = {
+    agentId: "work",
+    sessionKey: "agent:work:main",
+    storePath: "selected-model-work/sessions.json",
+    sessionId: "selected-incarnation",
+  };
+  const authority = operator();
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const teardown = new AbortController();
+  const released = vi.fn();
+  mocks.isolated.mockImplementation(async ({ abortSignal }) => {
+    if (!abortSignal) {
+      throw new Error("selected-session Stop signal missing");
+    }
+    void trackAsyncWork(async () => {
+      await finish.promise;
+      released();
+    });
+    entered.resolve();
+    await new Promise<void>((_resolve, reject) => {
+      abortSignal.addEventListener("abort", () => reject(new Error("Stopped isolated work")), {
+        once: true,
+      });
+    });
+    return isolatedAnswer();
+  });
+  const pending = withPluginRuntimeGatewayRequestScope(
+    { pluginId: "knowledge", isWebchatConnect: () => false },
+    () =>
+      withSessionActionModelScope(
+        {
+          pluginId: "knowledge",
+          target,
+          captureOperator: async () => ({ authority, stopTarget: target }),
+        },
+        () =>
+          createRuntimeLlmFacade(() => cfg).complete({
+            ...request("isolated"),
+            model: undefined,
+            agentId: "work",
+            signal: teardown.signal,
+          }),
+      ),
+  );
+  void pending.catch(() => {});
+  const matchesRequester = (identity: {
+    initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
+  }) => identity.initiatingPersonalOperator?.profileId === authority.profileId;
+  try {
+    await waitForWork(entered.promise, pending);
+    const stop = captureExecRequestCancellation(target, matchesRequester);
+    expect(stop.cancel()).toBe(true);
+    await expect(pending).rejects.toMatchObject({ code: "LLM_COMPLETION_ABORTED" });
+    let settled = false;
+    const settlement = stop.settle().then(() => {
+      settled = true;
+    });
+    await nextEventLoopTurn();
+    expect(settled).toBe(false);
+    expect(released).not.toHaveBeenCalled();
+    const later = captureExecRequestCancellation(target, matchesRequester);
+    expect(later.owners).not.toHaveLength(0);
+    later.cancel();
+    finish.resolve();
+    await Promise.all([settlement, later.settle()]);
+    expect(released).toHaveBeenCalledOnce();
+  } finally {
+    teardown.abort();
+    finish.resolve();
+    await pending.catch(() => {});
+  }
+});
 
 it("preserves the isolated abort code for an already-aborted default-agent action", async () => {
   const authority = operator();

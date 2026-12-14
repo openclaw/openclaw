@@ -17,10 +17,7 @@ import { isPluginJsonValue } from "../../plugins/host-hooks.js";
 import { isPluginReloadingError } from "../../plugins/plugin-replacement-retry.js";
 import { getPluginRegistryVersion } from "../../plugins/runtime-state.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
-import {
-  withSessionActionModelScope,
-  type SessionActionModelScope,
-} from "../../plugins/runtime/session-action-model-scope.js";
+import { withSessionActionModelScope } from "../../plugins/runtime/session-action-model-scope.js";
 import { validateJsonSchemaValue, type JsonSchemaValue } from "../../plugins/schema-validator.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import {
@@ -208,43 +205,57 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
               ? { agentId, sessionKey }
               : undefined;
-          let modelTarget: SessionActionModelScope["target"] = target;
-          if (target) {
-            const sharing = options.sessionMutationAuthorization?.readTargetSharing?.(target);
-            const read = sharing
-              ? undefined
-              : await (
-                  await import("../session-sharing-preparation.js")
-                ).prepareSessionMutationFacts({
-                  ...target,
-                  cfg: context.getRuntimeConfig(),
-                  allowMissing: true,
-                });
-            try {
-              const physical = sharing?.storageTarget ?? read?.storageTarget;
-              const entry =
-                sharing?.target?.entry ??
-                read?.readCurrent(context.getRuntimeConfig()).target?.entry;
-              modelTarget = {
-                ...target,
-                storePath: physical?.storePath,
-                sessionId: entry?.sessionId,
-              };
-            } finally {
-              read?.release();
-            }
-          }
           const result = await withSessionActionModelScope(
             {
               pluginId,
-              target: modelTarget,
-              captureOperator: async () => {
+              target,
+              captureOperator: async (selected) => {
                 action.client.assertCurrent();
-                return captureAmbientGatewayOperatorAuthority({
+                const sharing =
+                  selected && target
+                    ? options.sessionMutationAuthorization?.readTargetSharing?.(target)
+                    : undefined;
+                const preparedTarget =
+                  sharing && target
+                    ? {
+                        ...target,
+                        storePath: sharing.storageTarget.storePath,
+                        sessionId: sharing.target?.entry.sessionId,
+                      }
+                    : undefined;
+                const captured = await captureAmbientGatewayOperatorAuthority({
                   missingBindingError: () =>
                     new Error("Plugin model completion requires its current Gateway binding."),
                   retainInherited: true,
                 });
+                if (!selected || !target || preparedTarget) {
+                  return { ...captured, stopTarget: preparedTarget };
+                }
+                try {
+                  const read = await (
+                    await import("../session-sharing-preparation.js")
+                  ).prepareSessionMutationFacts({
+                    ...target,
+                    cfg: context.getRuntimeConfig(),
+                    allowMissing: true,
+                  });
+                  try {
+                    return {
+                      ...captured,
+                      stopTarget: {
+                        ...target,
+                        storePath: read.storageTarget.storePath,
+                        sessionId: read.readCurrent(context.getRuntimeConfig()).target?.entry
+                          .sessionId,
+                      },
+                    };
+                  } finally {
+                    read.release();
+                  }
+                } catch (error) {
+                  captured.release?.();
+                  throw error;
+                }
               },
             },
             () => registration.action.handler(action),

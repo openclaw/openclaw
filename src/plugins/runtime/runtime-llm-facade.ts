@@ -6,7 +6,12 @@ import {
   withExecRequestTurn,
 } from "../../infra/exec-request-context.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
-import { AsyncWorkScopeClosedError } from "../../shared/async-work-scope.js";
+import {
+  AsyncWorkScope,
+  AsyncWorkScopeClosedError,
+  trackAsyncWork,
+} from "../../shared/async-work-scope.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeMethod, createLazyRuntimeSurface } from "../../shared/lazy-runtime.js";
 import {
   createLlmCompleteError,
@@ -44,10 +49,17 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
         return (await loadLlm()).complete(params, source);
       }
       return runWithAsyncWorkResources(async (onAcquired) => {
-        const { release, ...operator } = await action.captureOperator().catch((cause: unknown) => {
-          throw createLlmOperatorAuthorizationError(cause);
-        });
-        onAcquired({ release: () => release?.() });
+        const selected = resolveRuntimeLlmActionTarget(action, params.agentId);
+        const { release, stopTarget, ...operator } = await action
+          .captureOperator(selected ? true : undefined)
+          .catch((cause: unknown) => {
+            throw createLlmOperatorAuthorizationError(cause);
+          });
+        const resources = new DisposableStack();
+        if (release) {
+          resources.defer(release);
+        }
+        onAcquired({ release: () => resources.dispose() });
         const complete = async (signal: AbortSignal | undefined) => {
           const llm = await loadLlm();
           if (signal?.aborted && params.execution?.mode === "isolated-agent-runtime") {
@@ -59,23 +71,39 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
             { ...source, action: { ...action, operator } },
           );
         };
-        const selected = resolveRuntimeLlmActionTarget(action, params.agentId);
-        if (!selected?.storePath) {
+        if (!stopTarget) {
           return complete(params.signal);
         }
-        const identity = { ...selected, initiatingPersonalOperator: operator.authority };
-        return withExecRequestTurn({ identity }, async () => {
-          const owners = captureExecRequestOwners(identity);
-          const running = complete(execRequestAbortSignal(owners, params.signal));
-          retainExecRequestProcess(
-            owners,
-            running.then(
-              () => undefined,
-              () => undefined,
-            ),
-          );
-          return await running;
-        });
+        const identity = { ...stopTarget, initiatingPersonalOperator: operator.authority };
+        const result = createDeferredCore<Awaited<ReturnType<typeof complete>>>();
+        void trackAsyncWork(() =>
+          withExecRequestTurn({ identity }, async () => {
+            const owners = captureExecRequestOwners(identity);
+            const signal = execRequestAbortSignal(owners, params.signal);
+            const work = new AsyncWorkScope();
+            const stop = () => work.beginClose(signal?.reason);
+            signal?.addEventListener("abort", stop, { once: true });
+            if (signal?.aborted) {
+              stop();
+            }
+            const running = work.track(() => complete(signal));
+            void running.then(result.resolve, result.reject);
+            const settlement = AsyncWorkScope.runWhenAllIdle(
+              () => [work],
+              async () => {
+                await work.drain();
+                resources.dispose();
+              },
+            );
+            retainExecRequestProcess(owners, settlement);
+            try {
+              await settlement;
+            } finally {
+              signal?.removeEventListener("abort", stop);
+            }
+          }),
+        ).catch(result.reject);
+        return result.promise;
       }).catch((error: unknown) => {
         throw error instanceof AsyncWorkScopeClosedError
           ? createLlmCompleteError("LLM_RUNTIME_LIFECYCLE", error.message, error)
