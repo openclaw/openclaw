@@ -4043,9 +4043,9 @@ macos_gateway_runtime_before_install() {
 
 macos_gateway_runtime_from_status() {
     "$1" -e '
+const [installRoot, method, timeout] = process.argv.slice(1);
 function runtime() {
   const fs = require("node:fs");
-  const [installRoot, method] = process.argv.slice(1);
   const status = fs.readFileSync(0, "utf8");
   if (method === "git" && !status) {
     const profile = process.env.OPENCLAW_PROFILE?.trim();
@@ -4055,12 +4055,13 @@ function runtime() {
     for (const [domain, dir] of [["gui/" + process.getuid(), process.env.HOME + "/Library/LaunchAgents"], ["system", "/Library/LaunchDaemons"]]) {
       if (fs.lstatSync(dir + "/" + label + ".plist", {throwIfNoEntry:false})) process.exit(1);
       const probe = require("node:child_process").spawnSync("launchctl", ["print", domain + "/" + label],
-        {encoding:"utf8", timeout:Number(process.argv[3]) * 1000, stdio:["ignore", "ignore", "pipe"]});
+        {encoding:"utf8", timeout:Number(timeout) * 1000, stdio:["ignore", "ignore", "pipe"]});
       if (probe.error || probe.status !== 113 || !/could not find service/i.test(probe.stderr)) process.exit(1);
     }
     return "absent";
   }
   const { service, config } = JSON.parse(status);
+  if (method === "git" && typeof service?.loaded !== "boolean") process.exit(1);
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
   if (service?.targetRole === "diagnostic-only") return "unknown";
@@ -4092,7 +4093,7 @@ function runtime() {
   return commonDir(root) === commonDir(installRoot) ? "stopped " + root : "unknown";
 }
 try { console.log(runtime()); } catch {
-  if (process.argv[3] === "git") process.exit(1);
+  if (method === "git") process.exit(1);
   console.log("unknown");
 }
 ' "${2:-}" "${3:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"

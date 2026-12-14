@@ -3377,10 +3377,13 @@ JS
       export PATH="$HOME/.local/bin:$PATH"
       unset OPENCLAW_LAUNCHD_LABEL OPENCLAW_PROFILE
       (
+        checkout_git_openclaw_ref() { echo "Unexpected checkout after failed status"; exit 92; }
         bounded_probe_output() { return 124; }
-        checkout_git_openclaw_ref() { echo "Unexpected checkout after status timeout"; exit 92; }
-        loaded=yes gateway_before_install="" install_openclaw_from_git "$repo"
-      ) && exit 1
+        (loaded=yes gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
+        bounded_probe_output() { echo '{'; }
+        (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
+        exit 0
+      )
       (
         printf '#!/usr/bin/env bash\\nset -euo pipefail\\nexec %q %q "$@"\\n' "$HOME/removed node" "$repo/dist/entry.js" > "$HOME/.local/bin/openclaw"
         echo 'console.log(JSON.stringify({service:{loaded:false}}))' > "$repo/dist/entry.js"
