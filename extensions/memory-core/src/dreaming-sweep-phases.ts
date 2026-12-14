@@ -129,15 +129,16 @@ export function createDreamingSourceFiles({
         }
         const lines = text.split(/\r?\n/);
         let { startLine, endLine } = entry;
+        const fenced = lineRangeOverlapsDreamingFence(lines, startLine, endLine);
         let verified =
-          index === 0 ||
+          (index === 0 && !fenced) ||
           (startLine >= 1 &&
             endLine >= startLine &&
             endLine <= lines.length &&
             truncateShortTermSnippet(
               normalizeSnippet(lines.slice(startLine - 1, endLine).join(" ")),
             ) === normalizeSnippet(entry.snippet));
-        if (!verified && recovering) {
+        if (!verified && (recovering || fenced)) {
           if (startLine < 1 || endLine < startLine) {
             continue;
           }

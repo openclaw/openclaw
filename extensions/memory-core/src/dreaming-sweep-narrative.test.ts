@@ -77,6 +77,7 @@ async function createSweep(
     promote?: boolean;
     empty?: boolean;
     narrativeError?: Error;
+    consolidationText?: string;
     failDeepReport?: boolean;
     failRemReport?: boolean;
     narrativeGate?: Promise<void>;
@@ -158,7 +159,7 @@ async function createSweep(
   const complete = vi.fn(async (input: CompletionInput) => {
     if (!input.extraSystemPrompt?.includes("You are keeping a dream diary")) {
       consolidations.push(input);
-      return { text: "" };
+      return { text: options.consolidationText ?? "" };
     }
     narratives.push(input);
     await options.narrativeGate;
@@ -402,6 +403,90 @@ describe("dreaming sweep diary publication", () => {
       for (const phase of ["light", "rem"]) {
         expect(await sweep.readReport(phase)).not.toContain(`${source}:2-2`);
       }
+    },
+  );
+
+  it("retains a healthy primary recall moved outside a managed block", async () => {
+    const sweep = await createSweep({ empty: true });
+    const source = "memory/2026-03-01.md";
+    const snippet = "Do not deploy on Friday.";
+    const file = path.join(sweep.workspaceDir, source);
+    await fs.writeFile(file, `# March archive\n${snippet}\n`);
+    await recall(sweep.workspaceDir, source, snippet, 2);
+    await fs.writeFile(
+      file,
+      [
+        "# March archive",
+        "<!-- openclaw:dreaming:light:start -->",
+        "Prior generated note.",
+        "<!-- openclaw:dreaming:light:end -->",
+        snippet,
+      ].join("\n"),
+    );
+    expectHandled(await sweep.run());
+    for (const phase of ["light", "rem"]) {
+      const report = await sweep.readReport(phase);
+      expect(report).toContain(snippet);
+      expect(report).not.toContain(`${source}:2-2`);
+    }
+  });
+
+  it.each(["healthy", "recovered"])(
+    "keeps %s source identity during accepted consolidation",
+    async (kind) => {
+      const name = "2026-03-01.md";
+      const key = `memory:${name}:1:1`;
+      const snippet = "Keep the archive contract in the team vault.";
+      const sweep = await createSweep({
+        empty: true,
+        promote: true,
+        consolidationText: JSON.stringify({
+          operations: [{ candidateKey: key, action: "added", priorEntries: [] }],
+        }),
+      });
+      const primary = path.join(sweep.workspaceDir, name);
+      await fs.writeFile(
+        path.join(sweep.workspaceDir, "MEMORY.md"),
+        "# Memory\n\n- Keep the project contact sheet in the binder.\n",
+      );
+      await fs.writeFile(primary, snippet);
+      await fs.writeFile(path.join(sweep.workspaceDir, "memory", name), snippet);
+      await recordShortTermRecalls({
+        workspaceDir: sweep.workspaceDir,
+        query: snippet,
+        nowMs: NOW_MS,
+        results: [
+          {
+            path: name,
+            startLine: 1,
+            endLine: 1,
+            score: 0.98,
+            snippet,
+            source: "memory",
+            provenance: { originClass: "owner", sessionKind: "interactive", observedAt: NOW_MS },
+          },
+        ],
+      });
+      if (kind === "recovered") {
+        await fs.writeFile(primary, Buffer.of(0x93));
+      } else {
+        await fs.unlink(primary);
+      }
+      expectHandled(await sweep.run());
+      const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
+      expect(memory).toContain(`Source: ${kind === "recovered" ? "memory/" : ""}${name}#L1-L1`);
+      expect(logText(sweep.logger.warn)).not.toContain("append-only fallback");
+      const saved = await shortTermTestState.readRecallStore(
+        sweep.workspaceDir,
+        new Date(NOW_MS).toISOString(),
+      );
+      expect(saved.entries[key]).toMatchObject({
+        path: name,
+        startLine: 1,
+        endLine: 1,
+        snippet,
+        promotedAt: expect.any(String),
+      });
     },
   );
 

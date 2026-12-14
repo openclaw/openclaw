@@ -425,7 +425,10 @@ export async function applyShortTermPromotions(
           agentId: options.agentId,
           subagent: options.consolidation.subagent,
           existingMemory,
-          candidates: toAppend,
+          candidates: toAppend.map((candidate) => ({
+            ...candidate,
+            path: plannedSources.get(candidate.key)?.citationPath ?? candidate.path,
+          })),
           ...(options.consolidation.model ? { model: options.consolidation.model } : {}),
           ...(typeof options.consolidation.timeoutMs === "number"
             ? { timeoutMs: options.consolidation.timeoutMs }
