@@ -6,10 +6,8 @@ import {
   Errored,
   lazy,
   Loading,
-  For,
   onSettled,
   Show,
-  useContext,
 } from "solid-js";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { formatUiError } from "../lib/format-error.ts";
@@ -29,20 +27,21 @@ import type {
 } from "./app-sidebar-session-catalogs.ts";
 import { renderSidebarSessionIndicators } from "./app-sidebar-session-indicators.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import { canWriteSidebarGroups, visibleSessionChildren } from "./app-sidebar-session-types.ts";
+import { canWriteSidebarGroups } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import {
   resolveSidebarSessionSubtitle,
   sidebarSessionRowSubtitleParams,
 } from "./session-row-subtitle.ts";
 import { sameSidebarPresentation } from "./sidebar-projection-cache.ts";
-import { SidebarRenameScope, orderWhileRenaming } from "./sidebar-rename-order.ts";
 import type { createSidebarSessionWindow } from "./sidebar-session-window.tsx";
+import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import "./tooltip.ts";
 import { SidebarSessionSubtitle } from "./solid/session-presentation.tsx";
 
+const SessionChildren = lazy(() => import("./app-sidebar-session-children.tsx"));
 const SidebarSessionRename = lazy(() => import("./sidebar-session-rename.tsx"));
 
 type RecentSessionParams = {
@@ -481,18 +480,6 @@ export function renderSessionTree(params: {
     listItem = createMemo(() => params.listItem ?? true),
     icon = createMemo(() => params.icon);
   const expanded = createMemo(() => host().isSessionChildrenExpanded(session()));
-  const renameScope = useContext(SidebarRenameScope);
-  const visibleChildren = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
-    orderWhileRenaming(
-      visibleSessionChildren({
-        session: session(),
-        fullyShown: host().isSessionChildrenFullyShown(session().key),
-      }),
-      previous,
-      renameScope?.editing,
-    ),
-  );
-  const hiddenChildCount = createMemo(() => session().children.length - visibleChildren().length);
   return (
     <div
       ref={params.window?.rowRef(() => session().key)}
@@ -514,39 +501,11 @@ export function renderSessionTree(params: {
         icon={icon()}
       />
       {expanded() ? (
-        <div class="sidebar-session-tree__children">
-          {visibleChildren().length > 0 ? (
-            <div
-              class="sidebar-session-tree__list"
-              role={listItem() ? "list" : undefined}
-              aria-label={listItem() ? t("sessionsView.childSessions") : undefined}
-            >
-              <For each={visibleChildren()} keyed={(child) => child.key}>
-                {(child) => <SessionTree host={host()} session={child()} listItem={listItem()} />}
-              </For>
-            </div>
-          ) : undefined}
-          {hiddenChildCount() > 0 ? (
-            <button
-              class="sidebar-session-tree__show-more"
-              type="button"
-              data-show-more-children={session().key}
-              aria-label={t("chat.selectors.loadMoreSessions")}
-              aria-description={t("sessionsView.showMoreChildren", {
-                count: String(hiddenChildCount()),
-              })}
-              onClick={() => host().showMoreChildren(session().key)}
-            >
-              {t("chat.selectors.loadMoreSessions")}
-            </button>
-          ) : undefined}
-          <For each={session().childLoadParentKeys ?? [session().key]}>
-            {(key) => renderChildSessionLoadError(host, key)}
-          </For>
-        </div>
+        <SidebarViewBoundary fallback={false}>
+          <SessionChildren host={host()} session={session()} listItem={listItem()} />
+        </SidebarViewBoundary>
       ) : undefined}
     </div>
   );
 }
 const RecentSession = renderRecentSession;
-const SessionTree = renderSessionTree;
