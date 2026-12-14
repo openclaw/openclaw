@@ -195,11 +195,17 @@ export async function prepareDelegatedSystemAgentApproval(params: {
               delegatedAuthority: runtimeApprovalAuthority,
             }) === true);
   };
-  // Exact cancellation is a live tool Stop, which only an in-process caller can carry;
-  // a wire caller's signed runtime identity is a static claim. Session replacement is
+  const approvalRunId =
+    callerIdentity?.operationalRunInstance?.runId ??
+    trustedAgentRuntime?.operationalRunInstance.runId;
+  // Exact cancellation is a live tool Stop: an in-process caller reports it through its
+  // approval signals, while a wire caller is heard through the source run's abort marker
+  // (the same Stop signal the exec approval path consults). Session replacement is
   // checked separately by assertApprovalCurrent.
   const isApprovalCancelled = (): boolean =>
-    callerIdentity?.approvalSignals?.some((signal) => signal.aborted) === true;
+    callerIdentity?.approvalSignals?.some((signal) => signal.aborted) === true ||
+    (approvalRunId !== undefined &&
+      params.context.chatRunState?.hasAbortMarker?.(approvalRunId) === true);
   // Admission still requires live run authority: a decision may only be taken while the
   // source run owns it. The write boundary uses isApprovalCancelled alone, because a run
   // that retires normally after the human decision must not undo the admitted apply
@@ -388,17 +394,18 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         turnSourceTo: params.delegation.turnSourceTo ?? null,
         turnSourceAccountId: params.delegation.turnSourceAccountId ?? null,
         turnSourceThreadId: params.delegation.turnSourceThreadId ?? null,
-        runId:
-          callerIdentity?.operationalRunInstance?.runId ??
-          trustedAgentRuntime?.operationalRunInstance.runId ??
-          null,
+        runId: approvalRunId ?? null,
       };
       const record = manager.create(
         request,
         SYSTEM_AGENT_APPROVAL_TIMEOUT_MS,
         `system-agent:${randomUUID()}`,
       );
-      bindApprovalRequesterMetadata({ record, caller: callerIdentity });
+      bindApprovalRequesterMetadata({
+        record,
+        caller: callerIdentity,
+        runtime: trustedAgentRuntime,
+      });
       const completion =
         createDeferredCore<NonNullable<Awaited<ReturnType<typeof applyDecision>>>>();
       const pendingApproval = {

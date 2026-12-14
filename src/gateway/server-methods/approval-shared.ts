@@ -15,6 +15,7 @@ import type {
 } from "../../infra/exec-approvals.js";
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
 import {
@@ -83,13 +84,15 @@ export function bindApprovalRequesterMetadata<TPayload>(params: {
   record: ExecApprovalRecord<TPayload>;
   client?: GatewayClient | null;
   caller?: ReturnType<typeof getGatewayToolCallerIdentity>;
+  /** Verified wire runtime identity when no connection client exists (e.g. CLI-backend tools). */
+  runtime?: AgentRuntimeIdentity | null;
 }): void {
   const caller = params.caller ?? (!params.client ? getGatewayToolCallerIdentity() : undefined);
   const authority = params.client?.internal?.operatorRunAuthority ?? caller?.operatorAuthority;
   if (authority) {
     assertAdmittedRunOperatorAuthority(authority);
   }
-  const runtime = params.client?.internal?.agentRuntimeIdentity;
+  const runtime = params.client?.internal?.agentRuntimeIdentity ?? params.runtime ?? undefined;
   params.record.requestedByProfileId =
     authority?.profileId ??
     runtime?.approvalRequesterProfileId ??
