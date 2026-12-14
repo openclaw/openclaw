@@ -2918,6 +2918,7 @@ describe("EmbeddedTuiBackend", () => {
         provider: "openai",
         model: "gpt-5.4",
         owner: "btw",
+        concurrentOwner: true,
         prompt: expect.stringContaining(question),
         tools: [],
         optionalTools: expect.arrayContaining(["read"]),

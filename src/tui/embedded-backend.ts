@@ -676,6 +676,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
       ]);
     const reply = await runSessionSideFork({
       owner: "btw",
+      concurrentOwner: true,
       prompt: buildSideQuestionForkPrompt(params.question),
       tools: [],
       optionalTools: listReadOnlyCoreToolIds(),

@@ -132,6 +132,7 @@ describe("handleBtwCommand", () => {
     expect(typing.startTypingLoop).toHaveBeenCalledTimes(1);
     expect(args).toMatchObject({
       owner: "btw",
+      concurrentOwner: true,
       prompt: expect.stringContaining("what changed?"),
       tools: [],
       requester: {

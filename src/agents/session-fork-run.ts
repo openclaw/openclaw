@@ -103,6 +103,8 @@ type SessionForkTurnInput = Pick<
 
 type SessionForkRunParams = SessionForkTurnInput & {
   config: OpenClawConfig;
+  /** Runs for this owner may proceed concurrently within the background budget. */
+  concurrentOwner?: true;
   source: TranscriptEntryAnchor;
   prompt: string;
   tools: readonly string[];
@@ -755,7 +757,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ? { authProfileId: params.model.authProfileId, authProfileIdSource: "user" as const }
         : {}),
       runId,
-      lane: getBackgroundOwnerLane(params.owner),
+      lane: getBackgroundOwnerLane(
+        params.owner,
+        params.concurrentOwner ? { concurrent: true } : {},
+      ),
       agentHarnessId: "openclaw",
       agentHarnessRuntimeOverride: "openclaw",
       modelSelectionLocked: true,
@@ -836,6 +841,8 @@ export async function forkSessionLatestTurn<T>(
      * matches.
      */
     currentModel?: { provider: string; model: string };
+    /** Runs for this owner may proceed concurrently within the background budget. */
+    concurrentOwner?: true;
     operatorAuthority: AdmittedRunOperatorAuthority | undefined;
     runId: string;
     timeoutMs: number;
@@ -942,6 +949,7 @@ export async function forkSessionLatestTurn<T>(
         tools: prepared.tools,
         runId: input.runId,
         owner: input.owner,
+        ...(input.concurrentOwner ? { concurrentOwner: true as const } : {}),
         model,
         workspaceDir: prepared.workspaceDir,
         requester,

@@ -120,6 +120,7 @@ export async function runSessionSideFork(
         ? {}
         : { currentModel: { provider: params.provider, model: params.model } }),
       ...(params.optionalTools ? { optionalTools: params.optionalTools } : {}),
+      ...(params.concurrentOwner ? { concurrentOwner: true as const } : {}),
       ...(params.requester ? { requester: params.requester } : {}),
       operatorAuthority: params.operatorAuthority,
       runId: params.authorityRunId,
@@ -399,6 +400,8 @@ export async function runSessionSideFork(
           prompt: _prompt,
           tools: _tools,
           optionalTools: _optionalTools,
+          forkModel: _forkModel,
+          concurrentOwner: _concurrentOwner,
           requester: _requester,
           ...hostAttempt
         } = params;

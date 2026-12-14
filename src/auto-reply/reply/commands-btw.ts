@@ -111,6 +111,7 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
       try {
         reply = await runSessionSideFork({
           owner: "btw",
+          concurrentOwner: true,
           prompt: buildSideQuestionForkPrompt(question),
           tools: [],
           optionalTools: listReadOnlyCoreToolIds(),
