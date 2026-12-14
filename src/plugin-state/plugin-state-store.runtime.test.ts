@@ -458,6 +458,7 @@ describe("plugin-state-store.runtime", () => {
     origin: PluginRecord["origin"] = "bundled",
     active = true,
     trustedOfficialInstall?: boolean,
+    activateGlobalSideEffects?: boolean,
   ) {
     const record = pluginRecord({
       id,
@@ -467,6 +468,7 @@ describe("plugin-state-store.runtime", () => {
     });
     const registry = createPluginRegistry({
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      activateGlobalSideEffects,
       runtime: {
         state: {
           resolveStateDir,
@@ -499,10 +501,16 @@ describe("plugin-state-store.runtime", () => {
 
   const keyedOptions = { namespace: "runtime", maxEntries: 10 };
   const blobOptions = { ...keyedOptions, maxBytesPerEntry: 1024, maxBytesPerNamespace: 4096 };
-  it("refuses fresh state work while a superseded managed invocation drains", async ({
-    state: _state,
-  }) => {
-    const previous = setup("overlapping-state-owner");
+  it.for([true, false])(
+    "refuses fresh state work while a superseded managed invocation drains (global=%s)",
+    async (activateGlobalSideEffects, { state: _state }) => {
+    const previous = setup(
+      "overlapping-state-owner",
+      "bundled",
+      true,
+      undefined,
+      activateGlobalSideEffects,
+    );
     const instance = getPluginInstance(previous.record)!;
     const old = previous.runtime;
     const sync = old.openSyncKeyedStore<string>(keyedOptions);
@@ -572,7 +580,8 @@ describe("plugin-state-store.runtime", () => {
       await Promise.allSettled([pending]);
       await instance.dispose();
     }
-  });
+    },
+  );
   it.for([
     ["runtime", "transaction"],
     ["runtime", "commit"],

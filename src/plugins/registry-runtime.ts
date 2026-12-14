@@ -18,6 +18,7 @@ import {
   getPluginRecordRegistry,
   getPluginRegistryResourceOwner,
   isPluginRecordActive,
+  isPluginRegistryActivated,
 } from "./registry-lifecycle.js";
 import {
   createRegisteredChannelRuntimeResolver,
@@ -124,9 +125,11 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
       }
     };
     const assertStateRuntimeCurrent = () => {
+      const owner = currentRegistry();
       if (
-        !capturePluginLifecycleAuthority(currentRegistry(), record, {
-          scopedRuntime: registryParams.activateGlobalSideEffects === false,
+        !capturePluginLifecycleAuthority(owner, record, {
+          scopedRuntime:
+            registryParams.activateGlobalSideEffects === false && !isPluginRegistryActivated(owner),
           registration: true,
         })?.()
       ) {
