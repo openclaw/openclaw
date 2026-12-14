@@ -665,7 +665,66 @@ export async function startSreFaultModes(params: {
   }
   setupClients.clear();
   let stoppedAtEpochMs = 0;
+  function snapshot(quiesce?: { afterMs: number; count: number | null }): SreFaultSummary {
+    const windowSeconds = Math.max(1, (stoppedAtEpochMs - startedAtEpochMs) / 1000);
+    const summary: SreFaultSummary = {
+      format: "openclaw-team-sre-faults-v1",
+      startedAtEpochMs,
+      stoppedAtEpochMs,
+    };
+    if (params.storm) {
+      const byMethod = Object.fromEntries(
+        [...stormStats].map(([method, stats]) => [method, summarize(stats)]),
+      );
+      const calls = Object.values(byMethod).reduce((sum, entry) => sum + entry.count, 0);
+      const missing = params.storm.methods.find((method) => !byMethod[method]?.count);
+      const window =
+        probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs };
+      const covered =
+        window &&
+        window.end > window.start &&
+        participants.length === params.storm.connections &&
+        participants.every((participant) =>
+          params.storm!.methods.every((method) =>
+            coversWindow(participant.coverage[method], params.storm!.intervalMs, window),
+          ),
+        );
+      const failure =
+        invalidReason ??
+        (!covered ? "storm observations do not cover measurement window" : undefined) ??
+        (missing ? "missing completed method evidence" : undefined);
+      summary.storm = {
+        ...params.storm,
+        window: probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs },
+        grantedScopes: stormGrantedScopes,
+        participants,
+        valid: !failure,
+        ...(failure ? { invalidReason: failure } : {}),
+        calls,
+        setupInclusiveCallsPerSecond: Number((calls / windowSeconds).toFixed(2)),
+        byMethod,
+      };
+    }
+    if (params.probes) {
+      summary.probes = {
+        window: probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs },
+        coverage,
+        intervalMs: params.probes.intervalMs,
+        byMethod: Object.fromEntries(
+          [...probeStats].map(([method, stats]) => [method, summarize(stats)]),
+        ),
+        ...((probeFailure ?? invalidReason) ? { failure: probeFailure ?? invalidReason } : {}),
+        rootRequests: {
+          samples: rootSamples,
+          completedAfterCutoff: rootObservationsAfterCutoff,
+          quiesce: quiesce ?? null,
+        },
+      };
+    }
+    return structuredClone(summary);
+  }
   return {
+    snapshot: () => snapshot(),
     setupInvalid: invalidReason,
     beginMeasurementWindow(start: number) {
       if (probeStartAt !== undefined || stoppedAtEpochMs)
@@ -715,64 +774,7 @@ export async function startSreFaultModes(params: {
         }
         closeClient(probeClient);
       }
-      const windowSeconds = Math.max(1, (stoppedAtEpochMs - startedAtEpochMs) / 1000);
-      const summary: SreFaultSummary = {
-        format: "openclaw-team-sre-faults-v1",
-        startedAtEpochMs,
-        stoppedAtEpochMs,
-      };
-      if (params.storm) {
-        const byMethod = Object.fromEntries(
-          [...stormStats].map(([method, stats]) => [method, summarize(stats)]),
-        );
-        const calls = Object.values(byMethod).reduce((sum, entry) => sum + entry.count, 0);
-        const missing = params.storm.methods.find((method) => !byMethod[method]?.count);
-        const window =
-          probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs };
-        const covered =
-          window &&
-          window.end > window.start &&
-          participants.length === params.storm.connections &&
-          participants.every((participant) =>
-            params.storm!.methods.every((method) =>
-              coversWindow(participant.coverage[method], params.storm!.intervalMs, window),
-            ),
-          );
-        const failure =
-          invalidReason ??
-          (!covered ? "storm observations do not cover measurement window" : undefined) ??
-          (missing ? "missing completed method evidence" : undefined);
-        summary.storm = {
-          ...params.storm,
-          window:
-            probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs },
-          grantedScopes: stormGrantedScopes,
-          participants,
-          valid: !failure,
-          ...(failure ? { invalidReason: failure } : {}),
-          calls,
-          setupInclusiveCallsPerSecond: Number((calls / windowSeconds).toFixed(2)),
-          byMethod,
-        };
-      }
-      if (params.probes) {
-        summary.probes = {
-          window:
-            probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs },
-          coverage,
-          intervalMs: params.probes.intervalMs,
-          byMethod: Object.fromEntries(
-            [...probeStats].map(([method, stats]) => [method, summarize(stats)]),
-          ),
-          ...((probeFailure ?? invalidReason) ? { failure: probeFailure ?? invalidReason } : {}),
-          rootRequests: {
-            samples: rootSamples,
-            completedAfterCutoff: rootObservationsAfterCutoff,
-            quiesce: quiesce ?? null,
-          },
-        };
-      }
-      return summary;
+      return snapshot(quiesce);
     },
   };
 }

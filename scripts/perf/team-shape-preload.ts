@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
@@ -49,6 +49,28 @@ export async function controlSrePreload(
   });
 }
 
+export async function stopSrePreload(
+  child: ChildProcess,
+  window: { start: number; end: number },
+  output: string,
+) {
+  try {
+    await controlSrePreload(child, "stop", window);
+    return true;
+  } catch {
+    writeFileSync(
+      path.join(output, "sre-preload-control-error.json"),
+      JSON.stringify({
+        format: "openclaw-team-sre-preload-control-error-v1",
+        action: "stop",
+        window,
+        reason: "preload stop was not acknowledged",
+      }),
+    );
+    return false;
+  }
+}
+
 const count = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 export function preloadEvidenceProblem(
@@ -57,6 +79,8 @@ export function preloadEvidenceProblem(
   certifyUnknown: boolean,
 ): string | undefined {
   if (!preload) return undefined;
+  if (existsSync(path.join(run.resultDir, "sre-preload-control-error.json")))
+    return "preload stop was not acknowledged";
   if (preload.mode === "unverified")
     return certifyUnknown ? "custom preload effect not verified" : undefined;
   let evidence: unknown;

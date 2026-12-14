@@ -72,7 +72,7 @@ import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
 import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
 import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
 import { measurementMemoryScope } from "./team-shape-heap-containment.ts";
-import { controlSrePreload, resolveSrePreload } from "./team-shape-preload.ts";
+import { controlSrePreload, stopSrePreload, resolveSrePreload } from "./team-shape-preload.ts";
 import {
   resolveRefusedCallStormOptions,
   startSreFaultModes,
@@ -5711,6 +5711,7 @@ async function connectClient(index: number) {
 }
 const sreOwner = new AbortController();
 let sreFaults: Awaited<ReturnType<typeof startSreFaultModes>> | undefined;
+let sreCutoffSaved: Promise<void> | undefined;
 let cleanupPromise: Promise<void> | undefined;
 function cleanup() {
   return (cleanupPromise ??= (async () => {
@@ -5756,6 +5757,7 @@ function cleanup() {
     for (const target of diffTargets) {
       writeFileSync(path.join(target.worktree, "README.md"), target.original);
     }
+    await sreCutoffSaved;
   })());
 }
 for (const [signal, exitCode] of [
@@ -7807,15 +7809,7 @@ try {
         `Deep history reached only ${historicalReplayRequests}/${sessionCount} foreground turns`,
       );
     }
-    if (teamStressFanout) {
-      await teamStressFanout.verifyHiddenReceipts(async (sessionKey, sessionId, messageId) => {
-        const { readSessionMessageByIdAsync } =
-          await import("../../src/gateway/session-transcript-readers.js");
-        const result = await readSessionMessageByIdAsync({ sessionKey, sessionId, env }, messageId);
-        return result.found && !result.oversized ? result.message : undefined;
-      });
-      teamStressFanout.assertComplete();
-    }
+    teamStressFanout?.endRound();
     for (const event of turnScenario && !teamStressFanout && !values["turn-start-phases"]
       ? ["session.message", "sessions.changed"]
       : []) {
@@ -8190,12 +8184,30 @@ try {
   }
   const workloadCutoffAt = Date.now();
   const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
+  teamStressFanout?.seal();
   const pendingSreStop = sreFaults?.stop(workloadCutoffAt);
-  if (builtinSrePreload)
-    await controlSrePreload(gateway, "stop", {
-      start: measurementStartedAt,
-      end: workloadCutoffAt,
+  if (sreFaults && pendingSreStop) {
+    const recorder = sreFaults;
+    sreCutoffSaved = pendingSreStop.then(() => {
+      writeFileSync(
+        path.join(output, "sre-faults.json"),
+        JSON.stringify(recorder.snapshot(), null, 2),
+      );
     });
+    void sreCutoffSaved.catch(() => undefined);
+  }
+  if (
+    builtinSrePreload &&
+    !(await stopSrePreload(
+      gateway,
+      {
+        start: measurementStartedAt,
+        end: workloadCutoffAt,
+      },
+      output,
+    ))
+  )
+    console.warn("SRE preload stop was not acknowledged; comparison withheld");
   const wholeSoakResourcesAfter =
     soakScenario || values["turn-start-phases"]
       ? await readGatewayResources(gateway, { includeWorkers: true })
@@ -8259,7 +8271,7 @@ try {
     flushTeamStressRpcMinute();
     await controlTeamStressTelemetry(gateway, "stop");
   }
-  await pendingSreStop;
+  await sreCutoffSaved;
   sreFaults?.closeStormClients();
   if (sreFaults) {
     // After telemetry stops, so the quiet wait never dilutes the measured CPU figures.
@@ -8267,6 +8279,17 @@ try {
       path.join(output, "sre-faults.json"),
       JSON.stringify(await sreFaults.summarize(60_000), null, 2),
     );
+  }
+  if (teamStressFanout) {
+    await teamStressFanout.verifyHiddenReceipts(async (sessionKey, sessionId, messageId) => {
+      const { readSessionMessageByIdAsync } =
+        await import("../../src/gateway/session-transcript-readers.js");
+      const result = await readSessionMessageByIdAsync({ sessionKey, sessionId, env }, messageId, {
+        allowResetArchiveFallback: true,
+      });
+      return result.found && !result.oversized ? result.message : undefined;
+    });
+    teamStressFanout.assertComplete();
   }
   if (
     values["exec-io-storm"] &&

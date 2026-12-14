@@ -356,6 +356,11 @@ identity before setup; the full harness source tree is bound to the baseline. Or
 comparison campaigns record that tree identity too. Each selected Gateway build
 is checked against its recorded identity before the arm and after measurement;
 a rebuild invalidates the arm instead of silently reusing old hashes.
+Delivery identities and counts are sealed at workload cutoff; committed hidden-receipt
+lookups run only after measurement stops. Completed probes are saved at cutoff before
+later diagnostic or preload-control failures can discard them. An unacknowledged
+preload stop invalidates comparison evidence without hiding those observations.
+
 A completed S0 is checked again before its measurements are labeled reusable.
 An ineligible anchor is recorded in `baselineIssues`, separately from replay
 validity: measured service failures and other target verdicts remain visible.

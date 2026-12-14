@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import {
   controlSrePreload,
+  stopSrePreload,
   preloadEvidenceProblem,
 } from "../../scripts/perf/team-shape-preload.ts";
 import {
@@ -708,3 +709,157 @@ it("still requires every terminal and ordinary change frame", async () => {
     expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
   }
 });
+
+it("keeps per-round requirements while deferring hidden reads until sealed", async () => {
+  const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
+  for (const round of [1, 2]) {
+    receipts.trackForeground(["parent"]);
+    for (const client of [0, 1]) {
+      receipts.observe(client, "sessions.changed", {
+        sessionKey: "parent",
+        phase: "end",
+        ts: round,
+      });
+      receipts.observe(client, "session.message", {
+        sessionKey: "parent",
+        messageId: String(round),
+        message: { role: "assistant", content: "ok" },
+      });
+    }
+    receipts.endRound();
+  }
+  receipts.seal();
+  receipts.observe(0, "session.message", {
+    sessionKey: "parent",
+    messageId: "late",
+    message: null,
+  });
+  const read = vi.fn(async () => undefined);
+  await receipts.verifyHiddenReceipts(read);
+  expect(read).not.toHaveBeenCalled();
+  expect(() => receipts.assertComplete()).not.toThrow();
+  const missing = createTeamStressFanoutReceipts(1, []);
+  missing.trackForeground(["parent"]);
+  expect(() => missing.endRound()).toThrow("missing foreground");
+});
+
+it("uses committed nested-tool details rather than a successful content fallback", async () => {
+  const block = { type: "toolResult", toolName: "read", toolCallId: "call", content: [] };
+  for (const details of [
+    undefined,
+    { toolName: "read", toolCallId: "call", isError: true },
+    { toolName: "sessions_spawn", toolCallId: "call" },
+  ]) {
+    const receipts = createTeamStressFanoutReceipts(2, [], {
+      optionalRosterClient: (i) => i === 1,
+    });
+    receipts.trackForeground(["parent"], false);
+    receipts.observe(0, "sessions.changed", {
+      sessionKey: "parent",
+      sessionId: "session",
+      messageId: "hidden",
+      phase: "message",
+      session: { hasActiveRun: true },
+    });
+    await receipts.verifyHiddenReceipts(async () => ({
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      display: false,
+      details,
+      content: [block],
+    }));
+    expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+  }
+});
+
+it("snapshots completed probe failures without quiet-period RPCs or closing the client", async () => {
+  const observed = Promise.withResolvers<void>();
+  const methods: string[] = [];
+  const close = vi.fn();
+  const recorder = await startSreFaultModes({
+    connectParams: {},
+    paramsFor: () => ({}),
+    probes: { intervalMs: 5000, stopSessionKey: "idle" },
+    createClient: () => ({
+      waitOpen: async () => {},
+      close,
+      request: async (method) => {
+        methods.push(method);
+        if (method === "health")
+          return {
+            type: "res",
+            id: "fixture",
+            ok: false,
+            error: { code: "ERROR", message: "synthetic outage" },
+          };
+        if (method === "chat.abort") observed.resolve();
+        return {
+          type: "res",
+          id: "fixture",
+          ok: true,
+          payload:
+            method === "connect"
+              ? { auth: { scopes: ["operator.read", "operator.admin"] } }
+              : method === "chat.abort"
+                ? { ok: true, aborted: false, runIds: [] }
+                : { shutdownBudget: { activeWork: { rootRequests: 0 } } },
+        };
+      },
+    }),
+  });
+  try {
+    recorder.beginMeasurementWindow(Date.now());
+    await observed.promise;
+    await recorder.stop();
+    const calls = methods.length;
+    const snapshot = recorder.snapshot();
+    expect(snapshot.probes?.byMethod.health?.codes).toEqual({ RPC_ERROR: 1 });
+    expect(snapshot.probes?.rootRequests.quiesce).toBeNull();
+    expect(methods).toHaveLength(calls);
+    expect(close).not.toHaveBeenCalled();
+    await recorder.summarize(0);
+    expect(snapshot.probes?.rootRequests.quiesce).toBeNull();
+  } finally {
+    await recorder.dispose();
+  }
+});
+
+it.each(["refuse", "timeout"])(
+  "retains invalid preload-stop evidence on real IPC %s",
+  async (mode) => {
+    const root = temporary.make("preload-stop-failure-");
+    const abort = new AbortController();
+    let failure: unknown;
+    let acknowledged: boolean | undefined;
+    const start = Date.now();
+    const script = `process.on("message", m => { if (${JSON.stringify(mode)} === "refuse") process.send({channel:m.channel,id:m.id,ok:false}); }); process.send("ready");`;
+    const status = await runManagedCommand({
+      bin: resolveTestNodeExecPath(),
+      args: ["--input-type=module", "-e", script],
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+      signal: abort.signal,
+      timeoutMs: 15_000,
+      onReady(child) {
+        void (async () => {
+          await once(child, "message");
+          acknowledged = await stopSrePreload(child, { start, end: start + 1000 }, root);
+          child.disconnect();
+        })().catch((error) => {
+          failure = error;
+          abort.abort();
+        });
+      },
+    });
+    expect(failure).toBeUndefined();
+    expect(status).toBe(0);
+    expect(acknowledged).toBe(false);
+    expect(
+      preloadEvidenceProblem(
+        { resultDir: root, workloadWindow: { start, end: start + 1000 } },
+        { mode: "heap-limit", sha256: "a".repeat(64) },
+        true,
+      ),
+    ).toContain("not acknowledged");
+  },
+  20_000,
+);

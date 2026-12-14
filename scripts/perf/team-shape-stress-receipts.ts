@@ -74,6 +74,7 @@ function nestedToolBody(message: Record<string, unknown>) {
 
 function classifyMessageReceipt(
   payload: Record<string, unknown>,
+  committed = false,
 ): "body-omitted" | "malformed" | "required-frame" | "optional-frame" {
   const message = payload.message;
   if (!isRecord(message)) {
@@ -91,7 +92,13 @@ function classifyMessageReceipt(
       ? "required-frame"
       : "malformed";
   }
-  const receipt = nested ? nestedToolBody(message) : hasBodyContent(message.content) && message;
+  const receipt = nested
+    ? committed
+      ? isRecord(message.details)
+        ? message.details
+        : undefined
+      : nestedToolBody(message)
+    : hasBodyContent(message.content) && message;
   if (!receipt) return "malformed";
   if (
     typeof receipt.toolName !== "string" ||
@@ -141,6 +148,7 @@ export function createTeamStressFanoutReceipts(
   const expectedInjections = new Set<string>();
   const foregroundEvents = new Set<string>();
   let observingSessions = false;
+  let sealed = false;
   let lastWorkloadEventAt = performance.now();
   const messageKey = (sessionKey: string, messageId: string) =>
     JSON.stringify([sessionKey, messageId]);
@@ -158,7 +166,24 @@ export function createTeamStressFanoutReceipts(
       return !counts || counts.some((count) => count === 0);
     });
   }
+  function assertRoundEvents() {
+    for (const key of requiredEventKeys) {
+      for (const event of ["session.message", "sessions.changed"]) {
+        if (!foregroundEvents.has(JSON.stringify([key, event]))) {
+          throw new Error(`missing foreground ${event}: ${key}`);
+        }
+      }
+    }
+  }
   return {
+    endRound() {
+      assertRoundEvents();
+      requiredEventKeys.clear();
+      foregroundEvents.clear();
+    },
+    seal() {
+      sealed = true;
+    },
     trackForeground(keys: string[], requireEvents = true) {
       observingSessions = true;
       lastWorkloadEventAt = performance.now();
@@ -170,6 +195,7 @@ export function createTeamStressFanoutReceipts(
       }
     },
     observe(client: number, event: string, payload: Record<string, unknown> | undefined) {
+      if (sealed) return;
       if (
         (event !== "session.message" && event !== "sessions.changed") ||
         typeof payload?.sessionKey !== "string"
@@ -286,7 +312,7 @@ export function createTeamStressFanoutReceipts(
         if (
           isRecord(message) &&
           message.display === false &&
-          classifyMessageReceipt({ ...payload, message }) === "optional-frame"
+          classifyMessageReceipt({ ...payload, message }, true) === "optional-frame"
         ) {
           optionalFrameWitnesses.set(identity, [...counts]);
         }
@@ -294,13 +320,7 @@ export function createTeamStressFanoutReceipts(
       hiddenFrameCandidates.clear();
     },
     assertComplete() {
-      for (const key of requiredEventKeys) {
-        for (const event of ["session.message", "sessions.changed"]) {
-          if (!foregroundEvents.has(JSON.stringify([key, event]))) {
-            throw new Error(`missing foreground ${event}: ${key}`);
-          }
-        }
-      }
+      assertRoundEvents();
       for (const key of foregroundKeys) {
         const bodyFailure = bodyFailures.get(key);
         if (bodyFailure) throw new Error(`incomplete foreground fanout: ${bodyFailure}`);
