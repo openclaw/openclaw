@@ -43,11 +43,18 @@ export async function preparePackage(params: {
     PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
+  const remaining = () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) {
+      throw new Error("Update preparation exceeded its deadline.");
+    }
+    return ms;
+  };
   const run = async (argv: string[], cwd: string, commandEnv = env) => {
     const result = await runCommandWithTimeout(argv, {
       cwd,
       baseEnv: commandEnv,
-      timeoutMs: Math.max(1, deadline - Date.now()),
+      timeoutMs: remaining(),
       killProcessTree: true,
     });
     if (result.code !== 0 || result.killed || result.signal) {
@@ -75,7 +82,7 @@ export async function preparePackage(params: {
     }
     const manifestPath = path.join(releaseRoot, "package.json");
     let manifestBytes: Buffer;
-    const archive = { archivePath, timeoutMs: Math.max(1, deadline - Date.now()) };
+    const archive = { archivePath, timeoutMs: remaining() };
     if (bun) {
       await fs.mkdir(releaseRoot);
       await extractArchive({
@@ -113,7 +120,7 @@ export async function preparePackage(params: {
     if (!bun && manifest.engines?.node) {
       const runtime = await runCommandWithTimeout([params.node, "--version"], {
         baseEnv: env,
-        timeoutMs: Math.max(1, deadline - Date.now()),
+        timeoutMs: remaining(),
         killProcessTree: true,
       });
       if (
@@ -144,7 +151,11 @@ export async function preparePackage(params: {
         await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
       }
       await fs.rm(path.join(releaseRoot, "pnpm-workspace.yaml"), { force: true });
-      const lifecycleNode = await resolveNodeRuntimeExecutableAsync({ env });
+      const lifecycleNode = await resolveNodeRuntimeExecutableAsync({
+        env,
+        pathCommand: true,
+        deadline,
+      });
       await run(
         [params.node, "install", "--trust"],
         releaseRoot,
