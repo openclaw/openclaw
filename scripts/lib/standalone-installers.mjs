@@ -12,8 +12,6 @@ import path from "node:path";
 
 const POLICY_INCLUDE = 'source "${BASH_SOURCE[0]%${BASH_SOURCE[0]##*/}}./install-policy.sh"';
 
-// The source can come from a sealed archive. Never evaluate candidate shell code
-// or load its generator while assembling a privileged install-smoke payload.
 /**
  * @param {string} source
  * @param {() => string} readPolicy
@@ -35,8 +33,6 @@ export function readStandaloneInstaller(root, name) {
   const sourceRoot = realpathSync(root);
   const readSource = (basename) => {
     const file = path.join(sourceRoot, "scripts", basename);
-    // Candidate checkouts are quiescent here; never follow their file or parent
-    // symlinks into host-owned data while constructing a container payload.
     if (realpathSync(file) !== file) {
       throw new Error(`Installer source cannot contain symlinks: ${file}`);
     }

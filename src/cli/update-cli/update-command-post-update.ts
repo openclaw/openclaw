@@ -119,7 +119,6 @@ async function finishSettledUpdate(
   const { createFailure, settleResult } = terminal.bindUpdateFinalizationFailure(progressFailure);
   let rollbackAttempted = false;
   let latestServiceStop = params.preManagedServiceStop;
-  // Doctor parking and rollback replace this run's earlier service observation.
   const currentServiceStop = () => latestServiceStop;
   let rolledBack = false;
   let originalServiceRecoveryHandled = false;
@@ -127,7 +126,6 @@ async function finishSettledUpdate(
   let pendingRestartAtMs =
     params.preManagedServiceStop?.stoppedAtMs ??
     params.controlPlaneUpdateSentinelMeta?.serviceStoppedAtMs;
-  // Retain completed outages across verification resets and rollback until final reporting.
   const recordVerifiedDowntime = (verifiedAtMs: number) => {
     if (pendingRestartAtMs !== undefined) {
       completedDowntimeMs =
@@ -135,8 +133,6 @@ async function finishSettledUpdate(
       pendingRestartAtMs = undefined;
     }
   };
-  // Restart can let the new Gateway finish the row before CLI finalization resumes.
-  // Store the next action before that handoff, and refresh it if recovery changes the outcome.
   assertCurrent();
   recordUpdateResultNextAction(params, params.result);
 
@@ -286,8 +282,6 @@ async function finishSettledUpdate(
           !isUpdateGatewayReadinessPending(finalResult) &&
           finalResult.recovery?.serviceRestartSafe !== true
         ) {
-          // Keep suspension recoverable until final recovery decides whether
-          // the installed runtime can start. Only a recorded data risk closes it.
           if (
             finalResult.recovery?.serviceRestartSafe === false &&
             finalResult.recovery.dataAtRisk
@@ -320,8 +314,6 @@ async function finishSettledUpdate(
       pendingNotify = false;
       await writeRestartSentinel(finalResult);
     }
-    // The recovering Gateway reads this notification at startup. Persist once
-    // before restarting; rewriting a consumed sentinel could deliver it twice.
     if (recoverService && finalResult.recovery?.serviceRestartSafe === true) {
       const service = await maybeRestartServiceAfterFailedMutableUpdate({
         onGatewayStartAttempted,
@@ -351,7 +343,6 @@ async function finishSettledUpdate(
     const cleanupFailure = await recordUpdatePackageCompletion(params, finalResult, assertCurrent);
     assertCurrent();
     finalResult = cleanupFailure?.result ?? finalResult;
-    // Rollback already verified its Gateway; cleanup failure needs a fresh observation.
     const needsObservation = cleanupFailure || (!rolledBack && finalResult.status === "error");
     if (needsObservation && !originalServiceRecoveryHandled) {
       finalResult = await verifyUpdateFailureRecovery({
@@ -382,8 +373,6 @@ async function finishSettledUpdate(
       assertCurrent();
       rolledBack &&= isVerifiedUpdateRollback(finalResult);
     }
-    // Final recovery may still start the stopped Gateway. Retain the enabled
-    // task and its compensation until that owner's readiness check settles.
     try {
       await currentServiceStop()?.windowsTaskAutoStartRecovery?.complete(
         rolledBack ||
@@ -416,8 +405,6 @@ async function finishSettledUpdate(
       throw new UpdateCommandFailure(reportedResult, 1, detail, { cause: cleanupFailure });
     }
     if (restoreFailure) {
-      // Persist the unsafe outcome before unwinding. Keep both failures for
-      // recovery diagnostics, with the failed compensation as the primary cause.
       const priorDetail = [result.reason, params.failure?.detail].filter(Boolean).join(": ");
       const detail =
         `${priorDetail ? `${priorDetail}; ` : ""}Windows Scheduled Task autostart recovery failed: ` +
@@ -472,9 +459,6 @@ async function finishSettledUpdate(
         completePostUpdateMaintenance(params, resultWithPostUpdate, assertCurrent, {
           root: postUpdateRoot,
         });
-      // A current core may converge plugins online, parking before fresh Doctor.
-      // A replaced core keeps convergence in its original stopped interval; a switched
-      // Git release converges after it verified, never stranding plugins on a failed trial.
       const deferPluginConvergence =
         shouldRestart &&
         params.preManagedServiceStop?.serviceMutationAllowed !== false &&
@@ -552,7 +536,6 @@ async function finishSettledUpdate(
       if (
         startup &&
         !deferPluginConvergence &&
-        // CLI admission also sets the run ID; only a managed handoff has a handoff ID.
         !params.controlPlaneUpdateSentinelMeta?.handoffId &&
         process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1" &&
         !currentServiceStop()?.windowsTaskAutoStartRecovery &&
@@ -609,8 +592,6 @@ async function finishSettledUpdate(
         await restoreWindowsAutoStart(resultWithPostUpdate);
       }
       let verificationFailure = "restart-unhealthy";
-      // The new build's boot upgrade may replace the shared state database file.
-      // Without a restart nothing replaces it during this update; keep the open handles.
       const restartService = (restartParams: Parameters<typeof maybeRestartService>[0]) =>
         restartParams.shouldRestart
           ? withUpdateStateReleasedAcrossRestart(params.opts.run, () =>
@@ -661,7 +642,6 @@ async function finishSettledUpdate(
         if (activationVerified && restarted === "restart-health-failed") {
           throw new GatewayRestartHealthError(`Restart finalization: ${verificationFailure}.`);
         }
-        // A launched candidate owns the state it migrated; rollback stays unattempted.
         rollbackAttempted ||= await releaseLaunchedState(params, restarted, resultWithPostUpdate);
         const failure: UpdateRunResult = {
           ...resultWithPostUpdate,
@@ -671,8 +651,6 @@ async function finishSettledUpdate(
         };
         const recovered = await recoverFailedResult(failure, false);
         if (recovered.result.status !== "ok") {
-          // The Gateway may have consumed its sentinel. Update only the existing
-          // receipt so the terminal failure cannot deliver a duplicate notification.
           await markControlPlaneUpdateRestartSentinelFailureBestEffort({
             ...sentinelOptions,
             reason: recovered.result.reason ?? verificationFailure,
@@ -708,9 +686,6 @@ async function finishSettledUpdate(
           });
           pendingRestartAtMs ??= stopped.stoppedAtMs;
         }));
-        // Only an already-current core reaches here with its root unbound: a replaced core's
-        // first restart rebound it, or owed the rebind. A second pass would restart again, or
-        // restart the previous definition.
         const requiresInstallRootRefresh =
           params.coreAlreadyCurrent === true &&
           restartContext.serviceUpdateVerdict?.kind === "owned" &&
@@ -720,10 +695,6 @@ async function finishSettledUpdate(
           params.serviceRuntimeRefreshRequired ||
           requiresInstallRootRefresh
         ) {
-          // Installation-only repair keeps the old Gateway serving; the native
-          // installer owns replacement and rollback with its actual running state.
-          // Convergence awaited package managers and plugin hooks. Revalidate the
-          // exact native owner before activating plugins or the selected Node runtime.
           restartContext = await prepareUpdateRestart(
             {
               ...params,
@@ -754,8 +725,6 @@ async function finishSettledUpdate(
           }
         }
       }
-      // Only an observed target Doctor can leave inspections for this owner.
-      // A parking hook or unchanged plugin phase is not a Doctor receipt.
       if (
         resultWithPostUpdate.status === "ok" &&
         runsPostActivationInspections &&
@@ -785,7 +754,6 @@ async function finishSettledUpdate(
         });
       }
       if (error instanceof UpdateCommandFailure || hasCommandProcessCleanupError(error)) {
-        // Unsettled commands may still change files. Keep intent/material for fenced reconciliation.
         throw error;
       }
       const { result, message } = terminal.createPostUpdateExceptionResult(
@@ -803,7 +771,6 @@ async function finishSettledUpdate(
       throw createFailure(reported, message, { cause: error });
     }
   };
-  // Reporting cannot revoke verified activation or authorize another native rollback.
   const result = await runPostUpdate();
   return settledResult === result ? result : await reportResult(result);
 }

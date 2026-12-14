@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
 set -euo pipefail
 
-# Finds a prior green Full Release Validation run for the exact target SHA or
-# for its immediate product-equivalent predecessor. Cross-SHA reuse is limited
-# to a descendant whose complete tree delta is the selected release changelog; package/install
-# proof still runs against the release SHA after that changelog is committed.
-# Always exits 0 with reuse=true/false; callers fail open to a full validation.
+
+
+
+
+
 
 REPO="${GH_REPO:-}"
 WORKFLOW_FILE="full-release-validation.yml"
@@ -268,8 +268,8 @@ else
   no_reuse "trusted workflow identity is not main or an exact protected tag"
 fi
 
-# Exact-target reuse still requires internally consistent version stamps
-# (for example package.json must agree with the macOS plist).
+
+
 if ! (cd "$REPO_DIR" && env -u NODE_OPTIONS node "$PREFLIGHT" --macos-versions-only >&2); then
   no_reuse "target version metadata is inconsistent"
 fi
@@ -398,9 +398,9 @@ for ((index = 0; index < run_count; index += 1)); do
     echo "[evidence-reuse] run ${run_id}: profile ${prior_profile} differs from ${RELEASE_PROFILE}; skipping" >&2
     continue
   fi
-  # Lane selection (provider, mode, filters, package specs) changes what the
-  # prior run proved; only exact-match manifests are reusable. Manifests
-  # written before validationInputs existed never match.
+
+
+
   manifest_inputs="$(jq -Sc '.validationInputs // empty' <<< "$validation_record")"
   if [[ -z "$manifest_inputs" || ( "$manifest_inputs" != "$expected_inputs" && "$(jq -r '.reuseSelection.policy' <<< "$validation_record")" != stable-qualified-beta-final-v1 ) ]]; then
     echo "[evidence-reuse] run ${run_id}: validation inputs differ from the current request; skipping" >&2
@@ -413,8 +413,8 @@ for ((index = 0; index < run_count; index += 1)); do
   fi
 
   prior_sha="$(jq -r '.root.targetSha' <<< "$validation_record")"
-  # The strict verifier owns comparison and source-blob reads. Consume only its
-  # bounded, destination-bound selection, never a full comparison in the environment.
+
+
   if ! delta_json="$(jq -ce --arg target "$TARGET_SHA" '
     .reuseSelection | select(.targetSha == $target and (.policy | type == "string")
       and (.changedPaths | type == "array"))' <<< "$validation_record")"; then
@@ -422,8 +422,8 @@ for ((index = 0; index < run_count; index += 1)); do
       echo "[evidence-reuse] run ${run_id}: verifier returned an invalid reuse selection; skipping" >&2
       continue
     fi
-    # Retained admissions may pin an older P independently of this Q wrapper.
-    # Preserve their exact/changelog reuse contract, not the new promotion policy.
+
+
     if [[ "$prior_sha" == "$TARGET_SHA" ]]; then
       delta_json='{"policy":"exact-target-full-validation-v1","changedPaths":[]}'
     else

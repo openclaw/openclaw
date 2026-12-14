@@ -71,7 +71,6 @@ it.each(["settles", "closes", "repair-closes"] as const)(
     const startupModule = await import("./server-startup-finish.js");
     const finishStartup = startupModule.finishGatewayStartup;
     vi.spyOn(startupModule, "finishGatewayStartup").mockImplementation(async (params) => {
-      // Keep scheduler ordering independent of native Cron worker startup.
       vi.spyOn(params.kernelRuntime.runtimeState.cronState.cron, "start").mockResolvedValue();
       const result = await finishStartup(params);
       realStartup = result.startupSettled;
@@ -86,7 +85,6 @@ it.each(["settles", "closes", "repair-closes"] as const)(
       return { ...result, startupSettled };
     });
     try {
-      // Pressure deferral has its own coverage; this suite exercises admitted maintenance.
       vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       const token = "gateway-post-ready-maintenance-token";
       await state.writeConfig({
@@ -98,7 +96,6 @@ it.each(["settles", "closes", "repair-closes"] as const)(
       const { startGatewayServerCore } = await import("./server-start.js");
       server = await startGatewayServerCore(port, fixture.gatewayStartupTestOptions(token));
       await realStartup;
-      // Let both production grace periods elapse while published startup is pending.
       beforeReadyWake = clock.advanceBy(600);
       expect(startMaintenance).not.toHaveBeenCalled();
       expect(resumed).not.toHaveBeenCalled();
@@ -152,9 +149,7 @@ it.each(["settles", "closes", "repair-closes"] as const)(
         await repairWake;
         await closeOutcome;
         if (outcome === "settles") {
-          // Failed optional repair must not suppress the periodic maintenance owner.
           expect(startMaintenance).toHaveBeenCalledOnce();
-          // A separate producer must release custody before the Gateway can reclaim captures.
           const captureModule = resolveRuntimeWorkerUrl(
             pluginProcessRuntimeEntrypoints.captureDirectory,
           );
@@ -182,8 +177,6 @@ it.each(["settles", "closes", "repair-closes"] as const)(
             expect(producer.status, producer.stderr).toBe(0);
             return JSON.parse(producer.stdout) as { file: string };
           };
-          // Receipt/retainer/live-custody protection belongs to the cleanup owner's tests.
-          // Here prove scheduled cleanup discovers a later, separately produced orphan.
           await writePersistedInstalledPluginIndex(createInstalledPluginIndex({ plugins: [] }), {
             stateDir: state.stateDir,
           });
@@ -196,7 +189,6 @@ it.each(["settles", "closes", "repair-closes"] as const)(
           await clock.advanceBy(30_000);
           expect(fs.existsSync(orphan.file)).toBe(true);
           await clock.advanceBy(60 * 60_000);
-          // Other due Gateway work can occupy the hourly wake; allow its idle retry.
           await clock.advanceBy(30_000);
           expect(fs.existsSync(orphan.file)).toBe(false);
           expect(cleanup).toHaveBeenCalledTimes(2);

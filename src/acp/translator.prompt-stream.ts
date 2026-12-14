@@ -36,8 +36,6 @@ import type { GatewayChatContentBlock } from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
-// Shutdown owns only a brief best-effort abort window so EOF and signals cannot
-// inherit the Gateway client's normal request timeout before process teardown.
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
 
 type ChatSendAck = {
@@ -138,7 +136,6 @@ export class AcpTranslatorPromptStream {
       if (!pending.disconnectContext) {
         continue;
       }
-      // Read retained results and text offsets while the run still owns its live buffer.
       const previous = pending.textLengthBeforeTool;
       const missingTools = new Map(pending.toolCalls);
       const readSnapshot = (resume: boolean) =>
@@ -297,7 +294,6 @@ export class AcpTranslatorPromptStream {
           : payload.message;
       if (isRecord(messageData) && (state === "delta" || state === "final")) {
         pending.streamMessage = messageData;
-        // Consume the terminal snapshot before settling the append-only ACP stream.
         const content = messageData.content as GatewayChatContentBlock[] | undefined;
         const sessionId = pending.sessionId;
         if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
@@ -344,7 +340,6 @@ export class AcpTranslatorPromptStream {
       const atTokenLimit = isTokenLimit(payload.stopReason);
       if (state === "final") {
         if (payload.message === undefined) {
-          // Queued follow-up finals leave the reply text to the transcript.
           await this.emitCommittedReplyRemainder(pending);
           if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
             return;
@@ -393,7 +388,6 @@ export class AcpTranslatorPromptStream {
       settled: createDeferredCore(),
     };
     this.pendingPromptAdmissions.set(params.sessionId, admission);
-    // Each predecessor already closed its own predecessor; keep its abort barrier intact.
     if (admission.previous) {
       admission.previous.closed = true;
     }
@@ -407,18 +401,15 @@ export class AcpTranslatorPromptStream {
           this.cancelSessionWork(session, undefined, admission),
           admission.closure.promise,
         ]);
-        // Cancellation or session closure can win while the previous Gateway abort is pending.
         if (!this.ownsPromptAdmission(admission)) {
           return { stopReason: "cancelled" };
         }
       }
       if (admission.previous) {
-        // Abort the active owner first; explicit closure can still release a blocked predecessor.
         await Promise.race([admission.previous.settled.promise, admission.closure.promise]);
         if (!this.ownsPromptAdmission(admission)) {
           return { stopReason: "cancelled" };
         }
-        // Closure traversal no longer needs a settled predecessor or its retained ancestors.
         admission.previous = undefined;
       }
       const prepared = prepareAcpPromptInput(params, session, this.opts, this.gateway);
@@ -468,7 +459,6 @@ export class AcpTranslatorPromptStream {
           ...(session.ledgerSessionId ? { ledgerSessionId: session.ledgerSessionId } : {}),
           idempotencyKey: runId,
           confirmAcceptance: () => {
-            // The ACK and same-run output can both confirm acceptance. Queue the question once.
             pending.sendAccepted = true;
             pending.confirmAcceptance = undefined;
             return this.sessionUpdates.recordUserPrompt(pending, runId, params.prompt);
@@ -679,7 +669,6 @@ export class AcpTranslatorPromptStream {
         await legacyRelease();
       }
     } catch (err) {
-      // A closed Gateway connection already dropped its subscriptions.
       this.log(`sessions.messages.unsubscribe failed: ${String(err)}`);
     }
   }
@@ -776,7 +765,6 @@ export class AcpTranslatorPromptStream {
       return;
     }
     if (options.interruption) {
-      // Persist the visible reason before settlement without waiting for client delivery.
       await this.emitInterruption(pending, options.interruption);
     }
     const promptKey = this.pendingPromptKey(sessionId, pending.idempotencyKey);
@@ -844,14 +832,12 @@ export class AcpTranslatorPromptStream {
     if (boundary instanceof Promise) {
       const recovered = await boundary;
       if (typeof recovered === "string") {
-        // Only retire narration that the editor actually received from this snapshot.
         const count = Math.min(recovered.length, sent.length);
         boundary = sent.startsWith(recovered.slice(0, count)) ? count : undefined;
       } else {
         boundary = recovered;
       }
     }
-    // Native live text includes narration and a paragraph break; the final may be answer-only.
     return boundary !== undefined && boundary <= sent.length
       ? sent.slice(boundary).replace(/^\n{1,2}/u, "")
       : sent;
@@ -906,7 +892,6 @@ export class AcpTranslatorPromptStream {
                     ? "toolresult"
                     : undefined;
               if (type === "toolcall" || type === "tool_use") {
-                // A later occurrence of the same ID must not inherit an earlier result.
                 results.delete(id);
                 starts.delete(id);
                 if (
@@ -955,7 +940,6 @@ export class AcpTranslatorPromptStream {
         : undefined,
     }).catch(() => ({ outputText: undefined, unavailable: "recovery-cancelled" }));
     if (!reply.unavailable || noReply) {
-      // Restore only complete unseen call/result pairs and retain transcript order for parallel tools.
       const events = [...results.values()];
       if (!reply.unavailable) {
         for (const [id, start] of starts) {
@@ -985,7 +969,6 @@ export class AcpTranslatorPromptStream {
     return noReply ? { outputText: "" } : reply;
   }
 
-  /** Streams committed reply text the live stream did not deliver; the prompt settles as before. */
   private async emitCommittedReplyRemainder(pending: AcpPendingPrompt): Promise<void> {
     const fullText = (await this.readCommittedReply(pending)).outputText?.trimEnd() ?? "";
     const sent = await this.resolveSentReplyText(pending, fullText);
@@ -1010,7 +993,6 @@ export class AcpTranslatorPromptStream {
     const terminal = resolveAgentRunWaitTerminalFacts(result);
     const cancelled = terminal && classifyAgentRunTerminalOutcome(terminal) === "cancellation";
     if (disposition || cancelled) {
-      // The exact run confirms acceptance even if Stop or a read failure interrupts recovery.
       void pending.confirmAcceptance?.();
     }
     if (pending.recoverToolResults) {
@@ -1030,17 +1012,14 @@ export class AcpTranslatorPromptStream {
       pending.disconnectContext &&
       pending.disconnectContext !== disconnectContext
     ) {
-      // The newer disconnect owns the next history read and its grace deadline.
       return;
     }
     const sentText = await this.resolveSentReplyText(pending, reply.outputText);
-    // A live final or cancellation can win while history or its tool boundary is being read.
     if (!this.claimPendingPrompt(pending)) {
       return;
     }
     const outputText = reply.outputText;
     if (outputText !== undefined) {
-      // Committed history can confirm a run that had no terminal reply metadata.
       void pending.confirmAcceptance?.();
     }
     const unavailable =
@@ -1048,7 +1027,6 @@ export class AcpTranslatorPromptStream {
       (disposition !== "silent" && outputText?.startsWith(sentText) === false
         ? "reply-rewritten"
         : undefined);
-    // A Stop can leave a saved partial without reply metadata, or no answer at all.
     if (unavailable && !(cancelled && !disposition && unavailable === "reply-not-found")) {
       const message = `Full reply recovery unavailable (${unavailable}). Check the session history.`;
       await this.emitInterruption(pending, message);
@@ -1060,11 +1038,9 @@ export class AcpTranslatorPromptStream {
       ? this.emitPromptChunk(pending, "agent_message_chunk", recoveredText, false)
       : undefined;
     const message = result.error?.trim() || (cancelled ? "" : "run failed");
-    // A plain Stop replays the Gateway summary "aborted", not an interruption cause.
     const showInterruption = cancelled
       ? message && message !== "aborted"
       : result.status === "error";
-    // Queue both chunks under this turn before waiting for either ledger write.
     await Promise.all([recording, showInterruption && this.emitInterruption(pending, message)]);
     if (cancelled) {
       return this.finishPrompt(sessionId, pending, "cancelled", { claimed: true });

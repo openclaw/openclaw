@@ -3,6 +3,7 @@ import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-i
 import { isRecentOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
 import { getGuildMember, Message, MessageType } from "../internal/discord.js";
 import {
@@ -25,30 +26,34 @@ type HistoryMessage = APIMessage & {
   member?: Pick<APIGuildMember, "roles" | "nick">;
 };
 
-/** Fetch a physical recent window, never walking older pages to refill filtered rows. */
 export async function recoverDiscordChannelHistory(params: {
   ctx: DiscordMessagePreflightContext;
   sessionStartedAt?: number;
   isCurrent: () => boolean;
   mode: ContextVisibilityMode;
   isSenderAllowed: Parameters<typeof filterDiscordHistoryEntriesForContext>[0]["isSenderAllowed"];
-}): Promise<DiscordHistoryEntry[]> {
+}): Promise<{
+  entries: DiscordHistoryEntry[];
+  capturedEntries: ReturnType<
+    ReturnType<typeof createChannelHistoryWindow<DiscordHistoryEntry>>["capture"]
+  >;
+}> {
   const { ctx, isCurrent } = params;
   if (ctx.historyLimit <= 0 || !isCurrent()) {
-    return [];
+    return { entries: [], capturedEntries: [] };
   }
   const excludedIds = new Set([ctx.message.id, ...(ctx.sourceMessageIds ?? [])]);
   if (ctx.canonicalMessageId) {
     excludedIds.add(ctx.canonicalMessageId);
   }
-  // Batch originals already appear in the current body; budget their physical rows without
-  // allowing policy exclusions to turn this into an unbounded search for matching senders.
   let remaining = ctx.historyLimit + excludedIds.size - 1;
   let before = ctx.message.id;
   const triggerTimestamp = parseDateStringTimestampMs(ctx.message.timestamp);
   const guildId = ctx.data.guild?.id ?? ctx.data.guild_id;
   const cachedMedia = new Map(
-    (ctx.guildHistories.get(ctx.messageChannelId) ?? []).map((entry) => [entry.messageId, entry]),
+    createChannelHistoryWindow({ historyMap: ctx.guildHistories })
+      .capture({ historyKey: ctx.messageChannelId, limit: ctx.historyLimit })
+      .map((recording) => [recording.entry.messageId, { entry: recording.entry, recording }]),
   );
   const members = new Map<string, Pick<APIGuildMember, "roles" | "nick">>();
   const roleAllowList = ctx.channelConfig?.roles ?? ctx.guildInfo?.roles ?? [];
@@ -61,7 +66,7 @@ export async function recoverDiscordChannelHistory(params: {
         limit,
       })) as APIMessage[]; // SAFETY: Discord's list-messages route returns APIMessage[].
       if (!isCurrent()) {
-        return [];
+        return { entries: [], capturedEntries: [] };
       }
       const window = page.slice(0, limit);
       remaining -= window.length;
@@ -121,7 +126,7 @@ export async function recoverDiscordChannelHistory(params: {
             })
           : null;
         if (needsPluralKitLookup && !isCurrent()) {
-          return [];
+          return { entries: [], capturedEntries: [] };
         }
         const sender = resolveDiscordSenderIdentity({
           author: message.author!,
@@ -140,7 +145,7 @@ export async function recoverDiscordChannelHistory(params: {
           if (!member) {
             member = await getGuildMember(ctx.client.rest, guildId, row.author.id);
             if (!isCurrent()) {
-              return [];
+              return { entries: [], capturedEntries: [] };
             }
             members.set(row.author.id, member);
           }
@@ -150,9 +155,7 @@ export async function recoverDiscordChannelHistory(params: {
           memberRoleIds: member?.roles ?? [],
         });
         const mediaIds = resolveDiscordHistoryMediaIds(message);
-        const cached = cachedMedia.get(row.id);
-        // Native identity validates only the disposable media projection. Never copy cached
-        // text, sender policy, or media whose attachment/sticker set changed after an edit.
+        const cached = cachedMedia.get(row.id)?.entry;
         const media =
           mediaIds.length > 0 &&
           cached?.mediaIds?.length === mediaIds.length &&
@@ -186,17 +189,24 @@ export async function recoverDiscordChannelHistory(params: {
       before = nextBefore;
     }
     if (!isCurrent()) {
-      return [];
+      return { entries: [], capturedEntries: [] };
     }
-    return filterDiscordHistoryEntriesForContext({
+    const selectedEntries = filterDiscordHistoryEntriesForContext({
       entries: entries.toReversed(),
       mode: params.mode,
       isSenderAllowed: params.isSenderAllowed,
     }).slice(-ctx.historyLimit);
+    return {
+      entries: selectedEntries,
+      capturedEntries: selectedEntries.flatMap((entry) => {
+        const cached = cachedMedia.get(entry.messageId);
+        return cached ? [cached.recording] : [];
+      }),
+    };
   } catch (error) {
     ctx.runtime.error(
       danger(`discord: recent history omitted for ${ctx.messageChannelId}: ${String(error)}`),
     );
-    return [];
+    return { entries: [], capturedEntries: [] };
   }
 }

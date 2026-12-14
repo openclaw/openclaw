@@ -82,7 +82,6 @@ async function snapshotTree(root: string, includeLogs = false): Promise<string[]
   const snapshot: string[] = [];
   const logDirectory = path.join("state", "logs");
   for (const { relativePath, dirent } of await listDirectoryTreeStrict(root)) {
-    // Startup refusals can write daily diagnostics without mutating update state.
     if (
       !includeLogs &&
       ((relativePath === logDirectory && dirent.isDirectory()) ||
@@ -246,7 +245,6 @@ process.stdin.resume();
       const temporary = path.join(root, "tmp");
       const logs = tempDirs.make("openclaw-cleanup-logs-");
       const loggingPreload = path.join(logs, "logging.mjs");
-      // Diagnostics normally live outside the config/state/cache/scratch snapshot.
       await fs.writeFile(
         loggingPreload,
         `if (!process.versions.bun) await import(${JSON.stringify(pathToFileURL(path.resolve("scripts/tsx.mjs")).href)});
@@ -451,7 +449,6 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       "{}\n",
       " copied state ",
     );
-    // Runtime diagnostics use a separate state root from the copied snapshot path.
     await fs.mkdir(path.join(root, "state"));
     const before = await snapshotTree(root);
 

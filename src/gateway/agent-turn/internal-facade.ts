@@ -61,7 +61,6 @@ function throwEnvelopeRejection(method: string, error: ErrorShape): never {
   }) as never;
 }
 
-/** Typed, frame-free access to agent turns owned by the running Gateway instance. */
 export function createInternalAgentTurnFacade(
   options: InternalAgentTurnFacadeOptions,
 ): InternalAgentTurnFacade {
@@ -101,7 +100,6 @@ export function createInternalAgentTurnFacade(
         controllerInput: dispatchOptions.controllerInput,
         assertPreparationCurrent: dispatchOptions.assertAdmissionCurrent,
       });
-      // Turn admission owns its own authority; this pre-dispatch check transfers no custody.
       authorization.sessionMutationAuthorization?.release?.();
       authorization.sessionAccessAuthority?.release();
       throwIfGatewayDispatchAborted(method, dispatchOptions.signal);
@@ -121,8 +119,6 @@ export function createInternalAgentTurnFacade(
       let finalResult: Deferred<GatewayMethodDispatchResponse> | undefined;
       let postAcceptanceError: Error | undefined;
       let privateSourceSettlement: Promise<void> | undefined;
-      // Acceptance publishes the abort owner before this callback runs. Retain that exact
-      // entry so a late deadline cannot cancel a same-run-id successor.
       let acceptedAbortOwner: { entry: RpcSourceRef; runId: string } | undefined;
       let emittedAbortOwner: { entry: RpcSourceRef; runId: string } | undefined;
       let startOwnerPublished = false;
@@ -131,7 +127,6 @@ export function createInternalAgentTurnFacade(
         try {
           options.assertContextCurrent?.();
           const identity = getRpcSourceIdentity(owner);
-          // Losing the captured source is permanent, independently of its own abort.
           sourceIdentityLost ||=
             options.getContext() !== context ||
             !isRpcSourceRegistered(owner) ||
@@ -169,7 +164,6 @@ export function createInternalAgentTurnFacade(
           if (owner.input.abortSignal.aborted || owner.input.retirementRequested === true) {
             return undefined;
           }
-          // The start watch is complete; attempt policy may itself read this owner.
           const watchdog = executionStarted ? undefined : owner.input.claim?.operation?.watchdog;
           const snapshot = watchdog?.snapshot();
           const decision = snapshot?.current ? watchdog?.decide() : undefined;
@@ -199,7 +193,6 @@ export function createInternalAgentTurnFacade(
         };
         dispatchOptions.onStartOwner({
           observe,
-          // Captured registration, not a later run-id lookup, owns cancellation.
           abort: () =>
             observe()?.executionStarted === false &&
             abortChatRunById(context, {
@@ -329,6 +322,7 @@ export function createInternalAgentTurnFacade(
                 { context, isWebchatConnect },
                 options.assertContextCurrent,
               ).startTurn({
+                admissionSignal: dispatchOptions.signal,
                 controllerInput: dispatchOptions.controllerInput,
                 preflight,
                 principal,
@@ -404,8 +398,6 @@ export function createInternalAgentTurnFacade(
         method,
         dispatchOptions.privateCompletion
           ? response.then(async (result) => {
-              // Replay alone does not release source custody. Join this exact
-              // dispatch, including refusal cleanup, before permitting retry.
               await privateSourceSettlement;
               options.assertContextCurrent?.();
               return result;
@@ -416,7 +408,6 @@ export function createInternalAgentTurnFacade(
         dispatchOptions.cancelOnDeadline || dispatchOptions.onSignalAbort
           ? async () => {
               if (dispatchOptions.cancelOnDeadline) {
-                // The caller's abort reason names why it stopped waiting.
                 cancelAcceptedRun("rpc", readAgentRunAbortCause(dispatchOptions.signal?.reason));
               }
               await dispatchOptions.onSignalAbort?.();

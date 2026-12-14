@@ -5,8 +5,6 @@ import { GitHubPublicationReadUnavailableError } from "../gateway/github-publica
 import { SESSION_PR_AUTO_FIX_TRIGGER } from "../shared/session-pr-auto-fix.js";
 import type { CronJob } from "./types.js";
 
-// Jobs enabled through 2026.12.10 store the earlier condition. They run the current
-// one; remove this once no supported release can have written it.
 const SHIPPED_TRIGGER_SHA256 = "d9d5bb97b815bf3cf58e0b722ade1ecad648947fc182f0b5ebf060baa1ade159";
 
 function isAutoFixScript(script: string | undefined) {
@@ -45,7 +43,6 @@ export function prAutoFixFailureCode(params: { job: CronJob }, error: unknown) {
     : "internal_error";
 }
 
-/** Auto-fix jobs get a fresh Gateway observation and always run the current condition. */
 export async function observePrAutoFix(
   params: { job: CronJob; script: string; state: unknown },
   caller: Parameters<typeof withGatewayToolCallerIdentity>[0],

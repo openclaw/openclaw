@@ -64,7 +64,6 @@ export async function withOwnerSidebar(
       }
       if (mode === "query" && params?.source === "sidebar") {
         requests.push(params);
-        // Bound the regression's render loop without changing personal-scope transport.
         if (requests.length > 8) {
           queueMicrotask(() => stop());
           return overflow.promise;

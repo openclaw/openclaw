@@ -99,7 +99,6 @@ async function setupAppRecommendationsWithOutcome(params: SetupFixture) {
     ...request,
     workspaceDir,
   };
-  // Override only the wizard gate; SQLite workers must keep the real OS identity.
   const platformMock = vi.spyOn(process, "platform", "get").mockReturnValueOnce(platform);
   try {
     return runAppRecommendations(runParams);

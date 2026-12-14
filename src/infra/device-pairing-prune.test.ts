@@ -1,4 +1,3 @@
-// Covers silent-pairing approval provenance and superseded-record pruning.
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -36,8 +35,6 @@ async function cleanupSuite(): Promise<void> {
   await suiteRootTracker.cleanup();
 }
 
-// Rewrites a paired record without approvedVia to simulate approvals that
-// predate provenance tracking.
 async function stripApprovalProvenance(baseDir: string, deviceId: string): Promise<void> {
   await withPairedDeviceRecords(baseDir, (pairedByDeviceId) => {
     const device = pairedByDeviceId[deviceId];
@@ -49,7 +46,6 @@ async function stripApprovalProvenance(baseDir: string, deviceId: string): Promi
   });
 }
 
-// Ages every just-approved record past the recent-approval grace window.
 function agedNowMs(): number {
   return Date.now() + 120_000;
 }
@@ -218,9 +214,6 @@ describe("pruneSupersededSilentPairedDevices", () => {
     },
   );
 
-  // The anchor carries the mixed-case id so the exclusion must normalize the
-  // stored clientId before the early return; without normalization the anchor
-  // would cluster with the canonical-id sibling and prune it.
   test("keeps browser profiles when the anchor clientId differs only in case", async () => {
     const baseDir = await makeBaseDir();
     await pairDevice({
@@ -285,8 +278,6 @@ describe("pruneSupersededSilentPairedDevices", () => {
     await pairDevice({ baseDir, deviceId: "in-flight", approvedVia: "silent" });
     const anchor = await pairDevice({ baseDir, deviceId: "anchor", approvedVia: "silent" });
 
-    // Real now: the sibling was approved milliseconds ago, so a concurrent
-    // handshake that has not registered its connection yet must survive.
     const removed = await pruneSupersededSilentPairedDevices({
       deviceId: anchor.deviceId,
       baseDir,
@@ -301,7 +292,6 @@ describe("pruneSupersededSilentPairedDevices", () => {
     await pairDevice({ baseDir, deviceId: "stale", approvedVia: "silent" });
     await pairDevice({ baseDir, deviceId: "live", approvedVia: "silent" });
     const anchor = await pairDevice({ baseDir, deviceId: "anchor", approvedVia: "silent" });
-    // A pruned device may still have a queued repair request; it must go too.
     await requestDevicePairing(
       {
         deviceId: "stale",

@@ -272,8 +272,6 @@ it(
       const ownerId = await schedule("owner-survival", OWNER_FIRE);
       await activate("worker", "ACTIVATE_WORKER_REGISTRY");
 
-      // The attached Gateway handler still closes over the pinned startup registry API.
-      // Scheduling here proves non-active pinned registries remain live during workspace churn.
       const pinnedId = await schedule("pinned-late", PINNED_FIRE);
       await expectRecurringRuns(1);
       await activate("main", "REACTIVATE_MAIN_REGISTRY");

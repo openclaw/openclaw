@@ -42,10 +42,8 @@ it("keeps installed compiler inputs private to each checkout under a host global
     packageImportMethod,
     virtualStoreType,
   });
-  // A host's user config may select pnpm 12's shared virtual store.
   fs.mkdirSync(path.join(home, "config/pnpm"), { recursive: true });
   write(path.join(home, "config/pnpm"), "config.yaml", "virtualStoreType: global\n");
-  // pnpm 12 resolves its own integrity pin even when the selected binary matches.
   const lockfile = `---\n${environment}\n---\nlockfileVersion: '9.0'\nimporters: {}\n`;
   const env = {
     ...Object.fromEntries(
@@ -86,7 +84,6 @@ it("keeps installed compiler inputs private to each checkout under a host global
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
     const installed = path.join(cwd, "node_modules/isolation-fixture/index.js");
-    // The build's declaration guard rejects dependency files outside the checkout.
     expect(path.relative(fs.realpathSync(cwd), fs.realpathSync(installed))).not.toMatch(/^\.\./u);
     return installed;
   };

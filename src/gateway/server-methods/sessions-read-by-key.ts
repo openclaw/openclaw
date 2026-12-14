@@ -128,7 +128,6 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         lifecycleRevision: selected.entry.lifecycleRevision,
         storePath: selected.storeTarget.storePath,
       };
-      // Observe retained work even when its parent's selected runtime has since changed.
       const owners = params.includeNativeSubagents
         ? captureAgentHarnessLifecycleHooks("readNativeSubagents")
         : [];

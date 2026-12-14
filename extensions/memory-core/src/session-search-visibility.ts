@@ -65,14 +65,10 @@ function isPrivateConversation(params: {
     return false;
   }
   const prefix = `agent:${params.agentId.trim().toLowerCase()}:`;
-  // Shared global sessions (session.scope="global") are one identity for every
-  // sender; direct chat metadata does not make them private conversations.
   if (key === "global" || key === `${prefix}global`) {
     return false;
   }
   if (key.startsWith(`${prefix}explicit:`)) {
-    // Gateway UI turns persist direct metadata before prompt hooks run. Requiring
-    // it distinguishes private UI sessions from headless/model-run explicit keys.
     return chatTypes.length > 0 && chatTypes.every((chatType) => chatType === "direct");
   }
   if (
@@ -94,9 +90,6 @@ function anchorAliasesArePrivate(params: {
   anchorSessionKey: string;
   anchorEntry: SessionStore[string] | undefined;
 }): boolean {
-  // The anchor/destination must satisfy the same all-alias fail-closed policy as
-  // candidate sources: a direct key whose transcript identity also lives under a
-  // group/channel alias would leak recalled private context into a shared surface.
   return Object.entries(params.store).every(
     ([key, entry]) =>
       key === params.anchorSessionKey ||
@@ -145,11 +138,8 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
   sandboxed: boolean;
   hits: MemorySearchResult[];
   conversationRecall?: ConversationRecallContext;
-  /** Trusted control-plane calls may authorize only hits already scoped to this agent. */
   trustedAgentScope?: boolean;
 }): Promise<MemorySearchResult[]> {
-  // Session visibility owns transcript hits only. Loading the catalog here for
-  // memory-only results decodes every saved session prompt on the Gateway loop.
   if (!params.hits.some((hit) => hit.source === "sessions")) {
     return params.conversationRecall?.corpus === "sessions" ? [] : params.hits;
   }
@@ -307,8 +297,6 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
 
   const isSessionKeyAllowed = (key: string, allowAnchorTranscript = false): boolean => {
     if (!conversationRecall || !anchorSessionKey || !recallAgentId) {
-      // A bare global key is local to the selected agent store. Reattach that
-      // owner before applying visibility or non-default agents look cross-agent.
       const visibilityKey =
         scopedAgentId && isGlobalSessionKeyForSharedScope(params.cfg, key)
           ? `agent:${scopedAgentId}:global`
@@ -316,8 +304,6 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       return trustedAgentScope || guard?.check(visibilityKey).allowed === true;
     }
     const candidateEntry = combinedSessionStore[key];
-    // Canonical and legacy alias keys can identify one transcript. Exclude the
-    // live anchor, but let prior archived generations pass the privacy checks below.
     if (
       !allowAnchorTranscript &&
       (key === anchorSessionKey || isSameStoredTranscript(anchorEntry, candidateEntry))
@@ -338,8 +324,6 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
   };
 
   const areSessionKeysAllowed = (keys: string[], allowAnchorTranscript = false): boolean => {
-    // Product recall fails closed when aliases disagree about privacy. Ordinary
-    // session-tool visibility keeps its existing any-visible-alias behavior.
     if (!conversationRecall) {
       return keys.some((key) => isSessionKeyAllowed(key));
     }

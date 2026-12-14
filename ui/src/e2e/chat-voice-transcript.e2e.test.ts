@@ -60,7 +60,6 @@ suite.define(() => {
         expect(await disclosure.getAttribute("open")).not.toBeNull();
         await search.press("Escape");
 
-        // Speech-only dialogue remains available without a backing answer.
         const casualText = "Happy to help with your next question.";
         const casualMessage = message("assistant", casualText, "casual", {
           ...spoken,

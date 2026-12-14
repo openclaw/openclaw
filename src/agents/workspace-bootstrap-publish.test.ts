@@ -52,14 +52,11 @@ async function listTempSiblings(dir: string): Promise<string[]> {
   return (await fs.readdir(dir)).filter((name) => name.startsWith(".fs-safe-")).toSorted();
 }
 
-// Inject I/O failures at the production filesystem owner; host fs spies do not cross workers.
 async function publishAtFilesystemOwner(
   dir: string,
   name: string,
   content: string,
 ): Promise<boolean> {
-  // Only these injected failures need the supported JavaScript backend. SQLite
-  // private-directory creation still requires the native descriptor ACL checks.
   const nativeMode = process.env.FS_SAFE_NATIVE_MODE;
   vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
   try {
@@ -261,7 +258,6 @@ describe("bootstrap publication atomicity", () => {
   });
 
   it("preserves the raw bootstrap bytes including a UTF-8 BOM", async () => {
-    // TextDecoder strips the BOM, but approval and existing-winner checks require raw bytes.
     const content = Buffer.from("\ufeff# BOOTSTRAP\n", "utf8");
 
     await expect(seedWorkspaceBootstrap({ dir: tempDir, content })).resolves.toBe("seeded");

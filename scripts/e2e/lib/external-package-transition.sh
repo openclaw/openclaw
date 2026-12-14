@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# The caller owns the stopped Gateway. This proves external installation, never
-# substitutes it for a successful in-process updater result.
+
+
 openclaw_e2e_external_package_transition() (
   local baseline_version="$1" candidate_version="$2" evidence_dir="$3" stopped_pid="${4:-}"
   if [ -n "$stopped_pid" ] && kill -0 "$stopped_pid" 2>/dev/null; then

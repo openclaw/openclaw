@@ -291,8 +291,6 @@ describe("syncMemoryWikiBridgeSources", () => {
     const rightful = artifact(otherWorkspace);
     await writeArtifacts([[rightful, "# Rightful source\n"]]);
     const previousState = await readMemoryWikiSourceSyncState(vaultDir);
-    // Shipped importers used the link target as the key while retaining the
-    // linking workspace's source path and page ownership.
     await writeMemoryWikiSourceSyncState(vaultDir, {
       version: 1,
       entries: {

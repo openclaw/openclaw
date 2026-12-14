@@ -9,7 +9,6 @@ import { recordChildProcessSpawn } from "./spawn-diagnostics.js";
 import type { SpawnInitiation } from "./spawn-initiation.js";
 import { spawnProcess } from "./spawn-utils.js";
 
-/** Keep stdout bytes with their file owner instead of transferring them to the Gateway. */
 export async function spawnProcessToFile(
   command: string,
   args: string[],

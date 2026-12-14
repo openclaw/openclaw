@@ -310,7 +310,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
   // agent, agent-version-48
-  c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e: [
+  "146736279e29349e4d874d630dc83f13fb4d1e342227e41eba2ac6eed4baaba4": [
     "agent",
     "89abf119b51056e0468ad6e2c52d08a231877128e45295c7bc4346ef81fb3243",
     [
@@ -321,7 +321,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-1, agent-version-2, agent-version-3, agent-version-4, agent-version-5, agent-version-6, agent-version-7, agent-version-8, agent-version-9, agent-version-10, agent-version-11, agent-version-12, agent-version-13, agent-version-14, agent-version-15, agent-version-16, agent-version-17
-  "0d8863d033ed867b9e5410fbf5653fff5668cde5bc9933efdc54a948ef28b3a7": [
+  "6570ff583668649a1303f36b4e4ac75a44a693105b176b40a0c37107ef0cc457": [
     "agent-version-1",
     "0ac0c6eca2bd401dba88942343f73a31b0c1fa320b4ef72672a421775667f341",
     [
@@ -332,7 +332,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-18, agent-version-19, agent-version-20
-  "987c7895f0acfaa27bdd4af5532a6a9d7364cbbefe8fe63fa9775b9520b25f85": [
+  "7ebaaf559f5e5b6a80710034d5cc0926fd66ac6b4880623caeed5b9358170de4": [
     "agent-version-18",
     "516c6a0cbc9a63134e84a65c3af806fbc6b526292c614c84109f4a2b2c106afc",
     [
@@ -343,7 +343,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-21
-  "7a92498057481f996a0c0716dd078ea69694645fbdb3a011dadaee411478b7ad": [
+  "15848a5049abe56d3b4ab539e5be33ccc5e4743735e9383d2b5d53025f88100c": [
     "agent-version-21",
     "fd83bd56e757e27046bc16f16e0dfd056a4bdb4c187672807f9286089fd4c130",
     [
@@ -354,7 +354,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-22
-  "789a67b22bc47d0b58acb19a6041b3ba55bd68c7e7271a4043573739edae02d1": [
+  "0916a07e895b5c18fdc51a10b284cfcbc749f32e3ed49e781746f722aa004034": [
     "agent-version-22",
     "1571750d60d036d5b09e53c9d062396551d72f79642ee52ae104e9213da8592c",
     [
@@ -365,7 +365,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-23
-  dd91f9df477a6b80f156003269b951f0d4e55d62e6dec37ad23dc909ed61f71f: [
+  "7a86199e451ad7b1dcd2101f33a77e2bd7ef968d9bdaab81350e676a70697bdd": [
     "agent-version-23",
     "4cd5cf45ce55fd199d3025021381ad10187c3a5db5340aec56aa108c5a315611",
     [
@@ -376,7 +376,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-24
-  "9b51fb6f3b7692ed5b1d114c9123184aacb35d5c8450f896b5d289fd46f0ae60": [
+  d9e239f90216d6930dd4b7d9a287a41833567dd09821ada23ef0ef994c0e0300: [
     "agent-version-24",
     "7ba969c7ed61eb3596c809150d7c46676bfb3d8310052ca5f07141762b345e9b",
     [
@@ -387,7 +387,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-25
-  "17cbb50319db12e22248e0397cb068ce670687a96328f502ce3577e4798ae299": [
+  a5b48bcefb6785bf44a9ef3e546cecc71bd6cd015e9bb97737d91c782fb956d4: [
     "agent-version-25",
     "f4118fc6b09e2d36542335eec66c82e9846b7f50e69e56076814dea6e1244aeb",
     [
@@ -398,7 +398,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-26
-  ff21eb3fb5a5836d520af3ea0777944cbcfa61aff52a64d0726a4d6b527823c3: [
+  dcbdcf6dba5e0a8ead25b46d44f6345f25fe93cf7691ce2d4d8ffd9d668feab7: [
     "agent-version-26",
     "86dbc086643d83045d9397da12e5e7a5d197b08a10a8aea4942ee7473f03d9ee",
     [
@@ -409,7 +409,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-27
-  "227fcd299f5dfd3012abd0f110cd028ba6add9155bc74e2e558aadeae2761349": [
+  f21d6830ad6645d3ee1b31f2f2111a37665ec801965ee9f58fa04784a3827d2b: [
     "agent-version-27",
     "40d0b84e2467b65ff57c4e8171af1a6b0cc54e0e1b5602b6abbe53fc8c10e151",
     [
@@ -420,7 +420,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-28
-  b2e17ebad450773253e5dddaeb87e6baef26b1c20a48982ed9df7ffea4210511: [
+  "2e6012ce5fe242fb9a52243ceb719f89d32393c9c1852a136ff11be972cab93d": [
     "agent-version-28",
     "a48c6c4d7bc63bb0c14eb2010893f31aa216e4a0ee135e40c81598a39c64b61f",
     [
@@ -431,7 +431,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-29
-  abf65b8c18ccb84f0e65b8e4faa6fef6abc23b6bab5e93086339f640d2146082: [
+  "5049abae49f3f4a3a4684df9b58112376d777bf78d833c2b1007198c3782c96d": [
     "agent-version-29",
     "ede47c9558c7c22dfd89ed56f0bc28a9d22e512aa69af0ae3acacc989337dc0e",
     [
@@ -442,7 +442,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-30
-  dbab54723ad6be5e0146085df0789ef92d03b867c53bed915d804fb4c60b3068: [
+  "8da55c8ca314b74685554a9109b25a665f21f98ef52a4aa8bc26bb9131642edd": [
     "agent-version-30",
     "afa4044fdeabdb3042002c27a39be73d1f2edf8c4135515266cf6613adc7f0ba",
     [
@@ -453,7 +453,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-31, agent-version-32, agent-version-33, agent-version-34, agent-version-35, agent-version-36
-  "57f4523156caf6b8446afbd95e0fede01f1c917771242cd05c61c1b48b7e157e": [
+  "6da9f6386d18e91c1b7f7205a1c5086f59faf5c0fc40787e51ba67841951160b": [
     "agent-version-31",
     "4ac0d88399760668d6021213299ff6897bcfd672d2373d5c47b6f0afa31e04a1",
     [
@@ -464,7 +464,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-37, agent-version-38
-  "9ffa671518cafee606f88dd17bfdfa9792d9deece5f6773e3cae4de2c10fc84b": [
+  "4a2f8ae4128b7c3ddb67b6df934c3fa19ac011fa926c2a7949b2e56c633f2d27": [
     "agent-version-37",
     "08f828422ad38a4ad92a46abdd793fd45ce6c9e09e72d83177130079588ea41e",
     [
@@ -475,7 +475,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-39
-  a67326c9ddb50583c3b76b9854324d6a42a4d94b87b6aa2285cefb42a9ff1f27: [
+  "72b01d5e94598e5c1ccd20ee954d9ec54ff9e3ce8c68a50174067c1457aa64f6": [
     "agent-version-39",
     "4a73468ea8dc4b374449c5a8455df0b5b161d9028d4e8a925763d6805dee8664",
     [
@@ -486,7 +486,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-40
-  "4000b93c887a95d954a139e5d78b74e06586e65f8e9dda9d8ffab73b61ee5568": [
+  "97727e893e516799f12a6e55a8f80625f4a43c6c57945ce4abc072f402b97681": [
     "agent-version-40",
     "d84ecca0d1e44048fac7058389b356bb26e83c05c99631f5f2cbf5d442cf04f4",
     [
@@ -497,7 +497,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-41
-  "91916d079ab20e9e5fd2380d0ec99561d144fed2d0eeca7324d370f295a7205a": [
+  "27b00871dc3870e77649d52497138f4d512327ded52c40d3fbe98b5c8dd4d47e": [
     "agent-version-41",
     "6b80dff64cad8216687329ec4a9685348b511986ca622623406f44a8164b118b",
     [
@@ -508,7 +508,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-42
-  afcfcf93ca60eab84c0b9c33cd6d8d342d42ad526e10371f9f43a3d201a5a28e: [
+  "0147fac4fdd66d6b5f31e7a2afdb68464fd6df9ff30bd6f98cd7050311e8f565": [
     "agent-version-42",
     "8e70873f6fddd58ffc765c3786c293164dfe8ad7754ae73272875acbae360fc7",
     [
@@ -519,7 +519,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-43
-  dbfb977f921cbd823f4c51fd2d33f1d5bca0d09e35dfaf3f148b0ac6e11a38cb: [
+  "05d179dc3c36336021997164646ceba8faa9dcac6402cc9418684a051eac6c34": [
     "agent-version-43",
     "ae963123e7fcc3059134c666528fae3f891d1adcf3d6d34688e75a04b2e77467",
     [
@@ -530,7 +530,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-44
-  "8b4399730f3a96d1450de6aa72b44698a4acef4d9a04d1199556ffec719e3007": [
+  "10dfb01067245546dd9e2477cfe6688fd07d9696eeeb90db39705137a9ffb01a": [
     "agent-version-44",
     "b4be28f55b8e808c5f673000b7477f24cf0b5a8da1867ed40c1a19bf42f80910",
     [
@@ -541,7 +541,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-version-45, agent-version-46, agent-version-47
-  "65c1c5835f052dc3b3373ed6ed87208f621976af44b26eda7edcf656f3ca4d55": [
+  d58020373cb9e9a0ef0baf5191edeea0fb6440d88997149c1d05c45a3dc649db: [
     "agent-version-45",
     "57b5370fb5d03d95b1bdfb80e33fab0ae9deb514f6a1fd84c6e6d10c1bac1a46",
     [
@@ -552,7 +552,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // agent-v14-core
-  "067f95cffb76737d9084b726b640bc79b266b19279e6b1a3d2322d0e298c6ab6": [
+  c4c8aa35847fe2ef539c834d76f53e768d7b67598e5f92f73d8117ca274aa7bd: [
     "agent-v14-core",
     "14b30834a4c01ee92da4b3390aebbd49d9a8f4d0fb3a40fb517b8093ffb11c76",
     [
@@ -618,6 +618,55 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
 };
+
+Object.assign(fingerprints, {
+  "067f95cffb76737d9084b726b640bc79b266b19279e6b1a3d2322d0e298c6ab6":
+    fingerprints["c4c8aa35847fe2ef539c834d76f53e768d7b67598e5f92f73d8117ca274aa7bd"],
+  "0d8863d033ed867b9e5410fbf5653fff5668cde5bc9933efdc54a948ef28b3a7":
+    fingerprints["6570ff583668649a1303f36b4e4ac75a44a693105b176b40a0c37107ef0cc457"],
+  "17cbb50319db12e22248e0397cb068ce670687a96328f502ce3577e4798ae299":
+    fingerprints["a5b48bcefb6785bf44a9ef3e546cecc71bd6cd015e9bb97737d91c782fb956d4"],
+  "227fcd299f5dfd3012abd0f110cd028ba6add9155bc74e2e558aadeae2761349":
+    fingerprints["f21d6830ad6645d3ee1b31f2f2111a37665ec801965ee9f58fa04784a3827d2b"],
+  "4000b93c887a95d954a139e5d78b74e06586e65f8e9dda9d8ffab73b61ee5568":
+    fingerprints["97727e893e516799f12a6e55a8f80625f4a43c6c57945ce4abc072f402b97681"],
+  "57f4523156caf6b8446afbd95e0fede01f1c917771242cd05c61c1b48b7e157e":
+    fingerprints["6da9f6386d18e91c1b7f7205a1c5086f59faf5c0fc40787e51ba67841951160b"],
+  "65c1c5835f052dc3b3373ed6ed87208f621976af44b26eda7edcf656f3ca4d55":
+    fingerprints["d58020373cb9e9a0ef0baf5191edeea0fb6440d88997149c1d05c45a3dc649db"],
+  "789a67b22bc47d0b58acb19a6041b3ba55bd68c7e7271a4043573739edae02d1":
+    fingerprints["0916a07e895b5c18fdc51a10b284cfcbc749f32e3ed49e781746f722aa004034"],
+  "7a92498057481f996a0c0716dd078ea69694645fbdb3a011dadaee411478b7ad":
+    fingerprints["15848a5049abe56d3b4ab539e5be33ccc5e4743735e9383d2b5d53025f88100c"],
+  "8b4399730f3a96d1450de6aa72b44698a4acef4d9a04d1199556ffec719e3007":
+    fingerprints["10dfb01067245546dd9e2477cfe6688fd07d9696eeeb90db39705137a9ffb01a"],
+  "91916d079ab20e9e5fd2380d0ec99561d144fed2d0eeca7324d370f295a7205a":
+    fingerprints["27b00871dc3870e77649d52497138f4d512327ded52c40d3fbe98b5c8dd4d47e"],
+  "987c7895f0acfaa27bdd4af5532a6a9d7364cbbefe8fe63fa9775b9520b25f85":
+    fingerprints["7ebaaf559f5e5b6a80710034d5cc0926fd66ac6b4880623caeed5b9358170de4"],
+  "9b51fb6f3b7692ed5b1d114c9123184aacb35d5c8450f896b5d289fd46f0ae60":
+    fingerprints["d9e239f90216d6930dd4b7d9a287a41833567dd09821ada23ef0ef994c0e0300"],
+  "9ffa671518cafee606f88dd17bfdfa9792d9deece5f6773e3cae4de2c10fc84b":
+    fingerprints["4a2f8ae4128b7c3ddb67b6df934c3fa19ac011fa926c2a7949b2e56c633f2d27"],
+  a67326c9ddb50583c3b76b9854324d6a42a4d94b87b6aa2285cefb42a9ff1f27:
+    fingerprints["72b01d5e94598e5c1ccd20ee954d9ec54ff9e3ce8c68a50174067c1457aa64f6"],
+  abf65b8c18ccb84f0e65b8e4faa6fef6abc23b6bab5e93086339f640d2146082:
+    fingerprints["5049abae49f3f4a3a4684df9b58112376d777bf78d833c2b1007198c3782c96d"],
+  afcfcf93ca60eab84c0b9c33cd6d8d342d42ad526e10371f9f43a3d201a5a28e:
+    fingerprints["0147fac4fdd66d6b5f31e7a2afdb68464fd6df9ff30bd6f98cd7050311e8f565"],
+  b2e17ebad450773253e5dddaeb87e6baef26b1c20a48982ed9df7ffea4210511:
+    fingerprints["2e6012ce5fe242fb9a52243ceb719f89d32393c9c1852a136ff11be972cab93d"],
+  c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e:
+    fingerprints["146736279e29349e4d874d630dc83f13fb4d1e342227e41eba2ac6eed4baaba4"],
+  dbab54723ad6be5e0146085df0789ef92d03b867c53bed915d804fb4c60b3068:
+    fingerprints["8da55c8ca314b74685554a9109b25a665f21f98ef52a4aa8bc26bb9131642edd"],
+  dbfb977f921cbd823f4c51fd2d33f1d5bca0d09e35dfaf3f148b0ac6e11a38cb:
+    fingerprints["05d179dc3c36336021997164646ceba8faa9dcac6402cc9418684a051eac6c34"],
+  dd91f9df477a6b80f156003269b951f0d4e55d62e6dec37ad23dc909ed61f71f:
+    fingerprints["7a86199e451ad7b1dcd2101f33a77e2bd7ef968d9bdaab81350e676a70697bdd"],
+  ff21eb3fb5a5836d520af3ea0777944cbcfa61aff52a64d0726a4d6b527823c3:
+    fingerprints["dcbdcf6dba5e0a8ead25b46d44f6345f25fe93cf7691ce2d4d8ffd9d668feab7"],
+});
 
 type CatalogData = {
   tables: SqliteSchemaCatalog["tables"];

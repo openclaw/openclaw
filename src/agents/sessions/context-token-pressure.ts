@@ -1,4 +1,3 @@
-/** Shared fresh-request estimates for admission and compaction replacement. */
 import {
   CHARS_PER_TOKEN_ESTIMATE,
   estimateStringTokenPressure,
@@ -19,10 +18,8 @@ import {
   memoizeFrozenPlainDataProjection,
 } from "../../shared/immutable-data.js";
 
-/** Buffer for token-estimation inaccuracy, shared by admission and compaction. */
 export const SAFETY_MARGIN = 1.2;
 
-/** Express the send window in the same units as a buffered compaction estimate. */
 export function compactionEstimateLimit(contextWindow: number): number {
   return Math.ceil(contextWindow * SAFETY_MARGIN);
 }
@@ -34,7 +31,6 @@ type ToolSchema = { name: string; description: string; parameters: unknown };
 export type FixedRequestTokenPressure = Readonly<{ systemTokens: number; toolTokens: number }>;
 type FixedRequest = { systemPrompt?: string; tools?: readonly ToolSchema[] };
 
-/** One sequential attempt owns its fixed request facts, including replacement tool surfaces. */
 export function createFixedRequestTokenEstimator() {
   let systemPrompt: string | undefined;
   let systemTokens = 0;
@@ -61,7 +57,6 @@ export function createFixedRequestTokenEstimator() {
       })
     ) {
       toolTokens = estimateToolSchemaTokens(tools);
-      // Parameter publications are immutable; descriptions can change on a retained descriptor.
       definitions = tools.every(({ parameters }) => isDeeplyFrozenPlainData(parameters))
         ? tools.map(({ name, description, parameters }) => ({ name, description, parameters }))
         : undefined;
@@ -84,13 +79,10 @@ export function estimateJsonPayloadTokenPressure(
   }
 }
 
-/** Count model-facing definitions; runtime output schemas and metadata never reach the provider. */
 export function estimateToolSchemaTokens(tools: readonly ToolSchema[] | undefined): number {
   return tools?.length
     ? estimateJsonPayloadTokenPressure(
         tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
-        // Lexical pressure already prices JSON delimiters and dense runs; schema
-        // descriptions should not also pay the arbitrary-JSON density premium.
         CHARS_PER_TOKEN_ESTIMATE,
       )
     : 0;
@@ -145,7 +137,6 @@ function estimateAssistantToolCallTokenPressure(block: Record<string, unknown>):
   );
 }
 
-/** Each image pricing policy owns its message and content projections. */
 export function createMessageTokenPressureEstimator(
   estimateImage: (block: Record<string, unknown>) => number,
 ) {
@@ -180,7 +171,6 @@ export function createMessageTokenPressureEstimator(
     if ("excludeFromContext" in message && message.excludeFromContext === true) {
       return 0;
     }
-    // Provider replay can carry legacy aliases outside the canonical AgentMessage union.
     const legacy: Record<string, unknown> = isRecord(message) ? message : {};
     let tokens = MESSAGE_BOUNDARY_OVERHEAD_TOKENS;
 
@@ -251,7 +241,6 @@ export type MessageTokenPressureFact = {
   userIdempotencyKey?: string;
 };
 
-/** The scalar contribution of one decoded projection, not a substitute AgentMessage. */
 export function collectMessageTokenPressureFact(
   message: AgentMessage,
   retainCompletionUsage = false,
@@ -293,7 +282,6 @@ type RequestEstimatorOptions = {
   fixedTokenPressure?: FixedRequestTokenPressure;
 };
 
-/** Prepare fixed request costs before estimating its pending input or replacement history. */
 export function createFreshLlmBoundaryTokenEstimator(
   params: RequestEstimatorOptions & {
     estimateMessage?: typeof estimateMessageTokenPressure;
@@ -318,7 +306,6 @@ export function createLlmBoundaryTokenEstimatorFromFacts(params: RequestEstimato
   const fixedPromptTokens = params.fixedTokenPressure
     ? params.fixedTokenPressure.systemTokens + MESSAGE_BOUNDARY_OVERHEAD_TOKENS
     : estimateRenderedPromptTokens({ systemPrompt: params.systemPrompt, prompt: "" });
-  // Apply the safety margin once to the complete request before provider tokenization.
   return (request: {
     messages: Iterable<MessageTokenPressureFact>;
     prompt: string;
@@ -337,8 +324,6 @@ export function createLlmBoundaryTokenEstimatorFromFacts(params: RequestEstimato
         continue;
       }
       const measured = message.completionTokens / safetyMargin;
-      // Async prefixes share the local turn identity even when the provider ID arrives late.
-      // Their visible content and terminal usage describe one completion, not extra occupancy.
       const identity = message.completionId;
       if (identity) {
         const previous = completions.get(identity);
@@ -350,7 +335,6 @@ export function createLlmBoundaryTokenEstimatorFromFacts(params: RequestEstimato
         messageTokens += Math.max(0, measured - estimated);
       }
     }
-    // Preserve opaque completion occupancy without charging visible output twice.
     for (const { estimated, measured } of completions.values()) {
       messageTokens += Math.max(0, measured - estimated);
     }
@@ -408,7 +392,6 @@ export function estimateCompactionHistoryTokensFromFacts(
     }
   }
   const total = estimate({ messages: selectPending(), prompt: "" }) - empty;
-  // Credit only the last matching user, capped at the recorded pending body, after rounding.
   const overlap = pending
     ? Math.min(
         estimate({ messages: [pending], prompt: "" }) - empty,

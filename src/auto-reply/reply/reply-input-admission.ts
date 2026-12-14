@@ -34,7 +34,6 @@ export type PendingReplyDelivery = {
   text: string;
 };
 
-/** Transfers accepted input and its running identity in one transcript transaction. */
 export function createReplyInputAdmission(params: {
   followupRun: RunReplyAgentParams["followupRun"];
   replyOperation: ReplyOperation;
@@ -163,8 +162,6 @@ export function createReplyInputAdmission(params: {
         };
         bindUserTurnInputActor(recorder, { phase: "adoptRun", acquire });
         if (deferToBeforeAgentRun) {
-          // Keep pending input custody as the sole recovery owner until before_agent_run
-          // resolves; on approval, commit the transcript and lifecycle/writer handoff together.
           bindDeferredUserTurnAdmission(recorder, {
             target: admissionTarget,
             sessionLifecyclePatch,
@@ -175,12 +172,6 @@ export function createReplyInputAdmission(params: {
             target: admissionTarget,
             expectedSessionId: entry.sessionId,
             expectedSessionState: buildSessionTranscriptTurnExpectedState(entry),
-            // Consuming queued custody must not precede the durable run fact used
-            // by restart recovery, even if execution dies before source adoption.
-            // Like fresh chat input, this run also takes the writer claim here:
-            // runtimes that do not claim it themselves (such as Claude CLI) would
-            // otherwise leave the previous run's claim in place, and Stop would
-            // refuse to save this run's partial reply.
             sessionLifecyclePatch,
           });
           if (persisted?.sessionEntry) {

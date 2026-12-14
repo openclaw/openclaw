@@ -80,7 +80,6 @@ import {
 } from "./session-transcript-worker.types.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
-/** Hydrate a newly admitted resident store using the projection lane's native reader. */
 export function readSessionStoreProjection(
   request: SessionStoreProjectionWorkerInput,
 ): SessionTranscriptWorkerValues["session-store-projection"] {
@@ -126,7 +125,6 @@ function selectsChildEntries(
   return request.selection?.kind === "children";
 }
 
-/** Private source preparation belongs to the async worker dispatch, before native row reads. */
 export async function readExactSessionEntriesWithLifecycleAsync(
   request: SessionExactEntriesWorkerInput,
   signal: AbortSignal,
@@ -140,7 +138,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
       inspectionSnapshot,
       ...selection
     } = request;
-    // Cold sources are identified here, without opening or initializing the original database.
     const expectedIdentity =
       admittedIdentity ?? readDatabasePathIdentitySync(request.database.path);
     if (
@@ -203,8 +200,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
         }
         throw new SessionMetadataUnavailableError(read.reason);
       }
-      // Keep the private reader's identity intact. The host binds this copy provenance
-      // to its pre-dispatch source and retained writer publications before disclosure.
       result = {
         ...read.value,
         snapshotSource: {
@@ -225,7 +220,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
   return readExactSessionEntriesWithLifecycle(request);
 }
 
-/** Exact facts are one statement; richer selections retain their shared snapshot. */
 export function readExactSessionEntriesWithLifecycle(
   request: SessionExactEntriesWorkerInput,
   capturedDatabase?: OpenClawAgentReadOnlyDatabase,
@@ -297,8 +291,6 @@ export function readExactSessionEntriesWithLifecycle(
             }),
           };
         };
-        // Lifecycle metadata uses the captured session ID. A replaced header may be newer
-        // than the entry; its own transcript snapshot suffices for this descriptive fallback.
         return read();
       },
       { ...request.database, env: request.env },
@@ -318,7 +310,6 @@ export function readExactSessionEntriesWithLifecycle(
     (request.projection === "exact" || request.projection === "worktree") &&
     !request.transcript
   ) {
-    // Logical accessors validate only their candidates; unrelated rows are not listing admission.
     let source: SessionExactEntriesWorkerResult["source"];
     const read = readDatabase(
       (database) => {
@@ -643,10 +634,8 @@ export function readExactSessionEntriesWithLifecycle(
   };
 }
 
-/** Entry, board presence, and summary validity describe one committed snapshot. */
 export function readSessionRowDatabaseFacts(
   request: SessionRowFactsWorkerInput,
-  /** Display reads load the title reader lazily; selection reads never need it. */
   readFirstUserMessage?: (scope: SessionTranscriptReadScope) => string | null,
 ): SessionRowFactsWorkerResult {
   if (request.sessionKeys.length > MAX_SESSION_ROW_FACTS_KEYS) {
@@ -676,8 +665,6 @@ export function readSessionRowDatabaseFacts(
                 return [];
               }
               const { entry } = selected;
-              // Metadata creates a window before any transcript exists. Its missing
-              // preview cache is not an unknown history requiring optional backfill.
               const storedTranscript = !selected.row.row_transcript_present
                 ? EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION
                 : readStoredSessionRowTranscriptProjection({
@@ -686,7 +673,6 @@ export function readSessionRowDatabaseFacts(
                     transcriptUpdatedAt: selected.row.row_transcript_source_updated_at,
                     indexedSeq: selected.row.row_transcript_indexed_seq,
                   });
-              // A legacy or append-only cache misses facts; a display row's exact read owns them.
               const transcript =
                 !request.transcript ||
                 (storedTranscript &&
@@ -703,14 +689,12 @@ export function readSessionRowDatabaseFacts(
                 entry,
                 hasBoard:
                   selected.row.session_key === sessionKey && selected.row.board_present === 1,
-                // An exact read settles unreadable (cold) history: no preview.
                 transcriptPreview: transcript
                   ? transcript.lastMessagePreview
                   : request.transcript
                     ? null
                     : undefined,
                 transcriptHasMessages: transcript?.hasMessages,
-                // An exact read settles the assistant fact even when history is unreadable.
                 transcriptAssistantMessage:
                   transcript &&
                   transcript.lastAssistantMessage !== "unchanged" &&
@@ -721,7 +705,6 @@ export function readSessionRowDatabaseFacts(
                       : "unknown",
                 transcriptTerminalModel: transcript?.terminalModel,
               };
-              // Only a settled failed title shows the first message, never as a saved name.
               if (readFirstUserMessage && needsSessionRowFallbackTitle(entry)) {
                 facts.fallbackTitle = !transcript?.hasMessages
                   ? null

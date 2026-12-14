@@ -38,11 +38,6 @@ async function cacheOperatorToken(params: {
   return true;
 }
 
-/**
- * Runtime-only auth has no shared secret a sibling CLI process can read. Bind
- * the canonical same-user device identity before readiness instead, preserving
- * authenticated loopback access without writing generated auth into config.
- */
 export async function ensureStartupLocalCliPairing(): Promise<StartupLocalCliPairingResult> {
   const identity = await loadOrCreateDeviceIdentityAsync();
   const publicKey = publicKeyRawBase64UrlFromPem(identity.publicKeyPem);
@@ -85,8 +80,6 @@ export async function ensureStartupLocalCliPairing(): Promise<StartupLocalCliPai
     return "created";
   }
 
-  // A concurrent startup can win the pairing transaction. Re-read the
-  // authoritative row instead of rotating or duplicating its token.
   const pairedAfterApproval = await getPairedDevice(identity.deviceId);
   if (
     pairedAfterApproval?.publicKey === publicKey &&

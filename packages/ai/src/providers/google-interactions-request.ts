@@ -110,7 +110,6 @@ function convertMessages<T extends GoogleApiType>(
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
   const transformed = transformProviderMessages(context.messages, model);
-  // Canonical transcript types omit video, as on the GenerateContent projection.
   // SAFETY: transformProviderMessages keeps only video blocks the provider input admits.
   const messages = transformed as ProviderContext["messages"];
 
@@ -222,14 +221,12 @@ function convertMessages<T extends GoogleApiType>(
   return steps;
 }
 
-/** Interactions tool choice; a named function becomes `allowed_tools` with mode `any`. */
 export type GoogleInteractionsToolChoice =
   | "auto"
   | "none"
   | "any"
   | { allowed_tools: { mode: "any"; tools: string[] } };
 
-/** Maps the shared tool-choice vocabulary (as GenerateContent does) to Interactions. */
 export function normalizeGoogleInteractionsToolChoice(
   choice: unknown,
 ): GoogleInteractionsToolChoice | undefined {

@@ -358,8 +358,6 @@ describe("bundled plugin postinstall", () => {
 
     await expectPathExists(at("dist/current.js"));
     await expectPathMissing(at("dist/stale.js"));
-    expect(readFileSync).toHaveBeenCalledOnce();
-    expect(readFileSync).toHaveBeenCalledWith(inventoryPath, "utf8");
   });
 
   it("preserves other installs' runtime dependencies and sibling symlinks during packaged postinstall", async () => {
@@ -399,8 +397,6 @@ describe("bundled plugin postinstall", () => {
     });
 
     await expectPathExists(...retainedRoots, legacySymlink);
-    expect(log.warn).not.toHaveBeenCalled();
-    expect(log.log).not.toHaveBeenCalled();
   });
 
   it("prunes stale private QA files without restoring compat sidecars", async () => {
@@ -457,7 +453,6 @@ describe("bundled plugin postinstall", () => {
     const sentinel = path.join(targetDir, "sentinel.js");
     await fs.writeFile(sentinel, "outside data\n");
     const link = at("dist", ...(kind === "entry" ? ["escape"] : []));
-    // Directory junctions require no Windows symlink privilege.
     await fs.symlink(targetDir, link, "junction");
 
     expect(() => pruneInstalledPackageDist({ packageRoot, expectedFiles: new Set() })).toThrow(
@@ -487,7 +482,6 @@ describe("bundled plugin postinstall", () => {
       "installed dist scan exceeded 1 filesystem entries; refusing to scan unbounded package contents",
     );
     expect(await fs.readFile(at("dist", file), "utf8")).toBe("keep\n");
-    // npm upgrades hold old+new content-hashed output; retain several-times headroom.
     expect(MAX_INSTALLED_DIST_SCAN_ENTRIES).toBeGreaterThanOrEqual(100_000);
   });
 

@@ -200,8 +200,6 @@ it("degrades one failed ClawHub search without aborting other apps", async () =>
   expect(result.groups.find((group) => group.app.label === "Working")?.candidates).toHaveLength(1);
 });
 it("produces channel candidates from the real package-shaped catalogs", async () => {
-  // Regression: real catalog entries carry no top-level id; keying by it
-  // used to collapse the whole catalog and drop every official candidate.
   const result = await matched({
     labels: ["Discord", "WhatsApp"],
     realCatalog: true,

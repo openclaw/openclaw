@@ -70,7 +70,6 @@ function selectedOpenCode(model: ProviderRuntimeModel, sourceApi = model.api) {
   return { providerId: provider, upstream: selected.upstream };
 }
 
-// Resolve from catalog authority before dispatch strips metadata or rewrites IDs.
 function resolveOpenCodeProxyStreamFamily(
   selected: ReturnType<typeof selectedOpenCode>,
   sourceApi: ProviderRuntimeModel["api"],
@@ -120,8 +119,6 @@ export function wrapOpenCodeProxyStream(
     return decorated;
   }
   return (dispatchModel, context, options) => {
-    // Stored output uses the catalog identity. Only this exact admitted identity
-    // projects to the wire model; foreign history stays subject to native sanitization.
     const requestContext =
       dispatchModel.id === model.id
         ? context
@@ -144,8 +141,6 @@ export function restoreClawRouterResponseModel(
   response: ReturnType<StreamFn>,
   model: ProviderRuntimeModel,
 ): ReturnType<StreamFn> {
-  // Upstream IDs belong on the wire; session state needs the resolvable catalog ID.
-  // Keep responseModel intact so genuine upstream reroutes remain observable.
   return mapAssistantMessageStream(response, (output) =>
     transformProviderStreamMessages(
       output,
@@ -188,8 +183,6 @@ function conversationSession(value: string): string {
   if (value.length <= 256 && /^[A-Za-z0-9._~:/+@=-]+$/u.test(value) && !value.startsWith("oc~")) {
     return value;
   }
-  // Lossless UTF-16 hashing also keeps lone surrogates distinct. Reserve the
-  // encoded namespace so an automatic literal cannot alias an encoded identity.
   return "oc~" + createHash("sha256").update(Buffer.from(value, "utf16le")).digest("hex");
 }
 
@@ -201,7 +194,6 @@ function removeSessionHeaders(headers: ModelRequestHeaders) {
   }
 }
 
-/** Translate identity only; the Worker binds the original principal, provider and grant. */
 export function bridgeOpenCodeProxySession(params: {
   model: ProviderRuntimeModel;
   sourceApi?: string;
@@ -228,8 +220,6 @@ export function bridgeOpenCodeProxySession(params: {
     }
   }
   const callerHeaders = { ...options?.headers };
-  // Remove native/static/legacy overrides from both SDK carriers. Absence stays absent,
-  // allowing the Worker to isolate standalone ingress requests with its own nonce.
   removeSessionHeaders(headers);
   removeSessionHeaders(callerHeaders);
   if (session !== undefined) {
@@ -251,7 +241,5 @@ export function resolveOpenCodeProxyTurnState(ctx: ProviderResolveTransportTurnS
   if (identity === undefined) {
     return undefined;
   }
-  // Reuse the native Go hook's host-provided turn fallback. The stream bridge consumes
-  // this internal header and removes it before the actual SDK request.
   return { headers: { [NATIVE_SESSION]: conversationSession(identity) } };
 }

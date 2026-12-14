@@ -202,7 +202,6 @@ it.each([
       output: 15,
       cacheRead: 40,
       totalTokens: 121,
-      // The prompt count includes cached content; tool-use prompt tokens are also prompt.
       contextUsage: { state: "available", promptTokens: 106, totalTokens: 121 },
     },
   ],

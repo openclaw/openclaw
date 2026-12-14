@@ -75,13 +75,10 @@ export function handleMessageStart(
     return;
   }
 
-  // Persistent reasoning spans all text items in this provider message.
   ctx.state.lastReasoningSent = undefined;
-  // Only message_start opens another message's stream and block replies.
   ctx.resetAssistantMessageState(ctx.state.assistantTexts.length);
   ctx.state.assistantMessageStartIndex = ctx.state.assistantMessageIndex;
   ctx.state.assistantReplyToId = sourceMessageId;
-  // Use assistant message_start as the earliest "writing" signal for typing.
   emitAssistantMessageStart(ctx);
 }
 
@@ -118,8 +115,6 @@ export function handleMessageEnd(
   ctx.state.commentaryDelta = undefined;
   ctx.state.commentaryStreams = undefined;
   ctx.state.commentaryAppend = undefined;
-  // Transcript-only messages never reach the provider, so this counts exactly
-  // the completed model round trips consumers see as `assistantTurns`.
   ctx.state.assistantTurnCount += 1;
   const assistantMessage = msg;
   const assistantPhase = resolveAssistantMessagePhase(assistantMessage);
@@ -143,17 +138,14 @@ export function handleMessageEnd(
       }),
       ctx.params.sessionKey,
     );
-  // Provider completion can omit thinking_end; close the visible lane before final output.
   if (!suppressSourceReplyOutput) {
     emitReasoningEnd(ctx);
   }
   ctx.noteLastAssistant(assistantMessage);
-  // Only a silent stop below can keep the earlier answer; any other message replaces it.
   ctx.state.keptAnswer = undefined;
   if (suppressVisibleAssistantOutput) {
     appendRawMessage(() => extractEmbeddedAssistantText(assistantMessage));
     emitAssistantCommentaryStreamData(ctx, assistantMessage, true);
-    // Commentary-tagged tool turns can still carry durable reasoning under /reasoning on.
     const suppressedTrimmedReasoning = ctx.state.includeReasoning
       ? extractAssistantThinking(assistantMessage)
       : "";
@@ -167,13 +159,9 @@ export function handleMessageEnd(
   const getRawText = () => (rawText ??= extractEmbeddedAssistantText(assistantMessage));
   const snapshot = extractAssistantStreamSnapshot(ctx, assistantMessage);
   const preparedReply = prepareAgentRunTerminalReply({ rawText: snapshot.rawText });
-  // The snapshot's protocol accumulator already removed the raw control line.
-  // Render its prepared source directly; feeding the suffix back through it would
-  // incorrectly silence a visible suffix that itself spells NO_REPLY.
   const rawVisibleText = snapshot.text;
   appendRawMessage(getRawText);
   {
-    // Detect text pretending to call a tool only when no real invocation was emitted.
     const structuredToolInvocation = assistantMessage.content.some((block) =>
       isToolCallBlockType(block.type),
     );
@@ -201,7 +189,6 @@ export function handleMessageEnd(
         },
       );
     }
-    // Parsed headers need a bracket or angle delimiter, written literally or as an entity.
     const roleDetection =
       text.includes("[") || text.includes("<") || text.includes("&")
         ? markdownToIR(text, {
@@ -234,8 +221,6 @@ export function handleMessageEnd(
       ctx.params.sourceReplyDeliveryMode === "message_tool_only" &&
       ctx.builtinToolNames?.has("message") === true,
   });
-  // JSON decoding can introduce control syntax after snapshot sanitization.
-  // Retain the selected text phase without requiring another outer <final> envelope.
   const text =
     messageToolText === undefined
       ? rawVisibleText
@@ -243,16 +228,12 @@ export function handleMessageEnd(
           scopeAssistantMessageToStreamBlock(assistantMessage, snapshot.parts[0]?.index, undefined),
           () => messageToolText,
         );
-  // Exact NO_REPLY stays silent. The legacy rewrite (silentReplyRewrite) was
-  // removed by contract; global messaging-tool send evidence is not a
-  // user-route reply and must never be mirrored into the final payload.
   const rawThinking =
     ctx.state.includeReasoning || ctx.state.streamReasoning
       ? extractAssistantThinking(assistantMessage) || extractThinkingFromTaggedText(getRawText())
       : "";
   ctx.resetPartialReplyDirectives();
   const parsedText = parseReplyDirectives(text);
-  // Final media is emitted after the buffered text drains, never on its first chunk.
   recordPendingAssistantReplyDirectives(ctx.state, parsedText);
   const cleanedText = parsedText.text;
   const { mediaUrls } = resolveSendableOutboundReplyParts(parsedText, { text: "" });
@@ -269,8 +250,6 @@ export function handleMessageEnd(
     ctx.state.lastAssistantStreamContentIndex,
     ctx.state.lastAssistantStreamItemId,
   );
-  // Draining hidden reasoning or NO_REPLY consumes source without preparing a
-  // visible reply. A final replacement must rebuild that logical reply in full.
   if (ctx.state.lastBlockReplyText == null) {
     ctx.blockChunker.reset();
     ctx.state.blockReplyScopeStart = undefined;
@@ -318,7 +297,6 @@ export function handleMessageEnd(
     ctx.state.deltaBufferIsCommentary = false;
     ctx.state.hasFlushedPartialText = false;
     ctx.blockChunker.reset();
-    // Late text_end events still use the partial lane's tag/inline state.
     const { reasoningDepth, final, inlineCode } = ctx.state.partialBlockState;
     ctx.state.partialBlockState = { reasoningDepth, final, inlineCode };
     ctx.state.assistantStream = undefined;
@@ -339,9 +317,6 @@ export function handleMessageEnd(
   }
 
   const finalAssistantText = ctx.params.silentExpected ? "" : cleanedText;
-  // Each streamed item rotates the text baseline, so hidden commentary after the answer would
-  // re-add the answer under the commentary's index. The last visible item's text is already
-  // recorded for this message in that case.
   const lastVisibleItemRecorded =
     lastSourceIndex !== undefined &&
     ctx.state.lastAssistantTextMessageIndex >= ctx.state.assistantMessageStartIndex &&
@@ -363,9 +338,6 @@ export function handleMessageEnd(
     assistantMessage.endTurn !== false &&
     preparedReply.terminalReply.disposition === "visible" &&
     Boolean(cleanedText.trim() || mediaUrls.length > 0);
-  // A NO_REPLY or empty stop without attachment or speech adds nothing to an answer this
-  // input already completed, so that answer stays the turn's reply. Persistence may already
-  // have moved voice and TTS directives into delivery facts.
   const addsNothing =
     assistantMessage.stopReason === "stop" &&
     (preparedReply.terminalReply.disposition !== "visible" || !cleanedText.trim()) &&
@@ -379,18 +351,13 @@ export function handleMessageEnd(
     assistantMessage.stopReason !== "toolUse" &&
     assistantMessage.endTurn !== false
   ) {
-    // Any other outcome, including a silent attachment, speech or a cut-off response,
-    // supersedes that answer. Tool-call progress and an interim stop do not.
     ctx.state.inputAnswer = undefined;
   }
 
   const onBlockReply = ctx.params.onBlockReply;
-  // Providers without thinking_end still deliver reasoning before the terminal answer drain.
   emitPersistentReasoning(ctx, rawThinking);
 
   if (canEmitReply() && onBlockReply) {
-    // Reconcile source first, then finalize the parser and attachment selection
-    // together. Replaying provider events here would rotate logical-item state.
     const pending = ctx.flushBlockReplyBuffer({
       assistantMessageIndex: ctx.state.assistantMessageIndex,
       final: true,
@@ -403,8 +370,6 @@ export function handleMessageEnd(
     }
   }
   if (answersInput) {
-    // Like the completed terminal, retain this run's prepared bytes (projections mutate the
-    // original) and index them by the last recorded text, which the flush above may add.
     ctx.state.inputAnswer = {
       assistant: applyAssistantDeliveryDirectives(
         snapshotAssistantMessage(assistantMessage, assistantReasoning).snapshot,
@@ -418,8 +383,6 @@ export function handleMessageEnd(
   }
 
   if (!ctx.params.silentExpected && rawThinking) {
-    // Emit-always: bus/archive get message-end thinking regardless of the
-    // streamReasoning rendering setting (gated inside emitReasoningStream).
     ctx.emitReasoningStream(rawThinking);
   }
 

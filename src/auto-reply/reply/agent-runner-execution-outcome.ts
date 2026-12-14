@@ -9,7 +9,6 @@ import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
 import { resolveAgentTurnExecutionStatus } from "./agent-runner-execution-status.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
-import { bindGoalContinuationExecution } from "./goal-continuation-return.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
@@ -124,13 +123,11 @@ async function recordSessionEventTerminalOutcome(
   );
 }
 
-/** Source custody settles native work before publishing the turn's terminal observations. */
 export async function runAgentTurnWithOutcome(
   params: AgentTurnParams,
   runId: string,
   run: () => Promise<AgentTurnExecutionResult>,
 ): Promise<AgentTurnExecutionResult> {
-  bindGoalContinuationExecution(runId, params.sessionKey ?? params.followupRun.run.sessionKey);
   const eventExecution = params.followupRun.run.internalEventExecution;
   const source = prepareReplyTurnRunSource(params, runId);
   let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
@@ -152,11 +149,9 @@ export async function runAgentTurnWithOutcome(
           sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
           sessionId: params.followupRun.run.sessionId,
           agentId: params.followupRun.run.agentId,
-          // Dequeued turns retain the physical source selected at admission.
           storePath: params.followupRun.controllerInput
             ? getSessionControllerSourceIdentity(params.followupRun.controllerInput).storePath
             : params.storePath,
-          // Unbound event wakes inherit custody; absent fields must not erase its original actor.
           ...(adapter?.requester?.connectionId !== undefined
             ? { ownerConnId: adapter.requester.connectionId }
             : {}),

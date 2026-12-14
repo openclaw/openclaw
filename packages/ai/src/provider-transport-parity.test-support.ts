@@ -139,7 +139,6 @@ export async function captureAnthropicExchange(
     headers?: Record<string, string>;
     cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
     contextManagement?: unknown;
-    /** Responses for the first requests, in order, before the scripted success. */
     leadingResponses?: readonly (() => Response)[];
     onClaudeCodeVersionRequired?: (version: string) => void;
     onFastModeUnsupported?: (modelId: string) => void;

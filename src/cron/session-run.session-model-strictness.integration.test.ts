@@ -55,7 +55,6 @@ const admission = vi.hoisted(() => ({
   whileQueuedAdmissionWaits: undefined as ((sessionKey: string) => Promise<void>) | undefined,
 }));
 
-// The real queue runs; this only reports when a turn has been queued behind an active one.
 vi.mock("../auto-reply/reply/queue/enqueue.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../auto-reply/reply/queue/enqueue.js")>();
   return {
@@ -70,15 +69,12 @@ vi.mock("../auto-reply/reply/queue/enqueue.js", async (importOriginal) => {
   };
 });
 
-// The real admission owner runs; a test may commit one settings write once a source has
-// entered it, before its selection fence.
 vi.mock("../auto-reply/reply/reply-turn-admission.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../auto-reply/reply/reply-turn-admission.js")>();
   return {
     ...actual,
     admitReplyTurn: async (...args: Parameters<typeof actual.admitReplyTurn>) => {
-      // Only reply-turn preparation passes the selection fence; dispatch admission does not.
       const write = args[0].captureRunSelection ? admission.whileQueuedAdmissionWaits : undefined;
       if (write) {
         admission.whileQueuedAdmissionWaits = undefined;
@@ -89,7 +85,6 @@ vi.mock("../auto-reply/reply/reply-turn-admission.js", async (importOriginal) =>
   };
 });
 
-// Retain a real lifecycle closure through the operation owner's synchronous guard.
 vi.mock("../sessions/session-controller.js", async (original) => {
   const actual = await original<typeof import("../sessions/session-controller.js")>();
   return {
@@ -107,7 +102,6 @@ vi.mock("../sessions/session-controller.js", async (original) => {
   };
 });
 
-// Publish during real native target preparation, after scheduled start admission.
 vi.mock(
   "../agents/embedded-agent-runner/run/attempt-transcript-lifecycle-prepare.js",
   async (original) => {
@@ -129,7 +123,6 @@ vi.mock(
   },
 );
 
-// Match Gateway startup: scheduled session turns settle through the real reply runtime.
 await Promise.all([
   import("../auto-reply/dispatch.js"),
   import("../auto-reply/reply/get-reply-from-config.runtime.js").then((runtime) =>
@@ -137,7 +130,6 @@ await Promise.all([
   ),
 ]);
 
-// Loopback stubs named by role: the pinned model always fails with 401 on purpose; the others answer.
 const providerUrls = {
   pinned: "http://127.0.0.1:11434/v1",
   primary: "http://127.0.0.1:11435/v1",
@@ -176,7 +168,6 @@ afterEach(async () => {
   admission.whileQueuedAdmissionWaits = undefined;
   await disposeAllSessionMcpRuntimes();
   await resetPreparedModelRuntimeSnapshotsForTest();
-  // Each case has its own state root; a prior case's controller would make the key ambiguous.
   resetSessionControllerStateForTest();
   resetPluginRuntimeStateForTest();
   vi.restoreAllMocks();
@@ -187,9 +178,6 @@ describe("stored session model selections in scheduled session turns", () => {
   const pinned = { provider: "pinned", model: "model-x" };
   const primary = { provider: "primary", model: "model-a" };
   const a = ["primary/model-a"];
-  // Columns: reload, status, provider requests, target preparations, hook effects.
-  // Config edits after the occurrence starts (a hook ran or a model request began) apply
-  // to the next turn; only unstarted occurrences are refused or re-admitted.
   const policyCases = [
     ["unrelated", "ok", a, 1, 0],
     ["logging-only", "ok", a, 1, 0],
@@ -226,7 +214,6 @@ describe("stored session model selections in scheduled session turns", () => {
     storedPin?: { provider: string; model: string } | null;
     defaultPrimary?: string;
     modelAllow?: string[];
-    // Commit a sessions.patch model change while a queued turn waits in admission.
     retargetWhileAdmitting?: { pin: { provider: string; model: string } | null; blocked?: boolean };
   }) {
     return await withOpenClawTestState({ label: "cron-session-turn-model" }, async (state) => {
@@ -261,7 +248,6 @@ describe("stored session model selections in scheduled session turns", () => {
         setActivePluginRegistry(registry);
         globalHooks.initializeGlobalHookRunner(registry);
         if (params.reload === "hook-effect") {
-          // Native preparation replaces the synthetic registry before reply dispatch.
           const hooks = globalHooks.ensureGlobalHookRunner();
           vi.spyOn(hooks, "hasHooks").mockImplementation((name) => name === "before_agent_reply");
           vi.spyOn(hooks, "runBeforeAgentReply").mockImplementation(effect);
@@ -305,7 +291,6 @@ describe("stored session model selections in scheduled session turns", () => {
                 ),
               ).toBe("applied");
               publications++;
-              // The admitted target stays usable after every publication; config gates the start.
               expectDefined(assertCurrent, "prepared scheduled target")();
               previous = config;
             }
@@ -350,7 +335,6 @@ describe("stored session model selections in scheduled session turns", () => {
           setRuntimeConfigSnapshot(next);
         }
         if (activeTurn && requests.length === 1) {
-          // The first request belongs to the active turn; hold the session until the next one queues.
           activeTurn.started.resolve();
           await activeTurn.release.promise;
         }
@@ -398,7 +382,6 @@ describe("stored session model selections in scheduled session turns", () => {
         models: {
           mode: "replace",
           providers: {
-            // Credentialless loopback routes, so each route's own account check admits it.
             pinned: stubProvider(providerUrls.pinned, "model-x"),
             primary: stubProvider(providerUrls.primary, "model-a"),
             fallback: stubProvider(providerUrls.fallback, "model-b"),
@@ -491,7 +474,6 @@ describe("stored session model selections in scheduled session turns", () => {
       }
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
-      // `main` resolves to the agent's main conversation, as the Gateway target resolver does.
       const sessionKey =
         params.target === "main"
           ? resolveAgentMainSessionKey({ cfg, agentId: "main" })
@@ -519,7 +501,6 @@ describe("stored session model selections in scheduled session turns", () => {
             }
           : {}),
       };
-      // All turns in this fixture share the baseline; the next store starts fresh.
       using sessionResources = {
         [Symbol.dispose]: () => cleanupSessionResources(conversation.sessionId),
       };
@@ -548,8 +529,6 @@ describe("stored session model selections in scheduled session turns", () => {
           },
           state.workspaceDir,
         );
-        // The seeded history alone crosses the shared 85% compaction trigger of the 128k
-        // window, so the first scheduled request compacts; the summary request stays below it.
         const triggerTokens = resolveCompactionThreshold({
           contextWindowTokens: 128_000,
           reserveTokensFloor: 0,
@@ -615,7 +594,6 @@ describe("stored session model selections in scheduled session turns", () => {
       }
       admission.whileQueuedAdmissionWaits = async (admittedSessionKey) => {
         expect(admittedSessionKey).toBe(sessionKey);
-        // Commit, then refresh waiting work, as sessions.patch does for a model change.
         const { pin } = activeTurn;
         const entry = entryFor(pin);
         await replaceSessionEntry({ agentId: "main", sessionKey }, entry);
@@ -650,7 +628,6 @@ describe("stored session model selections in scheduled session turns", () => {
         await awaitGateBeforeSettlement(queued.promise, pending, "scheduled turn");
       } finally {
         activeTurn.release.resolve();
-        // Join both turns before the state root is torn down, on failure paths too.
         await Promise.allSettled([activeResult, pending]);
       }
       expect((await activeResult).status).toBe("ok");
@@ -746,7 +723,6 @@ describe("stored session model selections in scheduled session turns", () => {
       }
       expect(recoveryRequests).toBe(0);
       if (reload === "selected-model-denied") {
-        // Refused before any provider request, by the start's model policy check.
         expect(result?.error).toContain("is not allowed by agents.defaults.modelPolicy.allow");
       }
       expect(result?.status, result?.error).toBe(status);
@@ -757,7 +733,6 @@ describe("stored session model selections in scheduled session turns", () => {
 
   describe("when the session model changes while a queued turn waits for admission", () => {
     it("falls back once the user pin is cleared", async () => {
-      // The answering pin is cleared, so the failing default runs with its configured fallback.
       const { result, requests } = await runWithFailingPinnedModel({
         storedPin: primary,
         defaultPrimary: "pinned/model-x",

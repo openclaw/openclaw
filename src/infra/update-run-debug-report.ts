@@ -1,5 +1,3 @@
-// Markdown debug report for one update run, built where the egress redactor can see the
-// host's home and state directories. The Control UI previews it before the user copies it.
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { UpdateRunRecord } from "../../packages/gateway-protocol/src/schema/update-runs.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -15,7 +13,6 @@ const UPDATE_RUN_DEBUG_REPORT_MAX_BYTES = 8 * 1024;
 const STDERR_TAIL_MAX_CHARS = 2 * 1024;
 const TRUNCATED = "[truncated]";
 
-// Public package and source hosts help triage; any other host can name private infrastructure.
 const PUBLIC_HOSTS: Record<string, true> = {
   "registry.npmjs.org": true,
   "github.com": true,
@@ -23,9 +20,7 @@ const PUBLIC_HOSTS: Record<string, true> = {
 };
 const URL_HOST_RE = /\b([a-z][a-z0-9+.-]*:\/\/)((?:[^\s/@]*@)?)(\[[0-9a-f:.]+\]|[^\s/:?#@]+)/giu;
 const IPV4_RE = /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/gu;
-// Colon-separated hex groups; a "::" or all eight groups keeps times like 10:43:22 readable.
 const IPV6_RE = /(?<![\w:])(?:[0-9a-f]{0,4}:){2,8}[0-9a-f]{0,4}(?![\w:])/giu;
-// Resolver errors name the host without a URL.
 const RESOLVER_HOST_RE = /\b(ENOTFOUND|EAI_AGAIN|getaddrinfo \w+) ([a-z0-9-]+(?:\.[a-z0-9-]+)+)/giu;
 
 function redact(value: string, context: SupportRedactionContext): string {
@@ -125,8 +120,6 @@ export function buildUpdateRunDebugReport(
     head.push("", "### Failure facts", "", ...facts);
   }
   const fixed = head.join("\n");
-  // Release-update failures persist their command output as the step's detail, not stderrTail.
-  // Redact the whole output before cutting it: a cut can drop the scheme that marks a host.
   const tails = run.steps.flatMap((step) => {
     const output = (step.stderrTail?.trim() ? step.stderrTail : step.detail)?.trimEnd();
     return step.status === "failed" && output
@@ -138,7 +131,6 @@ export function buildUpdateRunDebugReport(
         ]
       : [];
   });
-  // Newest output explains the failure; the oldest tails give up their bytes first.
   let budget = UPDATE_RUN_DEBUG_REPORT_MAX_BYTES - Buffer.byteLength(fixed) - 1;
   const blocks: string[] = [];
   for (const { step, tail } of tails.toReversed()) {

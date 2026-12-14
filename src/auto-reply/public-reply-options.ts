@@ -33,7 +33,6 @@ export type PublicReplyParams<T> = {
         : T[K];
 };
 
-/** Silence permission and event custody are host-owned, never accepted from plugin options. */
 export function publicReplyOptions(
   options: GetReplyOptions | undefined,
 ): GetReplyOptions | undefined {

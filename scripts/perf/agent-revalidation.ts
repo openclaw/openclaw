@@ -1,12 +1,3 @@
-// Owner-only benchmark; no Gateway, credentials, network, or persisted state.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-revalidation.ts
-//   --scenario matching|resolved|resources --mode timing|allocation|counts
-//   --iterations 5000 --warmup 500 [--subject <module path>]
-// Run five alternating base/candidate pairs with identical fixtures: 40 plugins
-// for model routes, 64 resources per form. --subject accepts a frozen source
-// module whose relative imports still resolve against the same dependency tree.
-// Accept identical results and fewer comparisons/alias passes; compare untraced
-// CPU/work and separately sampled allocation/work. Whole-Gateway impact is unmeasured.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";

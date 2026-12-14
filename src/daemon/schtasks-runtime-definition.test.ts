@@ -142,7 +142,6 @@ it.each<[string, Partial<typeof native>]>([
   const argv = kind === "supervised" ? [...actual, supervisorChild(65536)] : actual;
   native.processes = [processEntry(42, argv)];
   const runtime = await readRuntime({});
-  // File PID, port, and captured argv identify a process, not its Scheduler supervisor.
   const matches = kind === "direct" || kind === "supervised" || kind === "other-task";
   expect([runtime.status, runtime.pid]).toEqual(matches ? ["running", 42] : ["unknown", undefined]);
 });
@@ -211,7 +210,6 @@ it("keeps an unleased env-only child unknown", async () => {
   expect(await controlRuntime()).toMatchObject({ status: "unknown" });
 });
 
-// Server 2022 returns these native image names without readable command lines.
 const protectedProcesses = [
   { ProcessId: 0, Name: "System Idle Process", CommandLine: null },
   { ProcessId: 4, Name: "System", CommandLine: null },

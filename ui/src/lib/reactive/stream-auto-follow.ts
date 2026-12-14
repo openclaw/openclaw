@@ -14,7 +14,6 @@ export function useStreamAutoFollow(options: {
     }
   });
   function schedule(identity: unknown, force = false) {
-    // Preserve admitted following across coalesced updates and native anchor scrolls.
     const wasAtBottom = atBottom || frame?.atBottom === true;
     if (frame !== undefined) {
       cancelAnimationFrame(frame.id);

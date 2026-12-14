@@ -84,7 +84,6 @@ it("joins canceled extraction before allowing the next document to succeed", asy
   const postMessage = worker.postMessage.bind(worker);
   const dispatch = vi.spyOn(worker, "postMessage").mockImplementationOnce((...args) => {
     postMessage(...args);
-    // Cancel at dispatch so a fast worker reply cannot beat the abort.
     abort.abort(reason);
   });
   try {
