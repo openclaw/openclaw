@@ -93,7 +93,6 @@ const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
 
 const PART_SEPARATOR = "\n\n";
 const CONTEXT_HEADER = "Conversation context before this turn:\n";
-const ACTIVE_HEADER = "Active turn context (JSON):\n";
 const HISTORY_OMITTED = "[Earlier conversation omitted to fit the prompt limit]";
 const ATTACHMENT_EXCERPT = "[Attachment excerpt: the rest was omitted to fit the prompt limit]";
 const SUMMARY_EXCERPT = "[Summary excerpt: the rest was omitted to fit the prompt limit]";
@@ -262,6 +261,61 @@ function boundReplayContext(
   }
   const kept = join(...replay.turns.slice(first).map((turn) => turn.text));
   return join(head, clipTurn(replay.turns[first - 1], head, kept), kept);
+}
+
+async function assembleHandoffContext(params: {
+  instructions: string | undefined;
+  previous: AgentMessage[];
+  currentTurn: string;
+  images: NonNullable<AgentHarnessAttemptParamsV2["images"]>;
+  windowTokens: number;
+  prepareContextMedia: AgentHarnessAttemptParamsV2["hostCapabilities"]["prepareContextMedia"];
+}) {
+  const { previous } = params;
+  const promptParts = [
+    params.instructions,
+    previous.length ? `${CONTEXT_HEADER}${JSON.stringify(previous)}` : undefined,
+    params.currentTurn,
+  ].filter((part) => part !== undefined);
+  const images = [...params.images];
+  if (previous.length > 0 && params.prepareContextMedia) {
+    const omitted = "[Earlier attachment contents omitted to fit the model context]";
+    const historyIndex = promptParts.length - 1;
+    let remaining = Math.max(
+      0,
+      params.windowTokens * 4 -
+        Buffer.byteLength(promptParts.join(PART_SEPARATOR)) -
+        images.length * IMAGE_BLOCK_TOKENS * 4 -
+        omitted.length -
+        2,
+    );
+    let mediaOmitted = false;
+    for (const message of previous.toReversed()) {
+      const media = await params.prepareContextMedia({
+        message,
+        maxChars: Math.max(1, remaining - "Earlier attachment context:\n".length - 2),
+      });
+      const mediaText = media.text ? `Earlier attachment context:\n${media.text}` : undefined;
+      const size =
+        (mediaText ? Buffer.byteLength(mediaText) + 2 : 0) +
+        media.images.reduce(
+          (sum, image) =>
+            sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
+          0,
+        );
+      if (size > remaining) {
+        mediaOmitted = true;
+        continue;
+      }
+      remaining -= size;
+      promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
+      images.unshift(...media.images);
+    }
+    if (mediaOmitted) {
+      promptParts.splice(historyIndex, 0, omitted);
+    }
+  }
+  return { promptParts, images };
 }
 
 function buildReplayMessages(entries: SessionEntry[], previousIndex: number, currentId?: string) {
@@ -740,105 +794,40 @@ export async function runAcpHarnessAttempt(params: {
       promptTokenRoom * 4,
       params.promptTextLimitBytes ?? Number.POSITIVE_INFINITY,
     );
-    const handoff = [
-      ...(input.pluginRuntimeRefreshMessages ?? []),
-      ...(input.continuation?.messages ?? []),
-    ];
-    const handoffPresent =
-      input.pluginRuntimeRefreshMessages !== undefined || input.continuation !== undefined;
-    const seedUnusable =
-      !handoffPresent &&
-      (promptByteRoom -
-        Buffer.byteLength([instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR)) -
-        separatorBytes -
-        Buffer.byteLength(CONTEXT_HEADER) <=
-        0 ||
-        promptTokenRoom -
-          estimateTextTokens(
-            `${CONTEXT_HEADER}${PART_SEPARATOR}${[instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR)}`,
-          ) <=
-          0);
-    const seeded =
+    const handoffRoute =
+      input.continuation !== undefined ||
+      input.pluginRuntimeRefreshMessages !== undefined ||
+      input.skipPreparedUserTurnMessage === true ||
+      input.replayCurrentTranscript !== undefined;
+    const fixedText = [instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR);
+    const textAllowanceBytes =
+      promptByteRoom -
+      Buffer.byteLength(fixedText) -
+      separatorBytes -
+      Buffer.byteLength(CONTEXT_HEADER);
+    const textAllowanceTokens =
+      promptTokenRoom - estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
+    const previous = (
       !lastRequestId && input.hostCapabilities.prepareBoundedSeed
-        ? seedUnusable
+        ? !handoffRoute && (textAllowanceBytes <= 0 || textAllowanceTokens <= 0)
           ? []
           : await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
-        : undefined;
-    const admittedKey = admission?.idempotencyKey ?? recorder?.message?.idempotencyKey;
-    const isAdmittedUser = (message: AgentMessage | undefined) =>
-      message?.role === "user" &&
-      Boolean(admittedKey) &&
-      Reflect.get(message, "idempotencyKey") === admittedKey;
-    let handoffCount = 0;
-    if (seeded && handoffPresent) {
-      const suffix = seeded.slice(seeded.length - handoff.length);
-      if (
-        suffix.length !== handoff.length ||
-        suffix.some((message, index) => message !== handoff[index])
-      ) {
-        throw new Error("ACP seed did not return the active turn context");
-      }
-      handoffCount = handoff.length;
-    }
-    const admissionIndex = admission?.entryId
-      ? entries.findIndex((entry) => entry.id === admission.entryId)
-      : entries.findIndex((entry) => entry.type === "message" && isAdmittedUser(entry.message));
-    const persistedWork =
-      admissionIndex < 0
-        ? []
-        : buildReplayMessages(entries, Math.max(previousIndex, admissionIndex)).filter(
-            (message) => !isAdmittedUser(message),
-          );
-    const seededHistory = seeded?.slice(0, seeded.length - handoffCount);
-    const seededAdmitted = seededHistory?.findIndex(isAdmittedUser) ?? -1;
-    let seededWork = 0;
-    if (seededHistory && !handoffPresent && seededAdmitted < 0) {
-      while (
-        seededWork < Math.min(persistedWork.length, seededHistory.length) &&
-        JSON.stringify(seededHistory[seededHistory.length - 1 - seededWork]) ===
-          JSON.stringify(persistedWork[persistedWork.length - 1 - seededWork])
-      ) {
-        seededWork += 1;
-      }
-    }
-    const replaySource = seededHistory
-      ? seededAdmitted < 0
-        ? seededHistory.slice(0, seededHistory.length - seededWork)
-        : seededHistory.slice(0, seededAdmitted)
-      : admissionIndex < 0
-        ? buildReplayMessages(entries, previousIndex, admission?.entryId)
-        : buildReplayMessages(entries.slice(0, admissionIndex), previousIndex);
-    const transcriptKeys = handoff.length ? messages.map((message) => JSON.stringify(message)) : [];
-    let cursor = 0;
-    const handoffWork = handoff.filter((message) => {
-      const key = JSON.stringify(message);
-      const position = transcriptKeys[cursor] === key ? cursor : transcriptKeys[0] === key ? 0 : -1;
-      if (position >= 0) {
-        cursor = position + 1;
-      }
-      return position < 0 && !isAdmittedUser(message);
-    });
-    const admittedEntry = admissionIndex < 0 ? undefined : entries[admissionIndex];
-    const originalTask = input.pluginRuntimeRefreshUserPrompt ?? input.continuation?.prompt;
-    const admittedTask: AgentMessage | undefined = !input.skipPreparedUserTurnMessage
-      ? undefined
-      : ([...handoff, ...(seededHistory ?? [])].find(isAdmittedUser) ??
-        (admittedEntry?.type === "message" ? admittedEntry.message : undefined) ??
-        recorder?.message ??
-        (originalTask
-          ? { role: "user", content: originalTask, timestamp: Date.now() }
-          : undefined));
-    const activeWork = [...persistedWork, ...handoffWork];
-    const active = [...(admittedTask ? [admittedTask] : []), ...activeWork];
-    const activeText = active.length ? `${ACTIVE_HEADER}${JSON.stringify(active)}` : undefined;
-    const fixedText = [instructions, activeText, currentTurn].filter(Boolean).join(PART_SEPARATOR);
-    if (
-      activeWork.length &&
-      (Buffer.byteLength(fixedText) > promptByteRoom ||
-        estimateTextTokens(fixedText) > promptTokenRoom)
-    ) {
-      throw new Error("Active ACP turn context exceeds the prompt limit");
-    }
+        : buildReplayMessages(entries, previousIndex, admission?.entryId)
+    ).filter(
+      (message) =>
+        !admission?.idempotencyKey ||
+        Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey,
+    );
+    const handoffContext = handoffRoute
+      ? await assembleHandoffContext({
+          instructions,
+          previous,
+          currentTurn,
+          images: inputImages,
+          windowTokens,
+          prepareContextMedia: input.hostCapabilities.prepareContextMedia,
+        })
+      : undefined;
     const mediaOmittedNotice = "[Earlier attachment contents omitted to fit the model context]";
     const noticeBytes = input.hostCapabilities.prepareContextMedia
       ? Buffer.byteLength(mediaOmittedNotice) + separatorBytes
@@ -846,17 +835,10 @@ export async function runAcpHarnessAttempt(params: {
     const noticeTokens = input.hostCapabilities.prepareContextMedia
       ? estimateTextTokens(`${PART_SEPARATOR}${mediaOmittedNotice}`)
       : 0;
-    const textAllowanceBytes =
-      promptByteRoom -
-      Buffer.byteLength(fixedText) -
-      separatorBytes -
-      Buffer.byteLength(CONTEXT_HEADER);
     const historyBytes = Math.max(0, textAllowanceBytes - noticeBytes);
-    const textAllowanceTokens =
-      promptTokenRoom - estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
     const replayTokens = Math.max(0, textAllowanceTokens - noticeTokens);
-    const previous = replaySource.filter((message) => !isAdmittedUser(message));
-    const serializedReplay = previous.length ? serializeReplay(previous) : undefined;
+    const serializedReplay =
+      !handoffContext && previous.length ? serializeReplay(previous) : undefined;
     const newestText = serializedReplay?.turns.at(-1)?.text;
     const hasNewest = (candidate: string | undefined) =>
       newestText === undefined || (candidate !== undefined && candidate.endsWith(newestText));
@@ -872,21 +854,21 @@ export async function runAcpHarnessAttempt(params: {
           )
         : undefined;
     const replay = fullReplay !== undefined && hasNewest(fullReplay) ? fullReplay : reserveReplay;
-    const promptParts = [
-      instructions,
-      replay === undefined ? undefined : `${CONTEXT_HEADER}${replay}`,
-      activeText,
+    const promptParts = handoffContext?.promptParts ?? [
+      ...(instructions ? [instructions] : []),
+      ...(replay === undefined ? [] : [`${CONTEXT_HEADER}${replay}`]),
       currentTurn,
-    ].filter((part) => part !== undefined);
-    const images = [...inputImages];
+    ];
+    const images = handoffContext?.images ?? [...inputImages];
     if (
+      !handoffContext &&
       previous.length > 0 &&
       input.hostCapabilities.prepareContextMedia &&
       textAllowanceBytes > 0 &&
       textAllowanceTokens > 0
     ) {
       const mediaHeader = "Earlier attachment context:\n";
-      const historyIndex = promptParts.length - (activeText ? 2 : 1);
+      const historyIndex = promptParts.length - 1;
       const windowBytes =
         (windowTokens - occupiedTokens) * 4 -
         Buffer.byteLength(promptParts.join(PART_SEPARATOR)) -
