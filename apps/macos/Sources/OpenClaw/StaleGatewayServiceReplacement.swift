@@ -144,14 +144,18 @@ struct StaleGatewayServiceReplacement {
                 if let error = GatewayLaunchAgentManager.serviceUpdateAuthorityError(for: previous) {
                     throw GatewayHostingError(message: error)
                 }
-                _ = try await run([
-                    "gateway", "install", "--stage-only", "--force", "--runtime", "bun", "--runtime-path", bun,
-                ])
-                guard staged() else {
-                    throw Failure(
-                        message: String(localized: "OpenClaw couldn’t repair your saved startup settings."),
-                        helpURL: URL(string: "https://docs.openclaw.ai/platforms/mac/bundled-gateway#manual-recovery"))
+                let repairFailure = Failure(
+                    message: String(localized: "OpenClaw couldn’t repair your saved startup settings."),
+                    helpURL: URL(string: "https://docs.openclaw.ai/platforms/mac/bundled-gateway#manual-recovery"))
+                do {
+                    _ = try await run([
+                        "gateway", "install", "--stage-only", "--force", "--runtime", "bun", "--runtime-path", bun,
+                    ])
+                } catch is GatewayHostingError {
+                    try Task.checkCancellation()
+                    throw repairFailure
                 }
+                guard staged() else { throw repairFailure }
                 return trial
             },
             // The CLI reloads the staged launchd definition; a bare kickstart reuses the loaded one.
