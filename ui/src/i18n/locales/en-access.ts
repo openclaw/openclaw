@@ -5,6 +5,8 @@ const enAccess = {
   accessPage: {
     role: "Role",
     updateList: "Update list",
+    returnToInvitation:
+      "Keep this page open. Switch back to the original connection to use the same link.",
     administrator: "Administrator access",
     noAdministrator: "No administrator access",
     invitedAccess: "Only sessions they’re invited to · Can be invited up to {level}",

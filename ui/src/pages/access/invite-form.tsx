@@ -50,17 +50,24 @@ export function InviteForm(props: {
   let inviteStatus!: HTMLDivElement;
   let inviteAgain!: HTMLButtonElement;
   let inviteAction!: HTMLButtonElement;
+  const wrongTarget = () => {
+    const invite = created();
+    return invite && props.isCurrent(invite) === false;
+  };
   const link = createInviteLinkState(
     created,
     () => props.error,
     () => inviteAgain,
-    () => props.invites,
+    () => (wrongTarget() ? undefined : props.invites),
   );
   const guidance = () => {
+    if (wrongTarget()) {
+      return { message: roleText("returnToInvitation"), diagnostic: "" };
+    }
     const publication = created()?.publication;
-    return publication && publication !== "ready"
+    return !props.error && publication && publication !== "ready"
       ? inviteGuidance(publication, props.redact ?? ((text) => text))
-      : undefined;
+      : props.error;
   };
   const submit = async (confirmedAdmin = false) => {
     const invitedRole = selectedRole()?.name;
@@ -90,19 +97,22 @@ export function InviteForm(props: {
         setExistingProfileId("");
       });
       onSettled(() =>
-        (made.publication === "ready" || link.ended() ? inviteAgain : inviteAction).focus(),
+        (made.publication === "ready" || link.ended() || wrongTarget()
+          ? inviteAgain
+          : inviteAction
+        ).focus(),
       );
     }
   };
-  const restoreCopyFocus = (element: HTMLElement) => () => {
+  const restoreActionFocus = (element: HTMLElement) => () => {
     if (element.contains(document.activeElement)) {
       (props.disabled ? inviteStatus : inviteAgain).focus();
     }
   };
-  const canCopy = (invite: CreatedInvite) =>
-    invite.publication === "ready" && props.isCurrent(invite);
+  const showAction = (invite: CreatedInvite) =>
+    props.isCurrent(invite) ?? invite.publication !== "ready";
   const copy = async (invite: CreatedInvite) => {
-    if (!link.canUse() || !canCopy(invite)) {
+    if (!link.canUse() || invite.publication !== "ready" || !props.isCurrent(invite)) {
       return;
     }
     try {
@@ -113,7 +123,7 @@ export function InviteForm(props: {
     }
   };
   const retry = async (invite: CreatedInvite & { role: MemberRole }) => {
-    if (props.disabled || !link.canUse()) {
+    if (props.disabled || !props.isCurrent(invite) || !link.canUse()) {
       return;
     }
     try {
@@ -286,18 +296,18 @@ export function InviteForm(props: {
               >
                 Invite someone
               </button>
-              <Show when={!link.ended() && canCopy(made) !== undefined}>
+              <Show when={!link.ended() && showAction(made)}>
                 <Show
-                  when={canCopy(made)}
+                  when={made.publication === "ready"}
                   fallback={
                     <div class="ocid-access__link">
-                      <div class="ocid-access__actions" ref={elementRef(link.restoreOnRemoval)}>
+                      <div class="ocid-access__actions" ref={elementRef(restoreActionFocus)}>
                         <button
                           ref={(element) => (inviteAction = element)}
                           type="button"
                           class="btn primary btn--sm"
                           aria-label={`Retry invitation for ${made.email}`}
-                          disabled={props.disabled}
+                          disabled={props.disabled || !props.isCurrent(made)}
                           aria-busy={props.busy ? "true" : undefined}
                           onClick={() => void retry(made)}
                         >
@@ -308,7 +318,7 @@ export function InviteForm(props: {
                   }
                 >
                   <div class="ocid-access__link">
-                    <div class="ocid-access__link-copy" ref={elementRef(restoreCopyFocus)}>
+                    <div class="ocid-access__link-copy" ref={elementRef(restoreActionFocus)}>
                       <code class="ocid-access__url" title={made.url}>
                         {made.url}
                       </code>
@@ -335,7 +345,7 @@ export function InviteForm(props: {
         <Show when={!created()}>
           <SandboxRoleNotice roles={props.roles} setup={props.sandboxSetup} />
         </Show>
-        <OperationError error={link.ended() ?? props.error ?? guidance()} page />
+        <OperationError error={link.ended() ?? guidance()} page />
       </div>
       <p class="ocid-access__hint" id="ocid-access-role-hint">
         Invites cannot grant owner access. Connected services keep their own permissions.

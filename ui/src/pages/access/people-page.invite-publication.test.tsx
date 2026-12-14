@@ -258,6 +258,28 @@ it("keeps the saved Access invitation across live changes and reconnect without 
     failRefresh = retries === 3;
     return { status: retries === 2 ? "pending" : "ready" };
   });
+  const originalUrl = host.connection.gatewayUrl;
+  const switchConnection = (nextUrl: string) => {
+    connect(false);
+    Object.assign(host.connection, { gatewayUrl: nextUrl });
+    connect(true);
+    flush();
+  };
+  const checkMismatch = async () => {
+    switchConnection("wss://other.example.test");
+    await vi.waitFor(() => expect(button(container, "Invite someone")?.disabled).toBe(false));
+    expect(container.querySelector(".ocid-access__url")).toBeNull();
+    expect(button(container, "Retry")).toBeUndefined();
+    expect(container.textContent).toContain("Switch back to the original connection");
+    expect(container.textContent).not.toMatch(/refresh this page|select retry/i);
+    failRefresh = true;
+    switchConnection(originalUrl);
+    await vi.waitFor(() => expect(button(container, "Update list")).toBeDefined());
+    expect(button(container, "Retry")?.disabled).not.toBe(false);
+    expect(container.querySelector(".ocid-access__url")).toBeNull();
+    button(container, "Update list")!.click();
+    await vi.waitFor(() => expect(button(container, "Update list")).toBeUndefined());
+  };
   await createPendingInvite(container);
   expect(document.activeElement).toBe(button(container, "Retry"));
   expect(container.querySelector(".ocid-access__url")).toBeNull();
@@ -265,6 +287,10 @@ it("keeps the saved Access invitation across live changes and reconnect without 
   const message = () =>
     container.querySelector(".ocid-access__invite-card [role=alert] p")?.textContent;
   expect(message()).toContain("same link");
+  await checkMismatch();
+  expect(message()).toContain("same link");
+  expect(button(container, "Retry")?.disabled).toBe(false);
+  expect(authority).toHaveLength(1);
   connect(false);
   flush();
   expect(button(container, "Retry")?.disabled).toBe(true);
@@ -333,14 +359,10 @@ it("keeps the saved Access invitation across live changes and reconnect without 
   expect(document.activeElement).toBe(
     container.querySelector(".ocid-access__created [role=status]"),
   );
-  Object.assign(host.connection, { gatewayUrl: "wss://other.example.test" });
-  connect(true);
-  flush();
-  expect(container.querySelector(".ocid-access__url")).toBeNull();
-  button(container, "Retry")!.click();
-  await vi.waitFor(() =>
-    expect(container.textContent).toContain("does not match the current access"),
-  );
+  await checkMismatch();
+  expect(message()).toBeUndefined();
+  expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
+  expect(button(container, "Retry")).toBeUndefined();
   expect(authority).toHaveLength(4);
 });
 
