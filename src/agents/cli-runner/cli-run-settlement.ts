@@ -43,7 +43,7 @@ import { CliAuthProfilePreparationError } from "./auth-profile-preparation-error
 import { preserveCliRequiredCleanupStop, runCliCleanup } from "./cleanup.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
 import { projectCliMessagingDeliveryEvidence } from "./delivery-evidence.js";
-import { readCliPlanLimitRetryAfterMs } from "./exit-error.js";
+import { readCliPlanLimitCooldown } from "./exit-error.js";
 import { hashCliReseedPrompt } from "./reseed-envelope.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./run-diagnostics.js";
 import {
@@ -159,6 +159,7 @@ async function settleCliAuthProfile(params: {
     });
     if (reason) {
       const { message, retryAfterMs } = readErrorRetrySignal(formatErrorMessage(error), error);
+      const planLimit = readCliPlanLimitCooldown(error);
       await markAuthProfileFailure({
         store: params.store,
         profileId: params.profileId,
@@ -166,9 +167,9 @@ async function settleCliAuthProfile(params: {
         cfg: params.terminal.config,
         agentDir: params.agentDir,
         runId: params.terminal.runId,
-        modelId: params.terminal.modelId,
+        modelId: planLimit.cooldownScope === "all-models" ? undefined : params.terminal.modelId,
         message,
-        retryAfterMs: retryAfterMs ?? readCliPlanLimitRetryAfterMs(error),
+        retryAfterMs: retryAfterMs ?? planLimit.retryAfterMs,
       });
     }
   } catch (error) {

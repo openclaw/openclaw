@@ -38,7 +38,7 @@ import {
   pickCliSessionId,
   preferGeminiCliStreamJsonError,
   readClaudeAttributedSubagentProgressId,
-  readClaudePlanLimitResetAt,
+  readClaudePlanLimit,
   preferStreamedClaudeTextOverResult,
   readGeminiCliStreamJsonError,
   supportsCliJsonlToolEvents,
@@ -422,10 +422,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
-        const planLimitResetAt =
-          resultPlanLimitEvent &&
-          readClaudePlanLimitResetAt(resultPlanLimitEvent, result.errorText);
-        output = { ...result, ...(planLimitResetAt ? { planLimitResetAt } : {}) };
+        const planLimit =
+          resultPlanLimitEvent && readClaudePlanLimit(resultPlanLimitEvent, result.errorText);
+        output = { ...result, ...(planLimit ? { planLimit } : {}) };
         return;
       }
       if (claudeStreamJson && result.text) {

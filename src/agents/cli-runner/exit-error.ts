@@ -1,7 +1,7 @@
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
-import type { CliOutput } from "../cli-output-contracts.js";
+import type { CliOutput, CliPlanLimit } from "../cli-output-contracts.js";
 import { extractCliErrorMessage } from "../cli-output.js";
 import {
   coerceToFailoverError,
@@ -80,26 +80,35 @@ export function recordCliStreamRefusalToolEffects(
   }
 }
 
-const planLimitResets = new WeakMap<FailoverError, number>();
+const planLimits = new WeakMap<FailoverError, CliPlanLimit>();
 
 export function recordCliPlanLimitReset(
   error: FailoverError,
-  output: Pick<CliOutput, "errorText" | "planLimitResetAt"> | null | undefined,
+  output: Pick<CliOutput, "errorText" | "planLimit"> | null | undefined,
 ): FailoverError {
   if (
-    output?.planLimitResetAt !== undefined &&
+    output?.planLimit !== undefined &&
     error.reason === "rate_limit" &&
     isPeriodicUsageLimitErrorMessage(output.errorText ?? "")
   ) {
-    planLimitResets.set(error, output.planLimitResetAt);
+    planLimits.set(error, output.planLimit);
   }
   return error;
 }
 
-export function readCliPlanLimitRetryAfterMs(error: unknown): number | undefined {
-  const resetAt = error instanceof FailoverError ? planLimitResets.get(error) : undefined;
-  const retryAfterMs = (resetAt ?? 0) - Date.now();
-  return retryAfterMs > 0 ? retryAfterMs : undefined;
+export function readCliPlanLimitCooldown(error: unknown): {
+  retryAfterMs?: number;
+  cooldownScope?: "all-models";
+} {
+  const limit = error instanceof FailoverError ? planLimits.get(error) : undefined;
+  if (!limit) {
+    return {};
+  }
+  const retryAfterMs = limit.resetAt - Date.now();
+  return {
+    ...(retryAfterMs > 0 ? { retryAfterMs } : {}),
+    ...(limit.cooldownScope ? { cooldownScope: limit.cooldownScope } : {}),
+  };
 }
 
 const reusedProcessAuthFailures = new WeakSet<FailoverError>();

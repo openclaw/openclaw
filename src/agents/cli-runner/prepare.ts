@@ -413,6 +413,7 @@ async function prepareCliRunContextWithinReadFence(
         cfg: params.config,
         store: authStore,
         provider: params.provider,
+        forModel: params.model?.trim() || "default",
         includePendingOAuthRefresh: true,
       })[0]?.trim() || undefined;
   }
