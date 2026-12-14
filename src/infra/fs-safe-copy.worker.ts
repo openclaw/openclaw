@@ -258,7 +258,7 @@ if (parentPort) {
             const { executeWorkspaceFilesystemOperation } =
               await import("../agents/workspace-filesystem.worker.js");
             return withWorkerFsSafeNativeMode(command.nativeMode, () =>
-              executeWorkspaceFilesystemOperation(command, assertCurrent),
+              executeWorkspaceFilesystemOperation(command, assertCurrent, control.signal),
             );
           });
         }

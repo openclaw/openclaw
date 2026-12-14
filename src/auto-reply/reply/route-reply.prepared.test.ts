@@ -494,6 +494,7 @@ describe("prepared reply routing", () => {
   );
 
   it.each<[string, string, string[], number[], string | undefined, string?]>([
+    ["repeat gap", "ABB", ["file", "A", "B"], [], "B", "AB"],
     ["mixed gap", "ABC", ["file", "A", "C"], [2], "BC", "AC"],
     ["embedded", "ABC", ["A", "B", "C"], [2], "C"],
     ["separate", "ABC", ["file", "AB", "C"], [2], "C"],
@@ -540,7 +541,7 @@ describe("prepared reply routing", () => {
             mediaProgress: {
               accepted: 1,
               attempted: accepted ? 1 : 2,
-              ...(mode === "mixed gap" ? { captionGapStart: 1 } : {}),
+              ...(mode.endsWith("gap") ? { captionGapStart: 1 } : {}),
             },
           });
         },
@@ -549,6 +550,7 @@ describe("prepared reply routing", () => {
       expect(delivered).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           mediaRoutes: [misplaced.includes(0) ? undefined : room, undefined],
+          ...(mode === "repeat gap" ? { captionRanges: [[1, 2]] } : {}),
           ...(mode === "missing words"
             ? {
                 captionRanges: [
@@ -574,16 +576,19 @@ describe("prepared reply routing", () => {
     "mixed",
     "gap",
     "split success",
+    "all declined",
   ])("resumes fallback text (%s)", async (mode) => {
     const middle = mode === "middle" || mode === "mixed";
     const chunks =
-      mode === "gap"
-        ? ["alpha", " beta ", "gamma"]
-        : middle
-          ? ["alpha", "beta", "gamma"]
-          : mode === "leading space"
-            ? ["alpha", " beta", " gamma"]
-            : ["alpha", "beta"];
+      mode === "all declined"
+        ? ["alpha"]
+        : mode === "gap"
+          ? ["alpha", " beta ", "gamma"]
+          : middle
+            ? ["alpha", "beta", "gamma"]
+            : mode === "leading space"
+              ? ["alpha", " beta", " gamma"]
+              : ["alpha", "beta"];
     const text = chunks.join(mode === "leading space" || mode === "gap" ? "" : " ");
     const sent: string[] = [];
     fixtures.register({
@@ -596,7 +601,7 @@ describe("prepared reply routing", () => {
           mode !== "split success" &&
           (mode === "gap" ? page !== chunks[1] : page === (middle ? chunks[1] : chunks.at(-1)))
         ) {
-          if (middle || mode === "declined" || mode === "gap") {
+          if (middle || mode === "declined" || mode === "all declined" || mode === "gap") {
             return { channel: "matrix", messageId: "", outcome: "not_sent" };
           }
           throw refused();

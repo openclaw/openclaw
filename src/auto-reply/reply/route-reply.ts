@@ -203,7 +203,7 @@ function missingCaption(chunks: readonly string[], here: readonly boolean[]) {
   }
   return {
     captionRemainder: missing.trim(),
-    ...(ranges.length > 1 ? { captionRanges: ranges } : {}),
+    captionRanges: ranges,
   };
 }
 
@@ -624,6 +624,9 @@ async function routeReplyOperation(
         send.reason === "empty_after_message_sending_hook" ||
         send.reason === "empty_after_reply_payload_sending_hook")
     ) {
+      if (send.reason === "adapter_returned_no_send" && evidence?.textOnly) {
+        reportFinalDelivery("pending");
+      }
       return suppress(send.reason === "adapter_returned_no_send" ? send.reason : "suppressed");
     }
     if (send.status === "suppressed" && durableMessageBatchMayHaveReachedRecipient(send)) {

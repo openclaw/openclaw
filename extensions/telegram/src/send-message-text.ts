@@ -198,12 +198,15 @@ export function createTelegramTextSender(config: {
       return receipt ? { receipt } : {};
     };
 
+    let firstRejected: number | undefined;
     const tracking = {
       invalidate: () => opts.promptContextProjectionPlan?.cursor.invalidate(),
-      onRejected: (error: unknown) =>
+      onRejected: (error: unknown) => {
+        firstRejected ??= sender.parts.length;
         logVerbose(
           `telegram ${context} text chunk rejected; continuing: ${formatErrorMessage(error)}`,
-        ),
+        );
+      },
       onSilentSkip: (error: unknown) =>
         logVerbose(
           `telegram ${context} text chunk rendered empty; skipping: ${formatErrorMessage(error)}`,
@@ -237,20 +240,7 @@ export function createTelegramTextSender(config: {
         tracking,
         drainFallback: true,
         observe: record,
-        preparePage: (index, acceptedPages) => ({
-          delivered: () => {
-            const progress = options.mediaProgress;
-            if (
-              progress &&
-              acceptedPages < index &&
-              progress.captionGapStart === undefined &&
-              pages.map((page) => page.plainText).join("") === rawText
-            ) {
-              progress.captionGapStart = pages
-                .slice(0, acceptedPages)
-                .reduce((length, page) => length + page.plainText.length, 0);
-            }
-          },
+        preparePage: (index) => ({
           requestParams: (fallback) => {
             const count = Math.max(pages.length, fallback?.count ?? pages.length);
             const includeReply = !alreadyUsed && (!singleUseReplyTo || count === 1);
@@ -288,6 +278,15 @@ export function createTelegramTextSender(config: {
         sendLogger.warn(
           `telegram ${context} delivery bookkeeping cleanup failed: ${formatErrorMessage(flushError)}`,
         );
+      }
+      if (
+        options.mediaProgress &&
+        firstRejected !== undefined &&
+        firstRejected < sender.parts.length
+      ) {
+        options.mediaProgress.captionGapStart = sender.parts
+          .slice(start, firstRejected)
+          .reduce((length, part) => length + part.plainText.length, 0);
       }
       return sender.fail(error, start, partialDeliveryResult());
     }
