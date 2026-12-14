@@ -103,7 +103,7 @@ const sanitizer = DOMPurify(window);
 const sanitizeOptions = {
   RETURN_DOM_FRAGMENT: true as const,
   ALLOWED_TAGS: ["span", ...markdownMathSanitizer.tags],
-  ALLOWED_ATTR: ["class", "title", "mathcolor", ...markdownMathSanitizer.attrs],
+  ALLOWED_ATTR: ["class", "title", "mathcolor", "lspace", ...markdownMathSanitizer.attrs],
 };
 
 function renderMath(
@@ -186,6 +186,9 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
     if (node.localName === "msqrt") {
       return `√${text} `;
     }
+    if (node.localName === "mroot") {
+      return `${separator}√${text}${separator}`;
+    }
     if (node.localName === "mo" && text === "\u2061") {
       return " ";
     }
@@ -205,7 +208,8 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
       (!previous ||
         (previous.localName === "mo" &&
           /^[\p{Ps}=+−±∓×÷⋅<>≤≥≠]$/u.test(previous.textContent ?? "")));
-    return unaryMinus ? text : `${text === "," ? "" : " "}${text} `;
+    const tightComma = text === "," && Number.parseFloat(node.getAttribute("lspace") ?? "0") <= 0;
+    return unaryMinus ? text : `${tightComma ? "" : " "}${text} `;
   };
   return read(mathml);
 }

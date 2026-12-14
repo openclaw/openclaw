@@ -307,12 +307,28 @@ describe("Control UI lazy LaTeX rendering", () => {
   });
 
   it("does not join an indexed root’s radicand and index into a phrase", async () => {
-    const equation = String.raw`\(\sqrt[3]{8}\)`;
+    const label = "Long reference label ".repeat(12);
+    const equation = String.raw`\(\text{${label}}\sqrt[3]{8}\)`;
     const host = mount(`${equation} Literal: 8 3.`);
+    host.className = "chat-text";
+    host.style.width = "180px";
     await typeset(host);
+    await document.fonts.ready;
     const search = compileTranscriptSearch("8 3");
     expect(search.matches!({ role: "assistant", content: equation })).toBe(false);
     expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe("8 3");
+    const radical = compileTranscriptSearch("√8");
+    expect(radical.matches!({ role: "assistant", content: equation })).toBe(true);
+    const { range, clip } = radical.highlightMatcher!.firstMatch(host)!;
+    const viewport = host.querySelector(".markdown-math-inline-group")!;
+    expect(clip).toBe(viewport);
+    expect(range.getBoundingClientRect().left).toBeGreaterThan(
+      viewport.getBoundingClientRect().right,
+    );
+    revealInlineInScrollRegion(viewport, range);
+    expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
+      viewport.getBoundingClientRect().right + 1,
+    );
   });
 
   it("finds a comma adjacent to a displayed equation label", async () => {
@@ -324,6 +340,18 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(
       search.highlightMatcher!.firstMatch(host)?.range.toString().replaceAll("\u00a0", " "),
     ).toBe("25 ms,");
+    const binary = String.raw`\((A\mathbin{,}B)\)`;
+    expect(compileTranscriptSearch("A , B").matches!({ role: "assistant", content: binary })).toBe(
+      true,
+    );
+    const mixed = String.raw`\(a,\text{b}\)`;
+    const mixedSearch = compileTranscriptSearch("a, b");
+    expect(mixedSearch.matches!({ role: "assistant", content: mixed })).toBe(true);
+    const mixedHost = mount(mixed);
+    await typeset(mixedHost);
+    expect(
+      mixedSearch.highlightMatcher!.firstMatch(mixedHost)?.range.toString().replace(/\s/gu, ""),
+    ).toBe("a,b");
   });
 
   it("finds and highlights a visible phrase across equation markup", async () => {

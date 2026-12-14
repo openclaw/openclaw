@@ -29,13 +29,8 @@ const IMAGE_SELECTOR = "img.markdown-inline-image, .markdown-inline-image-button
 const IMAGE_BARRIER = "￼";
 const MATH_SCROLL_REGION =
   ".markdown-math-inline-group, openclaw-markdown-math[data-display='true']";
-const SQUARE_ROOT_ROW = ".mord.sqrt > .vlist-t:first-child > .vlist-r";
-
-function isSquareRoot(node: HTMLElement): boolean {
-  return (
-    node.matches(".mord.sqrt") && node.firstElementChild?.classList.contains("vlist-t") === true
-  );
-}
+const ROOT_BODY = ".mord.sqrt > .vlist-t";
+const ROOT_ROW = `${ROOT_BODY} > .vlist-r`;
 
 function readableNode(node: Node): number {
   if (getRenderedMarkdownMathSource(node.parentNode)) {
@@ -86,7 +81,7 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
       target = node;
       text = math.source;
       hasMath = true;
-    } else if (node instanceof HTMLElement && isSquareRoot(node)) {
+    } else if (node instanceof HTMLElement && node.matches(ROOT_BODY)) {
       target = node;
       text = "√";
     } else {
@@ -337,13 +332,13 @@ function matchesFor(
     const glyphs = readBlock(node, (child) => {
       if (
         child.nodeName === "math" ||
-        (child instanceof Element && child.matches(`${SQUARE_ROOT_ROW} > .vlist-s`))
+        (child instanceof Element && child.matches(`${ROOT_ROW} > .vlist-s`))
       ) {
         return NodeFilter.FILTER_REJECT;
       }
       if (
         child.parentElement?.classList.contains("vlist") &&
-        child.parentElement.matches(`${SQUARE_ROOT_ROW} > .vlist`)
+        child.parentElement.matches(`${ROOT_ROW} > .vlist`)
       ) {
         return NodeFilter.FILTER_SKIP;
       }
@@ -351,7 +346,7 @@ function matchesFor(
         child instanceof Text ||
         child.parentElement?.classList.contains("vlist") ||
         (child instanceof HTMLElement &&
-          (isSquareRoot(child) ||
+          (child.matches(ROOT_BODY) ||
             (child.classList.contains("mspace") && Number.parseFloat(child.style.marginRight) > 0)))
       ) {
         for (
