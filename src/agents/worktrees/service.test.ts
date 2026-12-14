@@ -166,7 +166,16 @@ describe("ManagedWorktreeService", () => {
     async (operation) => {
       const remote = await addRemote(root, repo);
       const cached = await git(repo, "rev-parse", "HEAD");
-      const proposed = await git(remote, ...gitIdentity, "commit-tree", "HEAD^{tree}", "-m", "new");
+      const proposed = await git(
+        remote,
+        ...gitIdentity,
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "new",
+      );
       await git(remote, "update-ref", "refs/heads/main", proposed);
 
       const helper = path.join(root, "upload-pack");
@@ -183,6 +192,7 @@ if [ "$n" = ${operation === "fetch" ? 2 : 1} ]; then
   sh -c 'trap "" TERM; echo "$$" > "$1"; exec sleep 60' sh "$2" &
   wait
 fi
+unset $(git rev-parse --local-env-vars)
 exec git-upload-pack "$1"
 `,
         { mode: 0o700 },
