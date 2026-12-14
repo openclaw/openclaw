@@ -472,8 +472,8 @@ if it follows a revision, only its own presentation can accompany that decision.
 Later handlers cannot change an already-forced finalization. Timeout or failure
 does not accept a late handler result.
 
-Support currently covers natural final answers in the embedded runner. It does
-not create an answer for an empty, silent, failed, canceled or incomplete turn,
+Support currently covers natural final answers in the embedded runner and on ACP
+(ACPX) turns. It does not create an answer for an empty, silent, failed, canceled or incomplete turn,
 or decorate explicit tool/approval output. The native Codex relay, Copilot and
 settled-tool finalization do not advertise this capability. Missing support must
 not be treated as successful preparation. The flag describes the finalization
