@@ -823,6 +823,11 @@ it("deduplicates and batches cold archive authorization checks across unique ses
     );
     const database = fixture.database;
     runOpenClawAgentWriteTransaction(({ db }) => {
+      const insertNode = db.prepare(
+        `INSERT INTO session_nodes (
+          session_key, current_session_id, entry_json, updated_at
+        ) VALUES (?, ?, ?, ?)`,
+      );
       const insertWindow = db.prepare(
         `INSERT INTO session_windows (
           session_id, session_key, created_at, updated_at, transcript_updated_at
@@ -832,21 +837,29 @@ it("deduplicates and batches cold archive authorization checks across unique ses
         `INSERT INTO session_transcript_cold_archives (
           session_id, generation, archive_name, archive_sha256, event_count,
           raw_bytes, archive_bytes, last_seq, archived_at, storage
-        ) VALUES (?, 'gen-1', ?, 'deadbeef', 1, 10, 10, 1, ?, 'sqlite')`,
+        ) VALUES (?, 'gen-1', ?, ?, 1, 10, 10, 1, ?, 'file')`,
       );
+      const digest = "0".repeat(64);
       for (let keyIndex = 0; keyIndex < 40; keyIndex++) {
         const sessionKey = `agent:main:cold-key-${keyIndex}`;
         const archivesForKey = keyIndex < 20 ? 2 : 1;
+        const currentSessionId = `cold-${keyIndex}-0`;
+        insertNode.run(
+          sessionKey,
+          currentSessionId,
+          JSON.stringify({ sessionId: currentSessionId, updatedAt: 1 }),
+          1,
+        );
         for (let archiveIndex = 0; archiveIndex < archivesForKey; archiveIndex++) {
           const sessionId = `cold-${keyIndex}-${archiveIndex}`;
           insertWindow.run(sessionId, sessionKey, 1, 1, 1);
-          insertCold.run(sessionId, `${sessionId}.zst`, 1);
+          insertCold.run(sessionId, `${sessionId}.zst`, digest, 1);
         }
       }
     }, database);
     const filterBatches: string[][] = [];
     const result = await searchSessionTranscripts(
-      { ...fixture.request, storePath: database.path },
+      { ...fixture.request, sessionKeys: undefined, storePath: database.path },
       database,
       async (keys) => {
         filterBatches.push([...keys]);
