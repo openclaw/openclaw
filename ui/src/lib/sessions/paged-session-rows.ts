@@ -5,10 +5,7 @@ const MAX_SESSION_LIST_PASSES = 4;
 export async function fetchPagedSessionRows(params: {
   list: (offset: number) => Promise<SessionsListResult | null>;
   initialResult?: SessionsListResult | null;
-  resultKind?: "page" | "window";
-  windowPagination?: () =>
-    | (Pick<SessionsListResult, "totalCount" | "hasMore" | "nextOffset"> & { count: number })
-    | undefined;
+  window?: (result: SessionsListResult) => { rows: GatewaySessionRow[] } | { nextOffset: number };
   isCurrent?: () => boolean;
   mapPageRows?: (rows: GatewaySessionRow[]) => GatewaySessionRow[];
   missingResultError: string;
@@ -20,7 +17,6 @@ export async function fetchPagedSessionRows(params: {
   }
   const rowsByKey = new Map<string, GatewaySessionRow>();
   let expectedTotal: number | undefined;
-  let receivedCount = 0;
   for (let pass = 0; pass < MAX_SESSION_LIST_PASSES; pass += 1) {
     const rowsBeforePass = rowsByKey.size;
     const seenOffsets = new Set<number>();
@@ -36,12 +32,18 @@ export async function fetchPagedSessionRows(params: {
       if (!result) {
         throw new Error(params.missingResultError);
       }
-      const pagination = params.resultKind === "window" ? params.windowPagination?.() : undefined;
-      const totalCount = pagination?.totalCount ?? result.totalCount;
-      if (params.resultKind === "window") {
-        rowsByKey.clear();
-        expectedTotal = totalCount;
+      if (params.window) {
+        const page = params.window(result);
+        if ("rows" in page) {
+          return page.rows;
+        }
+        if (page.nextOffset <= offset) {
+          break;
+        }
+        offset = page.nextOffset;
+        continue;
       }
+      const totalCount = result.totalCount;
       if (totalCount !== undefined) {
         expectedTotal = Math.max(expectedTotal ?? 0, totalCount);
       }
@@ -49,18 +51,13 @@ export async function fetchPagedSessionRows(params: {
       for (const row of rows) {
         rowsByKey.set(row.key, row);
       }
-      receivedCount = pagination?.count ?? rowsByKey.size;
       const hasMore =
-        pagination?.hasMore ??
         result.hasMore ??
         (result.totalCount !== undefined && offset + result.sessions.length < result.totalCount);
       if (!hasMore) {
         break;
       }
-      const nextOffset =
-        pagination?.nextOffset ??
-        result.nextOffset ??
-        (result.offset ?? offset) + result.sessions.length;
+      const nextOffset = result.nextOffset ?? (result.offset ?? offset) + result.sessions.length;
       if (nextOffset <= offset) {
         if (params.stalledPaginationError) {
           throw new Error(params.stalledPaginationError);
@@ -70,17 +67,17 @@ export async function fetchPagedSessionRows(params: {
       offset = nextOffset;
     }
     if (
-      (params.resultKind !== "window" && rowsByKey.size === rowsBeforePass) ||
-      expectedTotal === undefined ||
-      receivedCount >= expectedTotal
+      !params.window &&
+      (rowsByKey.size === rowsBeforePass ||
+        expectedTotal === undefined ||
+        rowsByKey.size >= expectedTotal)
     ) {
       break;
     }
   }
   if (
     params.incompletePaginationError &&
-    expectedTotal !== undefined &&
-    receivedCount < expectedTotal
+    (params.window || (expectedTotal !== undefined && rowsByKey.size < expectedTotal))
   ) {
     throw new Error(params.incompletePaginationError);
   }
