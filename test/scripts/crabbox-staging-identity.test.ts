@@ -82,8 +82,6 @@ beforeAll(() => {
 });
 beforeEach(() => {
   vi.stubEnv("XDG_STATE_HOME", join(root, "state"));
-  // Model macOS metadata on every CI host; only filesystem/device observations
-  // are injected. The real staging owner creates, inspects, and disposes fixtures.
   const nativeProcess = process;
   vi.stubGlobal(
     "process",
@@ -288,7 +286,6 @@ posixIt.each(["recorded", "receipt-only", "empty-slot"])(
     }
     writeFileSync(f.receiptPath, JSON.stringify(legacyReceipt));
     if (interruption === "empty-slot") {
-      // Historical empty-slot disposal has no receipt and an already absent root.
       delete disposal.receipt;
       rmSync(f.owner.staging.root, { recursive: true });
     }
