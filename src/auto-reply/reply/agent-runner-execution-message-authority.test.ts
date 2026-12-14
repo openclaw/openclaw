@@ -114,20 +114,6 @@ it.each([25, 73])(
   },
 );
 
-it("revokes a cancelled channel attempt before its provider returns", async () => {
-  const controller = new AbortController();
-  const turn = channelTurn();
-  let activeAfterAbort: boolean | undefined;
-  state.runCliAgentMock.mockImplementationOnce(async (run: RunCliAgentParams) => {
-    expect(resolveCapability(run.messageActionTurnCapability)).toBeDefined();
-    controller.abort();
-    activeAfterAbort = Boolean(resolveCapability(run.messageActionTurnCapability));
-    return { payloads: [], meta: {} };
-  });
-  await executeChannelTurn({ ...turn, opts: { ...turn.opts, abortSignal: controller.signal } });
-  expect(activeAfterAbort).toBe(false);
-});
-
 it.each(["failure", "policy-session", "untrusted-ingress", "fallback"] as const)(
   "scopes CLI source authority to trusted turns through %s settlement",
   async (outcome) => {

@@ -6,7 +6,7 @@ import {
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import { acquireCronRootTranscriptLease } from "../../config/sessions/transcript-lease.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { ownReplyMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
+import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import {
   captureAgentRunLifecycleGeneration,
   withAgentRunLifecycleGeneration,
@@ -205,12 +205,9 @@ async function runEmbeddedAgentForSession(
   const isProbeSession = params.sessionId?.startsWith("probe-") ?? false;
   throwIfAborted();
 
-  using recoveryReply = ownReplyMessageActionTurnCapability(
-    createRecoveryMessageActionTurnCapability(params),
-    laneController.abortSignal,
-  );
-  if (recoveryReply) {
-    params = { ...params, messageActionTurnCapability: recoveryReply.token };
+  const recoveryMessageActionTurnCapability = createRecoveryMessageActionTurnCapability(params);
+  if (recoveryMessageActionTurnCapability) {
+    params = { ...params, messageActionTurnCapability: recoveryMessageActionTurnCapability };
   }
 
   const requestOwners = captureExecRequestOwners(params);
@@ -716,7 +713,7 @@ async function runEmbeddedAgentForSession(
       }
     });
   };
-  return await enqueueSession(() =>
+  return enqueueSession(() =>
     withExecRequestTurn(
       {
         identity: {
@@ -731,5 +728,7 @@ async function runEmbeddedAgentForSession(
       },
       runSession,
     ),
-  );
+  ).finally(() => {
+    revokeMessageActionTurnCapability(recoveryMessageActionTurnCapability);
+  });
 }

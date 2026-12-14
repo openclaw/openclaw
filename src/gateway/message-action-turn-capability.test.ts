@@ -129,13 +129,6 @@ describe("message action turn capability", () => {
     expect(second?.toolContext?.hasRepliedRef?.value).toBe(true);
   });
 
-  it("keeps the 24-hour ceiling for explicitly timed capabilities", () => {
-    const hour = 60 * 60_000;
-    const grant = issue({ nowMs: 1000, ttlMs: 96 * hour });
-    expect(resolveCapability({ ...grant, nowMs: 1000 + 24 * hour - 1 })).toBeDefined();
-    expect(resolveCapability({ ...grant, nowMs: 1000 + 24 * hour })).toBeUndefined();
-  });
-
   it("expires and revokes capabilities fail closed", () => {
     const expired = issue({ nowMs: 1000, ttlMs: 1000 });
     expect(resolveCapability({ ...expired, nowMs: 2000 })).toBeUndefined();

@@ -9,7 +9,7 @@ import {
   assertCronRuntimeAuthorityCandidate,
   resolveCronSandboxPlacement,
 } from "../../cron/isolated-agent/run-admission.js";
-import { ownReplyMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
+import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -321,21 +321,15 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         await readUserTurnPromptReactionSource(
           turn.followupRun.userTurnTranscriptRecorder,
         )?.prepare?.();
+        const messageActionTurnCapability = turn.followupRun.run.scheduledAutomation
+          ? params.scheduledMessageActionTurnCapability
+          : mintReplyMessageActionTurnCapability(turn, params.runId);
         try {
-          const scheduled = turn.followupRun.run.scheduledAutomation;
-          using reply = scheduled
-            ? undefined
-            : ownReplyMessageActionTurnCapability(
-                mintReplyMessageActionTurnCapability(turn, params.runId),
-                params.runAbortSignal,
-              );
           const common = {
             ...runOptions,
             ...params,
             turn,
-            messageActionTurnCapability: scheduled
-              ? params.scheduledMessageActionTurnCapability
-              : reply?.token,
+            messageActionTurnCapability,
             candidateRun,
             preparedModelProfile: plan.preparedModelProfile,
             provider,
@@ -442,6 +436,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           return result;
         } finally {
           runStart.close();
+          if (!params.scheduledMessageActionTurnCapability) {
+            revokeMessageActionTurnCapability(messageActionTurnCapability);
+          }
         }
       },
     }),

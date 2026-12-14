@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
-import { addAbortListener } from "node:events";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { DiscordReadAccountFor } from "../channels/scheduled-discord-read.js";
@@ -466,28 +465,4 @@ export function resolveCurrentPromptReaction(
 
 export function revokeMessageActionTurnCapability(token: string | undefined): boolean {
   return token ? capabilitiesByToken.delete(token) : false;
-}
-
-export function ownReplyMessageActionTurnCapability(
-  token: string | undefined,
-  signal?: AbortSignal,
-) {
-  if (!token) {
-    return undefined;
-  }
-  const revoke = () => {
-    revokeMessageActionTurnCapability(token);
-  };
-  if (signal?.aborted) {
-    revoke();
-    signal.throwIfAborted();
-  }
-  const listener = signal && addAbortListener(signal, revoke);
-  return {
-    token,
-    [Symbol.dispose]() {
-      revoke();
-      listener?.[Symbol.dispose]();
-    },
-  };
 }
