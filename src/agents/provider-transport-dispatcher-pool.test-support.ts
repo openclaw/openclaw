@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import { observeOutboundHttpBodies } from "../infra/net/outbound-http-body-metrics.js";
 import { fetchWithRuntimeDispatcher } from "../infra/net/runtime-fetch.js";
+import { withModelTransportContext } from "../llm/model-transport-context.js";
 import { ensureDebugProxyCa, generateLocalProxyLeaf } from "../proxy-capture/ca.js";
 import {
   closeProviderTransportDispatcherPool,
@@ -18,6 +20,7 @@ import {
 const collect = globalThis.gc;
 assert.ok(collect);
 const directory = await mkdtemp(path.join(tmpdir(), "openclaw-provider-tls-"));
+const stopObserving = observeOutboundHttpBodies();
 try {
   const ca = await ensureDebugProxyCa(directory);
   const cert = await generateLocalProxyLeaf({ certDir: directory, ca, hostname: "127.0.0.1" });
@@ -63,7 +66,10 @@ try {
     async function openConnection() {
       const turn = {};
       await storage.run(turn, async () => {
-        await request(false, turn);
+        await withModelTransportContext(
+          { requestId: "fixture", onRateLimitWait: () => () => assert.ok(turn) },
+          () => request(false, turn),
+        );
         assert.equal(storage.getStore(), turn);
       });
       return new WeakRef(turn);
@@ -117,5 +123,6 @@ try {
     server.closeAllConnections();
   }
 } finally {
+  stopObserving();
   await rm(directory, { recursive: true, force: true });
 }

@@ -1,10 +1,16 @@
+import { channel } from "node:diagnostics_channel";
 import type { Dispatcher } from "undici";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../../llm/model-transport-context.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { resolveOutboundHttpFamily, withOutboundHttpFamily } from "./outbound-http-body-metrics.js";
 import { closeDispatcher } from "./ssrf.js";
 
 const PROVIDER_DISPATCHER_POOL_MAX_ENTRIES = 16;
 const PROVIDER_DISPATCHER_POOL_IDLE_TTL_MS = 60_000;
+const requestCreated = channel("undici:request:create");
 
 export type PinnedDispatcherLease = {
   dispatcher: Dispatcher;
@@ -56,8 +62,15 @@ export class PinnedDispatcherPool {
       key: params.key,
       dispatcher: params.createDispatcher().compose((dispatch) => (options, handler) => {
         const family = resolveOutboundHttpFamily();
+        const transport = requestCreated.hasSubscribers ? getModelTransportContext() : undefined;
+        const identity = transport && {
+          requestId: transport.requestId,
+          runId: transport.runId,
+          sessionKey: transport.sessionKey,
+        };
+        const send = () => withOutboundHttpFamily(family, () => dispatch(options, handler));
         return runInDetachedAsyncContext(() =>
-          withOutboundHttpFamily(family, () => dispatch(options, handler)),
+          identity ? withModelTransportContext(identity, send) : send(),
         );
       }),
       activeLeases: 1,
