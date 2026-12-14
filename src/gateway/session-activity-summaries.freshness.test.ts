@@ -7,6 +7,7 @@ import {
   loadSessionEntryReadOnly,
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.entry.js";
+import * as historyQuery from "../config/sessions/session-accessor.sqlite-history-query.js";
 import { readSessionTranscriptWatermark } from "../config/sessions/session-accessor.sqlite-transcript-watermark.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import { appendTranscriptEvent } from "../config/sessions/session-accessor.transcript.js";
@@ -29,6 +30,7 @@ import {
   target,
 } from "./session-activity-summaries.test-support.js";
 import * as summarySource from "./session-activity-summary-source.js";
+import { readActivitySummaryBatch } from "./session-activity-summary-source.worker.js";
 import { projectSessionActivitySummary } from "./session-activity-summary-state.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import type { defaultCompleteModel } from "./session-observer-model.js";
@@ -246,6 +248,9 @@ it("keeps a failure when a different delivery of an older reply arrives in the n
     transcriptMessage("failed", "message-62", streamFailure),
     delivery("late", "failed", "Sent by courier."),
   ]);
+  const lookup = vi.spyOn(historyQuery, "readSessionTranscriptHistoryEventByIdFromProjection");
+  expect(readActivitySummaryBatch({ scope })?.page.scannedMessages).toBe(64);
+  expect(lookup).not.toHaveBeenCalled();
   await ensure();
   expect(JSON.parse(complete.mock.calls[0]![0].prompt).messages.at(-1)).toBe(
     "assistant: The agent run failed before producing a reply.",

@@ -109,10 +109,11 @@ export function selectActivitySummaryBatch(params: {
     resolveCronJobName: () => undefined,
     maxChars: ACTIVITY_SUMMARY_MAX_BYTES,
   };
+  const lastSeq = page.events.at(-1)?.seq ?? 0;
   const projectRow = (row: Row) => {
     const { event, seq } = row;
     const message = activityMessage(row);
-    if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
+    if (seq <= lastSeq && isTranscriptOnlyOpenClawAssistantMessage(message)) {
       const mirror = asOptionalRecord(message?.openclawDeliveryMirror);
       const id = mirror?.sourceAssistantMessageId ?? asOptionalRecord(event)?.parentId;
       const source = typeof id === "string" ? params.messageById(id) : undefined;
@@ -145,7 +146,6 @@ export function selectActivitySummaryBatch(params: {
     }
   }
   const firstSeq = page.events[0]?.seq ?? 0;
-  const lastSeq = page.events.at(-1)?.seq ?? 0;
   const current = recovery
     .result()
     .messages.filter((message) => (readChatHistoryMessageSeq(message) ?? Infinity) <= lastSeq);
