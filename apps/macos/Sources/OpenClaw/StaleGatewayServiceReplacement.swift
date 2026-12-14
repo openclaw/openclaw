@@ -88,11 +88,18 @@ struct StaleGatewayServiceReplacement {
             GatewayLaunchAgentManager.bundledRuntimeReplacementError(
                 appManaged: appManaged,
                 installedRuntimePath: previous.prefix.first,
-                stateDirectory: profile.stateDirectoryURL()) == nil,
-            // Ordinary launches stop here; only a stale service seeds this build early.
-            !previous.matchesBundledRuntime(BundledRuntime(root: runtimes.appendingPathComponent(buildID))),
-            let runtime = try? await BundledRuntime.seed(bundle: bundle, profile: profile)
+                stateDirectory: profile.stateDirectoryURL()) == nil
         else { return nil }
+        if previous.matchesBundledRuntime(BundledRuntime(root: runtimes.appendingPathComponent(buildID))) {
+            guard previous.selectsRelease, let authority = previous.serviceAuthority else { return nil }
+            let target = "gui/\(getuid())/\(profile.gatewayLaunchAgentLabel)"
+            let job = await ShellExecutor.runDetailed(
+                command: ["/bin/launchctl", "print", target], cwd: nil, env: nil, timeout: 2)
+            guard job.success, GatewayLaunchAgentManager.runsDirectGateway(
+                job.stdout, authority: authority, stateDirectory: profile.stateDirectoryURL())
+            else { return nil }
+        }
+        guard let runtime = try? await BundledRuntime.seed(bundle: bundle, profile: profile) else { return nil }
         return Self.replacing(previous, with: runtime, profile: profile)
     }
 

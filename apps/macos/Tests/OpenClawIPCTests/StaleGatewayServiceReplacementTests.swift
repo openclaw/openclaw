@@ -40,6 +40,31 @@ struct StaleGatewayServiceReplacementTests {
         #expect(recorder.steps == ["publish", "restart"])
     }
 
+    @Test func `a staged launcher needs a retry only for a running direct app service`() throws {
+        let root = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let authority = try GatewayLaunchAgentManager.gatewayServiceAuthority(stateDirectory: root, homeDirectory: root)
+        let bun = root.appendingPathComponent("runtime/service/bun").path
+        func needsRetry(_ entry: String, executable: String) -> Bool {
+            let job = """
+            \tpath = \(authority.plist.path)
+            \tstate = running
+            \tprogram = \(executable)
+            \targuments = {
+            \t\t\(executable)
+            \t\t\(entry)
+            \t\tgateway
+            \t}
+            """
+            return GatewayLaunchAgentManager.runsDirectGateway(job, authority: authority, stateDirectory: root)
+        }
+        let direct = root.appendingPathComponent("git-install/releases/build/openclaw/dist/index.js").path
+        #expect(needsRetry(direct, executable: bun))
+        #expect(!needsRetry(root.appendingPathComponent("git-install/openclaw-launcher.mjs").path, executable: bun))
+        #expect(!needsRetry(direct, executable: "/opt/bin/bun"))
+        #expect(!needsRetry("/opt/openclaw/dist/index.js", executable: bun))
+    }
+
     @Test func `a restart error is left to the trial settlement`() async throws {
         let recorder = Recorder()
         try await self.replacement(recorder, restartError: "health wait timed out").run()
