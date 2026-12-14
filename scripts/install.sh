@@ -4096,7 +4096,7 @@ prepare_stopped_git_gateway() {
                 async function matches() {
                     const trial = read(path.join(prefix, "releases/.trial"));
                     if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") return selected() === revision;
-                    if (!trial.buildId || !trial.target) return false;
+                    if (!trial.target || (!trial.buildId && (trial.phase || !trial.pending))) return false;
                     let base = prefix;
                     if (!trial.phase && trial.previous) {
                         if (trial.pending && !fs.readFileSync(entry, "utf8").includes("// OpenClaw release launcher, written by openclaw update.")) {
@@ -4112,10 +4112,15 @@ prepare_stopped_git_gateway() {
                     if (trial.phase === "pending") {
                         const { pathToFileURL } = await import("node:url");
                         const { isManagedReleaseLauncher } = await import(pathToFileURL(path.join(owner, "src/update/launcher.ts")));
-                        if (isManagedReleaseLauncher && !await isManagedReleaseLauncher(fs.realpathSync(entry), env)) return false;
+                        if (isManagedReleaseLauncher) {
+                            if (!await isManagedReleaseLauncher(fs.realpathSync(entry), env)) return false;
+                        } else {
+                            const format = fs.readFileSync(entry, "utf8").match(/^\/\/ OpenClaw launcher format: (\d+)$/m);
+                            if (!format || Number(format[1]) < 2) return false;
+                        }
                     }
                     const next = build(target);
-                    return next?.commit === revision && next.buildId === trial.buildId;
+                    return next?.commit === revision && (!trial.buildId || next.buildId === trial.buildId);
                 }
                 await import("tsx/esm");
                 const { readLaunchAgentProgramArguments } = await import("./src/daemon/launchd.ts");
@@ -4182,7 +4187,7 @@ prepare_stopped_git_gateway() {
         prepared|current) ui_info "The Gateway will use the requested Git revision the next time it starts." ;;
         *) return 0 ;;
     esac
-    gateway_before_install=stopped
+    gateway_before_install="stopped $owner"
     verify_mode=stopped
 }
 
