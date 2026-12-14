@@ -41,14 +41,26 @@ async function observeWorkerSteering(gatewayUrl: string) {
   // Per run and epoch: the worker's own live events, and each model call it asked the Gateway for.
   const liveRuns: Array<Omit<SteerTarget, "steerIdentity">> = [];
   const inferenceStarts: Array<Omit<SteerTarget, "steerIdentity">> = [];
+  // Close codes of the Gateway side of each worker connection.
+  const gatewayCloses: number[] = [];
+  // A slow link: the Gateway's answers to receipts reach the worker this much later.
+  const receiptAckDelayMs = Number(process.env.WORKER_STEER_RECEIPT_ACK_DELAY_MS ?? 0);
+  const receiptRequests = new Set<string>();
+  // When each receipt left the worker and was answered, the terminal arrived and a socket closed.
+  const timeline: Array<{ at: number; what: string }> = [];
+  const note = (what: string) => timeline.push({ at: Date.now(), what });
   const parse = (data: RawData) => {
     try {
       return JSON.parse(rawDataToString(data)) as {
         type?: string;
+        id?: string;
         event?: string;
         method?: string;
         payload?: SteerTarget & { text?: string };
-        params?: SteerTarget & { state?: string };
+        params?: SteerTarget & {
+          state?: string;
+          event?: { kind?: string; payload?: { phase?: string } };
+        };
       };
     } catch {
       return undefined;
@@ -64,6 +76,18 @@ async function observeWorkerSteering(gatewayUrl: string) {
       if (frame?.type === "req" && frame.method === "worker.turn.steer.receipt" && frame.params) {
         const { runEpoch, runId, steerIdentity, state } = frame.params;
         receipts.push({ runEpoch, runId, steerIdentity, state: String(state) });
+        note(`receipt:${String(state)}`);
+        if (frame.id) {
+          receiptRequests.add(frame.id);
+        }
+      }
+      if (
+        frame?.type === "req" &&
+        frame.method === "worker.live-event" &&
+        frame.params?.event?.kind === "lifecycle" &&
+        frame.params.event.payload?.phase === "finishing"
+      ) {
+        note("terminal");
       }
       if (
         frame?.type === "req" &&
@@ -93,6 +117,17 @@ async function observeWorkerSteering(gatewayUrl: string) {
         const { runEpoch, runId, steerIdentity, text } = frame.payload;
         steers.push({ runEpoch, runId, steerIdentity, text: String(text) });
       }
+      if (frame?.type === "res" && frame.id && receiptRequests.delete(frame.id)) {
+        note("receipt-answer");
+        if (receiptAckDelayMs > 0) {
+          setTimeout(() => {
+            if (downstream.readyState === WebSocket.OPEN) {
+              downstream.send(data);
+            }
+          }, receiptAckDelayMs);
+          return;
+        }
+      }
       if (downstream.readyState === WebSocket.OPEN) {
         downstream.send(data);
       }
@@ -104,7 +139,11 @@ async function observeWorkerSteering(gatewayUrl: string) {
     };
     upstream.on("error", close);
     downstream.on("error", close);
-    upstream.on("close", close);
+    upstream.on("close", (code) => {
+      gatewayCloses.push(code);
+      note(`gateway-close:${code}`);
+      close();
+    });
     downstream.on("close", close);
   });
   await new Promise<void>((resolve, reject) => {
@@ -133,6 +172,23 @@ async function observeWorkerSteering(gatewayUrl: string) {
       );
     },
     receiptStates: () => receipts.map((receipt) => receipt.state),
+    /** Each receipt of this run for the steer that carried the value, as `state` strings. */
+    receiptsFor(value: string, runId: string) {
+      const sent = steers.filter((steer) => steer.runId === runId && steer.text.includes(value));
+      return receipts
+        .filter((receipt) =>
+          sent.some(
+            (steer) =>
+              receipt.runId === steer.runId &&
+              receipt.runEpoch === steer.runEpoch &&
+              receipt.steerIdentity === steer.steerIdentity,
+          ),
+        )
+        .map((receipt) => receipt.state);
+    },
+    gatewayCloses: () => [...gatewayCloses],
+    /** Events since `from`, in milliseconds, for timing a Stop. */
+    timeline: (from: number) => timeline.map(({ at, what }) => `${at - from}:${what}`),
     /** The epochs in which the worker ran this run, and its model calls made through the Gateway. */
     run(runId: string) {
       const epochs = [
@@ -196,7 +252,8 @@ const RESULT_FILE = "steer-result.txt";
 // send: an admission-only sessions_send from another session returns while the worker's tool
 // is still held. pair: two automatic steers during the held first model response reach the next
 // request together. cancel: one automatic steer, then Stop for that steer's own run, both during
-// the held first model response.
+// the held first model response. burst: twenty automatic steers queued on the worker during the
+// held first model response, then Stop, so the worker reports every one unused at once.
 // profile: a managed worktree on the native profile, which selects the inference route. folder:
 // an existing paired-device folder pinned to its device, as the Control UI creates it; a device
 // folder uses Gateway inference. local: the same turn on the Gateway, for parity.
@@ -225,7 +282,12 @@ const SCENARIOS = [
   ["gateway", "cancel", "folder"],
   ["worker", "cancel", "profile"],
   ["gateway", "cancel", "local"],
+  ["gateway", "burst", "folder"],
+  ["worker", "burst", "profile"],
+  ["gateway", "burst", "local"],
 ] as const;
+// The default follow-up queue cap: as many corrections as one session may queue.
+const BURST_SIZE = 20;
 type Scenario = (typeof SCENARIOS)[number];
 const SCENARIO_FILTER = process.env.WORKER_STEER_SCENARIOS?.split(",");
 const RUN_SCENARIOS = SCENARIOS.filter(
@@ -358,15 +420,26 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
     const steerMessage = `Also write ${nonce} to ${RESULT_FILE}.`;
     const secondNonce = `SECOND-${randomUUID()}`;
     const isStop = scenario === "stop" || scenario === "stop-auto";
+    const isBurst = scenario === "burst";
+    const burstValues = Array.from({ length: isBurst ? BURST_SIZE : 0 }, (_, index) => {
+      return `BURST-${index}-${randomUUID()}`;
+    });
+    const carriesBurst = (request: ChatRequest) =>
+      burstValues.filter((value) =>
+        request.messages.some(
+          (message) => message.role === "user" && text(message.content).includes(value),
+        ),
+      ).length;
     const autoSteer =
       scenario === "auto" ||
       scenario === "stop-auto" ||
       scenario === "pair" ||
-      scenario === "cancel";
+      scenario === "cancel" ||
+      isBurst;
     const queuedSteer = scenario === "queued" || scenario === "stop";
     // send holds the first tool, Stop the first model response, until the test releases it.
     const gated = scenario === "send";
-    const holdFirstResponse = isStop || scenario === "pair" || scenario === "cancel";
+    const holdFirstResponse = isStop || isBurst || scenario === "pair" || scenario === "cancel";
     let firstResponseHeld = false;
     const t0 = Date.now();
     // Ordered milliseconds since start: clicks, ACKs, provider initiation and arrival.
@@ -491,6 +564,9 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
               "tool_calls",
             );
           }
+        } else if (isBurst) {
+          // The follow-up turns answer once; the stopped run never gets here.
+          writeNativeCompletion(response, id, modelId!, "BURST-SEEN");
         } else if (isStop && nonceCount(parsed) > 0) {
           // Tagged, so the run that consumes this response names who received the correction.
           writeNativeCompletion(response, id, modelId!, `SAW ${nonce} @r${requests.length}`);
@@ -590,7 +666,9 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
               queue: {
                 ...config.messages?.queue,
                 mode: autoSteer ? "steer" : "followup",
-                ...(scenario === "pair" || scenario === "cancel" ? { debounceMs: 0 } : {}),
+                ...(scenario === "pair" || scenario === "cancel" || isBurst
+                  ? { debounceMs: 0 }
+                  : {}),
               },
             },
             ...(scenario === "send"
@@ -737,6 +815,26 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             idempotencyKey: requesterRunId,
           });
           requesterFinished = await waitRun(requesterRunId);
+        } else if (isBurst) {
+          for (const [index, value] of burstValues.entries()) {
+            await operator.request("chat.send", {
+              sessionKey: key,
+              message: `Also note ${value}.`,
+              deliver: false,
+              idempotencyKey: `worker-steer-burst-${index}-${name}`,
+            });
+          }
+          mark("burst sends acked");
+          if (placement !== "local") {
+            for (const value of burstValues) {
+              await workerQueued(value);
+            }
+          } else {
+            // Local control: no worker receipt exists; let every send reach the run first.
+            await new Promise((resolve) => {
+              setTimeout(resolve, 1500);
+            });
+          }
         } else if (ui) {
           await ui.send(steerMessage);
           if (autoSteer) {
@@ -835,7 +933,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         let abortAck: unknown;
         let abortRunId: unknown;
         let stopByRunId: boolean | undefined;
-        if (isStop) {
+        if (isStop || isBurst) {
           // Nothing between acceptance and Stop: no screenshot, history read or polling.
           requestsAtStop = requests.length;
           mark("stop click");
@@ -882,6 +980,32 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           readmittedOutcome = await waitRun(readmitted);
           await node.waitForWorkersIdle();
         }
+        if (isBurst) {
+          releaseGate();
+          // Every unused correction falls back once; wait until none is pending and each landed.
+          await waitFor("burst follow-ups", () => runStarts[1]);
+          const deadline = Date.now() + 120_000;
+          for (;;) {
+            const current = await readHistory(operator, key);
+            const users = (current.messages ?? [])
+              .filter((message) => message.role === "user")
+              .map((message) => text(message.content));
+            if (
+              (current.pendingInputs?.total ?? 0) === 0 &&
+              burstValues.every((value) => users.some((entry) => entry.includes(value)))
+            ) {
+              break;
+            }
+            if (Date.now() > deadline) {
+              mark("burst follow-ups incomplete");
+              break;
+            }
+            await new Promise((resolve) => {
+              setTimeout(resolve, 250);
+            });
+          }
+          await node.waitForWorkersIdle();
+        }
         let uiNonceBubbles: number | undefined;
         if (ui) {
           await ui.shot(`${name}-3-finished`);
@@ -917,7 +1041,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
               operator!,
               key,
               signal,
-              scenario === "cancel" || isStop ? undefined : baseManifestRef,
+              scenario === "cancel" || isStop || isBurst ? undefined : baseManifestRef,
             );
           }
           const described = (await describe()).session;
@@ -1023,6 +1147,48 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           })),
         );
         expect(requests.length, "model requests reached the provider").toBeGreaterThan(0);
+        if (isBurst) {
+          const copies = burstValues.map(
+            (value) => users.filter((entry) => entry.includes(value)).length,
+          );
+          const receiptsByValue = burstValues.map((value) =>
+            steering!.receiptsFor(value, workRunId),
+          );
+          process.stderr.write(
+            `[worker-steer:burst:${placement}] ${JSON.stringify({
+              finished: (finished as { status?: string }).status,
+              runStarts: runStarts.length,
+              copies,
+              receipts: receiptsByValue.map((states) => states.join("+")),
+              gatewayCloses: steering!.gatewayCloses(),
+              sinceStopAck: steering!.timeline(ackAt),
+              pending: pendingStates(history.pendingInputs),
+              burstBeforeAck: requests.slice(0, requestsAtAck).map(carriesBurst),
+              burstAfterAck: requests.slice(requestsAtAck).map(carriesBurst),
+            })}\n`,
+          );
+          expect(abortRunId, "Stop targets the running turn").toBe(workRunId);
+          expect(finished, "stopped run outcome").not.toMatchObject({ status: "ok" });
+          // The worker reports every unused correction at once; the Gateway keeps its connection.
+          expect(steering!.gatewayCloses(), "Gateway closed the worker connection").not.toContain(
+            1008,
+          );
+          expect(receiptsByValue, "each correction queued, then reported unused, once").toEqual(
+            burstValues.map(() => (placement === "local" ? [] : ["queued", "withdrawn"])),
+          );
+          // The stopped run never saw them; each falls back exactly once.
+          expect(requests.slice(0, requestsAtAck).map(carriesBurst)).toEqual(
+            requests.slice(0, requestsAtAck).map(() => 0),
+          );
+          expect(copies, "committed copies of each correction after reload").toEqual(
+            burstValues.map(() => 1),
+          );
+          expect(pendingStates(history.pendingInputs), "pending corrections").toEqual({
+            total: 0,
+            states: [],
+          });
+          return;
+        }
         expect(
           requests
             .slice(0, requestsBeforeSteer)

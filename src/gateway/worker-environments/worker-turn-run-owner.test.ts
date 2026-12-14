@@ -382,6 +382,15 @@ describe("cloud worker run ownership", () => {
         captureWorkerTurnSteering({ sessionId: SESSION_ID, turnClaim: claim }),
         "worker steering",
       ).attach(() => true, false);
+      // A worker of another epoch or run reattaches to no steering of this one.
+      for (const other of [
+        { ...claim, owner: { ...claim.owner, ownerEpoch: OWNER_EPOCH + 1 } },
+        { ...claim, runId: `${runId}-other` },
+      ]) {
+        expect(captureWorkerTurnSteering({ sessionId: SESSION_ID, turnClaim: other })).toBe(
+          undefined,
+        );
+      }
       const owner = () =>
         expectDefined(captureReplyMessageInjectionTarget(operation), "worker steering target")[
           replyMessageInjectionTargetOwner

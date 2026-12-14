@@ -378,6 +378,95 @@ describe("worker turn steering", () => {
       expect(options.onQueueAccepted).toHaveBeenCalledWith(false);
     });
 
+    const withdrawFrame = {
+      type: "event",
+      event: "worker.turn.steer.withdraw",
+      payload: { runId: "run-1", runEpoch: 3, steerIdentity: "input-1" },
+    };
+    const queuedThenDetached = async (deliveryTimeoutMs?: number) => {
+      const context = setup(true, true, deliveryTimeoutMs);
+      const detach = context.steering.attach((frame) => context.frames.push(frame) > 0, true);
+      const result = context.send();
+      result.catch(() => undefined);
+      await vi.waitFor(() => expect(context.frames).toHaveLength(1), { interval: 1 });
+      context.receive("queued");
+      detach();
+      return { ...context, result };
+    };
+    const reattach = (steering: ReturnType<typeof setup>["steering"], receipts = true) => {
+      const frames: (WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame)[] = [];
+      const detach = steering.attach((frame) => frames.push(frame) > 0, receipts);
+      return { frames, detach };
+    };
+
+    it.each(["source_cancelled", "transcript_commit_timeout"] as const)(
+      "asks the reattached worker again for a %s withdrawal requested while it was detached",
+      async (reason) => {
+        const { steering, frames, receive, abort, options, result } = await queuedThenDetached(
+          reason === "transcript_commit_timeout" ? 100 : undefined,
+        );
+        if (reason === "source_cancelled") {
+          abort.abort();
+        } else {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 150);
+          });
+        }
+        // Detached: the withdrawal is requested, but nothing could carry it.
+        expect(frames.map((frame) => frame.event)).toEqual(["worker.turn.steer"]);
+        expect(await settled(result)).toBe(false);
+
+        // The same run's worker reconnects: only the exact withdrawal is repeated.
+        expect(reattach(steering).frames).toEqual([withdrawFrame]);
+        receive("withdrawn");
+        await expect(result).rejects.toMatchObject({ runtimeReason: reason });
+        await expect(result).rejects.toBeInstanceOf(MessageInjectionWithdrawnError);
+        expect(options.onQueueSettled).toHaveBeenCalledOnce();
+        // A settled input is never asked about again.
+        expect(reattach(steering).frames).toEqual([]);
+      },
+    );
+
+    it("repeats no withdrawal to a worker without receipts or for an input being committed", async () => {
+      const { steering, abort, result } = await queuedThenDetached();
+      abort.abort();
+      const older = reattach(steering, false);
+      expect(older.frames).toEqual([]);
+      older.detach();
+      // The model already took it while detached: the commit wins over the cancellation.
+      steering.prepareCommittedMessage("input-1", row);
+      expect(reattach(steering).frames).toEqual([]);
+      await steering.settleCommitted("input-1", row, async () => anchor);
+      await expect(result).resolves.toBeUndefined();
+    });
+
+    it("never falls back a cancelled input whose withdrawal answer was lost", async () => {
+      const clean = setup(true, true);
+      const { result: cancelled } = await clean.sent();
+      clean.receive("queued");
+      clean.abort.abort();
+      expect(clean.frames.map((frame) => frame.event)).toEqual([
+        "worker.turn.steer",
+        "worker.turn.steer.withdraw",
+      ]);
+      // Its answer is lost; the clean terminal still proves the input unused.
+      clean.steering.observe({ kind: "lifecycle", payload: { phase: "finishing", endedAt: 1 } });
+      clean.steering.close();
+      await expect(cancelled).rejects.toMatchObject({ runtimeReason: "source_cancelled" });
+
+      // Without a clean terminal the outcome stays unconfirmed, never replayed.
+      const stopped = setup(true, true);
+      const { result: unproven } = await stopped.sent();
+      stopped.receive("queued");
+      stopped.abort.abort();
+      stopped.steering.observe({
+        kind: "lifecycle",
+        payload: { phase: "finishing", endedAt: 1, aborted: true },
+      });
+      stopped.steering.close();
+      await expect(unproven).resolves.toEqual(unconfirmed);
+    });
+
     it("never replays an admission-only input whose worker disconnected unconfirmed", async () => {
       const { result, steering, options } = await (async () => {
         const context = setup(false, true);

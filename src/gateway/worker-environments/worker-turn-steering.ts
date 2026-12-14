@@ -224,16 +224,23 @@ export function createWorkerTurnSteering(params: {
     entry: PendingSteer,
     reason: NonNullable<PendingSteer["withdrawRequested"]>,
   ) => {
-    if (pending.get(steerIdentity) !== entry || entry.withdrawRequested || runEpoch === undefined) {
+    if (pending.get(steerIdentity) !== entry || entry.withdrawRequested) {
       return;
     }
     entry.withdrawRequested = reason;
-    // A lost withdraw leaves the input to its commit or the run's terminal.
-    send?.({
-      type: "event",
-      event: WORKER_TURN_STEER_WITHDRAW_EVENT,
-      payload: { runEpoch, runId: params.runId, steerIdentity },
-    });
+    sendWithdraw(steerIdentity);
+  };
+
+  // A lost withdraw leaves the input to its commit or the run's terminal; a reattached
+  // worker of the same run is asked again, and answers a repeated one as not withdrawn.
+  const sendWithdraw = (steerIdentity: string) => {
+    if (runEpoch !== undefined) {
+      send?.({
+        type: "event",
+        event: WORKER_TURN_STEER_WITHDRAW_EVENT,
+        payload: { runEpoch, runId: params.runId, steerIdentity },
+      });
+    }
   };
 
   const settle = (entry: PendingSteer, result: SteerResult | Error) => {
@@ -269,6 +276,14 @@ export function createWorkerTurnSteering(params: {
     attach(sink: (frame: SteerSinkFrame) => boolean, receipts: boolean): () => void {
       send = sink;
       sendReceipts = receipts;
+      if (receipts) {
+        // Only the outstanding withdrawal is repeated: never the input, nor one being committed.
+        for (const [steerIdentity, entry] of pending) {
+          if (entry.receipts && entry.withdrawRequested && !entry.committing) {
+            sendWithdraw(steerIdentity);
+          }
+        }
+      }
       return () => {
         if (send === sink) {
           send = undefined;
@@ -407,13 +422,12 @@ export function createWorkerTurnSteering(params: {
             settle(entry, new MessageInjectionClosedError());
             continue;
           }
+          // Unused at a clean terminal: settled as its withdrawal would have, so a cancelled
+          // input whose receipt was lost still never falls back.
           settle(
             entry,
             clean
-              ? new MessageInjectionWithdrawnError(
-                  "cloud worker turn ended before using steering input",
-                  "session_ended",
-                )
+              ? withdrawnError(entry.withdrawRequested)
               : { transcriptCommit: "unconfirmed", errorMessage: STEER_UNCONFIRMED_MESSAGE },
           );
         } catch (error) {
