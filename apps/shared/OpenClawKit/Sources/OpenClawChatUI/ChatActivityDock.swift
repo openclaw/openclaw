@@ -98,6 +98,7 @@ struct ChatActivityDock: View {
             .chatColumn(self.column)
             .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
             .modifier(ChatModelSignInStrip(viewModel: self.viewModel))
+            .modifier(ChatPlacementStrip(viewModel: self.viewModel))
             .onChange(of: self.viewModel.sessionKey) { _, _ in
                 self.viewModel.statusStrip.chatDidChange()
                 self.knownPullRequestStates = [:]
