@@ -569,6 +569,29 @@ describe("cleanup path removals", () => {
     },
   );
 
+  it.each([true, false])(
+    "refuses to remove a workspace containing retained state (dry run: %s)",
+    async (dryRun) => {
+      const { tmpRoot, runtime, stateDir, configPath, oauthDir } = await cleanupFixture();
+      const sibling = path.join(tmpRoot, "other-workspace");
+      await fs.mkdir(sibling);
+      const workspaceFile = path.join(tmpRoot, "AGENTS.md");
+      await fs.writeFile(workspaceFile, "project instructions");
+
+      await expect(
+        removeWorkspaceDirs([sibling, tmpRoot], runtime, {
+          dryRun,
+          removeStateRows: true,
+          retainedState: { stateDir, configPath, oauthDir },
+        }),
+      ).rejects.toThrow("contains retained OpenClaw state");
+
+      await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+      await expect(fs.readFile(workspaceFile, "utf8")).resolves.toBe("project instructions");
+      await expect(fs.readdir(sibling)).resolves.toEqual([]);
+    },
+  );
+
   it("continues after an injected workspace remover rejects", async () => {
     const runtime = createRuntimeMock();
     const removeWorkspace = vi

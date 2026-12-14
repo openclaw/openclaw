@@ -589,7 +589,7 @@ type WorkspaceRemovalOptions = {
   preserveWorkspace?: boolean;
   removeStateRows?: boolean;
   removeWorkspace?: (workspace: string) => Promise<boolean>;
-  retainedState?: Pick<CleanupResolvedPaths, "configPath" | "stateDir">;
+  retainedState?: Pick<CleanupResolvedPaths, "configPath" | "stateDir" | "oauthDir">;
 };
 
 export async function removeWorkspaceDirs(
@@ -613,6 +613,29 @@ async function removeWorkspaceEntries(
   runtime: RuntimeEnv,
   opts?: WorkspaceRemovalOptions,
 ): Promise<string[]> {
+  if (opts?.retainedState && !opts.preserveWorkspace) {
+    const { stateDir, configPath, oauthDir } = opts.retainedState;
+    const retainedPaths = [stateDir, configPath, oauthDir];
+    const resolvePath = async (target: string) => {
+      const resolved = await realpathViaExistingPrefix(target);
+      if (!resolved) {
+        throw new Error(`Cannot verify ${shortenHomeInString(target)} before workspace removal.`);
+      }
+      return resolved;
+    };
+    const resolvedPaths = await Promise.all(retainedPaths.map(resolvePath));
+    for (const workspace of workspaceDirs) {
+      const resolved = await resolvePath(workspace);
+      if (
+        retainedPaths.some((target) => isPathInside(workspace, target)) ||
+        resolvedPaths.some((target) => isPathInside(resolved, target))
+      ) {
+        throw new Error(
+          `Cannot remove workspace ${shortenHomeInString(workspace)} because it contains retained OpenClaw state. Move the state outside the workspace before retrying.`,
+        );
+      }
+    }
+  }
   const failures = new Set<string>();
   const attempt = async <T>(label: string, action: () => T | Promise<T>) => {
     try {
