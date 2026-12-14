@@ -10,6 +10,9 @@ import {
 const STATUS_TONE: Record<ScribeStatus, string> = {
   available: "",
   starting: "",
+  importing: "scribe-chip-on",
+  waiting: "scribe-chip-warn",
+  stopped: "",
   on: "scribe-chip-on",
   attention: "scribe-chip-warn",
   paused: "",

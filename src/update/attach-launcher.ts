@@ -1,13 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { gitReleaseSlot } from "../infra/git-release-paths.js";
-import {
-  packageReleaseLinkTarget,
-  switchPackageReleaseLink,
-} from "../infra/package-release-slot.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
-import type { ServingRelease } from "./serving-release.js";
 import { switchLink } from "./store.js";
 
 export async function attachLauncher(params: {
@@ -21,7 +15,7 @@ export async function attachLauncher(params: {
 }): Promise<{ launcher: string; previous: string }> {
   const { prefix, runningRoot, env, warn = console.warn } = params;
   const launcher = await writeLauncher(prefix);
-  const slot = gitReleaseSlot(prefix);
+  const slot = path.join(prefix, "openclaw");
   if (!params.selected && (await fs.realpath(slot).catch(() => null)) !== runningRoot) {
     await switchLink(path.relative(prefix, runningRoot), prefix);
   }
@@ -31,18 +25,6 @@ export async function attachLauncher(params: {
   }
   await markForwarding(runningRoot, launcher, prefix);
   return { launcher, previous: params.selected ?? (await fs.readlink(slot)) };
-}
-
-export async function followCanonicalSlot(
-  prefix: string,
-  { slot, capture }: NonNullable<ServingRelease["selection"]>,
-) {
-  await switchPackageReleaseLink({
-    slot,
-    expected: capture,
-    target: packageReleaseLinkTarget(slot, gitReleaseSlot(prefix)),
-    assertCurrent: () => {},
-  });
 }
 
 export async function markForwarding(runningRoot: string, launcher: string, prefix: string) {

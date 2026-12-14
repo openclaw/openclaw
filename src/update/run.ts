@@ -20,9 +20,11 @@ import { gitReleaseSlot } from "../infra/git-release-paths.js";
 import { createGitReleaseDirs } from "../infra/git-release.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
+import { packageReleaseLinkTarget, switchPackageReleaseLink } from "../infra/package-release-slot.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import {
+  isFullGitObjectId,
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../infra/update-dev-target.js";
@@ -50,7 +52,7 @@ import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
-import { attachLauncher, followCanonicalSlot, markForwarding } from "./attach-launcher.js";
+import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import type { checkRelease } from "./check-release.js";
 import {
   checkUpdateInstallationSlot,
@@ -111,7 +113,7 @@ export async function prepareUpdate(params: {
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
-  gitPin?: { tag: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
+  gitPin?: { ref: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
   requestedChannel?: UpdateChannel;
   sha?: string;
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
@@ -215,7 +217,7 @@ export async function prepareUpdate(params: {
             kind: "git",
             channel: params.channel,
             checkout: params.runningRoot,
-            tag: pin.tag,
+            ...(params.sha ? { sha: params.sha } : { tag: pin.ref }),
             timeoutMs: remainingMs(),
           });
         } catch (error) {
@@ -224,13 +226,14 @@ export async function prepareUpdate(params: {
         owner = await readGitPinInstallation(params.runningRoot, env);
         const version = owner ? owner.version : params.runningVersion;
         if (!pin.yes && gitPinDowngradeRisk(version, target.version) !== false) {
+          await recordPhase("requested", { before: { version } });
           const controller = new AbortController();
           const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
           const decision = await requestUpdateDowngradeConfirmation({
             json: pin.json,
             currentVersion: version ?? "an unknown Gateway version",
             targetVersion: target.version,
-            tag: pin.tag,
+            tag: pin.ref,
             signal: controller.signal,
           }).finally(cancelDeadline);
           if (controller.signal.aborted || Date.now() >= deadline) {
@@ -259,7 +262,7 @@ export async function prepareUpdate(params: {
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
         prefix,
-        trial: superseded ? null : trial,
+        trial,
         nestedSlot,
         env,
       });
@@ -269,7 +272,7 @@ export async function prepareUpdate(params: {
         (serving.selection && owner.root === serving.root && servingVersion === serving.version);
       const servingSha = knownBuild ? serving.sha : null;
       const runningRoot = serving.root;
-      if (owner || serving.selection) {
+      if (pin || serving.selection) {
         await recordPhase("requested", {
           before: {
             version: servingVersion,
@@ -439,6 +442,7 @@ export async function prepareUpdate(params: {
       if (
         !firstSwitch &&
         target.kind === "git" &&
+        !(pin && params.sha && (superseded || serving.selection?.sourceRollback)) &&
         (await gitTargetIsCurrent(target, servingSha, remainingMs()))
       ) {
         return await current(target.version);
@@ -610,7 +614,7 @@ export async function prepareUpdate(params: {
           );
         }
         if (nestedSlot) {
-          if (!servingSha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(servingSha)) {
+          if (!servingSha || !isFullGitObjectId(servingSha)) {
             return await fail(
               "release-check-failed",
               "Could not identify the running Git build for rollback.",
@@ -716,7 +720,13 @@ export async function prepareUpdate(params: {
       });
       await verifyServingRelease(serving);
       if (fallback && serving.selection) {
-        await followCanonicalSlot(prefix, serving.selection);
+        const { slot, capture } = serving.selection;
+        await switchPackageReleaseLink({
+          slot,
+          expected: capture,
+          target: packageReleaseLinkTarget(slot, gitReleaseSlot(prefix)),
+          assertCurrent: () => {},
+        });
       }
       const trialTarget = path.relative(prefix, releaseRoot);
       try {

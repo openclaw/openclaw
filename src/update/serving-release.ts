@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { gitReleaseSlot } from "../infra/git-release-paths.js";
 import {
@@ -39,7 +39,11 @@ export type ServingRelease = {
   version: string;
   sha: string | null;
   schemas: OpenClawSchemaVersions | undefined;
-  selection?: { slot: string; capture: Extract<PackageReleaseSlotCapture, { kind: "link" }> };
+  selection?: {
+    slot: string;
+    capture: Extract<PackageReleaseSlotCapture, { kind: "link" }>;
+    sourceRollback: boolean;
+  };
 };
 
 async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undefined> {
@@ -51,14 +55,11 @@ async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undef
 export async function readNestedGitSlot(prefix: string): Promise<string | undefined> {
   const slot = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
   const selected = readPackageReleaseSlotSync(slot);
-  if (
-    selected &&
+  return selected &&
     !(await fs.lstat(gitReleaseSlot(prefix)).catch(ignoreMissingPath)) &&
     (await fs.lstat(path.join(selected.releaseRoot, ".git")).catch(ignoreMissingPath))
-  ) {
-    return slot;
-  }
-  return undefined;
+    ? slot
+    : undefined;
 }
 
 export async function captureServingRelease(params: {
@@ -70,23 +71,16 @@ export async function captureServingRelease(params: {
   env: NodeJS.ProcessEnv;
 }): Promise<ServingRelease> {
   const trial = params.trial;
-  const trialRoot =
-    trial && (trial.phase === "committed" || trial.phase === "rolled-back")
-      ? await fs
-          .realpath(
-            path.resolve(
-              params.prefix,
-              trial.phase === "rolled-back" ? trial.previous : trial.target,
-            ),
-          )
-          .catch((error: unknown) => {
-            if (!hasErrnoCode(error, "ENOENT")) {
-              throw error;
-            }
-            return undefined;
-          })
+  const selectsPrevious = trial?.phase === "pending" || trial?.phase === "rolled-back";
+  const selectedTarget = selectsPrevious
+    ? trial.previous
+    : trial?.phase === "committed"
+      ? trial.target
       : undefined;
-  const rollbackRoot = trial?.phase === "rolled-back" ? trialRoot : undefined;
+  const trialRoot = selectedTarget
+    ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch(ignoreMissingPath)
+    : undefined;
+  const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = params.nestedSlot ?? gitReleaseSlot(params.prefix);
   const selected = readPackageReleaseSlotSync(slot);
   if (!selected && !rollbackRoot) {
@@ -126,7 +120,7 @@ export async function captureServingRelease(params: {
   if (trial && trialRoot !== capture.release.path) {
     throw new ServingReleaseError(
       "release-selection-mismatch",
-      "The selected release disagrees with the completed trial. Repair the release selection before updating.",
+      "The selected release disagrees with the trial. Repair the release selection before updating.",
     );
   }
   return {
@@ -134,7 +128,7 @@ export async function captureServingRelease(params: {
     version: capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
     schemas: await readSchemas(capture.release.path),
-    selection: { slot, capture },
+    selection: { slot, capture, sourceRollback: !selected },
   };
 }
 

@@ -279,8 +279,6 @@ describePosix("correction authority through native merge admission", () => {
       "--no-filters",
       localPath(f, "correction-review.json"),
     ]);
-    // The publication fixture exercises the real producer. This fixture starts
-    // at merge admission with its retained evidence and a protected writer.
     writeLocal(
       f,
       "prepare-push-result.env",
@@ -305,7 +303,6 @@ describePosix("correction authority through native merge admission", () => {
       findings: [{ id: "I1", reason }],
     };
     const acceptanceBytes = `${JSON.stringify(acceptance, null, 2)}\n`;
-    // Keep the number token intact instead of rounding it through JavaScript.
     writeLocal(
       f,
       "pending-proof-acceptance.json",

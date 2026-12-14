@@ -125,7 +125,6 @@ async function replayPlaceholder(
     rest?: boolean;
   } = {},
 ) {
-  // The live capture is merged. Only lifecycle is reopened for the historical watch.
   if (!evidence.merged) {
     fixture.graphql.data.repository.pullRequest.state = "OPEN";
   }
@@ -627,8 +626,6 @@ if (args[0] === "browse") {
         const notifierPath = notifier ? join(root, "notifier") : undefined;
         const readClockPath = join(root, "read-clock");
         if (slowQuota) {
-          // Charge request time independently of process startup so the diagnostic
-          // gets to exercise its real child timeout, even on a busy host.
           writeFileSync(readClockPath, "0");
         }
         writeFileSync(callsPath, "");
@@ -711,8 +708,6 @@ if (args[0] === "browse") {
     },
   );
 
-  // These replay groups own their CLI process, files, and polling clock per case.
-  // Vitest bounds concurrent cases; real-deadline coverage stays in serial groups.
   describe.skipIf(process.platform === "win32")("summary polling", () => {
     it.concurrent.each([
       { label: "default watch", timeout: [], exitCode: 0 },
@@ -1687,7 +1682,6 @@ else if (args[1] === "graphql") {
           pr.statusCheckRollup.contexts.totalCount += 1;
         }
         if (olderRunOutsidePage) {
-          // Multiple visible jobs share one exact old-run metadata read.
           pr.statusCheckRollup.contexts.nodes.push({
             ...pr.statusCheckRollup.contexts.nodes[0]!,
             databaseId: 9_001,
@@ -1795,7 +1789,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         const { fixture, rollup } = placeholder();
         rollup.state = state;
         if (observed === 2) {
-          // Synthetic visibility of another captured alias proves group reads are shared.
           const queued = queuedCheck(rollup.contexts);
           rollup.contexts.nodes.push({ ...queued, databaseId: 98802098559 });
           rollup.contexts.totalCount += 1;
@@ -1806,8 +1799,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
           `STATUS rollup=green github_rollup=${state} pending=0 superseded=${observed}`,
         );
         expect(result.stdout).toContain("GREEN");
-        // Cost and ordering matter: direct proof precedes run revalidation and
-        // a fresh rollup and CI-run check, followed by a final PR lifecycle check.
         const calls = parseCalls(result.calls);
         expect(calls.filter((call) => call[1]?.includes("/attempts/"))).toHaveLength(1);
         const directReads = calls.filter((call) => call[1]?.includes("/actions/jobs/"));
@@ -1988,8 +1979,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       expect(result.calls).toContain("/attempts/3/jobs?per_page=100&page=1");
     });
 
-    // Independent rejection fixtures keep their own CLI process and clock state.
-    // Keep successful scans and short-deadline job scans serial.
     it.concurrent.each([
       ["assigned queued job", { runner_id: 123 }],
       ["executed steps", { steps: [{ status: "completed", conclusion: "success" }] }],
@@ -2146,7 +2135,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       ],
     ] as const)("keeps %s independently blocking", async (_label, sibling, exitCode) => {
       const { fixture, contexts } = placeholder();
-      // Synthetic counterexamples add a separate, lineage-less required context.
       Object.assign(contexts, {
         totalCount: contexts.totalCount + 1,
         nodes: [...contexts.nodes, sibling],
@@ -2207,8 +2195,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       "requires complete bounded attempt pagination: %s",
       async (scenario) => {
         const fixture = structuredClone(placeholderFixture);
-        // Synthetic pagination padding from the captured successful sibling; IDs/names
-        // are deliberately unique so the target group only appears on the second page.
         const padding = Array.from({ length: 100 }, (_, index) => ({
           ...fixture.jobs.jobs.find((job) => job.id === 98802098742)!,
           id: scenario === "duplicate IDs" ? 1_000 : 1_000 + index,

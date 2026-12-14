@@ -2695,6 +2695,45 @@ describe("runCodexAppServerAttempt", () => {
     });
   });
 
+  it("forwards nested AGENTS.md from bootstrap hooks without repeating native root rules", async () => {
+    const { sessionFile, workspaceDir } = createRunPaths();
+    const root = "Native root guidance.";
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), root);
+    const extras = ["team", "project"].map((dir) => ({
+      name: "AGENTS.md",
+      path: path.join(workspaceDir, dir, "AGENTS.md"),
+      content: `Extra guidance for ${dir}.`,
+      missing: false,
+    }));
+    registerInternalHook("agent:bootstrap", (event) => {
+      const context = event.context as { bootstrapFiles: typeof extras };
+      context.bootstrapFiles.push(...extras);
+    });
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt({
+      ...createParams(sessionFile, workspaceDir),
+      chatType: "group",
+    });
+    await awaitTurnStart(harness, run);
+    await nextImmediate();
+    const result = await finishRun(run, harness);
+    const input = turnInput(harness.requests);
+    expect(input).not.toContain(root);
+    expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
+      expect.objectContaining({
+        path: path.join(workspaceDir, "AGENTS.md"),
+        injectionStatus: "native_unverified",
+      }),
+    );
+    for (const file of extras) {
+      expect(input.split(file.content)).toHaveLength(2);
+      expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
+        expect.objectContaining({ path: file.path, injectedChars: file.content.length }),
+      );
+    }
+  });
+
   it("delivers and reports hook-supplied bootstrap files on an external connection", async () => {
     const { sessionFile, workspaceDir } = createRunPaths();
     const soulPath = path.join(workspaceDir, "SOUL.md");
