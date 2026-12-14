@@ -243,6 +243,7 @@ jobs:
 
   build_candidate:
     name: Build secretless Telegram candidate
+    cache-mode: none
     needs: trusted_identity
     if: always()
     runs-on: *linux_runner_ubuntu

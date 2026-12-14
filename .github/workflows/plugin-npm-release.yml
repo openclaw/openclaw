@@ -159,6 +159,7 @@ env:
 
 jobs:
   preview_plugins_npm:
+    cache-mode: read
     # Scheduled preview is nonpublishing and considers all unpublished packages.
     if: (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.OPENCLAW_CI_ON_PUSH == 'true')
     runs-on: &linux_runner_release_ubuntu_latest >-
@@ -535,6 +536,7 @@ jobs:
             --deny-self-hosted-runners
 
   preview_plugin_pack:
+    cache-mode: read
     needs: preview_plugins_npm
     if: inputs.prepared_artifact == '' && ((needs.preview_plugins_npm.outputs.has_candidates == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.preflight_only)) || (github.event_name == 'workflow_dispatch' && inputs.preflight_only && !inputs.trusted_publisher_preflight && needs.preview_plugins_npm.outputs.has_selection == 'true'))
     runs-on: *linux_runner_release_ubuntu_latest

@@ -66,6 +66,7 @@ env:
 
 jobs:
   build:
+    cache-mode: read
     name: Build repo E2E (${{ inputs.build_profile }})
     runs-on: &linux_runner_xlarge >-
       ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',

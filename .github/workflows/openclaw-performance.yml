@@ -842,6 +842,7 @@ jobs:
 
   source_performance:
     name: OpenClaw source performance probes
+    cache-mode: read
     needs: resolve_target
     if: ${{ github.event_name == 'schedule' || inputs.mode == 'kova' }}
     runs-on: *linux_runner_large

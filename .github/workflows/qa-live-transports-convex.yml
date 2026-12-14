@@ -285,6 +285,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   run_mock_parity:
+    cache-mode: read
     name: Run QA Lab mock parity lane
     needs: [validate_selected_ref]
     if: (inputs.expected_sha == '' || inputs.run_mock_parity) && (github.event_name != 'workflow_dispatch' || (inputs.scenario == '' && inputs.matrix_scenario == ''))

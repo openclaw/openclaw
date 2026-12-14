@@ -643,6 +643,7 @@ env:
 
 jobs:
   validate_selected_ref:
+    cache-mode: read
     runs-on: &linux_runner_small >-
       ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
@@ -1214,6 +1215,7 @@ jobs:
           retention-days: 7
 
   plan_release_workflow_matrices:
+    cache-mode: none
     needs: validate_selected_ref
     runs-on: ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
     timeout-minutes: 10
@@ -1434,6 +1436,7 @@ jobs:
 
   validate_special_e2e:
     name: ${{ inputs.test_runtime == 'bun' && 'validate_special_e2e (Bun advisory)' || 'validate_special_e2e' }}
+    cache-mode: read
     needs: validate_selected_ref
     if: (!inputs.prepare_only) && inputs.include_repo_e2e && (inputs.live_suite_filter == '' || inputs.live_suite_filter == 'openshell-e2e')
     runs-on: &linux_runner_xlarge >-
