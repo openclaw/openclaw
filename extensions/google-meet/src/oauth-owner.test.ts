@@ -117,6 +117,27 @@ async function assertRequest(url: RequestInfo | URL, init?: RequestInit) {
     }),
   );
 }
+it("accepts a refresh-token-only grant without serializing undefined fields", async () => {
+  current = {
+    plugins: {
+      entries: {
+        "google-meet": {
+          config: {
+            oauth: {
+              clientId: "synthetic-client",
+              clientSecret: "synthetic-secret",
+              refreshToken: "synthetic-refresh",
+            },
+          },
+        },
+      },
+    },
+  };
+  const network = stubFetch();
+  await expectToken();
+  expect(network).toHaveBeenCalledTimes(1);
+});
+
 it("recovers an undispatched DNS failure through the real Google request guard", async () => {
   const lookup = vi
     .mocked(dnsLookup)

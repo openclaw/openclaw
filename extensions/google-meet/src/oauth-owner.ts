@@ -65,9 +65,12 @@ export async function resolveManagedGoogleMeetAccessToken(
         value: {
           lineage,
           credential: {
-            accessToken: oauth.accessToken,
+            // Omit unset optional fields: the durable store rejects undefined
+            // values as non-JSON-serializable, and refresh-token-only grants
+            // legitimately have no cached access token yet.
+            ...(oauth.accessToken ? { accessToken: oauth.accessToken } : {}),
             refreshToken: oauth.refreshToken,
-            expiresAt: oauth.expiresAt,
+            ...(oauth.expiresAt ? { expiresAt: oauth.expiresAt } : {}),
           },
         },
       });
