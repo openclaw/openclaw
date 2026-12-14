@@ -367,7 +367,6 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       return false;
     }
   }
-  await runDoctor();
   const reportCheckout = () => {
     if (disabled) {
       defaultRuntime.log(
@@ -379,6 +378,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     if (path.relative(oldEntry, replacement)) {
       return false;
     }
+    await runDoctor();
     if (startup?.length) {
       return (
         (await noOtherBindings()) &&
@@ -403,6 +403,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   }
 
   const content = savedScript.edit(entryIndex, replacement);
+  await runDoctor();
   const { installDatabaseProcessRole } =
     await import("../../infra/database-engine/admission-scope.js");
   const { ensureOpenClawExecMarkerOnProcess } = await import("../../infra/openclaw-exec-env.js");
