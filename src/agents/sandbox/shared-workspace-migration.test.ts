@@ -245,12 +245,12 @@ it("does not resolve daemon-side symlinks in a different Gateway filesystem", as
   ]);
   mounts[0]!.Source = "/daemon-data/old";
   await registerLegacy("shared", "docker", false);
-  await expect(prepare()).rejects.toThrow("Cannot resolve legacy sandbox");
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
   await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
   expect(legacyExists).toBe(true);
 });
 
-it("can inspect a new workspace before creating its Docker-in-Docker leaf", async () => {
+it("requires daemon identity before preparing a new Docker-in-Docker leaf", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   const other = path.join(state.root, "other");
@@ -260,7 +260,28 @@ it("can inspect a new workspace before creating its Docker-in-Docker leaf", asyn
   vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
     { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
   ]);
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
+  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("preserves an explicit bind in a Docker-in-Docker namespace", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const other = path.join(state.root, "other");
+  await fs.mkdir(other);
+  config.agents!.defaults!.sandbox!.docker = { binds: [`${other}:/explicit:ro`] };
+  mounts[0] = {
+    Type: "bind",
+    Source: "/daemon-data/other",
+    Destination: "/explicit",
+    RW: false,
+  };
+  await registerLegacy("shared", "docker", false);
+  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+    { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
+  ]);
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(true);
 });
 
 it("does not require Docker bind translation without a legacy Docker runtime", async () => {
@@ -325,6 +346,27 @@ it("requires physical separation evidence for a nested Gateway bind", async () =
   await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
   expect(legacyExists).toBe(true);
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
+it("checks every Gateway mapping of a legacy parent bind", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const gatewayRoot = path.join(state.root, "gateway");
+  const nested = path.join(gatewayRoot, "sandboxes", "private");
+  const archive = path.join(state.root, "archive");
+  await fs.mkdir(nested, { recursive: true });
+  await fs.mkdir(archive);
+  config.agents!.defaults!.sandbox!.workspaceRoot = nested;
+  mounts[0]!.Source = "/srv/sandboxes";
+  await registerLegacy("shared", "docker", false, { workspaceDir: archive });
+  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+    { type: "bind", source: "/srv", destination: gatewayRoot, writable: true },
+    { type: "bind", source: "/srv/sandboxes", destination: archive, writable: true },
+    { type: "bind", source: "/srv/private", destination: nested, writable: true },
+  ]);
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
+  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
+  expect(legacyExists).toBe(true);
 });
 
 it.each(["docker", "podman"] as const)(

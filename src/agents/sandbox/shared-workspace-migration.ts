@@ -265,65 +265,48 @@ export async function assertLegacySharedWorkspaceRetired(params: {
     }
     const loadComparison = async () => {
       const namespace = await resolveDockerSourceNamespace(engine);
-      const sources = [requestedWorkspace];
-      if (namespace) {
-        const containing = namespace
-          .filter((mount) => isPathInside(mount.destination, requestedWorkspace))
-          .toSorted((a, b) => b.destination.length - a.destination.length)[0];
-        if (!containing || containing.type !== "bind") {
-          throw new Error(
-            "The requested workspace is not backed by an inspectable Gateway bind mount.",
-          );
+      const daemonSource = (hostPath: string): string | undefined => {
+        if (!namespace) {
+          return getSandboxHostPathPolicyKey(hostPath);
         }
-        sources.splice(
-          0,
-          1,
-          path.posix.join(
-            containing.source,
-            path.posix.relative(containing.destination, requestedWorkspace),
-          ),
+        const containing = namespace
+          .filter((mount) => isPathInside(mount.destination, hostPath))
+          .toSorted((a, b) => b.destination.length - a.destination.length)[0];
+        return containing?.type === "bind"
+          ? getSandboxHostPathPolicyKey(
+              path.posix.join(
+                containing.source,
+                path.posix.relative(containing.destination, hostPath),
+              ),
+            )
+          : undefined;
+      };
+      const requestedSource = daemonSource(requestedWorkspace);
+      if (!requestedSource) {
+        throw new Error(
+          "The requested workspace is not backed by an inspectable Gateway bind mount.",
         );
-        for (const mount of namespace) {
-          if (
-            mount.destination !== requestedWorkspace &&
-            isPathInside(requestedWorkspace, mount.destination)
-          ) {
-            if (mount.type !== "bind") {
-              throw new Error("The requested workspace contains an uninspectable Gateway mount.");
-            }
-            sources.push(mount.source);
+      }
+      const sources = [requestedSource];
+      for (const mount of namespace ?? []) {
+        if (
+          mount.destination !== requestedWorkspace &&
+          isPathInside(requestedWorkspace, mount.destination)
+        ) {
+          if (mount.type !== "bind") {
+            throw new Error("The requested workspace contains an uninspectable Gateway mount.");
           }
+          sources.push(getSandboxHostPathPolicyKey(mount.source));
         }
       }
-      const visibleSource = (source: string): string | undefined => {
-        const containing = namespace
-          ?.filter((mount) => mount.type === "bind" && isPathInside(mount.source, source))
-          .toSorted((a, b) => b.source.length - a.source.length)[0];
-        if (namespace && !containing) {
-          return undefined;
-        }
-        const local = containing
-          ? path.posix.join(containing.destination, path.posix.relative(containing.source, source))
-          : source;
+      const runtimeSource = (source: string): string | undefined => {
         try {
-          if (containing) {
-            let component = containing.destination;
-            for (const part of path.posix
-              .relative(containing.source, source)
-              .split("/")
-              .filter(Boolean)) {
-              component = path.posix.join(component, part);
-              if (fs.lstatSync(component).isSymbolicLink()) {
-                return undefined;
-              }
-            }
-          }
-          return getSandboxHostPathPolicyKey(fs.realpathSync(local));
+          return getSandboxHostPathPolicyKey(namespace ? source : fs.realpathSync(source));
         } catch {
           return undefined;
         }
       };
-      return { sources, visibleSource, namespaced: namespace !== undefined };
+      return { sources, daemonSource, runtimeSource, namespaced: namespace !== undefined };
     };
     let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
     const listed = await execContainer(engine, [
@@ -351,7 +334,8 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       if (!state.exists || state.sharedWorkspaceCutover) {
         continue;
       }
-      const { sources, visibleSource, namespaced } = (comparison ??= await loadComparison());
+      const { sources, daemonSource, runtimeSource, namespaced } = (comparison ??=
+        await loadComparison());
       const runtime = name ? owners.get(name) : undefined;
       const layoutOwner =
         runtime ??
@@ -432,22 +416,27 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           if (mount.type !== "bind") {
             return false;
           }
-          const source = visibleSource(mount.source);
-          const sourceKey = source ?? getSandboxHostPathPolicyKey(mount.source);
+          const sourceKey = runtimeSource(mount.source);
+          if (!sourceKey) {
+            throw new Error(
+              `Cannot resolve legacy sandbox ${id} bind source ${mount.source} in its original engine filesystem. Preserve the runtime and finish recovery through its original Gateway before preparing ${requestedWorkspace}.`,
+            );
+          }
           if (
+            !namespaced &&
             layoutOwner?.entry.sessionKey === params.scopeKey &&
             layoutOwner.entry.workspaceDir &&
             getSandboxHostPathPolicyKey(
               resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir),
             ) === getSandboxHostPathPolicyKey(requestedWorkspace) &&
-            isPathInside(getSandboxHostPathPolicyKey(requestedWorkspace), sourceKey)
+            sources.some((candidate) => isPathInside(candidate, sourceKey))
           ) {
             return false;
           }
           if (
             intentionalSources.some(
               (intentional) =>
-                getSandboxHostPathPolicyKey(intentional.source) === sourceKey &&
+                daemonSource(intentional.source) === sourceKey &&
                 intentional.destination === path.posix.normalize(mount.destination) &&
                 (!intentional.readOnly || !mount.writable),
             )
@@ -455,31 +444,14 @@ export async function assertLegacySharedWorkspaceRetired(params: {
             return false;
           }
           const overlaps = sources.some(
-            (candidateSource) =>
-              isPathInside(
-                getSandboxHostPathPolicyKey(mount.source),
-                getSandboxHostPathPolicyKey(candidateSource),
-              ) ||
-              isPathInside(
-                getSandboxHostPathPolicyKey(candidateSource),
-                getSandboxHostPathPolicyKey(mount.source),
-              ),
+            (candidate) => isPathInside(sourceKey, candidate) || isPathInside(candidate, sourceKey),
           );
-          const visibleOverlap =
-            source !== undefined &&
-            (isPathInside(source, getSandboxHostPathPolicyKey(requestedWorkspace)) ||
-              isPathInside(getSandboxHostPathPolicyKey(requestedWorkspace), source));
-          if (!overlaps && namespaced && visibleOverlap) {
+          if (!overlaps && namespaced) {
             throw new Error(
-              `Cannot establish separation of legacy sandbox ${id} from the nested Gateway mount for ${requestedWorkspace}. Preserve the runtime and finish recovery through its original Gateway.`,
+              `Cannot establish separation of legacy sandbox ${id} bind source ${mount.source} from ${requestedWorkspace} in the original engine filesystem. Preserve the runtime and finish recovery through its original Gateway.`,
             );
           }
-          if (!overlaps && source === undefined) {
-            throw new Error(
-              `Cannot resolve legacy sandbox ${id} bind source ${mount.source} in its original engine filesystem. Preserve the runtime and finish recovery through its original Gateway before preparing ${requestedWorkspace}.`,
-            );
-          }
-          return overlaps || (!namespaced && visibleOverlap);
+          return overlaps;
         })
       ) {
         continue;
