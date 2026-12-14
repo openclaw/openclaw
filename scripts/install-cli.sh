@@ -1263,7 +1263,7 @@ install_openclaw_from_git() {
       } > "$tools/.gitignore"
     fi
     local git_ref
-    git_ref="$(resolve_git_openclaw_ref)"
+    git_ref="$(resolve_git_openclaw_ref "")"
     log "Using git ref: ${git_ref}"
     if [[ "$fresh_checkout" -eq 0 ]]; then
       emit_json step name git-update status start

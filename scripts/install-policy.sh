@@ -407,9 +407,8 @@ probe_git_remote_ref() {
 select_git_install_revision() {
     local repo_dir="$1" ref="$2" revision="$3"
     if [[ -n "${4:-}" ]]; then
-        local commit
-        commit="$(git -C "$repo_dir" rev-parse --verify "${revision}^{commit}")" || return 1
-        update_running_git_gateway "$4" "$5" "$commit" || return 1
+        revision="$(git -C "$repo_dir" rev-parse --verify "${revision}^{commit}")" || return 1
+        update_running_git_gateway "$4" "$5" "$revision" || return 1
     fi
     if [[ "$ref" != main ]]; then
         installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "$revision"

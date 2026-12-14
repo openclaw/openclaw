@@ -4039,6 +4039,7 @@ macos_gateway_runtime_before_install() {
 }
 
 macos_gateway_runtime_from_status() {
+    # shellcheck disable=SC2016
     "$1" -e '
 const [installRoot, method, seconds] = process.argv.slice(1);
 function runtime() {
@@ -4052,28 +4053,13 @@ function runtime() {
     if (!/^[a-z0-9._-]+$/i.test(label) ||
         fs.existsSync(process.env.HOME + "/Library/LaunchAgents/" + label + ".plist")) process.exit(1);
     const options = {encoding:"utf8", timeout:Number(seconds) * 1000};
-    for (const domain of ["gui/" + process.getuid(), "system"]) {
-      const probe = spawnSync("launchctl", ["print", domain + "/" + label], options);
-      if (probe.error || !probe.status || !/could not find service|no such process|not found/i.test(probe.stderr || probe.stdout)) process.exit(1);
-    }
-    const dir = "/Library/LaunchDaemons";
-    if (fs.statSync(dir, {throwIfNoEntry:false})) {
-      for (const file of fs.readdirSync(dir).filter(name => name.endsWith(".plist"))) {
-        const path = dir + "/" + file;
-        let input;
-        try {
-          if (!fs.statSync(path).isFile()) process.exit(1);
-          input = fs.readFileSync(path);
-        } catch (error) {
-          if (["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(error.code)) continue;
-          throw error;
-        }
-        const plutil = (...args) => spawnSync("/usr/bin/plutil", [...args, "--", "-"], {...options, input});
-        const result = plutil("-extract", "Label", "raw", "-expect", "string", "-n", "-o", "-");
-        if (result.status === 1 && plutil("-lint").status === 0) continue;
-        if (result.status !== 0 || result.stdout === label) process.exit(1);
-      }
-    }
+    const agent = spawnSync("launchctl", ["print", "gui/" + process.getuid() + "/" + label], options);
+    if (agent.error || !agent.status || !/could not find service|no such process|not found/i.test(agent.stderr || agent.stdout)) process.exit(1);
+    const systemProbe = require(require("node:path").resolve(process.argv[4], "../../src/daemon/launchd-system-probe.mjs")).systemLaunchDaemonShellProbe;
+    const system = spawnSync("/bin/bash", ["-uc", systemProbe + "\ntest -z \"$openclaw_system_launchd_conflict\""], {
+      ...options, env: {...process.env, openclaw_system_launchd_label: label},
+    });
+    if (system.error || system.status !== 0) process.exit(1);
     return "absent";
   }
   const { service, config } = JSON.parse(status);
@@ -4113,7 +4099,7 @@ try { console.log(runtime()); } catch {
   if (method === "git") process.exit(1);
   console.log("unknown");
 }
-' "${2:-}" "${3:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"
+' "${2:-}" "${3:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}" "${BASH_SOURCE[0]:-}"
 }
 
 supports_macos_bun_gateway_refresh() {

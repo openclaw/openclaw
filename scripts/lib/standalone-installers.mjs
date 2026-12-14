@@ -9,6 +9,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { systemLaunchDaemonShellProbe } from "../../src/daemon/launchd-system-probe.mjs";
+
+const SYSTEM_PROBE_INCLUDE =
+  'require(require("node:path").resolve(process.argv[4], "../../src/daemon/launchd-system-probe.mjs")).systemLaunchDaemonShellProbe';
 
 const POLICY_INCLUDE = 'source "${BASH_SOURCE[0]%${BASH_SOURCE[0]##*/}}./install-policy.sh"';
 
@@ -23,7 +27,11 @@ export function assembleStandaloneInstaller(source, readPolicy) {
   if (source.indexOf(POLICY_INCLUDE) !== source.lastIndexOf(POLICY_INCLUDE)) {
     throw new Error("Installer must include shared policy exactly once");
   }
-  return source.replace(POLICY_INCLUDE, () => readPolicy().trimEnd());
+  return source
+    .replace(POLICY_INCLUDE, () => readPolicy().trimEnd())
+    .replace(SYSTEM_PROBE_INCLUDE, () =>
+      JSON.stringify(systemLaunchDaemonShellProbe).replaceAll("'", "\\u0027"),
+    );
 }
 
 export function readStandaloneInstaller(root, name) {

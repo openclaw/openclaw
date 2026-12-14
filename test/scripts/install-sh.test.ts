@@ -3317,8 +3317,10 @@ esac
   });
 
   it("updates a running Git release before replacing the CLI and checks the serving build", () => {
+    const installer = join(tempDirs.make("standalone-git-"), "install.sh");
+    writeFileSync(installer, script);
     const result = runInstallShell(`
-      source "${SCRIPT_PATH}"
+      source "${installer}"
       export OPENCLAW_STATE_DIR="$(cd "$HOME" && pwd -P)/state"
       prefix="$OPENCLAW_STATE_DIR/git-install"
       export release="$prefix/releases/selected/openclaw"
@@ -3342,6 +3344,7 @@ const [command, flag, commit] = process.argv.slice(2);
 if (command === "update" && flag === "--sha") {
   if (process.argv0 !== process.env.serviceNode) throw Error("Wrong service runtime");
   if (process.env.refuse) process.exit(1);
+  require("node:child_process").execFileSync("git", ["-C", root, "update-ref", "refs/remotes/origin/release-fix", "HEAD"]);
   fs.writeFileSync(root + "/dist/build-info.json", JSON.stringify({commit, buildId:"selected"}));
 } else {
   const service = {loaded:true, runtime:{status:"running"}, layout:{packageRootReal:root},
@@ -3373,7 +3376,10 @@ JS
       rejected=$?
       set -e
       [[ "$rejected" != 0 && ! -d "$repo/dist" && "$(git -C "$repo" rev-parse HEAD)" != "$OPENCLAW_VERSION" ]] || { echo "Rejected update replaced the CLI"; exit 1; }
-      install_openclaw_from_git "$repo"
+      git -C "$repo" remote add origin "$repo"
+      git -C "$repo" branch release-fix "$OPENCLAW_VERSION"
+      OPENCLAW_VERSION=release-fix install_openclaw_from_git "$repo"
+      test "$(git -C "$repo" rev-parse HEAD)" = "$OPENCLAW_VERSION"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
       printf '%s\\n' /dist /openclaw.mjs >> "$repo/.git/info/exclude"
       printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ -f "$HOME/loaded" ] && { echo "state = running"; exit 0; }\\necho "No such process" >&2\\nexit 3\\n' "$UID" > "$HOME/.local/bin/launchctl"
