@@ -55,10 +55,33 @@ public struct OpenClawToast {
     }
 
     /// A one-sentence toast reads as a phrase, like the status strip and the transcript's lines, so its closing
-    /// period goes. An ellipsis stays, and a message of more than one sentence keeps its punctuation.
+    /// sentence mark goes, in any script. An ellipsis stays, and a message of more than one sentence keeps its
+    /// punctuation; a mark inside a quoted name doesn't end a sentence.
     static func phrase(_ text: String) -> String {
-        guard text.hasSuffix("."), !text.hasSuffix(".."), !text.dropLast().contains(". ") else { return text }
-        return String(text.dropLast())
+        guard let last = text.last, closingMarks.contains(last), !text.hasSuffix("..") else { return text }
+        let body = text.dropLast()
+        return Self.hasSentenceBreak(body) ? text : String(body)
+    }
+
+    private static let closingMarks: Set<Character> = [".", "\u{3002}", "\u{0964}", "\u{FF0E}"]
+
+    private static func hasSentenceBreak(_ text: Substring) -> Bool {
+        var quoteDepth = 0
+        var previous: Character?
+        for character in text {
+            switch character {
+            case "\u{201C}", "\u{00AB}", "\u{300C}", "\u{300E}":
+                quoteDepth += 1
+            case "\u{201D}", "\u{00BB}", "\u{300D}", "\u{300F}":
+                quoteDepth = max(0, quoteDepth - 1)
+            default:
+                guard quoteDepth == 0 else { break }
+                if character != ".", Self.closingMarks.contains(character) { return true }
+                if character == " ", let previous, ".!?".contains(previous) { return true }
+            }
+            previous = character
+        }
+        return false
     }
 
     public static func copied(_ text: String = String(localized: "Copied")) -> OpenClawToast {

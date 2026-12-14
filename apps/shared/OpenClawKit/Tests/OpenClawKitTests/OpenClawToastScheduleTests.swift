@@ -138,5 +138,12 @@ struct OpenClawToastScheduleTests {
         #expect(OpenClawToast("Saving…").text == "Saving…")
         #expect(OpenClawToast.failure("Couldn’t connect. Check this host’s address.").text
             == "Couldn’t connect. Check this host’s address.")
+        // Other scripts close a sentence with their own mark, and a period inside a quoted name ends nothing.
+        #expect(OpenClawToast.failure("このセッションを開けませんでした。").text == "このセッションを開けませんでした")
+        #expect(OpenClawToast.failure("इस सत्र को नहीं खोला जा सका।").text == "इस सत्र को नहीं खोला जा सका")
+        #expect(OpenClawToast.failure("接続できません。アドレスを確認してください。").text
+            == "接続できません。アドレスを確認してください。")
+        #expect(OpenClawToast.failure("Couldn’t fork “Dr. Smith”.").text == "Couldn’t fork “Dr. Smith”")
+        #expect(OpenClawToast.failure("Couldn’t fork “Release notes”.").text == "Couldn’t fork “Release notes”")
     }
 }
