@@ -2,7 +2,7 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createSignal, useContext } from "solid-js";
 import { completionMessageId } from "../../../../../src/shared/web-push-completion.js";
-import { webPushDeliveries } from "../../../app/web-push-delivery.ts";
+import { webPushReadChecks } from "../../../app/web-push-delivery.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { createIntersectionObserver } from "../../../lib/reactive/observers.ts";
@@ -24,7 +24,7 @@ export function createChatCompletionReadRef(
   const rowPresented = useContext(TranscriptReadPresentation);
   const panePresented = usePanePresentation(() => options().transcriptVisible ?? false);
   const visible = createDocumentVisibility();
-  const delivery = projectOwner(webPushDeliveries, () => undefined);
+  const modalClear = projectOwner(webPushReadChecks, () => !document.openClawModalLayers?.size);
   const [element, setElement] = createSignal<HTMLElement>();
   let intersecting: HTMLElement | undefined;
   const completion = createMemo(() => {
@@ -56,14 +56,14 @@ export function createChatCompletionReadRef(
     (options().completionReadAllowed?.() ?? true) &&
     options().presented === true &&
     visible() &&
-    document.visibilityState === "visible";
+    document.visibilityState === "visible" &&
+    modalClear.read();
   createIntersectionObserver(
     () => {
       const target = element();
-      if (!target || !presented() || !completion()) {
+      if (!target || !completion() || !presented()) {
         return [];
       }
-      delivery.revision();
       intersecting = undefined;
       return [target];
     },

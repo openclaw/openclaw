@@ -199,6 +199,27 @@ suite.define(() => {
       await preview.waitFor({ state: "hidden" });
       await expect.poll(tags).toEqual(["other-profile", "unread"]);
 
+      for (const id of ["first", "second"]) {
+        await gateway.emitGatewayEvent("exec.approval.requested", {
+          id,
+          createdAtMs: Date.now(),
+          expiresAtMs: Date.now() + 60_000,
+          request: {
+            command: `Preview ${id} report`,
+            agentId: "main",
+            sessionKey: completion.sessionKey,
+          },
+        });
+      }
+      await page.getByRole("button", { name: "1 more pending", exact: true }).click();
+      const approval = page.locator("openclaw-exec-approval").getByRole("dialog");
+      await approval.waitFor({ state: "visible" });
+      await send("approval", matching);
+      expect(await tags()).toEqual(["approval", "other-profile", "unread"]);
+      await page.keyboard.press("Escape");
+      await approval.waitFor({ state: "hidden" });
+      await expect.poll(tags).toEqual(["other-profile", "unread"]);
+
       await page.goto(`${suite.server.baseUrl}settings/notifications`);
       await send("away", matching);
       await expect.poll(tags).toEqual(["away", "other-profile", "unread"]);

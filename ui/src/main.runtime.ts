@@ -10,7 +10,7 @@ import {
   installStaleChunkReloadListener,
 } from "./app/stale-chunk-reload.ts";
 import { refreshControlUiServiceWorker } from "./app/sw-refresh.ts";
-import { webPushDeliveries } from "./app/web-push-delivery.ts";
+import { webPushReadChecks } from "./app/web-push-delivery.ts";
 import { CONTROL_UI_BUILD_INFO, controlUiWorkerActivationRetires } from "./build-info.ts";
 import { isIosBrowserPlatform } from "./lib/browser-platform.ts";
 import { installKeyboardHints } from "./lib/keyboard-hints.ts";
@@ -74,6 +74,7 @@ export async function startControlUi(
       refreshControlUiServiceWorker().catch((error: unknown) => {
         console.warn("OpenClaw service worker refresh failed.", error);
       });
+    listen(window, "openclaw:native-modal-state", webPushReadChecks.publish);
     listen(navigator.serviceWorker, "message", (event) => {
       if (
         event.source === navigator.serviceWorker.controller &&
@@ -87,7 +88,7 @@ export async function startControlUi(
         event.data?.type === "openclaw-completion-delivered" &&
         document.visibilityState === "visible"
       ) {
-        webPushDeliveries.publish();
+        webPushReadChecks.publish();
       }
       if (event.data?.type === "sw-version-probe") {
         event.ports[0]?.postMessage({ version: currentControlUiBuildId });

@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { useContext } from "solid-js";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
@@ -8,6 +8,8 @@ import { footprintLayout, mountedVirtualizer } from "./chat-transcript-layout.te
 import type { TranscriptLayoutProps } from "./chat-transcript-layout.ts";
 import { createTranscriptMessageElements } from "./chat-transcript-message-elements.ts";
 import { TranscriptReadPresentation } from "./chat-transcript-read-presentation.ts";
+import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
+import { nativeRows } from "./chat-transcript-rows.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -21,17 +23,17 @@ it("exposes read presentation only for settled active rows", () => {
   const { layout } = footprintLayout();
   const virtual = mountedVirtualizer(layout);
   let pending = true;
-  const Bubble = () => {
+  using _ = vi.spyOn(nativeRows, "status").mockImplementation(() => {
     const isReadPresented = useContext(TranscriptReadPresentation);
     return <div data-read-presented={String(isReadPresented())}>Done</div>;
-  };
+  });
+  const row = new GuardedTranscriptItem([], { kind: "status", label: "Done" });
   const initial: TranscriptLayoutProps = {
     messageElements: createTranscriptMessageElements(() => undefined),
     rows: [{ kind: "item", key: "row", item: null }],
-    getContent: () => () => <Bubble />,
+    getContent: () => row,
     activeRowKeys: new Set(["row"]),
     virtualizer: virtual.instance,
-    overlay: null,
     header: null,
     scrollElementRef: () => {},
     captureInteractionResize: () => {},

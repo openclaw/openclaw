@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context-types.ts";
-import { webPushDeliveries } from "../../../app/web-push-delivery.ts";
+import { webPushReadChecks } from "../../../app/web-push-delivery.ts";
 import { ApplicationProvider } from "../../../lib/reactive/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
@@ -99,10 +99,27 @@ it.each(["provider-labelled", "live-terminal"])("requires a visible %s final", (
     const stillPresented = expectDefined(viewed.mock.calls[0], "read admission callback")[1];
     expect(stillPresented()).toBe(true);
     const observed = callbacks.length;
-    webPushDeliveries.publish();
+    webPushReadChecks.publish();
     flush();
     expect(callbacks).toHaveLength(observed + 1);
     expect(stillPresented()).toBe(false);
+    callbacks.at(-1)!(true);
+    expect(stillPresented()).toBe(true);
+
+    const layers = (document.openClawModalLayers ??= new Set());
+    const modal = document.createElement("dialog");
+    layers.add(modal);
+    try {
+      expect(stillPresented()).toBe(false);
+      webPushReadChecks.publish();
+      flush();
+      expect(callbacks).toHaveLength(observed + 1);
+    } finally {
+      layers.delete(modal);
+    }
+    webPushReadChecks.publish();
+    flush();
+    expect(callbacks).toHaveLength(observed + 2);
     callbacks.at(-1)!(true);
     expect(stillPresented()).toBe(true);
 
@@ -158,7 +175,7 @@ it.each(["provider-labelled", "live-terminal"])("requires a visible %s final", (
     view.unmount();
   }
   const retired = callbacks.length;
-  webPushDeliveries.publish();
+  webPushReadChecks.publish();
   flush();
   expect(callbacks).toHaveLength(retired);
 });

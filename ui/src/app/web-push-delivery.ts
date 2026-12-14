@@ -1,3 +1,3 @@
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 
-export const webPushDeliveries = createChangeListeners({ snapshot: true });
+export const webPushReadChecks = createChangeListeners({ snapshot: true });
